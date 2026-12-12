@@ -127,6 +127,29 @@ html {
   will-change: transform;
 }
 
+@keyframes eduPortfolioDrift {
+  0%, 100% {
+    transform: translate3d(-4px, 0, 0);
+  }
+  50% {
+    transform: translate3d(4px, -3px, 0);
+  }
+}
+
+.animate-edu-portfolio {
+  animation: eduPortfolioDrift 3.6s ease-in-out infinite;
+  will-change: transform;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 .edu-math-display .katex-display {
   margin: 0.15rem 0;
   overflow-x: auto;

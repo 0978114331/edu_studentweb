@@ -24,16 +24,22 @@ export default function VoiceInputButton({
   const [interimText, setInterimText] = useState('');
   const stopRef = useRef<(() => void) | null>(null);
 
+  const cancelledRef = useRef(false);
+
   useEffect(() => {
     return () => {
+      cancelledRef.current = true;
       stopRef.current?.();
       stopRef.current = null;
     };
   }, []);
 
   async function startClipMode() {
+    cancelledRef.current = false;
     setListening(true);
-    setInterimText(isKm ? 'កំពុងថត... ចុចឈប់ពេលនិយាយរួច' : 'Recording... tap to stop');
+    setInterimText(
+      isKm ? 'កំពុងស្តាប់ (ខ្មែរ / EN)... ចុចឈប់' : 'Listening (ខ្មែរ / EN)... tap to stop'
+    );
     const stopRec = await startAudioClipRecorder({
       isKm,
       onRecorded: async (audioBase64, mimeType) => {
@@ -75,6 +81,11 @@ export default function VoiceInputButton({
         onError?.(msg);
       },
     });
+    if (cancelledRef.current) {
+      stopRec();
+      stopRef.current = null;
+      return;
+    }
     stopRef.current = stopRec;
   }
 
@@ -82,6 +93,7 @@ export default function VoiceInputButton({
     if (disabled || transcribing) return;
 
     if (listening) {
+      cancelledRef.current = true;
       stopRef.current?.();
       stopRef.current = null;
       setListening(false);

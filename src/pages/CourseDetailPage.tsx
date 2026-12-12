@@ -424,7 +424,7 @@ export default function CourseDetailPage() {
                   {inlineAiOpen && (
                     <section
                       aria-label={t('courses.inlineAiTitle')}
-                      className="mt-5 rounded-2xl border border-brand-200 dark:border-brand-800/70 bg-brand-50/40 dark:bg-brand-950/25 p-4 space-y-3"
+                      className="mt-5 rounded-2xl border border-brand-200 dark:border-brand-800/70 bg-brand-50/40 dark:bg-brand-950/25 p-3.5 sm:p-4 space-y-3"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2 text-xs font-extrabold text-brand-700 dark:text-brand-300">
@@ -442,14 +442,14 @@ export default function CourseDetailPage() {
                       </div>
 
                       {inlineAiMessages.length > 0 && (
-                        <div className="space-y-2.5 max-h-72 overflow-y-auto overflow-x-hidden pr-1 min-w-0 max-w-full">
+                        <div className="space-y-2.5 max-h-72 overflow-y-auto overflow-x-hidden min-w-0 max-w-full">
                           {inlineAiMessages.map((msg) => (
                             <div
                               key={msg.id}
-                              className={`rounded-xl p-3 text-xs sm:text-sm min-w-0 max-w-full overflow-hidden [overflow-wrap:anywhere] ${
+                              className={`rounded-xl p-3 text-xs sm:text-sm min-w-0 overflow-hidden [overflow-wrap:anywhere] ${
                                 msg.role === 'user'
-                                  ? 'bg-brand-600 text-white ml-6'
-                                  : 'bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800'
+                                  ? 'bg-brand-600 text-white ml-auto max-w-[90%] sm:max-w-[80%]'
+                                  : 'w-full max-w-full bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800'
                               }`}
                             >
                               {msg.role === 'user' ? (

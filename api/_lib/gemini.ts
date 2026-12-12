@@ -13,7 +13,12 @@ import {
 } from './aiPrompts';
 
 const MODEL_CANDIDATES = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'] as const;
-const TRANSCRIBE_MODEL_CANDIDATES = ['gemini-3.5-transcribe', 'gemini-4-hydrogen', 'gemini-3.5-flash-lite'] as const;
+const TRANSCRIBE_MODEL_CANDIDATES = [
+  'gemini-3.5-transcribe',
+  'gemini-4-hydrogen',
+  'gemini-3.5-flash-lite',
+  'gemini-2.5-flash',
+] as const;
 
 function isAuthOrConfigError(err: unknown): boolean {
   const msg = (err instanceof Error ? err.message : String(err ?? '')).toUpperCase();
@@ -264,9 +269,7 @@ export async function transcribeAudioWithGemini(params: {
   const ai = getClient();
   const safeMime = normalizeAudioMimeType(params.mimeType);
   const hint =
-    params.lang === 'km' || params.lang === 'km-KH'
-      ? 'Transcribe the spoken audio accurately in Khmer (or English if spoken in English). Return ONLY the exact transcribed text with no explanation or quotes.'
-      : 'Transcribe the spoken audio accurately in its spoken language (English or Khmer). Return ONLY the exact transcribed text with no explanation or quotes.';
+    'Listen carefully and transcribe the spoken audio verbatim. The speaker may speak Khmer, English, or switch between Khmer and English in the same sentence. Write Khmer words accurately in native Khmer script (អក្សរខ្មែរ) and English words in English. Preserve technical terms, numbers, and mixed phrases naturally without translating or romanizing. Return ONLY the exact transcribed text with no explanation or quotes.';
 
   let lastError: unknown;
   for (const candidateModel of TRANSCRIBE_MODEL_CANDIDATES) {

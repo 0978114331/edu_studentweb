@@ -32,6 +32,8 @@ import {
 import heroStudentsImg from '@/assets/images/hero_edu_students_1796999802966.jpg';
 import mascotAiTutorImg from '@/assets/images/mascot_ai_tutor_1796999803142.jpg';
 import FeaturedSection from '@/components/FeaturedSection';
+import HeroAiTutorCard from '@/components/HeroAiTutorCard';
+import SubjectMarqueeStrip from '@/components/SubjectMarqueeStrip';
 import UserAvatar from '@/components/UserAvatar';
 import { TESTIMONIALS as FALLBACK_CREATORS } from '@/data/catalog';
 import { SUBJECTS } from '@/data/lmsCatalog';
@@ -291,58 +293,20 @@ export default function LandingPage() {
           </button>
         </form>
 
-        {/* Bright Cobalt AI Tutor Hero Card with lively animated welcoming robot & copy */}
-        <div className="rounded-3xl bg-gradient-to-br from-[#2475F5] to-[#1A5CD8] text-white p-5 shadow-lg shadow-brand-600/25 flex items-center justify-between gap-3 overflow-hidden relative">
-          <div className="flex-1 min-w-0 relative z-10">
-            <h2 className="text-base font-extrabold leading-snug animate-edu-wave">
-              {t('mobile.aiBannerTitle')}
-            </h2>
-            <p className="text-xs text-blue-100 mt-1 line-clamp-2 animate-edu-wave">
-              {isKm ? 'សួរ AI Tutor ដោះស្រាយលំហាត់ និងពន្យល់មេរៀន 24/7' : 'Instant step-by-step AI study help 24/7'}
-            </p>
-            <Link
-              to="/assistant"
-              className="mt-3.5 inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white text-brand-700 text-xs font-extrabold shadow-sm hover:bg-blue-50 transition min-h-[38px]"
-            >
-              {t('mobile.aiBannerCta')}
-              <ArrowRight className="w-3.5 h-3.5" />
-            </Link>
-          </div>
-          <div className="w-24 h-24 rounded-2xl overflow-hidden bg-white/15 shrink-0 border border-white/25 shadow-md animate-edu-float relative z-10">
-            <img
-              src={mascotAiTutorImg}
-              alt={isKm ? 'រូបតំណាង AI Tutor របស់ EDU' : 'EDU AI Tutor Mascot'}
-              className="w-full h-full object-cover"
-            />
-          </div>
-        </div>
+        {/* Cobalt AI Tutor Hero Box with Portfolio forward/backward showcase */}
+        <HeroAiTutorCard
+          isKm={isKm}
+          bannerTitle={t('mobile.aiBannerTitle')}
+          ctaLabel={t('mobile.aiBannerCta')}
+          mascotSrc={mascotAiTutorImg}
+        />
 
-        {/* Horizontal Left/Right Swipeable All-Subjects Strip */}
-        <div
-          aria-label={t('hero.subjectsTitle')}
-          className="flex items-stretch gap-2.5 overflow-x-auto snap-x snap-mandatory pb-1.5 -mx-1 px-1"
-        >
-          {SUBJECTS.map((sub) => {
-            const Icon = SUBJECT_ICON_MAP[sub.slug];
-            return (
-              <Link
-                key={sub.slug}
-                to={`/courses?subject=${sub.slug}`}
-                className="min-w-[92px] sm:min-w-[104px] shrink-0 snap-start rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-2.5 flex flex-col items-center text-center shadow-sm hover:border-brand-400 transition"
-              >
-                <div className={`grid place-items-center w-10 h-10 rounded-xl ${sub.accentBg} ${sub.accentText} mb-1.5`}>
-                  <Icon className="w-5 h-5" />
-                </div>
-                <span className="text-[11px] font-bold text-slate-900 dark:text-slate-100 leading-tight line-clamp-1">
-                  {sub.nameKm}
-                </span>
-                <span className="text-[10px] text-slate-500 dark:text-slate-400 leading-tight line-clamp-1">
-                  {sub.nameEn}
-                </span>
-              </Link>
-            );
-          })}
-        </div>
+        {/* Continuous Auto-Scrolling Subject Strip with Manual Swipe */}
+        <SubjectMarqueeStrip
+          ariaLabel={t('hero.subjectsTitle')}
+          subjects={SUBJECTS}
+          iconMap={SUBJECT_ICON_MAP}
+        />
       </section>
 
       {/* DESKTOP & TABLET HERO — matches full EDU showcase mockup */}

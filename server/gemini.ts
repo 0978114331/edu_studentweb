@@ -13,7 +13,26 @@ import {
 } from './aiPrompts.ts';
 
 const MODEL_CANDIDATES = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'] as const;
-const TRANSCRIBE_MODEL_CANDIDATES = ['gemini-3.5-transcribe', 'gemini-4-hydrogen'] as const;
+const TRANSCRIBE_MODEL_CANDIDATES = [
+  'gemini-3.5-transcribe',
+  'gemini-4-hydrogen',
+  'gemini-3.5-flash-lite',
+  'gemini-2.5-flash',
+] as const;
+
+function isAuthOrConfigError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err ?? '')).toUpperCase();
+  const status =
+    typeof err === 'object' && err !== null && 'status' in err && typeof (err as { status?: unknown }).status === 'number'
+      ? (err as { status: number }).status
+      : undefined;
+  return (
+    msg.includes('GEMINI_API_KEY_MISSING') ||
+    msg.includes('API_KEY_INVALID') ||
+    msg.includes('PERMISSION_DENIED') ||
+    status === 403
+  );
+}
 
 export interface ToolChatContext {
   slug: string;
@@ -50,8 +69,11 @@ async function runWithModelFallback<T>(
         return { result, model };
       } catch (err) {
         lastError = err;
-        if (!isRateLimitOrTransientError(err)) {
+        if (isAuthOrConfigError(err)) {
           throw err;
+        }
+        if (!isRateLimitOrTransientError(err)) {
+          break;
         }
         const status =
           typeof err === 'object' && err !== null && 'status' in err
@@ -232,39 +254,66 @@ export function isGeminiConfigured(): boolean {
   return Boolean(process.env.GEMINI_API_KEY?.trim());
 }
 
+function normalizeAudioMimeType(rawMime: string): string {
+  const base = rawMime.split(';')[0].trim().toLowerCase();
+  if (!base || base === 'audio/x-m4a' || base === 'audio/m4a' || base === 'video/mp4') {
+    return base ? 'audio/mp4' : 'audio/webm';
+  }
+  if (base === 'audio/mp3') return 'audio/mpeg';
+  return base;
+}
+
 export async function transcribeAudioWithGemini(params: {
   audioBase64: string;
   mimeType: string;
   lang?: string;
 }): Promise<{ text: string; model: string }> {
   const ai = getClient();
-  const safeMime = params.mimeType.split(';')[0].trim() || 'audio/webm';
+  const safeMime = normalizeAudioMimeType(params.mimeType);
   const hint =
-    params.lang === 'km' || params.lang === 'km-KH'
-      ? 'Transcribe the spoken audio accurately in Khmer (or English if spoken in English). Return ONLY the exact transcribed text with no explanation or quotes.'
-      : 'Transcribe the spoken audio accurately in its spoken language (English or Khmer). Return ONLY the exact transcribed text with no explanation or quotes.';
+    'Listen carefully and transcribe the spoken audio verbatim. The speaker may speak Khmer, English, or switch between Khmer and English in the same sentence. Write Khmer words accurately in native Khmer script (អក្សរខ្មែរ) and English words in English. Preserve technical terms, numbers, and mixed phrases naturally without translating or romanizing. Return ONLY the exact transcribed text with no explanation or quotes.';
 
-  const { result: response, model } = await runWithModelFallback(
-    (candidateModel) =>
-      ai.models.generateContent({
-        model: candidateModel,
-        contents: {
-          parts: [
-            {
-              inlineData: {
-                mimeType: safeMime,
-                data: params.audioBase64,
+  let lastError: unknown;
+  for (const candidateModel of TRANSCRIBE_MODEL_CANDIDATES) {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const response = await ai.models.generateContent({
+          model: candidateModel,
+          contents: {
+            parts: [
+              {
+                inlineData: {
+                  mimeType: safeMime,
+                  data: params.audioBase64,
+                },
               },
-            },
-            { text: hint },
-          ],
-        },
-      }),
-    TRANSCRIBE_MODEL_CANDIDATES
-  );
+              { text: hint },
+            ],
+          },
+        });
+        const text = extractResponseText(response).trim();
+        if (text) {
+          return { text, model: candidateModel };
+        }
+        lastError = new Error('No speech detected in the audio.');
+        break;
+      } catch (err) {
+        lastError = err;
+        if (isAuthOrConfigError(err)) {
+          throw err;
+        }
+        if (!isRateLimitOrTransientError(err)) {
+          break;
+        }
+        if (attempt < 2) {
+          await new Promise((resolve) => setTimeout(resolve, 450 * attempt));
+        }
+      }
+    }
+  }
 
-  return {
-    text: extractResponseText(response).trim(),
-    model,
-  };
+  if (lastError instanceof Error && lastError.message === 'No speech detected in the audio.') {
+    return { text: '', model: TRANSCRIBE_MODEL_CANDIDATES[0] };
+  }
+  throw lastError ?? new Error('Audio transcription failed.');
 }

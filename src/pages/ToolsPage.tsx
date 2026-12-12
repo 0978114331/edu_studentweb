@@ -193,13 +193,12 @@ export default function ToolsPage() {
 
         {/* Grid */}
         {loading ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5 mt-6">
+          <div className="grid grid-cols-3 min-[460px]:grid-cols-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-5 mt-6">
             {Array.from({ length: 8 }).map((_, i) => (
-              <div key={i} className="card p-5 h-56 animate-pulse">
-                <div className="w-12 h-12 rounded-xl bg-slate-200 dark:bg-slate-800" />
-                <div className="h-4 bg-slate-200 dark:bg-slate-800 rounded mt-4 w-2/3" />
-                <div className="h-3 bg-slate-200 dark:bg-slate-800 rounded mt-2" />
-                <div className="h-3 bg-slate-200 dark:bg-slate-800 rounded mt-1 w-1/2" />
+              <div key={i} className="card p-3 sm:p-5 h-28 sm:h-56 animate-pulse flex flex-col items-center sm:items-start">
+                <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl bg-slate-200 dark:bg-slate-800" />
+                <div className="h-3 sm:h-4 bg-slate-200 dark:bg-slate-800 rounded mt-2.5 sm:mt-4 w-3/4 sm:w-2/3" />
+                <div className="hidden sm:block h-3 bg-slate-200 dark:bg-slate-800 rounded mt-2 w-full" />
               </div>
             ))}
           </div>
@@ -209,7 +208,7 @@ export default function ToolsPage() {
             <p>{t('tools.noResults')}</p>
           </div>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5 mt-6">
+          <div className="grid grid-cols-3 min-[460px]:grid-cols-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-5 mt-6">
             {filtered.map((item) => (
               <ToolCard
                 key={item.id}

@@ -55,12 +55,24 @@ export function isMediaRecorderSupported(): boolean {
   );
 }
 
+export function normalizeAudioMimeType(rawMime: string): string {
+  const base = rawMime.split(';')[0].trim().toLowerCase();
+  if (!base) return 'audio/webm';
+  if (base === 'video/mp4' || base === 'audio/x-m4a' || base === 'audio/m4a') {
+    return 'audio/mp4';
+  }
+  if (base === 'audio/mp3') return 'audio/mpeg';
+  return base;
+}
+
 export function shouldUseServerAudioFallback(): boolean {
-  if (typeof navigator === 'undefined') return false;
-  const ua = navigator.userAgent || '';
-  const isIos = /iPad|iPhone|iPod/.test(ua);
-  // iOS Safari frequently blocks webkitSpeechRecognition for km-KH ('service-not-allowed')
-  return !isSpeechRecognitionSupported() || isIos;
+  // Prefer server-side AI audio transcription whenever MediaRecorder is supported
+  // because it accurately transcribes Khmer, English, and mixed Khmer+English speech
+  // across iOS, Android, and Desktop browsers.
+  if (isMediaRecorderSupported()) {
+    return true;
+  }
+  return !isSpeechRecognitionSupported();
 }
 
 export function formatSpeechErrorMessage(code: string, isKm: boolean): string {
@@ -215,15 +227,19 @@ export async function startAudioClipRecorder(options: {
 
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    const preferredMime = ['audio/webm', 'audio/mp4', 'audio/ogg'].find((m) =>
-      MediaRecorder.isTypeSupported(m)
-    );
+    const preferredMime = [
+      'audio/webm;codecs=opus',
+      'audio/webm',
+      'audio/mp4',
+      'audio/ogg',
+    ].find((m) => MediaRecorder.isTypeSupported(m));
     const recorder = preferredMime
       ? new MediaRecorder(stream, { mimeType: preferredMime })
       : new MediaRecorder(stream);
 
     const chunks: BlobPart[] = [];
-    const mimeType = recorder.mimeType || preferredMime || 'audio/webm';
+    const rawMimeType = recorder.mimeType || preferredMime || 'audio/webm';
+    const mimeType = normalizeAudioMimeType(rawMimeType);
 
     recorder.ondataavailable = (evt) => {
       if (evt.data && evt.data.size > 0) {
@@ -255,7 +271,7 @@ export async function startAudioClipRecorder(options: {
       reader.readAsDataURL(blob);
     };
 
-    recorder.start();
+    recorder.start(250);
     return () => {
       if (recorder.state !== 'inactive') {
         recorder.stop();

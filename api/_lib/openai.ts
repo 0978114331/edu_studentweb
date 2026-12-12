@@ -518,11 +518,10 @@ export async function transcribeAudioWithOpenAi(params: {
   const form = new FormData();
   form.append('file', blob, `voice.${ext}`);
   form.append('model', 'whisper-1');
-  if (params.lang === 'km' || params.lang === 'km-KH') {
-    form.append('language', 'km');
-  } else if (params.lang === 'en' || params.lang === 'en-US') {
-    form.append('language', 'en');
-  }
+  form.append(
+    'prompt',
+    'Bilingual Khmer and English conversation. សន្ទនាជាភាសាខ្មែរ និងភាសាអង់គ្លេស។'
+  );
 
   const res = await fetch('https://api.openai.com/v1/audio/transcriptions', {
     method: 'POST',
