@@ -177,7 +177,13 @@ export default function ToolDetailPage() {
   }, [session, tool]);
 
   useEffect(() => {
-    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
+    const el = scrollRef.current;
+    if (!el) return;
+    if (messages.length === 0 && !error) {
+      el.scrollTo({ top: 0, behavior: 'auto' });
+      return;
+    }
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
   }, [messages, running, error]);
 
   useEffect(() => {
@@ -756,8 +762,8 @@ export default function ToolDetailPage() {
       </div>
 
       {/* Centered Gemini-Style Conversation Stream */}
-      <div ref={scrollRef} className="flex-1 overflow-y-auto">
-        <div className="max-w-3xl mx-auto px-4 py-5 sm:py-10 space-y-7">
+      <div ref={scrollRef} className="flex-1 min-w-0 w-full overflow-y-auto overflow-x-hidden">
+        <div className="w-full min-w-0 max-w-3xl mx-auto px-3 sm:px-4 py-5 sm:py-10 space-y-6 sm:space-y-7">
           {messages.length === 0 && (
             <div className="py-2 sm:py-10">
               <div className="flex flex-col items-center text-center mb-5 sm:mb-8">
@@ -863,8 +869,8 @@ export default function ToolDetailPage() {
 
             if (m.role === 'user') {
               return (
-                <div key={i} className="flex justify-end">
-                  <div className="max-w-[85%] sm:max-w-[76%] rounded-2xl rounded-tr-sm px-4 py-3 text-sm bg-brand-600 text-white shadow-soft space-y-2.5">
+                <div key={i} className="flex justify-end min-w-0 w-full">
+                  <div className="max-w-[88%] sm:max-w-[76%] min-w-0 rounded-2xl rounded-tr-sm px-3.5 sm:px-4 py-3 text-sm bg-brand-600 text-white shadow-soft space-y-2.5 [overflow-wrap:anywhere]">
                     {m.attachments && m.attachments.length > 0 && (
                       <div className="flex flex-wrap gap-2">
                         {m.attachments.map((att) => (
@@ -902,12 +908,12 @@ export default function ToolDetailPage() {
             }
 
             return (
-              <div key={i} className="flex items-start gap-3.5">
-                <div className="grid place-items-center w-8 h-8 rounded-full bg-gradient-to-br from-brand-500/15 to-accent-500/15 text-brand-600 dark:text-brand-400 shrink-0 mt-0.5">
-                  <Sparkles className="w-4 h-4" />
+              <div key={i} className="flex items-start gap-2 sm:gap-3.5 min-w-0 w-full">
+                <div className="grid place-items-center w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-gradient-to-br from-brand-500/15 to-accent-500/15 text-brand-600 dark:text-brand-400 shrink-0 mt-0.5">
+                  <Sparkles className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                 </div>
 
-                <div className="flex-1 min-w-0">
+                <div className="flex-1 min-w-0 max-w-full overflow-hidden">
                   {isEmptyStreaming ? (
                     <div className="flex gap-1.5 py-2.5" aria-label="AI is generating">
                       <span className="w-2 h-2 rounded-full bg-brand-400 animate-bounce" style={{ animationDelay: '0ms' }} />
@@ -1070,7 +1076,7 @@ export default function ToolDetailPage() {
       </div>
 
       {/* Floating Gemini-Style Bottom Composer */}
-      <div className="shrink-0 bg-slate-50/95 dark:bg-slate-950/95 pt-2 pb-3 sm:pb-4 px-4">
+      <div className="shrink-0 bg-slate-50/95 dark:bg-slate-950/95 pt-2 pb-3 sm:pb-4 px-3 sm:px-4">
         <div className="max-w-3xl mx-auto">
           {!session && (
             <div className="mb-2.5 flex items-center justify-between gap-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 px-4 py-2.5 text-xs sm:text-sm">

@@ -442,11 +442,11 @@ export default function CourseDetailPage() {
                       </div>
 
                       {inlineAiMessages.length > 0 && (
-                        <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
+                        <div className="space-y-2.5 max-h-72 overflow-y-auto overflow-x-hidden pr-1 min-w-0 max-w-full">
                           {inlineAiMessages.map((msg) => (
                             <div
                               key={msg.id}
-                              className={`rounded-xl p-3 text-xs sm:text-sm ${
+                              className={`rounded-xl p-3 text-xs sm:text-sm min-w-0 max-w-full overflow-hidden [overflow-wrap:anywhere] ${
                                 msg.role === 'user'
                                   ? 'bg-brand-600 text-white ml-6'
                                   : 'bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800'
@@ -511,7 +511,7 @@ export default function CourseDetailPage() {
                   </div>
 
                   {/* Lesson Content Blocks */}
-                  <div className="mt-5">
+                  <div className="mt-5 min-w-0 max-w-full overflow-hidden">
                     <FormattedMessage
                       content={isKm ? currentLesson.contentKm : currentLesson.contentEn}
                     />

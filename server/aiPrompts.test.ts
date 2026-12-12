@@ -65,9 +65,15 @@ test('getToolSystemInstruction returns specialized instructions for known tools 
   assert.match(customPrompt, /Khmer/i);
 });
 
-test('getAssistantSystemInstruction includes language guidance', () => {
+test('getAssistantSystemInstruction includes language and step-by-step math formatting guidance', () => {
   const kmPrompt = getAssistantSystemInstruction('km');
   assert.match(kmPrompt, /Khmer/);
+  assert.match(kmPrompt, /\$\$/);
+  assert.match(kmPrompt, /NEVER wrap math/i);
+
+  const mathPrompt = getToolSystemInstruction('ai-math-solver');
+  assert.match(mathPrompt, /\$\$/);
+  assert.match(mathPrompt, /NEVER wrap math/i);
 });
 
 test('mapGeminiError maps missing key, invalid key, quota, and generic errors cleanly', () => {

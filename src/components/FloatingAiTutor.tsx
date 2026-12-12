@@ -75,8 +75,8 @@ export default function FloatingAiTutor() {
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  // Hide inside the full-screen AI Tutor workspace itself
-  if (pathname === '/assistant') {
+  // Hide inside full-screen AI chat workspaces so the composer remains unobstructed
+  if (pathname === '/assistant' || pathname.startsWith('/tools/')) {
     return null;
   }
 

@@ -3,6 +3,8 @@ export type MarkdownBlock =
   | { type: 'paragraph'; text: string }
   | { type: 'list'; ordered: boolean; items: string[] }
   | { type: 'code'; language: string; code: string; closed: boolean }
+  | { type: 'math'; tex: string }
+  | { type: 'table'; headers: string[]; rows: string[][] }
   | { type: 'blockquote'; text: string }
   | { type: 'hr' };
 
@@ -21,6 +23,7 @@ export function cleanMathExpression(expr: string): string {
     .replace(/\\rightarrow|\\to/g, '→')
     .replace(/\\leftarrow/g, '←')
     .replace(/\\leftrightarrow/g, '↔')
+    .replace(/\\implies/g, '⟹')
     .replace(/\\times/g, '×')
     .replace(/\\div/g, '÷')
     .replace(/\\pm/g, '±')
@@ -33,6 +36,53 @@ export function cleanMathExpression(expr: string): string {
     .replace(/\\sqrt\{([^}]*)\}/g, '√($1)')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function stripOuterMathDelimiters(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('$$') && trimmed.endsWith('$$') && trimmed.length > 4) {
+    return trimmed.slice(2, -2).trim();
+  }
+  if (trimmed.startsWith('\\[') && trimmed.endsWith('\\]') && trimmed.length > 4) {
+    return trimmed.slice(2, -2).trim();
+  }
+  return trimmed;
+}
+
+function looksLikeMathFenceContent(language: string, code: string): boolean {
+  const lang = language.toLowerCase();
+  if (lang === 'math' || lang === 'latex' || lang === 'tex' || lang === 'katex') {
+    return true;
+  }
+  if (lang !== '' && lang !== 'text' && lang !== 'txt' && lang !== 'plaintext') {
+    return false;
+  }
+  const hasExplicitLatex = /\\(?:frac|int|sum|sqrt|implies|begin|partial|lim|cdot|times)\b|\$\$|\\\[/.test(code);
+  const looksLikeSourceCode = /<\/?[a-z][\s\S]*>|function\s+\w+|const\s+\w+|import\s+|def\s+\w+\(|#include/.test(code);
+  return hasExplicitLatex && !looksLikeSourceCode;
+}
+
+function isTableRowLine(line: string): boolean {
+  const trimmed = line.trim();
+  return trimmed.startsWith('|') && trimmed.endsWith('|') && trimmed.length >= 3;
+}
+
+function isTableSeparatorLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith('|') || !trimmed.endsWith('|')) return false;
+  const cells = trimmed
+    .slice(1, -1)
+    .split('|')
+    .map((c) => c.trim());
+  return cells.length > 0 && cells.every((c) => /^:?-{3,}:?$/.test(c));
+}
+
+function parseTableCells(line: string): string[] {
+  return line
+    .trim()
+    .slice(1, -1)
+    .split('|')
+    .map((c) => c.trim());
 }
 
 export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
@@ -66,12 +116,76 @@ export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
         codeLines.push(lines[i]);
         i++;
       }
-      blocks.push({
-        type: 'code',
-        language,
-        code: codeLines.join('\n'),
-        closed,
-      });
+      const rawCode = codeLines.join('\n');
+      if (looksLikeMathFenceContent(fenceMatch[1] || '', rawCode)) {
+        const cleanTex = stripOuterMathDelimiters(rawCode);
+        if (cleanTex) {
+          blocks.push({ type: 'math', tex: cleanTex });
+        }
+      } else {
+        blocks.push({
+          type: 'code',
+          language,
+          code: rawCode,
+          closed,
+        });
+      }
+      continue;
+    }
+
+    // Single-line display math block: $$...$$ or \[...\]
+    if (
+      (trimmed.startsWith('$$') && trimmed.endsWith('$$') && trimmed.length > 4) ||
+      (trimmed.startsWith('\\[') && trimmed.endsWith('\\]') && trimmed.length > 4)
+    ) {
+      const tex = stripOuterMathDelimiters(trimmed);
+      if (tex) {
+        blocks.push({ type: 'math', tex });
+      }
+      i++;
+      continue;
+    }
+
+    // Multi-line display math block starting with $$ or \[
+    if (trimmed.startsWith('$$') || trimmed.startsWith('\\[')) {
+      const isDollar = trimmed.startsWith('$$');
+      const endToken = isDollar ? '$$' : '\\]';
+      const firstLineInner = trimmed.slice(2).trim();
+      const mathLines: string[] = firstLineInner ? [firstLineInner] : [];
+      i++;
+      while (i < lines.length) {
+        const curTrim = lines[i].trim();
+        const endIdx = curTrim.indexOf(endToken);
+        if (endIdx !== -1) {
+          const beforeEnd = curTrim.slice(0, endIdx).trim();
+          if (beforeEnd) mathLines.push(beforeEnd);
+          i++;
+          break;
+        }
+        mathLines.push(lines[i]);
+        i++;
+      }
+      const tex = mathLines.join('\n').trim();
+      if (tex) {
+        blocks.push({ type: 'math', tex });
+      }
+      continue;
+    }
+
+    // Markdown table
+    if (
+      i + 1 < lines.length &&
+      isTableRowLine(lines[i]) &&
+      isTableSeparatorLine(lines[i + 1])
+    ) {
+      const headers = parseTableCells(lines[i]);
+      i += 2;
+      const rows: string[][] = [];
+      while (i < lines.length && isTableRowLine(lines[i])) {
+        rows.push(parseTableCells(lines[i]));
+        i++;
+      }
+      blocks.push({ type: 'table', headers, rows });
       continue;
     }
 
@@ -134,6 +248,9 @@ export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
       if (
         !cur ||
         /^```/.test(cur) ||
+        cur.startsWith('$$') ||
+        cur.startsWith('\\[') ||
+        (i + 1 < lines.length && isTableRowLine(lines[i]) && isTableSeparatorLine(lines[i + 1])) ||
         /^(#{1,4})\s+/.test(cur) ||
         /^(-{3,}|\*{3,}|_{3,})$/.test(cur) ||
         /^[-*+]\s+/.test(cur) ||
@@ -156,7 +273,7 @@ export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
 export function parseInlineMarkdown(text: string): InlineSegment[] {
   const segments: InlineSegment[] = [];
   const pattern =
-    /(\$\$[^$]+\$\$|\$[^$\n]+\$|`[^`\n]+`|\*\*[^*]+\*\*|\*[^*\n]+\*|\[[^\]]+\]\(https?:\/\/[^)\s]+\)|https?:\/\/[^\s<>\]"']+)/g;
+    /(\$\$[^$]+\$\$|\\\[[^\]]+\\\]|\\\([\s\S]+?\\\)|(?<!\\)\$(?!\s)(?:\\.|[^$\n\\])+?(?<!\s)\$(?!\d)|`[^`\n]+`|\*\*[^*]+\*\*|\*[^*\n]+\*|\[[^\]]+\]\(https?:\/\/[^)\s]+\)|https?:\/\/[^\s<>\]"']+)/g;
 
   let lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -168,9 +285,13 @@ export function parseInlineMarkdown(text: string): InlineSegment[] {
 
     const token = match[0];
     if (token.startsWith('$$') && token.endsWith('$$')) {
-      segments.push({ type: 'math', value: cleanMathExpression(token.slice(2, -2)) });
+      segments.push({ type: 'math', value: token.slice(2, -2).trim() });
+    } else if (token.startsWith('\\[') && token.endsWith('\\]')) {
+      segments.push({ type: 'math', value: token.slice(2, -2).trim() });
+    } else if (token.startsWith('\\(') && token.endsWith('\\)')) {
+      segments.push({ type: 'math', value: token.slice(2, -2).trim() });
     } else if (token.startsWith('$') && token.endsWith('$')) {
-      segments.push({ type: 'math', value: cleanMathExpression(token.slice(1, -1)) });
+      segments.push({ type: 'math', value: token.slice(1, -1).trim() });
     } else if (token.startsWith('`') && token.endsWith('`')) {
       segments.push({ type: 'code', value: token.slice(1, -1) });
     } else if (token.startsWith('**') && token.endsWith('**')) {
@@ -211,7 +332,6 @@ export function parseInlineMarkdown(text: string): InlineSegment[] {
     segments.push({ type: 'text', value: text.slice(lastIndex) });
   }
 
-  // Merge adjacent text segments produced when trimming trailing punctuation from URLs
   const merged: InlineSegment[] = [];
   for (const seg of segments) {
     const prev = merged[merged.length - 1];

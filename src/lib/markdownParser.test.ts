@@ -38,9 +38,48 @@ test('parseMarkdownBlocks handles unclosed streaming code fences gracefully', ()
   }
 });
 
-test('parseInlineMarkdown parses bold, italic, inline code, links, and math expressions', () => {
+test('parseMarkdownBlocks parses display math blocks and normalizes fenced math/latex blocks', () => {
+  const md = [
+    '$$\\frac{dy}{dx} = 2x^2 - x + 1$$',
+    '',
+    '\\[',
+    'y = \\int (2x^2 - x + 1)\\,dx = \\frac{2}{3}x^3 - \\frac{1}{2}x^2 + x + C',
+    '\\]',
+    '',
+    '```latex',
+    'y = \\ln|x| + C',
+    '```',
+  ].join('\n');
+
+  const blocks = parseMarkdownBlocks(md);
+  assert.equal(blocks.length, 3);
+  assert.deepEqual(blocks[0], { type: 'math', tex: '\\frac{dy}{dx} = 2x^2 - x + 1' });
+  assert.deepEqual(blocks[1], {
+    type: 'math',
+    tex: 'y = \\int (2x^2 - x + 1)\\,dx = \\frac{2}{3}x^3 - \\frac{1}{2}x^2 + x + C',
+  });
+  assert.deepEqual(blocks[2], { type: 'math', tex: 'y = \\ln|x| + C' });
+});
+
+test('parseMarkdownBlocks parses markdown tables cleanly', () => {
+  const md = [
+    '| Step | Expression |',
+    '| --- | --- |',
+    '| 1 | $y = x^2$ |',
+  ].join('\n');
+  const blocks = parseMarkdownBlocks(md);
+  assert.deepEqual(blocks, [
+    {
+      type: 'table',
+      headers: ['Step', 'Expression'],
+      rows: [['1', '$y = x^2$']],
+    },
+  ]);
+});
+
+test('parseInlineMarkdown parses bold, italic, inline code, links, and raw LaTeX math expressions', () => {
   const segments = parseInlineMarkdown(
-    'Use `cout` and **variables** with *caution* for $$\\text{Sunlight} \\rightarrow \\text{Glucose}$$'
+    'Use `cout` and **variables** with *caution* for $$\\text{Sunlight} \\rightarrow \\text{Glucose}$$ and \\(y\' = 2x\\)'
   );
   assert.deepEqual(segments, [
     { type: 'text', value: 'Use ' },
@@ -50,7 +89,18 @@ test('parseInlineMarkdown parses bold, italic, inline code, links, and math expr
     { type: 'text', value: ' with ' },
     { type: 'italic', value: 'caution' },
     { type: 'text', value: ' for ' },
-    { type: 'math', value: 'Sunlight → Glucose' },
+    { type: 'math', value: '\\text{Sunlight} \\rightarrow \\text{Glucose}' },
+    { type: 'text', value: ' and ' },
+    { type: 'math', value: "y' = 2x" },
+  ]);
+});
+
+test('parseInlineMarkdown does not mistake currency amounts for inline math', () => {
+  const segments = parseInlineMarkdown('It costs $5 or $10 USD, while $x = 5$ is math.');
+  assert.deepEqual(segments, [
+    { type: 'text', value: 'It costs $5 or $10 USD, while ' },
+    { type: 'math', value: 'x = 5' },
+    { type: 'text', value: ' is math.' },
   ]);
 });
 

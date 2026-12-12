@@ -198,25 +198,25 @@ export default function CodeBlock({
   }
 
   return (
-    <div className="my-3 rounded-xl overflow-hidden border border-slate-800 bg-slate-950 text-slate-100 shadow-soft">
+    <div className="my-3 w-full max-w-full min-w-0 rounded-xl overflow-hidden border border-slate-800 bg-slate-950 text-slate-100 shadow-soft">
       {/* Code Header with In-Place Segmented Preview | Code Toggle */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2 bg-slate-900/90 border-b border-slate-800">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <span className="text-xs font-mono font-medium text-slate-400 uppercase tracking-wide whitespace-nowrap">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2 bg-slate-900/90 border-b border-slate-800 min-w-0">
+        <div className="flex items-center gap-2 min-w-0 max-w-full">
+          <span className="text-xs font-mono font-medium text-slate-400 uppercase tracking-wide whitespace-nowrap shrink-0">
             {language || 'code'}
           </span>
 
           <div
             role="tablist"
             aria-label={isKm ? 'របៀបមើលកូដ' : 'Code view mode'}
-            className="inline-flex items-center rounded-lg bg-slate-950/90 p-0.5 border border-slate-800"
+            className="inline-flex items-center rounded-lg bg-slate-950/90 p-0.5 border border-slate-800 max-w-full"
           >
             <button
               type="button"
               role="tab"
               aria-selected={activeTab === 'preview'}
               onClick={handleSelectPreview}
-              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center gap-1 rounded-md px-2 sm:px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
                 activeTab === 'preview'
                   ? 'bg-brand-600 text-white shadow-sm'
                   : 'text-slate-300 hover:text-white'
@@ -237,7 +237,7 @@ export default function CodeBlock({
               role="tab"
               aria-selected={activeTab === 'code'}
               onClick={() => setActiveTab('code')}
-              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center gap-1 rounded-md px-2 sm:px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
                 activeTab === 'code'
                   ? 'bg-slate-800 text-white shadow-sm'
                   : 'text-slate-400 hover:text-white'
@@ -265,7 +265,7 @@ export default function CodeBlock({
           <button
             type="button"
             onClick={handleCopy}
-            className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium text-slate-300 hover:text-white hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 rounded-lg px-2 sm:px-2.5 py-1 text-xs font-medium text-slate-300 hover:text-white hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
             aria-label={isKm ? 'ចម្លងកូដ' : 'Copy code'}
           >
             {copied ? (
@@ -285,14 +285,14 @@ export default function CodeBlock({
 
       {/* In-Place Body Swap: Code vs Preview */}
       {activeTab === 'code' ? (
-        <div className="overflow-x-auto p-4 font-mono text-[13px] leading-6">
-          <table className="w-full border-collapse">
+        <div className="w-full max-w-full overflow-x-auto p-3 sm:p-4 font-mono text-[12px] sm:text-[13px] leading-6">
+          <table className="w-max min-w-full border-collapse">
             <tbody>
               {lines.map((line, idx) => {
                 const tokens = highlightLine(line, language);
                 return (
                   <tr key={idx} className="hover:bg-white/[0.03]">
-                    <td className="select-none pr-4 text-right text-xs text-slate-600 tabular-nums w-8 align-top">
+                    <td className="select-none pr-3 sm:pr-4 text-right text-xs text-slate-600 tabular-nums w-7 sm:w-8 align-top">
                       {idx + 1}
                     </td>
                     <td className="whitespace-pre align-top">

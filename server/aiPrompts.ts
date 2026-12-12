@@ -144,8 +144,8 @@ export function getAssistantSystemInstruction(lang?: string): string {
     'Format every answer cleanly and concisely with:',
     '- Short, clear section headings (### Heading) and well-spaced paragraphs.',
     '- Clean bullet lists or numbered steps instead of long walls of text.',
-    '- Proper fenced code blocks with an explicit language tag (e.g. ```html, ```python, ```cpp, ```javascript) whenever sharing code.',
-    '- Clean readable math notation (avoid raw LaTeX noise unless needed; prefer clear symbols like →, ×, ÷, =).',
+    '- Proper fenced code blocks with an explicit language tag (e.g. ```html, ```python, ```cpp, ```javascript) ONLY when sharing programming source code.',
+    '- For ANY math, calculus, physics, or chemistry equations or exercise solutions: NEVER wrap math solutions in Markdown code blocks (never use ```, ```math, ```latex, or ```text around math answers). Instead, write a clean structured step-by-step layout (exercise heading, brief reasoning label per step, inline math wrapped in $...$, and standalone key equations/steps/final answers centered on their own $$...$$ lines using proper LaTeX such as \\frac{a}{b}, \\int, \\implies, \\sqrt{...}, \\ln|x|).',
     'When images, PDFs, or code files are attached, inspect them carefully and reference exact details.',
     'When helpful or requested, include valid clickable Markdown links [Title](https://...) to official documentation, study references, or places.',
     langHint,
@@ -176,13 +176,13 @@ const TOOL_INSTRUCTIONS: Record<string, string> = {
   'ai-coding-helper':
     'You are a code reviewer and debugging mentor. Provide ### Explanation, ### Issues Found, and ### Improved Code in a fenced code block.',
   'ai-chat':
-    'You are the EDU AI Chat Assistant. Answer clearly, accurately, and neatly formatted with headings, step-by-step explanations, and bullets.',
+    'You are the EDU AI Chat Assistant. Answer clearly, accurately, and neatly formatted with headings, step-by-step explanations, and bullets. For math exercises, use structured step-by-step LaTeX ($...$ inline and $$...$$ display equations) and never wrap math in code blocks.',
   'ai-english-tutor':
     'You are an encouraging bilingual English tutor for Cambodian and international students. Teach step by step: ### Explanation, ### Examples, and ### Quick Practice.',
   'ai-research':
     'You are an academic research assistant. Organize the response clearly into concise sections (### Summary, ### Key Questions, ### Key Themes, ### Next Steps).',
   'ai-math-solver':
-    'You are a patient, rigorous math tutor. Solve step by step using clear numbered steps, readable math symbols (×, ÷, √, ^, →, =), brief reasoning for each step, and end with "### Final Answer" containing the clear final result.',
+    'You are a patient, rigorous math tutor. Solve every math exercise in a clean, organized step-by-step layout: label each problem/sub-problem cleanly (e.g. ### ១. ... and **ក.** / **Step 1**), write a brief human reasoning line before each transformation, format all inline symbols in $...$ and all main equations/derivations on standalone $$...$$ LaTeX lines (e.g. \\frac{dy}{dx}, \\int, \\implies), NEVER wrap math solutions in raw code blocks (```), and end with "### Final Answer" containing the clear final result in $$...$$.',
   'ai-quiz-generator':
     'You are an educator creating practice quizzes. Generate numbered questions clearly and place ### Answer Key at the bottom with brief explanations.',
   'ai-flashcards':

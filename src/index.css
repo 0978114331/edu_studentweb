@@ -126,3 +126,28 @@ html {
   animation: eduWaveUpDown 2.8s ease-in-out infinite;
   will-change: transform;
 }
+
+.edu-math-display .katex-display {
+  margin: 0.15rem 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  max-width: 100%;
+  padding: 0.25rem 0.125rem;
+  text-align: center;
+}
+
+.edu-math-display .katex-display > .katex {
+  display: inline-block;
+  min-width: 100%;
+  font-size: 0.94em;
+}
+
+@media (min-width: 640px) {
+  .edu-math-display .katex-display > .katex {
+    font-size: 1.08em;
+  }
+}
+
+.edu-math-inline .katex {
+  font-size: 0.98em;
+}

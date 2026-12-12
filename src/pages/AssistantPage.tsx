@@ -83,17 +83,32 @@ export default function AssistantPage() {
   const [historySessions, setHistorySessions] = useState<ChatSession[]>(() => loadChatHistory());
   const [activeSessionId, setActiveSessionId] = useState<string>(() => createSessionId());
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [floatingBackVisible, setFloatingBackVisible] = useState(true);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const initialQueryHandledRef = useRef(false);
+  const lastScrollTopRef = useRef(0);
+  const touchStartYRef = useRef<number | null>(null);
+  const programmaticScrollUntilRef = useRef(0);
 
   const isKm = lang === 'km';
   const suggestions = isKm ? SUGGESTIONS_KM : SUGGESTIONS_EN;
 
   useEffect(() => {
-    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
+    const el = scrollRef.current;
+    if (!el) return;
+    programmaticScrollUntilRef.current = Date.now() + 450;
+    if (messages.length === 0 && !error) {
+      setFloatingBackVisible(true);
+      el.scrollTo({ top: 0, behavior: 'auto' });
+      return;
+    }
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    if (el.scrollHeight > el.clientHeight + 56) {
+      setFloatingBackVisible(false);
+    }
   }, [messages, loading, error]);
 
   useEffect(() => {
@@ -354,6 +369,56 @@ export default function AssistantPage() {
     }
   }
 
+  function handleStreamScroll() {
+    const el = scrollRef.current;
+    if (!el) return;
+    const currentTop = el.scrollTop;
+    const prevTop = lastScrollTopRef.current;
+    lastScrollTopRef.current = currentTop;
+
+    if (Date.now() < programmaticScrollUntilRef.current) {
+      return;
+    }
+
+    if (currentTop <= 16) {
+      setFloatingBackVisible(true);
+      return;
+    }
+
+    if (currentTop - prevTop > 8 && currentTop > 28) {
+      setFloatingBackVisible(false);
+    } else if (prevTop - currentTop > 4) {
+      setFloatingBackVisible(true);
+    }
+  }
+
+  function handleStreamTouchStart(e: React.TouchEvent<HTMLDivElement>) {
+    if (e.touches.length === 1) {
+      touchStartYRef.current = e.touches[0].clientY;
+    }
+  }
+
+  function handleStreamTouchMove(e: React.TouchEvent<HTMLDivElement>) {
+    if (e.touches.length !== 1 || touchStartYRef.current === null) return;
+    const currentY = e.touches[0].clientY;
+    const deltaY = currentY - touchStartYRef.current;
+    if (deltaY > 6) {
+      setFloatingBackVisible(true);
+      touchStartYRef.current = currentY;
+    } else if (deltaY < -10 && (scrollRef.current?.scrollTop ?? 0) > 12) {
+      setFloatingBackVisible(false);
+      touchStartYRef.current = currentY;
+    }
+  }
+
+  function handleStreamWheel(e: React.WheelEvent<HTMLDivElement>) {
+    if (e.deltaY < -4) {
+      setFloatingBackVisible(true);
+    } else if (e.deltaY > 8 && (scrollRef.current?.scrollTop ?? 0) > 24) {
+      setFloatingBackVisible(false);
+    }
+  }
+
   return (
     <div
       onDragOver={(e) => {
@@ -362,31 +427,14 @@ export default function AssistantPage() {
       }}
       onDragLeave={() => setIsDragging(false)}
       onDrop={handleDrop}
-      className={`mt-16 flex flex-col h-[calc(100dvh-4rem)] overflow-hidden transition-colors ${
+      className={`relative mt-16 flex flex-col h-[calc(100dvh-4rem)] overflow-hidden transition-colors ${
         isDragging ? 'bg-brand-50/40 dark:bg-brand-950/20' : ''
       }`}
     >
-      {/* Slim Header Bar */}
-      <div className="shrink-0 border-b border-slate-200/70 dark:border-slate-800/80 bg-white/60 dark:bg-slate-950/60 backdrop-blur-md">
-        <div className="max-w-4xl mx-auto px-3 sm:px-4 h-14 flex items-center justify-between gap-2">
+      {/* Slim Header Bar (clean without cluttered static Back pill) */}
+      <div className="shrink-0 border-b border-slate-200/70 dark:border-slate-800/80 bg-white/70 dark:bg-slate-950/70 backdrop-blur-md">
+        <div className="max-w-4xl mx-auto px-3 sm:px-4 h-12 sm:h-14 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
-            <button
-              type="button"
-              onClick={() => {
-                if (window.history.length > 1) {
-                  navigate(-1);
-                } else {
-                  navigate('/');
-                }
-              }}
-              aria-label={isKm ? 'ត្រឡប់ក្រោយ' : 'Go back'}
-              title={isKm ? 'ត្រឡប់ក្រោយ' : 'Back'}
-              className="inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors shrink-0 whitespace-nowrap"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              <span>{isKm ? 'ត្រឡប់' : 'Back'}</span>
-            </button>
-
             <div className="grid place-items-center w-8 h-8 rounded-lg bg-gradient-to-br from-brand-500 to-accent-500 text-white shrink-0">
               <Sparkles className="w-4 h-4" />
             </div>
@@ -427,11 +475,40 @@ export default function AssistantPage() {
         </div>
       </div>
 
+      {/* Scroll-Aware Floating Back Pill */}
+      <button
+        type="button"
+        onClick={() => {
+          if (window.history.length > 1) {
+            navigate(-1);
+          } else {
+            navigate('/');
+          }
+        }}
+        aria-label={isKm ? 'ត្រឡប់ក្រោយ' : 'Go back'}
+        title={isKm ? 'ត្រឡប់ក្រោយ' : 'Back'}
+        className={`fixed top-[7.6rem] sm:top-[8.1rem] left-3 sm:left-6 z-30 inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 min-h-[40px] text-xs font-semibold text-slate-700 dark:text-slate-100 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border border-slate-200/90 dark:border-slate-700/80 shadow-glass hover:bg-white dark:hover:bg-slate-800 transition-[opacity,transform] duration-200 ease-out whitespace-nowrap ${
+          floatingBackVisible
+            ? 'opacity-100 translate-y-0 scale-100'
+            : 'opacity-0 -translate-y-3 scale-95 pointer-events-none'
+        }`}
+      >
+        <ArrowLeft className="w-3.5 h-3.5" />
+        <span>{isKm ? 'ត្រឡប់' : 'Back'}</span>
+      </button>
+
       {/* Centered Gemini-Style Conversation Stream */}
-      <div ref={scrollRef} className="flex-1 overflow-y-auto">
-        <div className="max-w-3xl mx-auto px-4 py-5 sm:py-10 space-y-7">
+      <div
+        ref={scrollRef}
+        onScroll={handleStreamScroll}
+        onTouchStart={handleStreamTouchStart}
+        onTouchMove={handleStreamTouchMove}
+        onWheel={handleStreamWheel}
+        className="flex-1 min-w-0 w-full overflow-y-auto overflow-x-hidden"
+      >
+        <div className="w-full min-w-0 max-w-3xl mx-auto px-3 sm:px-4 pt-14 sm:pt-12 pb-5 sm:pb-10 space-y-6 sm:space-y-7">
           {messages.length === 0 && (
-            <div className="py-2 sm:py-10">
+            <div className="py-2 sm:py-8">
               <div className="flex flex-col items-center text-center mb-5 sm:mb-8">
                 <div className="grid place-items-center w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-gradient-to-br from-brand-500 to-accent-500 text-white shadow-soft mb-3 sm:mb-4">
                   <Sparkles className="w-6 h-6 sm:w-7 sm:h-7" />
@@ -470,8 +547,8 @@ export default function AssistantPage() {
 
             if (m.role === 'user') {
               return (
-                <div key={i} className="flex justify-end">
-                  <div className="max-w-[85%] sm:max-w-[76%] rounded-2xl rounded-tr-sm px-4 py-3 text-sm bg-brand-600 text-white shadow-soft space-y-2.5">
+                <div key={i} className="flex justify-end min-w-0 w-full">
+                  <div className="max-w-[88%] sm:max-w-[76%] min-w-0 rounded-2xl rounded-tr-sm px-3.5 sm:px-4 py-3 text-sm bg-brand-600 text-white shadow-soft space-y-2.5 [overflow-wrap:anywhere]">
                     {m.attachments && m.attachments.length > 0 && (
                       <div className="flex flex-wrap gap-2">
                         {m.attachments.map((att) => (
@@ -509,12 +586,12 @@ export default function AssistantPage() {
             }
 
             return (
-              <div key={i} className="flex items-start gap-3.5">
-                <div className="grid place-items-center w-8 h-8 rounded-full bg-gradient-to-br from-brand-500/15 to-accent-500/15 text-brand-600 dark:text-brand-400 shrink-0 mt-0.5">
-                  <Sparkles className="w-4 h-4" />
+              <div key={i} className="flex items-start gap-2 sm:gap-3.5 min-w-0 w-full">
+                <div className="grid place-items-center w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-gradient-to-br from-brand-500/15 to-accent-500/15 text-brand-600 dark:text-brand-400 shrink-0 mt-0.5">
+                  <Sparkles className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                 </div>
 
-                <div className="flex-1 min-w-0">
+                <div className="flex-1 min-w-0 max-w-full overflow-hidden">
                   {isEmptyStreamingBubble ? (
                     <div className="flex gap-1.5 py-2.5" aria-label="AI is typing">
                       <span className="w-2 h-2 rounded-full bg-brand-400 animate-bounce" style={{ animationDelay: '0ms' }} />
@@ -580,7 +657,7 @@ export default function AssistantPage() {
       </div>
 
       {/* Floating Gemini-Style Bottom Composer */}
-      <div className="shrink-0 bg-slate-50/95 dark:bg-slate-950/95 pt-2 pb-3 sm:pb-4 px-4">
+      <div className="shrink-0 bg-slate-50/95 dark:bg-slate-950/95 pt-2 pb-3 sm:pb-4 px-3 sm:px-4">
         <div className="max-w-3xl mx-auto">
           <form
             onSubmit={(e) => {
