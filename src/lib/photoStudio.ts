@@ -1,0 +1,930 @@
+export type PhotoSizeId = '4x6' | '4x5' | '3x4' | '2x3' | '3.5x4.5' | '1x1';
+export type FramePresetId = 'none' | 'thin-white' | 'classic-double' | 'rounded' | 'studio-card';
+export type AttirePresetId = 'none' | 'navy-suit' | 'black-blazer' | 'white-shirt';
+
+export interface PhotoSizePreset {
+  id: PhotoSizeId;
+  labelEn: string;
+  labelKm: string;
+  dimensionsCm: string;
+  widthPx: number;
+  heightPx: number;
+  aspectRatio: number;
+}
+
+export interface BackgroundPreset {
+  id: string;
+  nameEn: string;
+  nameKm: string;
+  hex: string;
+}
+
+export interface FramePreset {
+  id: FramePresetId;
+  labelEn: string;
+  labelKm: string;
+}
+
+export interface AttirePreset {
+  id: AttirePresetId;
+  labelEn: string;
+  labelKm: string;
+}
+
+export interface OutfitTemplate {
+  id: string;
+  labelEn: string;
+  labelKm: string;
+  imageUrl: string;
+  description: string;
+  collarTopFrac: number;
+  throatDropFrac: number;
+}
+
+export const PHOTO_OUTFIT_TEMPLATES: OutfitTemplate[] = [
+  {
+    id: 'navy-open-women',
+    labelEn: 'Navy Blazer (Women)',
+    labelKm: 'ឈុតអាវធំខៀវ (នារី)',
+    imageUrl: '/assets/aistudio/___________________2bc78e2e.jpg',
+    description: 'Navy blue formal blazer with crisp white open-collar dress shirt',
+    collarTopFrac: 0.60,
+    throatDropFrac: 0.24,
+  },
+  {
+    id: 'black-blue-women',
+    labelEn: 'Black Suit · Sky Shirt',
+    labelKm: 'ឈុតខ្មៅ កអាវផ្ទៃមេឃ',
+    imageUrl: '/assets/aistudio/___________b7974c02.jpg',
+    description: 'Black formal blazer with light blue collared dress shirt',
+    collarTopFrac: 0.53,
+    throatDropFrac: 0.22,
+  },
+  {
+    id: 'black-white-classic',
+    labelEn: 'Classic Black Blazer',
+    labelKm: 'ឈុតខ្មៅ កអាវសសុទ្ធ',
+    imageUrl: '/assets/aistudio/__________3c56b9c0.jpg',
+    description: 'Classic black formal suit blazer with crisp white collared shirt',
+    collarTopFrac: 0.49,
+    throatDropFrac: 0.22,
+  },
+  {
+    id: 'charcoal-red-tie',
+    labelEn: 'Suit + Red Tie (Men)',
+    labelKm: 'ឈុតខ្មៅ + ក្រវ៉ាត់កក្រហម',
+    imageUrl: '/assets/aistudio/_________ba985880.jpg',
+    description: 'Dark charcoal formal suit with white dress shirt and red striped necktie',
+    collarTopFrac: 0.50,
+    throatDropFrac: 0.16,
+  },
+  {
+    id: 'black-dark-tie',
+    labelEn: 'Suit + Dark Tie (Men)',
+    labelKm: 'ឈុតខ្មៅ + ក្រវ៉ាត់កខ្មៅ',
+    imageUrl: '/assets/aistudio/___________52db678f.JPG',
+    description: 'Black formal suit with white dress shirt and dark striped necktie',
+    collarTopFrac: 0.51,
+    throatDropFrac: 0.16,
+  },
+];
+
+export const PHOTO_SIZE_PRESETS: PhotoSizePreset[] = [
+  {
+    id: '4x6',
+    labelEn: '4 × 6 cm (ID Standard)',
+    labelKm: '4 × 6 cm (រូបថតស្តង់ដារ 4x6)',
+    dimensionsCm: '4 × 6 cm',
+    widthPx: 945,
+    heightPx: 1417,
+    aspectRatio: 4 / 6,
+  },
+  {
+    id: '4x5',
+    labelEn: '4 × 5 cm (Portrait)',
+    labelKm: '4 × 5 cm (រូបថត 4×5)',
+    dimensionsCm: '4 × 5 cm',
+    widthPx: 945,
+    heightPx: 1181,
+    aspectRatio: 4 / 5,
+  },
+  {
+    id: '3x4',
+    labelEn: '3 × 4 cm (Student / Card)',
+    labelKm: '3 × 4 cm (រូបកាតសិស្ស)',
+    dimensionsCm: '3 × 4 cm',
+    widthPx: 709,
+    heightPx: 945,
+    aspectRatio: 3 / 4,
+  },
+  {
+    id: '2x3',
+    labelEn: '2 × 3 cm (Compact ID)',
+    labelKm: '2 × 3 cm (រូបតូច)',
+    dimensionsCm: '2 × 3 cm',
+    widthPx: 472,
+    heightPx: 709,
+    aspectRatio: 2 / 3,
+  },
+  {
+    id: '3.5x4.5',
+    labelEn: '3.5 × 4.5 cm (Passport / Visa)',
+    labelKm: '3.5 × 4.5 cm (លិខិតឆ្លងដែន)',
+    dimensionsCm: '3.5 × 4.5 cm',
+    widthPx: 827,
+    heightPx: 1063,
+    aspectRatio: 3.5 / 4.5,
+  },
+  {
+    id: '1x1',
+    labelEn: '5 × 5 cm (1:1 Square)',
+    labelKm: '5 × 5 cm (ការ៉េ 1:1)',
+    dimensionsCm: '5 × 5 cm',
+    widthPx: 1000,
+    heightPx: 1000,
+    aspectRatio: 1,
+  },
+];
+
+export const BACKGROUND_PRESETS: BackgroundPreset[] = [
+  { id: 'royal-blue', nameEn: 'Studio Blue', nameKm: 'ខៀវស្តង់ដារ', hex: '#1d4ed8' },
+  { id: 'deep-navy', nameEn: 'Deep Navy', nameKm: 'ទឹកប៊ិចចាស់', hex: '#0f2b5b' },
+  { id: 'sky-blue', nameEn: 'Sky Blue', nameKm: 'ខៀវផ្ទៃមេឃ', hex: '#0ea5e9' },
+  { id: 'crimson-red', nameEn: 'Studio Red', nameKm: 'ក្រហម', hex: '#b91c1c' },
+  { id: 'pure-white', nameEn: 'Pure White', nameKm: 'សសុទ្ធ', hex: '#ffffff' },
+  { id: 'studio-gray', nameEn: 'Soft Gray', nameKm: 'ប្រផេះស្រាល', hex: '#64748b' },
+  { id: 'warm-cream', nameEn: 'Cream Studio', nameKm: 'ពណ៌គ្រីម', hex: '#f3efe6' },
+  { id: 'emerald', nameEn: 'Emerald', nameKm: 'បៃតងចាស់', hex: '#0f766e' },
+];
+
+export const FRAME_PRESETS: FramePreset[] = [
+  { id: 'none', labelEn: 'No Frame', labelKm: 'គ្មានស៊ុម' },
+  { id: 'thin-white', labelEn: 'Clean Border', labelKm: 'ស៊ុមសស្អាត' },
+  { id: 'classic-double', labelEn: 'Classic Double', labelKm: 'ស៊ុមពីរជាន់' },
+  { id: 'rounded', labelEn: 'Soft Rounded', labelKm: 'កែងមូល' },
+  { id: 'studio-card', labelEn: 'Studio Print Card', labelKm: 'កាតស្ទូឌីយោ' },
+];
+
+export const ATTIRE_PRESETS: AttirePreset[] = [
+  { id: 'none', labelEn: 'Original Outfit', labelKm: 'សម្លៀកបំពាក់ដើម' },
+  { id: 'navy-suit', labelEn: 'Navy Suit + Tie', labelKm: 'អាវធំខៀវ + ក្រវ៉ាត់ក' },
+  { id: 'black-blazer', labelEn: 'Black Blazer + Tie', labelKm: 'អាវធំខ្មៅ + ក្រវ៉ាត់ក' },
+  { id: 'white-shirt', labelEn: 'Formal White Shirt', labelKm: 'អាវសាច់ក្រណាត់ស' },
+];
+
+export interface DrawRect {
+  dx: number;
+  dy: number;
+  dw: number;
+  dh: number;
+}
+
+/**
+ * Computes cover-scaled rectangle centered in (dstW, dstH) with zoom and normalized pan offsets.
+ */
+export function computeCoverDrawRect(
+  srcW: number,
+  srcH: number,
+  dstW: number,
+  dstH: number,
+  zoom = 1,
+  panX = 0,
+  panY = 0
+): DrawRect {
+  if (srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0) {
+    return { dx: 0, dy: 0, dw: dstW, dh: dstH };
+  }
+  const safeZoom = Math.max(0.4, Math.min(3.5, zoom));
+  const baseScale = Math.max(dstW / srcW, dstH / srcH);
+  const scale = baseScale * safeZoom;
+  const dw = srcW * scale;
+  const dh = srcH * scale;
+  const dx = (dstW - dw) / 2 + panX * dstW;
+  const dy = (dstH - dh) / 2 + panY * dstH;
+  return { dx, dy, dw, dh };
+}
+
+/**
+ * Computes destination rectangle for overlaying an extracted real-suit garment torso
+ * beneath the student portrait's neck and shoulders.
+ */
+export function computeOutfitOverlayRect(
+  dstW: number,
+  dstH: number,
+  garmentW: number,
+  garmentH: number,
+  collarOffsetPct = 0,
+  scalePct = 100
+): DrawRect {
+  if (dstW <= 0 || dstH <= 0 || garmentW <= 0 || garmentH <= 0) {
+    return { dx: 0, dy: Math.round(dstH * 0.6), dw: dstW, dh: Math.round(dstH * 0.45) };
+  }
+  const scaleFactor = Math.max(0.75, Math.min(1.4, scalePct / 100));
+  const dw = dstW * 1.04 * scaleFactor;
+  const dh = (dw / garmentW) * garmentH;
+  const dx = (dstW - dw) / 2;
+  const baseTop = dstH * 0.62;
+  const dy = baseTop + (collarOffsetPct / 100) * dstH;
+  return { dx, dy, dw, dh };
+}
+
+/**
+ * Returns the vertical cutoff Y coordinate for keeping the portrait visible at column `x`
+ * when fitting a suit overlay, smoothly hiding old shirt shoulders while preserving the neck center.
+ */
+export function computeSuitMaskCutoffY(
+  x: number,
+  dstW: number,
+  dstH: number,
+  suitTopY: number,
+  scalePct = 100
+): number {
+  const cx = dstW * 0.5;
+  const scaleFactor = Math.max(0.75, Math.min(1.4, scalePct / 100));
+  const neckHalfW = dstW * 0.13 * Math.min(1.15, scaleFactor);
+  const dxNorm = Math.abs(x - cx) / Math.max(1, neckHalfW);
+
+  if (dxNorm >= 1) {
+    // Erase old clothing shoulders cleanly inside suit shoulder silhouette
+    return suitTopY + dstH * 0.02;
+  }
+
+  // Smooth U-shaped neck depth extending inside collar opening
+  const extraNeckDrop = dstH * 0.15 * Math.sqrt(Math.max(0, 1 - dxNorm * dxNorm));
+  return suitTopY + dstH * 0.02 + extraNeckDrop;
+}
+
+/**
+ * Draws the user's portrait masked cleanly above the suit's shoulders and collar
+ * so original t-shirts or bulky collars never poke out behind the new suit.
+ */
+export function drawPortraitMaskedForSuit(
+  targetCtx: CanvasRenderingContext2D,
+  drawable: CanvasImageSource,
+  drawRect: DrawRect,
+  dstW: number,
+  dstH: number,
+  suitTopY: number,
+  scalePct = 100,
+  filterCss = 'none'
+): void {
+  const temp = document.createElement('canvas');
+  temp.width = dstW;
+  temp.height = dstH;
+  const tCtx = temp.getContext('2d');
+  if (!tCtx) return;
+
+  tCtx.save();
+  tCtx.filter = filterCss;
+  tCtx.drawImage(drawable, drawRect.dx, drawRect.dy, drawRect.dw, drawRect.dh);
+  tCtx.restore();
+
+  // Apply smooth feathered alpha cutoff across torso/shoulder zone
+  const imgData = tCtx.getImageData(0, 0, dstW, dstH);
+  const data = imgData.data;
+  const featherPx = Math.max(14, Math.round(dstH * 0.025));
+  const minCheckY = Math.max(0, Math.floor(suitTopY - featherPx));
+
+  for (let x = 0; x < dstW; x += 1) {
+    const cutoffY = computeSuitMaskCutoffY(x, dstW, dstH, suitTopY, scalePct);
+    const fadeStart = Math.max(minCheckY, Math.floor(cutoffY - featherPx));
+    const fadeEnd = Math.min(dstH, Math.ceil(cutoffY + featherPx * 0.6));
+
+    for (let y = fadeStart; y < dstH; y += 1) {
+      const idx = (y * dstW + x) * 4 + 3;
+      if (data[idx] === 0) continue;
+      if (y >= fadeEnd) {
+        data[idx] = 0;
+      } else {
+        const ratio = 1 - (y - fadeStart) / Math.max(1, fadeEnd - fadeStart);
+        data[idx] = Math.round(data[idx] * Math.max(0, Math.min(1, ratio)));
+      }
+    }
+  }
+
+  tCtx.putImageData(imgData, 0, 0);
+  targetCtx.drawImage(temp, 0, 0);
+}
+
+/**
+ * Extracts the formal jacket/shirt/collar garment region from a portrait template photo,
+ * keying out surrounding studio backdrop and carving a smooth U-shaped neckline cutout.
+ */
+export function buildOutfitGarmentCanvas(
+  img: HTMLImageElement,
+  collarTopFrac = 0.52,
+  throatDropFrac = 0.2
+): HTMLCanvasElement {
+  const srcW = img.naturalWidth || img.width;
+  const srcH = img.naturalHeight || img.height;
+  const startY = Math.max(0, Math.min(srcH - 40, Math.round(srcH * collarTopFrac)));
+  const cropH = Math.max(40, srcH - startY);
+
+  const canvas = document.createElement('canvas');
+  canvas.width = srcW;
+  canvas.height = cropH;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return canvas;
+
+  ctx.drawImage(img, 0, startY, srcW, cropH, 0, 0, srcW, cropH);
+  const imgData = ctx.getImageData(0, 0, srcW, cropH);
+  const data = imgData.data;
+
+  // Sample average studio backdrop color from top-left and top-right corners
+  const sampleAt = (sx: number, sy: number) => {
+    const idx = (Math.min(cropH - 1, Math.max(0, sy)) * srcW + Math.min(srcW - 1, Math.max(0, sx))) * 4;
+    return [data[idx], data[idx + 1], data[idx + 2]];
+  };
+  const c1 = sampleAt(4, 4);
+  const c2 = sampleAt(srcW - 5, 4);
+  const bgR = (c1[0] + c2[0]) / 2;
+  const bgG = (c1[1] + c2[1]) / 2;
+  const bgB = (c1[2] + c2[2]) / 2;
+
+  // Flood-fill outer studio backdrop (protecting center chest shirt zone from white-on-white bleed)
+  const total = srcW * cropH;
+  const visited = new Uint8Array(total);
+  const queue = new Int32Array(total);
+  let head = 0;
+  let tail = 0;
+
+  const isBgPixel = (pIdx: number): number => {
+    const off = pIdx * 4;
+    const dr = data[off] - bgR;
+    const dg = data[off + 1] - bgG;
+    const db = data[off + 2] - bgB;
+    return Math.sqrt(dr * dr + dg * dg + db * db);
+  };
+
+  const enqueue = (x: number, y: number) => {
+    if (x < 0 || x >= srcW || y < 0 || y >= cropH) return;
+    const pIdx = y * srcW + x;
+    if (visited[pIdx]) return;
+    visited[pIdx] = 1;
+    queue[tail++] = pIdx;
+  };
+
+  for (let x = 0; x < srcW; x += 2) {
+    enqueue(x, 0);
+  }
+  for (let y = 0; y < cropH; y += 2) {
+    enqueue(0, y);
+    enqueue(srcW - 1, y);
+  }
+
+  while (head < tail) {
+    const pIdx = queue[head++];
+    const dist = isBgPixel(pIdx);
+    if (dist > 68) continue;
+
+    const px = pIdx % srcW;
+    const py = Math.floor(pIdx / srcW);
+
+    // Protect center white shirt below throat opening
+    if (px > srcW * 0.35 && px < srcW * 0.65 && py > cropH * 0.16) {
+      continue;
+    }
+
+    const alphaFactor = dist <= 48 ? 0 : Math.min(1, (dist - 48) / 20);
+    data[pIdx * 4 + 3] = Math.round(data[pIdx * 4 + 3] * alphaFactor);
+
+    if (dist <= 56) {
+      if (px > 0) enqueue(px - 1, py);
+      if (px + 1 < srcW) enqueue(px + 1, py);
+      if (py > 0) enqueue(px, py - 1);
+      if (py + 1 < cropH) enqueue(px, py + 1);
+    }
+  }
+
+  // Smooth U-shaped throat cutout + skin-fringe cleanup so user's neck blends cleanly
+  const throatHalfW = srcW * 0.178;
+  const throatMaxY = cropH * throatDropFrac;
+  const cx = srcW * 0.5;
+  const maxNeckZoneY = Math.min(cropH, Math.round(Math.max(throatMaxY + 34, cropH * 0.42)));
+
+  for (let y = 0; y < maxNeckZoneY; y += 1) {
+    for (let x = 0; x < srcW; x += 1) {
+      const dxNorm = (x - cx) / throatHalfW;
+      const curveY =
+        Math.abs(dxNorm) <= 1
+          ? throatMaxY * Math.sqrt(Math.max(0, 1 - dxNorm * dxNorm))
+          : 0;
+
+      const idx = (y * srcW + x) * 4;
+      if (y < curveY - 4) {
+        data[idx + 3] = 0;
+        continue;
+      }
+
+      if (y < curveY + 12) {
+        const blend = (y - (curveY - 4)) / 16;
+        data[idx + 3] = Math.round(data[idx + 3] * Math.max(0, Math.min(1, blend)));
+      }
+
+      // Gently suppress warm neck skin tones inside center collar region above sternum
+      if (Math.abs(x - cx) < srcW * 0.22 && y < cropH * 0.40 && data[idx + 3] > 0) {
+        const r = data[idx];
+        const g = data[idx + 1];
+        const b = data[idx + 2];
+        const isWarmSkin =
+          r > 132 &&
+          g > 85 &&
+          b > 60 &&
+          r > g + 8 &&
+          g > b - 10 &&
+          r - b > 24 &&
+          r - b < 118 &&
+          r - g < 68;
+        if (isWarmSkin) {
+          data[idx + 3] = 0;
+        }
+      }
+    }
+  }
+
+  ctx.putImageData(imgData, 0, 0);
+  return canvas;
+}
+
+export interface PrintSheetCell {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface PrintSheetLayout {
+  sheetW: number;
+  sheetH: number;
+  cols: number;
+  rows: number;
+  rotated: boolean;
+  positions: PrintSheetCell[];
+}
+
+/**
+ * Arranges as many copies of the target ID photo as fit cleanly on a 4R sheet (6x4 in @ 300 DPI = 1800x1200 px).
+ */
+export function computePrintSheetGrid(
+  photoW: number,
+  photoH: number,
+  sheetW = 1800,
+  sheetH = 1200,
+  gapPx = 36,
+  marginPx = 48
+): PrintSheetLayout {
+  // Scale down photo proportionally so a 4x5 (945x1181) fits multiple ID prints at ~300 DPI true physical size:
+  // True physical 300 DPI: 1 cm = 118.11 px => 4x5 cm = 472x590 px, 3x4 cm = 354x472 px
+  const physicalScale = photoW > 750 ? 0.5 : 0.56;
+  const cellW = Math.round(photoW * physicalScale);
+  const cellH = Math.round(photoH * physicalScale);
+
+  const usableW = Math.max(100, sheetW - marginPx * 2);
+  const usableH = Math.max(100, sheetH - marginPx * 2);
+
+  const calc = (w: number, h: number) => {
+    const cols = Math.max(1, Math.floor((usableW + gapPx) / (w + gapPx)));
+    const rows = Math.max(1, Math.floor((usableH + gapPx) / (h + gapPx)));
+    return { cols, rows, count: cols * rows };
+  };
+
+  const upright = calc(cellW, cellH);
+  const rotatedCalc = calc(cellH, cellW);
+
+  const useRotated = rotatedCalc.count > upright.count;
+  const cols = useRotated ? rotatedCalc.cols : upright.cols;
+  const rows = useRotated ? rotatedCalc.rows : upright.rows;
+  const finalW = useRotated ? cellH : cellW;
+  const finalH = useRotated ? cellW : cellH;
+
+  const totalGridW = cols * finalW + (cols - 1) * gapPx;
+  const totalGridH = rows * finalH + (rows - 1) * gapPx;
+  const startX = Math.round((sheetW - totalGridW) / 2);
+  const startY = Math.round((sheetH - totalGridH) / 2);
+
+  const positions: PrintSheetCell[] = [];
+  for (let r = 0; r < rows; r += 1) {
+    for (let c = 0; c < cols; c += 1) {
+      positions.push({
+        x: startX + c * (finalW + gapPx),
+        y: startY + r * (finalH + gapPx),
+        w: finalW,
+        h: finalH,
+      });
+    }
+  }
+
+  return {
+    sheetW,
+    sheetH,
+    cols,
+    rows,
+    rotated: useRotated,
+    positions,
+  };
+}
+
+function clampByte(n: number): number {
+  return Math.max(0, Math.min(255, Math.round(n)));
+}
+
+function adjustHexBrightness(hex: string, delta: number): string {
+  const clean = hex.replace('#', '');
+  const full =
+    clean.length === 3
+      ? clean
+          .split('')
+          .map((c) => c + c)
+          .join('')
+      : clean.padEnd(6, '0').slice(0, 6);
+  const r = clampByte(parseInt(full.slice(0, 2), 16) + delta);
+  const g = clampByte(parseInt(full.slice(2, 4), 16) + delta);
+  const b = clampByte(parseInt(full.slice(4, 6), 16) + delta);
+  return `rgb(${r}, ${g}, ${b})`;
+}
+
+export function drawBackgroundWithSpotlight(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  hexColor: string,
+  spotlight: boolean
+): void {
+  if (!spotlight) {
+    ctx.fillStyle = hexColor;
+    ctx.fillRect(0, 0, width, height);
+    return;
+  }
+
+  const grad = ctx.createRadialGradient(
+    width * 0.5,
+    height * 0.42,
+    width * 0.08,
+    width * 0.5,
+    height * 0.5,
+    Math.max(width, height) * 0.78
+  );
+  grad.addColorStop(0, adjustHexBrightness(hexColor, 34));
+  grad.addColorStop(0.58, hexColor);
+  grad.addColorStop(1, adjustHexBrightness(hexColor, -34));
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, width, height);
+}
+
+/**
+ * Renders crisp studio formal collar / blazer vector graphics aligned to the lower shoulder zone.
+ */
+export function drawAttireOverlay(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  attireId: AttirePresetId,
+  verticalOffsetPx = 0
+): void {
+  if (attireId === 'none') return;
+
+  ctx.save();
+  ctx.translate(0, verticalOffsetPx);
+
+  const cx = width * 0.5;
+  const shoulderTop = height * 0.725;
+  const neckCenterY = height * 0.745;
+  const bottomY = height + 40;
+
+  const jacketColor =
+    attireId === 'navy-suit' ? '#172554' : attireId === 'black-blazer' ? '#111827' : '#f8fafc';
+  const jacketLapel =
+    attireId === 'navy-suit' ? '#1e3a8a' : attireId === 'black-blazer' ? '#1f2937' : '#e2e8f0';
+
+  if (attireId === 'white-shirt') {
+    // Crisp formal white dress shirt
+    ctx.fillStyle = '#f8fafc';
+    ctx.beginPath();
+    ctx.moveTo(cx - width * 0.14, shoulderTop - height * 0.01);
+    ctx.quadraticCurveTo(cx - width * 0.34, shoulderTop + height * 0.04, -20, height * 0.88);
+    ctx.lineTo(-20, bottomY);
+    ctx.lineTo(width + 20, bottomY);
+    ctx.lineTo(width + 20, height * 0.88);
+    ctx.quadraticCurveTo(cx + width * 0.34, shoulderTop + height * 0.04, cx + width * 0.14, shoulderTop - height * 0.01);
+    ctx.quadraticCurveTo(cx, neckCenterY + height * 0.06, cx - width * 0.14, shoulderTop - height * 0.01);
+    ctx.closePath();
+    ctx.fill();
+
+    // Subtle placket & folded collar
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.lineWidth = Math.max(2, width * 0.004);
+    ctx.beginPath();
+    ctx.moveTo(cx, neckCenterY + height * 0.045);
+    ctx.lineTo(cx, bottomY);
+    ctx.stroke();
+
+    // Collar wings
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.moveTo(cx - width * 0.135, shoulderTop - height * 0.015);
+    ctx.lineTo(cx, neckCenterY + height * 0.048);
+    ctx.lineTo(cx - width * 0.16, neckCenterY + height * 0.085);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(cx + width * 0.135, shoulderTop - height * 0.015);
+    ctx.lineTo(cx, neckCenterY + height * 0.048);
+    ctx.lineTo(cx + width * 0.16, neckCenterY + height * 0.085);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.restore();
+    return;
+  }
+
+  // Suit jacket torso + shoulders
+  ctx.fillStyle = jacketColor;
+  ctx.beginPath();
+  ctx.moveTo(cx - width * 0.15, shoulderTop);
+  ctx.quadraticCurveTo(cx - width * 0.38, shoulderTop + height * 0.045, -24, height * 0.89);
+  ctx.lineTo(-24, bottomY);
+  ctx.lineTo(width + 24, bottomY);
+  ctx.lineTo(width + 24, height * 0.89);
+  ctx.quadraticCurveTo(cx + width * 0.38, shoulderTop + height * 0.045, cx + width * 0.15, shoulderTop);
+  ctx.lineTo(cx, height * 0.94);
+  ctx.closePath();
+  ctx.fill();
+
+  // Inner crisp white dress shirt V
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.moveTo(cx - width * 0.125, shoulderTop - height * 0.005);
+  ctx.lineTo(cx, height * 0.94);
+  ctx.lineTo(cx + width * 0.125, shoulderTop - height * 0.005);
+  ctx.quadraticCurveTo(cx, neckCenterY + height * 0.045, cx - width * 0.125, shoulderTop - height * 0.005);
+  ctx.closePath();
+  ctx.fill();
+
+  // Tie
+  const tieColor = attireId === 'navy-suit' ? '#991b1b' : '#1e3a8a';
+  ctx.fillStyle = tieColor;
+  ctx.beginPath();
+  ctx.moveTo(cx - width * 0.028, neckCenterY + height * 0.036);
+  ctx.lineTo(cx + width * 0.028, neckCenterY + height * 0.036);
+  ctx.lineTo(cx + width * 0.018, neckCenterY + height * 0.072);
+  ctx.lineTo(cx + width * 0.038, height * 0.94);
+  ctx.lineTo(cx - width * 0.038, height * 0.94);
+  ctx.lineTo(cx - width * 0.018, neckCenterY + height * 0.072);
+  ctx.closePath();
+  ctx.fill();
+
+  // Tie knot highlight
+  ctx.fillStyle = adjustHexBrightness(tieColor, 20);
+  ctx.beginPath();
+  ctx.moveTo(cx - width * 0.03, neckCenterY + height * 0.036);
+  ctx.lineTo(cx + width * 0.03, neckCenterY + height * 0.036);
+  ctx.lineTo(cx + width * 0.018, neckCenterY + height * 0.074);
+  ctx.lineTo(cx - width * 0.018, neckCenterY + height * 0.074);
+  ctx.closePath();
+  ctx.fill();
+
+  // White shirt collar flaps
+  ctx.fillStyle = '#f8fafc';
+  ctx.strokeStyle = '#cbd5e1';
+  ctx.lineWidth = Math.max(1.5, width * 0.003);
+  ctx.beginPath();
+  ctx.moveTo(cx - width * 0.125, shoulderTop - height * 0.005);
+  ctx.lineTo(cx - width * 0.022, neckCenterY + height * 0.042);
+  ctx.lineTo(cx - width * 0.095, neckCenterY + height * 0.09);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(cx + width * 0.125, shoulderTop - height * 0.005);
+  ctx.lineTo(cx + width * 0.022, neckCenterY + height * 0.042);
+  ctx.lineTo(cx + width * 0.095, neckCenterY + height * 0.09);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Suit lapels
+  ctx.fillStyle = jacketLapel;
+  ctx.beginPath();
+  ctx.moveTo(cx - width * 0.15, shoulderTop);
+  ctx.lineTo(cx - width * 0.21, height * 0.81);
+  ctx.lineTo(cx - width * 0.14, height * 0.835);
+  ctx.lineTo(cx - width * 0.175, height * 0.855);
+  ctx.lineTo(cx, height * 0.945);
+  ctx.lineTo(cx - width * 0.115, shoulderTop + height * 0.012);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.moveTo(cx + width * 0.15, shoulderTop);
+  ctx.lineTo(cx + width * 0.21, height * 0.81);
+  ctx.lineTo(cx + width * 0.14, height * 0.835);
+  ctx.lineTo(cx + width * 0.175, height * 0.855);
+  ctx.lineTo(cx, height * 0.945);
+  ctx.lineTo(cx + width * 0.115, shoulderTop + height * 0.012);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.restore();
+}
+
+export function drawFrameOverlay(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  frameId: FramePresetId
+): void {
+  if (frameId === 'none') return;
+
+  ctx.save();
+  const unit = Math.min(width, height);
+
+  if (frameId === 'thin-white') {
+    const border = Math.max(8, Math.round(unit * 0.025));
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = border * 2;
+    ctx.strokeRect(0, 0, width, height);
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.14)';
+    ctx.lineWidth = Math.max(1.5, unit * 0.003);
+    ctx.strokeRect(border, border, width - border * 2, height - border * 2);
+  } else if (frameId === 'classic-double') {
+    const outer = Math.max(10, Math.round(unit * 0.032));
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = outer * 2;
+    ctx.strokeRect(0, 0, width, height);
+
+    ctx.strokeStyle = '#1e293b';
+    ctx.lineWidth = Math.max(2, unit * 0.006);
+    ctx.strokeRect(outer * 1.15, outer * 1.15, width - outer * 2.3, height - outer * 2.3);
+
+    ctx.strokeStyle = '#94a3b8';
+    ctx.lineWidth = Math.max(1.5, unit * 0.003);
+    ctx.strokeRect(outer * 1.5, outer * 1.5, width - outer * 3, height - outer * 3);
+  } else if (frameId === 'rounded') {
+    const pad = Math.max(10, Math.round(unit * 0.025));
+    const r = Math.round(unit * 0.08);
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.rect(0, 0, width, height);
+    ctx.moveTo(pad + r, pad);
+    ctx.arcTo(width - pad, pad, width - pad, height - pad, r);
+    ctx.arcTo(width - pad, height - pad, pad, height - pad, r);
+    ctx.arcTo(pad, height - pad, pad, pad, r);
+    ctx.arcTo(pad, pad, width - pad, pad, r);
+    ctx.closePath();
+    ctx.fill('evenodd');
+  } else if (frameId === 'studio-card') {
+    const side = Math.round(unit * 0.032);
+    const bottom = Math.round(height * 0.095);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, side);
+    ctx.fillRect(0, 0, side, height);
+    ctx.fillRect(width - side, 0, side, height);
+    ctx.fillRect(0, height - bottom, width, bottom);
+
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.12)';
+    ctx.lineWidth = Math.max(1.5, unit * 0.003);
+    ctx.strokeRect(side, side, width - side * 2, height - side - bottom);
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Generates an instant clean portrait illustration data URL so users can preview
+ * 4x5 ID styling and AI/edge background cutout without needing to pick a file first.
+ */
+export function createDemoPortraitDataUrl(): string {
+  const canvas = document.createElement('canvas');
+  canvas.width = 760;
+  canvas.height = 950;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return '';
+
+  // Warm sunlit studio gray-tan wall so color contrast with new BG is unmistakable
+  const bg = ctx.createLinearGradient(0, 0, 760, 950);
+  bg.addColorStop(0, '#cbd5e1');
+  bg.addColorStop(1, '#94a3b8');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, 760, 950);
+
+  // Subtle room depth band
+  ctx.fillStyle = 'rgba(255,255,255,0.18)';
+  ctx.beginPath();
+  ctx.arc(380, 340, 290, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Student shoulders & dark navy jacket
+  ctx.fillStyle = '#1e293b';
+  ctx.beginPath();
+  ctx.moveTo(275, 650);
+  ctx.quadraticCurveTo(130, 685, 60, 950);
+  ctx.lineTo(700, 950);
+  ctx.quadraticCurveTo(630, 685, 485, 650);
+  ctx.closePath();
+  ctx.fill();
+
+  // Inner white collar shirt
+  ctx.fillStyle = '#f8fafc';
+  ctx.beginPath();
+  ctx.moveTo(310, 650);
+  ctx.lineTo(380, 810);
+  ctx.lineTo(450, 650);
+  ctx.closePath();
+  ctx.fill();
+
+  // Neck
+  ctx.fillStyle = '#d9a484';
+  ctx.beginPath();
+  ctx.roundRect(334, 520, 92, 160, 32);
+  ctx.fill();
+
+  // Chin shadow
+  ctx.fillStyle = 'rgba(130, 74, 48, 0.25)';
+  ctx.beginPath();
+  ctx.ellipse(380, 560, 48, 22, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Ears
+  ctx.fillStyle = '#d9a484';
+  ctx.beginPath();
+  ctx.ellipse(254, 412, 18, 36, -0.1, 0, Math.PI * 2);
+  ctx.ellipse(506, 412, 18, 36, 0.1, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Hair back
+  ctx.fillStyle = '#1c1917';
+  ctx.beginPath();
+  ctx.ellipse(380, 330, 142, 162, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Face
+  const skinGrad = ctx.createRadialGradient(365, 385, 30, 380, 410, 175);
+  skinGrad.addColorStop(0, '#f0c4a6');
+  skinGrad.addColorStop(1, '#dba482');
+  ctx.fillStyle = skinGrad;
+  ctx.beginPath();
+  ctx.ellipse(380, 405, 122, 152, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Hair top contour
+  ctx.fillStyle = '#1c1917';
+  ctx.beginPath();
+  ctx.moveTo(255, 370);
+  ctx.quadraticCurveTo(252, 215, 382, 210);
+  ctx.quadraticCurveTo(510, 215, 505, 370);
+  ctx.quadraticCurveTo(468, 285, 382, 285);
+  ctx.quadraticCurveTo(295, 290, 255, 370);
+  ctx.closePath();
+  ctx.fill();
+
+  // Eyebrows
+  ctx.strokeStyle = '#1c1917';
+  ctx.lineWidth = 9;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(302, 366);
+  ctx.quadraticCurveTo(332, 355, 360, 366);
+  ctx.moveTo(400, 366);
+  ctx.quadraticCurveTo(428, 355, 458, 366);
+  ctx.stroke();
+
+  // Eyes
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.ellipse(332, 396, 20, 12, 0, 0, Math.PI * 2);
+  ctx.ellipse(428, 396, 20, 12, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = '#1c1917';
+  ctx.beginPath();
+  ctx.arc(332, 396, 9, 0, Math.PI * 2);
+  ctx.arc(428, 396, 9, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.arc(335, 393, 2.8, 0, Math.PI * 2);
+  ctx.arc(431, 393, 2.8, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Nose & gentle smile
+  ctx.strokeStyle = '#b47b5c';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(380, 405);
+  ctx.quadraticCurveTo(392, 442, 380, 454);
+  ctx.stroke();
+
+  ctx.strokeStyle = '#a35648';
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.moveTo(345, 492);
+  ctx.quadraticCurveTo(380, 514, 415, 492);
+  ctx.stroke();
+
+  return canvas.toDataURL('image/png');
+}

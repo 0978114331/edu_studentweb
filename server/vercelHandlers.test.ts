@@ -1,0 +1,201 @@
+import http from 'node:http';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as healthMod from '../api/health';
+import * as chatMod from '../api/ai/chat';
+import * as toolMod from '../api/ai/tool';
+import * as imageMod from '../api/ai/image';
+import * as transcribeMod from '../api/ai/transcribe';
+import * as serverPrompts from './aiPrompts.ts';
+import * as apiPrompts from '../api/_lib/aiPrompts';
+
+type NodeHandler = (req: http.IncomingMessage, res: http.ServerResponse) => Promise<void>;
+
+function resolveHandler(mod: unknown): NodeHandler {
+  if (typeof mod === 'function') return mod as NodeHandler;
+  if (mod && typeof mod === 'object' && 'default' in mod) {
+    const inner = (mod as { default: unknown }).default;
+    if (typeof inner === 'function') return inner as NodeHandler;
+    if (inner && typeof inner === 'object' && 'default' in inner) {
+      const deep = (inner as { default: unknown }).default;
+      if (typeof deep === 'function') return deep as NodeHandler;
+    }
+  }
+  throw new TypeError('Could not resolve default handler export');
+}
+
+const healthHandler = resolveHandler(healthMod);
+const chatHandler = resolveHandler(chatMod);
+const toolHandler = resolveHandler(toolMod);
+const imageHandler = resolveHandler(imageMod);
+const transcribeHandler = resolveHandler(transcribeMod);
+
+async function invokeHandler(
+  handler: NodeHandler,
+  method: string,
+  body?: unknown
+): Promise<{ status: number; json: unknown }> {
+  const server = http.createServer((req, res) => {
+    handler(req, res).catch((err) => {
+      res.statusCode = 500;
+      res.end(String(err));
+    });
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/`, {
+      method,
+      headers: {
+        Connection: 'close',
+        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    const text = await res.text();
+    return {
+      status: res.status,
+      json: text ? JSON.parse(text) : null,
+    };
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}
+
+test('Vercel /api/health handler returns ok JSON with provider booleans on GET and 405 on POST', async () => {
+  const ok = await invokeHandler(healthHandler, 'GET');
+  assert.equal(ok.status, 200);
+  const body = ok.json as {
+    ok: boolean;
+    aiConfigured: boolean;
+    geminiConfigured: boolean;
+    openAiConfigured: boolean;
+  };
+  assert.equal(body.ok, true);
+  assert.equal(typeof body.aiConfigured, 'boolean');
+  assert.equal(typeof body.geminiConfigured, 'boolean');
+  assert.equal(typeof body.openAiConfigured, 'boolean');
+
+  const wrong = await invokeHandler(healthHandler, 'POST');
+  assert.equal(wrong.status, 405);
+});
+
+test('Vercel /api/ai/chat handler enforces POST, validates empty payload, and detects missing API keys', async () => {
+  const wrong = await invokeHandler(chatHandler, 'GET');
+  assert.equal(wrong.status, 405);
+
+  const badRes = await invokeHandler(chatHandler, 'POST', { messages: [] });
+  assert.equal(badRes.status, 400);
+
+  const prevGemini = process.env.GEMINI_API_KEY;
+  const prevOpenAi = process.env.OPENAI_API_KEY;
+  delete process.env.GEMINI_API_KEY;
+  delete process.env.OPENAI_API_KEY;
+  try {
+    const missingKeyRes = await invokeHandler(chatHandler, 'POST', {
+      messages: [{ role: 'user', content: 'Hello' }],
+    });
+    assert.equal(missingKeyRes.status, 503);
+  } finally {
+    if (prevGemini !== undefined) process.env.GEMINI_API_KEY = prevGemini;
+    if (prevOpenAi !== undefined) process.env.OPENAI_API_KEY = prevOpenAi;
+  }
+});
+
+test('Vercel /api/ai/tool handler enforces POST and validates empty input cleanly', async () => {
+  const wrong = await invokeHandler(toolHandler, 'GET');
+  assert.equal(wrong.status, 405);
+
+  const badRes = await invokeHandler(toolHandler, 'POST', {
+    slug: 'ai-programming',
+    input: '   ',
+  });
+  assert.equal(badRes.status, 400);
+});
+
+test('Vercel /api/ai/image handler enforces POST, missing OpenAI key check, and request validation', async () => {
+  const wrong = await invokeHandler(imageHandler, 'GET');
+  assert.equal(wrong.status, 405);
+
+  const prevOpenAi = process.env.OPENAI_API_KEY;
+  delete process.env.OPENAI_API_KEY;
+  try {
+    const missing = await invokeHandler(imageHandler, 'POST', { mode: 'generate', prompt: 'A sunset' });
+    assert.equal(missing.status, 503);
+
+    process.env.OPENAI_API_KEY = 'sk-test-placeholder';
+    const emptyPrompt = await invokeHandler(imageHandler, 'POST', { mode: 'generate', prompt: '  ' });
+    assert.equal(emptyPrompt.status, 400);
+
+    const badTryOn = await invokeHandler(imageHandler, 'POST', {
+      mode: 'tryon',
+      personDataUrl: 'not-a-data-url',
+    });
+    assert.equal(badTryOn.status, 400);
+
+    const badRetouch = await invokeHandler(imageHandler, 'POST', {
+      mode: 'retouch',
+      personDataUrl: 'invalid',
+    });
+    assert.equal(badRetouch.status, 400);
+  } finally {
+    if (prevOpenAi === undefined) {
+      delete process.env.OPENAI_API_KEY;
+    } else {
+      process.env.OPENAI_API_KEY = prevOpenAi;
+    }
+  }
+});
+
+test('Vercel /api/ai/transcribe enforces POST, audio validation, and API key checks', async () => {
+  const wrong = await invokeHandler(transcribeHandler, 'GET');
+  assert.equal(wrong.status, 405);
+
+  const badAudio = await invokeHandler(transcribeHandler, 'POST', {
+    audioBase64: '',
+    mimeType: 'audio/webm',
+  });
+  assert.equal(badAudio.status, 400);
+
+  const badMime = await invokeHandler(transcribeHandler, 'POST', {
+    audioBase64: 'AAAA',
+    mimeType: 'text/plain',
+  });
+  assert.equal(badMime.status, 400);
+
+  const prevGemini = process.env.GEMINI_API_KEY;
+  const prevOpenAi = process.env.OPENAI_API_KEY;
+  delete process.env.GEMINI_API_KEY;
+  delete process.env.OPENAI_API_KEY;
+  try {
+    const missing = await invokeHandler(transcribeHandler, 'POST', {
+      audioBase64: 'AAAA',
+      mimeType: 'audio/webm',
+    });
+    assert.equal(missing.status, 503);
+  } finally {
+    if (prevGemini !== undefined) process.env.GEMINI_API_KEY = prevGemini;
+    if (prevOpenAi !== undefined) process.env.OPENAI_API_KEY = prevOpenAi;
+  }
+});
+
+test('Server and Vercel AI prompt helpers produce identical outputs', () => {
+  const sampleMsgs = [
+    { role: 'user', content: 'Hi', attachments: [{ name: 'a.png', mimeType: 'image/png', kind: 'image', data: 'abc' }] },
+    { role: 'assistant', content: 'Hello' },
+    { role: 'user', content: 'Next' },
+  ];
+  assert.deepEqual(apiPrompts.buildChatContents(sampleMsgs), serverPrompts.buildChatContents(sampleMsgs));
+  assert.equal(
+    apiPrompts.getToolSystemInstruction('ai-programming', 'Code', 'Desc', 'km'),
+    serverPrompts.getToolSystemInstruction('ai-programming', 'Code', 'Desc', 'km')
+  );
+  assert.deepEqual(
+    apiPrompts.mapGeminiError(new Error('GEMINI_API_KEY_MISSING')),
+    serverPrompts.mapGeminiError(new Error('GEMINI_API_KEY_MISSING'))
+  );
+});

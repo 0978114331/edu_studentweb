@@ -1,0 +1,294 @@
+import { parseSseBuffer } from '@/lib/sseParser';
+
+export interface AiAttachmentPayload {
+  name: string;
+  mimeType: string;
+  kind: 'image' | 'pdf' | 'text';
+  data: string;
+}
+
+export interface AiChatMessage {
+  role: 'user' | 'assistant';
+  content: string;
+  attachments?: AiAttachmentPayload[];
+}
+
+export async function streamAssistantChat(params: {
+  messages: AiChatMessage[];
+  lang?: string;
+  toolContext?: {
+    slug: string;
+    name?: string;
+    description?: string | null;
+  };
+  signal?: AbortSignal;
+  onChunk: (text: string) => void;
+  onMeta?: (meta: { engine?: string; model?: string; fallbackFrom?: string }) => void;
+}): Promise<void> {
+  const response = await fetch('/api/ai/chat', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      messages: params.messages.map((m) => ({
+        role: m.role,
+        content: m.content,
+        attachments: m.attachments?.map(({ name, mimeType, kind, data }) => ({
+          name,
+          mimeType,
+          kind,
+          data,
+        })),
+      })),
+      lang: params.lang,
+      toolContext: params.toolContext
+        ? {
+            slug: params.toolContext.slug,
+            name: params.toolContext.name,
+            description: params.toolContext.description ?? undefined,
+          }
+        : undefined,
+    }),
+    signal: params.signal,
+  });
+
+  if (!response.ok) {
+    let message = `Request failed (${response.status})`;
+    try {
+      const errBody = (await response.json()) as { error?: string };
+      if (errBody?.error) message = errBody.error;
+    } catch {
+      // Keep status-based message
+    }
+    throw new Error(message);
+  }
+
+  const contentType = response.headers.get('content-type') ?? '';
+  if (!contentType.includes('text/event-stream')) {
+    if (contentType.includes('application/json')) {
+      const jsonBody = (await response.json().catch(() => ({}))) as { error?: string };
+      throw new Error(jsonBody.error || 'AI service returned an unexpected JSON response.');
+    }
+    throw new Error('AI API endpoint is unavailable on this preview. Please refresh or check that the app server is running.');
+  }
+
+  const reader = response.body?.getReader();
+  if (!reader) {
+    throw new Error('Streaming is not supported by this browser.');
+  }
+
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const { events, remainder } = parseSseBuffer(buffer);
+    buffer = remainder;
+
+    for (const evt of events) {
+      if (evt.error) {
+        throw new Error(evt.error);
+      }
+      if (evt.engine || evt.model) {
+        params.onMeta?.({ engine: evt.engine, model: evt.model, fallbackFrom: evt.fallbackFrom });
+      }
+      if (evt.text) {
+        params.onChunk(evt.text);
+      }
+    }
+  }
+
+  if (buffer.trim()) {
+    const { events } = parseSseBuffer(buffer + '\n\n');
+    for (const evt of events) {
+      if (evt.error) {
+        throw new Error(evt.error);
+      }
+      if (evt.engine || evt.model) {
+        params.onMeta?.({ engine: evt.engine, model: evt.model, fallbackFrom: evt.fallbackFrom });
+      }
+      if (evt.text) {
+        params.onChunk(evt.text);
+      }
+    }
+  }
+}
+
+export async function runAiTool(params: {
+  slug: string;
+  name?: string;
+  description?: string | null;
+  input: string;
+  attachments?: AiAttachmentPayload[];
+  lang?: string;
+  signal?: AbortSignal;
+}): Promise<string> {
+  const response = await fetch('/api/ai/tool', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      slug: params.slug,
+      name: params.name,
+      description: params.description ?? undefined,
+      input: params.input,
+      attachments: params.attachments?.map(({ name, mimeType, kind, data }) => ({
+        name,
+        mimeType,
+        kind,
+        data,
+      })),
+      lang: params.lang,
+    }),
+    signal: params.signal,
+  });
+
+  const contentType = response.headers.get('content-type') ?? '';
+  if (!contentType.includes('application/json')) {
+    throw new Error('AI API endpoint is unavailable on this preview. Please refresh or check that the app server is running.');
+  }
+
+  const payload = (await response.json().catch(() => ({}))) as {
+    output?: string;
+    error?: string;
+  };
+
+  if (!response.ok) {
+    throw new Error(payload.error || `Request failed (${response.status})`);
+  }
+
+  if (!payload.output) {
+    throw new Error('The AI service returned an empty response.');
+  }
+
+  return payload.output;
+}
+
+export async function generateAiImage(params: {
+  prompt: string;
+  size?: '1024x1024' | '1536x1024' | '1024x1536';
+  styleHint?: string;
+  signal?: AbortSignal;
+}): Promise<{ imageDataUrl: string; revisedPrompt?: string; model: string; engine: string }> {
+  const response = await fetch('/api/ai/image', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      mode: 'generate',
+      prompt: params.prompt,
+      size: params.size ?? '1024x1024',
+      styleHint: params.styleHint,
+    }),
+    signal: params.signal,
+  });
+
+  const contentType = response.headers.get('content-type') ?? '';
+  if (!contentType.includes('application/json')) {
+    throw new Error('Image API endpoint is unavailable on this preview. Please refresh or check that the app server is running.');
+  }
+
+  const payload = (await response.json().catch(() => ({}))) as {
+    imageDataUrl?: string;
+    revisedPrompt?: string;
+    model?: string;
+    engine?: string;
+    error?: string;
+  };
+
+  if (!response.ok) {
+    throw new Error(payload.error || `Request failed (${response.status})`);
+  }
+
+  if (!payload.imageDataUrl) {
+    throw new Error('OpenAI did not return an image.');
+  }
+
+  return {
+    imageDataUrl: payload.imageDataUrl,
+    revisedPrompt: payload.revisedPrompt,
+    model: payload.model ?? 'gpt-image-1',
+    engine: payload.engine ?? 'openai',
+  };
+}
+
+export async function runVirtualTryOn(params: {
+  personDataUrl: string;
+  outfitDataUrl?: string;
+  outfitDescription: string;
+  bgHex: string;
+  sizeLabel: string;
+  mode?: 'tryon' | 'retouch';
+  signal?: AbortSignal;
+}): Promise<{ imageDataUrl: string; model: string; engine: string }> {
+  const response = await fetch('/api/ai/image', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      mode: params.mode ?? 'tryon',
+      personDataUrl: params.personDataUrl,
+      outfitDataUrl: params.outfitDataUrl,
+      outfitDescription: params.outfitDescription,
+      bgHex: params.bgHex,
+      sizeLabel: params.sizeLabel,
+    }),
+    signal: params.signal,
+  });
+
+  const contentType = response.headers.get('content-type') ?? '';
+  if (!contentType.includes('application/json')) {
+    throw new Error('Studio enhancement endpoint is unavailable on this preview.');
+  }
+
+  const payload = (await response.json().catch(() => ({}))) as {
+    imageDataUrl?: string;
+    model?: string;
+    engine?: string;
+    error?: string;
+  };
+
+  if (!response.ok) {
+    throw new Error(payload.error || `Request failed (${response.status})`);
+  }
+
+  if (!payload.imageDataUrl) {
+    throw new Error('OpenAI studio editor returned an empty image.');
+  }
+
+  return {
+    imageDataUrl: payload.imageDataUrl,
+    model: payload.model ?? 'gpt-image-1',
+    engine: payload.engine ?? 'openai',
+  };
+}
+
+export async function transcribeVoiceAudio(params: {
+  audioBase64: string;
+  mimeType: string;
+  lang?: string;
+}): Promise<{ text: string; engine: string }> {
+  const response = await fetch('/api/ai/transcribe', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+
+  const contentType = response.headers.get('content-type') ?? '';
+  if (!contentType.includes('application/json')) {
+    throw new Error('Voice transcription endpoint is unavailable.');
+  }
+
+  const payload = (await response.json().catch(() => ({}))) as {
+    text?: string;
+    engine?: string;
+    error?: string;
+  };
+
+  if (!response.ok) {
+    throw new Error(payload.error || `Voice transcription failed (${response.status})`);
+  }
+
+  return {
+    text: payload.text ?? '',
+    engine: payload.engine ?? 'gemini',
+  };
+}

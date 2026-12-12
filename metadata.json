@@ -1,0 +1,8 @@
+{
+  "name": "EDU",
+  "description": "EDU is an all-in-one AI education platform where students learn, access educational resources, and use powerful AI tools.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

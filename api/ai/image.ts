@@ -1,0 +1,144 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { mapGeminiError } from '../_lib/aiPrompts';
+import { generateOpenAiImage, isOpenAiConfigured, virtualTryOnOpenAi } from '../_lib/openai';
+
+function sendJson(res: ServerResponse, status: number, payload: unknown): void {
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify(payload));
+}
+
+async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const preParsed = (req as IncomingMessage & { body?: unknown }).body;
+  if (Buffer.isBuffer(preParsed)) {
+    const rawBuf = preParsed.toString('utf8').trim();
+    return rawBuf ? (JSON.parse(rawBuf) as Record<string, unknown>) : {};
+  }
+  if (preParsed && typeof preParsed === 'object') {
+    return preParsed as Record<string, unknown>;
+  }
+  if (typeof preParsed === 'string' && preParsed.trim()) {
+    return JSON.parse(preParsed) as Record<string, unknown>;
+  }
+
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  if (!raw) return {};
+  return JSON.parse(raw) as Record<string, unknown>;
+}
+
+const VALID_IMAGE_SIZES = new Set(['1024x1024', '1536x1024', '1024x1536']);
+
+export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  try {
+    if (req.method === 'OPTIONS') {
+      res.statusCode = 204;
+      res.end();
+      return;
+    }
+
+    if (req.method !== 'POST') {
+      res.setHeader('Allow', 'POST');
+      sendJson(res, 405, { error: 'Method Not Allowed', code: 'METHOD_NOT_ALLOWED' });
+      return;
+    }
+
+    let body: Record<string, unknown> = {};
+    try {
+      body = await readJsonBody(req);
+    } catch {
+      sendJson(res, 400, { error: 'Invalid JSON request body.', code: 'BAD_REQUEST' });
+      return;
+    }
+
+    if (!isOpenAiConfigured()) {
+      sendJson(res, 503, {
+        error:
+          'OpenAI API key is not configured yet. Please add OPENAI_API_KEY in Settings > Secrets or Vercel Environment Variables.',
+        code: 'OPENAI_API_KEY_MISSING',
+      });
+      return;
+    }
+
+    const mode =
+      body.mode === 'tryon' ? 'tryon' : body.mode === 'retouch' ? 'retouch' : 'generate';
+
+    if (mode === 'tryon' || mode === 'retouch') {
+      const personDataUrl = typeof body.personDataUrl === 'string' ? body.personDataUrl.trim() : '';
+      if (!personDataUrl.startsWith('data:image/')) {
+        sendJson(res, 400, {
+          error: 'Please upload a valid portrait photo for studio enhancement.',
+          code: 'BAD_IMAGE',
+        });
+        return;
+      }
+
+      const outfitDataUrl =
+        mode === 'tryon' &&
+        typeof body.outfitDataUrl === 'string' &&
+        body.outfitDataUrl.trim().startsWith('data:image/')
+          ? body.outfitDataUrl.trim()
+          : undefined;
+      const outfitDescription =
+        typeof body.outfitDescription === 'string' && body.outfitDescription.trim()
+          ? body.outfitDescription.trim().slice(0, 400)
+          : 'Formal dark blazer and white collared shirt';
+      const bgHex =
+        typeof body.bgHex === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(body.bgHex.trim())
+          ? body.bgHex.trim()
+          : '#2563EB';
+      const sizeLabel =
+        typeof body.sizeLabel === 'string' && body.sizeLabel.trim()
+          ? body.sizeLabel.trim().slice(0, 40)
+          : '4x6 cm';
+
+      const result = await virtualTryOnOpenAi({
+        personDataUrl,
+        outfitDataUrl,
+        outfitDescription,
+        bgHex,
+        sizeLabel,
+        mode,
+      });
+
+      sendJson(res, 200, { ...result, engine: 'openai' });
+      return;
+    }
+
+    const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+    if (!prompt) {
+      sendJson(res, 400, {
+        error: 'Please enter a prompt describing the image you want to generate.',
+        code: 'BAD_REQUEST',
+      });
+      return;
+    }
+
+    const rawSize = typeof body.size === 'string' ? body.size : '1024x1024';
+    const size = VALID_IMAGE_SIZES.has(rawSize)
+      ? (rawSize as '1024x1024' | '1536x1024' | '1024x1536')
+      : '1024x1024';
+    const styleHint =
+      typeof body.styleHint === 'string' && body.styleHint.trim()
+        ? body.styleHint.trim().slice(0, 300)
+        : undefined;
+
+    const result = await generateOpenAiImage({
+      prompt: prompt.slice(0, 4000),
+      size,
+      styleHint,
+    });
+
+    sendJson(res, 200, { ...result, engine: 'openai' });
+  } catch (err) {
+    const mapped = mapGeminiError(err);
+    if (!res.headersSent) {
+      sendJson(res, mapped.status, { error: mapped.message, code: mapped.code });
+    } else if (!res.writableEnded) {
+      res.end();
+    }
+  }
+}
