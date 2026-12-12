@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import type { AITool, Resource, Profile, Purchase, Testimonial, SiteContentRow, Role } from '@/lib/supabase';
 import { supabase } from '@/lib/supabase';
+import { findMissingCatalogTools } from '@/lib/toolCatalogSync';
 import { useAuth } from '@/context/AuthContext';
 import { useLang } from '@/context/LanguageContext';
 import { useSiteContent } from '@/context/SiteContentContext';
@@ -130,8 +131,31 @@ export default function AdminDashboardPage() {
       supabase.from('profiles').select('*').order('created_at', { ascending: false }),
       supabase.from('purchases').select('*').order('created_at', { ascending: false }),
       supabase.from('testimonials').select('*').order('created_at', { ascending: false }),
-    ]).then(([toolsRes, resRes, usersRes, purRes, testRes]) => {
-      setTools((toolsRes.data as AITool[]) ?? []);
+    ]).then(async ([toolsRes, resRes, usersRes, purRes, testRes]) => {
+      let loadedTools = (toolsRes.data as AITool[]) ?? [];
+      const missingCatalogTools = findMissingCatalogTools(loadedTools);
+      if (missingCatalogTools.length > 0 && loadedTools.length > 0) {
+        const rowsToSeed = missingCatalogTools.map((tool) => ({
+          name: tool.name,
+          slug: tool.slug,
+          description: tool.description,
+          icon: tool.icon,
+          category: tool.category,
+          is_pro: tool.is_pro,
+          usage_limit_free: tool.usage_limit_free,
+          price: tool.price,
+          rating: tool.rating,
+          reviews_count: tool.reviews_count,
+        }));
+        const { data: insertedTools } = await supabase
+          .from('ai_tools')
+          .insert(rowsToSeed)
+          .select();
+        if (insertedTools && insertedTools.length > 0) {
+          loadedTools = [...(insertedTools as AITool[]), ...loadedTools];
+        }
+      }
+      setTools(loadedTools);
       setResources((resRes.data as Resource[]) ?? []);
       setUsers((usersRes.data as Profile[]) ?? []);
       setPurchases((purRes.data as Purchase[]) ?? []);

@@ -8,6 +8,7 @@ import ToolCard from '@/components/ToolCard';
 import { useAuth } from '@/context/AuthContext';
 import { useLang } from '@/context/LanguageContext';
 import { translateCategory, translateTool } from '@/lib/i18nCatalog';
+import { isCatalogFallbackId, mergeToolsWithCatalog } from '@/lib/toolCatalogSync';
 
 type SortKey = 'rating' | 'name' | 'newest';
 
@@ -35,7 +36,12 @@ export default function ToolsPage() {
         ascending: sort === 'name',
       })
       .then(({ data }) => {
-        setTools((data as AITool[]) ?? []);
+        const merged = mergeToolsWithCatalog((data as AITool[]) ?? [], {
+          category,
+          filterPro,
+          sort,
+        });
+        setTools(merged);
         setLoading(false);
       });
   }, [category, filterPro, sort]);
@@ -75,14 +81,18 @@ export default function ToolsPage() {
         next.delete(toolId);
         return next;
       });
-      await supabase
-        .from('favorites')
-        .delete()
-        .eq('tool_id', toolId)
-        .eq('user_id', session.user.id);
+      if (!isCatalogFallbackId(toolId)) {
+        await supabase
+          .from('favorites')
+          .delete()
+          .eq('tool_id', toolId)
+          .eq('user_id', session.user.id);
+      }
     } else {
       setFavorites((prev) => new Set(prev).add(toolId));
-      await supabase.from('favorites').insert({ tool_id: toolId, user_id: session.user.id });
+      if (!isCatalogFallbackId(toolId)) {
+        await supabase.from('favorites').insert({ tool_id: toolId, user_id: session.user.id });
+      }
     }
   }
 

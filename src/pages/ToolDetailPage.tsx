@@ -49,6 +49,8 @@ import {
 } from '@/lib/pdfExport';
 import { formatFriendlyAiError, getToolStarterPrompts } from '@/lib/toolPrompts';
 import { translateTool } from '@/lib/i18nCatalog';
+import { normalizeAudioMimeType } from '@/lib/speechRecognition';
+import { findFallbackCatalogToolBySlug, isCatalogFallbackId } from '@/lib/toolCatalogSync';
 import FormattedMessage from '@/components/FormattedMessage';
 import { AttachmentPreviewList, AttachmentTriggerButton } from '@/components/AttachmentBar';
 import VoiceInputButton from '@/components/VoiceInputButton';
@@ -140,13 +142,20 @@ export default function ToolDetailPage() {
       .eq('slug', slug)
       .maybeSingle()
       .then(({ data }) => {
-        setTool(data as AITool | null);
+        const resolved = (data as AITool | null) ?? findFallbackCatalogToolBySlug(slug);
+        setTool(resolved);
         setLoading(false);
       });
   }, [slug]);
 
   useEffect(() => {
     if (!session?.user || !tool) return;
+    if (isCatalogFallbackId(tool.id)) {
+      setIsFavorite(false);
+      setHasPurchased(false);
+      return;
+    }
+
     supabase
       .from('favorites')
       .select('id')
@@ -208,10 +217,14 @@ export default function ToolDetailPage() {
     if (!session?.user || !tool) return;
     if (isFavorite) {
       setIsFavorite(false);
-      await supabase.from('favorites').delete().eq('tool_id', tool.id).eq('user_id', session.user.id);
+      if (!isCatalogFallbackId(tool.id)) {
+        await supabase.from('favorites').delete().eq('tool_id', tool.id).eq('user_id', session.user.id);
+      }
     } else {
       setIsFavorite(true);
-      await supabase.from('favorites').insert({ tool_id: tool.id, user_id: session.user.id });
+      if (!isCatalogFallbackId(tool.id)) {
+        await supabase.from('favorites').insert({ tool_id: tool.id, user_id: session.user.id });
+      }
     }
   }
 
@@ -301,9 +314,11 @@ export default function ToolDetailPage() {
           return updated;
         });
 
-        await supabase
-          .from('usage_logs')
-          .insert({ tool_id: tool.id, user_id: session.user.id });
+        if (!isCatalogFallbackId(tool.id)) {
+          await supabase
+            .from('usage_logs')
+            .insert({ tool_id: tool.id, user_id: session.user.id });
+        }
         setUsageToday((u) => u + 1);
       } else {
         await streamAssistantChat({
@@ -354,9 +369,11 @@ export default function ToolDetailPage() {
           );
           setLastFailedTurn({ prompt: content, attachments: attached });
         } else {
-          await supabase
-            .from('usage_logs')
-            .insert({ tool_id: tool.id, user_id: session.user.id });
+          if (!isCatalogFallbackId(tool.id)) {
+            await supabase
+              .from('usage_logs')
+              .insert({ tool_id: tool.id, user_id: session.user.id });
+          }
           setUsageToday((u) => u + 1);
         }
       }
@@ -563,7 +580,7 @@ export default function ToolDetailPage() {
           window.clearInterval(voiceTimerRef.current);
           voiceTimerRef.current = null;
         }
-        const finalType = recorder.mimeType || mimeType || 'audio/webm';
+        const finalType = normalizeAudioMimeType(recorder.mimeType || mimeType || 'audio/webm');
         const blob = new Blob(chunks, { type: finalType });
         if (blob.size < 400) {
           setError(

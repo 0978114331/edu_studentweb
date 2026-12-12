@@ -7,6 +7,7 @@ import ToolCard from '@/components/ToolCard';
 import ResourceCard from '@/components/ResourceCard';
 import { useAuth } from '@/context/AuthContext';
 import { useLang } from '@/context/LanguageContext';
+import { isCatalogFallbackId, mergeToolsWithCatalog } from '@/lib/toolCatalogSync';
 
 export default function FeaturedSection() {
   const { session } = useAuth();
@@ -21,7 +22,13 @@ export default function FeaturedSection() {
       .select('*')
       .order('rating', { ascending: false })
       .limit(8)
-      .then(({ data }) => setTools((data as AITool[]) ?? []));
+      .then(({ data }) => {
+        const merged = mergeToolsWithCatalog((data as AITool[]) ?? [], {
+          sort: 'rating',
+          limit: 8,
+        });
+        setTools(merged);
+      });
 
     supabase
       .from('resources')
@@ -50,10 +57,14 @@ export default function FeaturedSection() {
         next.delete(toolId);
         return next;
       });
-      await supabase.from('favorites').delete().eq('tool_id', toolId).eq('user_id', session.user.id);
+      if (!isCatalogFallbackId(toolId)) {
+        await supabase.from('favorites').delete().eq('tool_id', toolId).eq('user_id', session.user.id);
+      }
     } else {
       setFavorites((prev) => new Set(prev).add(toolId));
-      await supabase.from('favorites').insert({ tool_id: toolId, user_id: session.user.id });
+      if (!isCatalogFallbackId(toolId)) {
+        await supabase.from('favorites').insert({ tool_id: toolId, user_id: session.user.id });
+      }
     }
   }
 

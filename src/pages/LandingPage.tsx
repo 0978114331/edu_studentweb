@@ -83,7 +83,7 @@ export default function LandingPage() {
     FALLBACK_CREATORS as unknown as Testimonial[]
   );
   const [stats, setStats] = useState<SiteStats>({
-    tools: 16,
+    tools: 17,
     resources: 8,
     students: 1200,
     purchases: 0,
@@ -104,7 +104,10 @@ export default function LandingPage() {
     supabase
       .rpc('get_site_stats')
       .then(({ data }) => {
-        if (data) setStats(data as SiteStats);
+        if (data) {
+          const parsed = data as SiteStats;
+          setStats({ ...parsed, tools: Math.max(parsed.tools ?? 0, 17) });
+        }
       });
   }, []);
 
