@@ -331,6 +331,9 @@ export async function generateOpenAiImage(params: {
     : params.prompt.trim();
 
   const tryModels: Array<{ model: string; size: string }> = [
+    { model: 'gpt-image-2.5-flare', size: params.size ?? '1024x1024' },
+    { model: 'gpt-image-2.5-sunburst', size: params.size ?? '1024x1024' },
+    { model: 'gpt-image-1.5', size: params.size ?? '1024x1024' },
     { model: 'gpt-image-1', size: params.size ?? '1024x1024' },
     { model: 'gpt-image-1-mini', size: params.size ?? '1024x1024' },
     {
@@ -346,6 +349,7 @@ export async function generateOpenAiImage(params: {
   ];
 
   let firstErr: OpenAiRequestError | null = null;
+  let orgVerificationErr: OpenAiRequestError | null = null;
   let lastErr: OpenAiRequestError | null = null;
   const failedModels: string[] = [];
 
@@ -406,17 +410,24 @@ export async function generateOpenAiImage(params: {
       lastErr = parsed;
       failedModels.push(`${cfg.model}:${res.status}(${parsed.code})`);
       if (!firstErr) firstErr = parsed;
+      if (!orgVerificationErr && parsed.code === 'OPENAI_ORG_VERIFICATION_REQUIRED') {
+        orgVerificationErr = parsed;
+      }
       if (parsed.status === 401 || parsed.status === 402 || parsed.status === 429) {
         throw parsed;
       }
     }
   }
 
-  console.warn('[OpenAI image generation failed]', failedModels.join(', '));
   throw (
+    orgVerificationErr ??
     firstErr ??
     lastErr ??
-    new OpenAiRequestError('Failed to generate image via OpenAI.', 502, 'OPENAI_IMAGE_FAILED')
+    new OpenAiRequestError(
+      `Failed to generate image via OpenAI (${failedModels.join(', ') || 'upstream rejected'}).`,
+      502,
+      'OPENAI_IMAGE_FAILED'
+    )
   );
 }
 
@@ -469,7 +480,13 @@ export async function virtualTryOnOpenAi(params: {
         `Set a smooth studio background in exact color ${params.bgHex} with clean soft front studio lighting.`,
       ].join(' ');
 
-  const candidateModels = ['gpt-image-1', 'gpt-image-1-mini'];
+  const candidateModels = [
+    'gpt-image-2.5-sunburst',
+    'gpt-image-2.5-flare',
+    'gpt-image-1.5',
+    'gpt-image-1',
+    'gpt-image-1-mini',
+  ];
   let firstModelErr: OpenAiRequestError | null = null;
   const failedModels: string[] = [];
 
@@ -521,8 +538,14 @@ export async function virtualTryOnOpenAi(params: {
     }
   }
 
-  console.warn('[OpenAI virtualTryOn failed]', failedModels.join(', '));
-  throw firstModelErr ?? new OpenAiRequestError('OpenAI studio photo editor failed.', 502, 'OPENAI_TRYON_FAILED');
+  throw (
+    firstModelErr ??
+    new OpenAiRequestError(
+      `OpenAI studio photo editor failed (${failedModels.join(', ') || 'upstream rejected'}).`,
+      502,
+      'OPENAI_TRYON_FAILED'
+    )
+  );
 }
 
 export async function transcribeAudioWithOpenAi(params: {

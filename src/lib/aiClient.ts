@@ -206,7 +206,7 @@ export async function generateAiImage(params: {
   return {
     imageDataUrl: payload.imageDataUrl,
     revisedPrompt: payload.revisedPrompt,
-    model: payload.model ?? 'gpt-image-1',
+    model: payload.model ?? 'gpt-image-2.5-flare',
     engine: payload.engine ?? 'openai',
   };
 }
@@ -256,7 +256,7 @@ export async function runVirtualTryOn(params: {
 
   return {
     imageDataUrl: payload.imageDataUrl,
-    model: payload.model ?? 'gpt-image-1',
+    model: payload.model ?? 'gpt-image-2.5-sunburst',
     engine: payload.engine ?? 'openai',
   };
 }

@@ -364,10 +364,18 @@ test('generateOpenAiImage omits response_format and preserves first meaningful o
       (err: unknown) =>
         err instanceof OpenAiRequestError && err.code === 'OPENAI_ORG_VERIFICATION_REQUIRED'
     );
-    assert.equal(seenBodies.length, 3);
+    assert.equal(seenBodies.length, 7);
     assert.deepEqual(
       seenBodies.map((b) => b.model),
-      ['gpt-image-1', 'gpt-image-1-mini', 'dall-e-3']
+      [
+        'gpt-image-2.5-flare',
+        'gpt-image-2.5-sunburst',
+        'gpt-image-1.5',
+        'gpt-image-1',
+        'gpt-image-1-mini',
+        'dall-e-3',
+        'dall-e-2',
+      ]
     );
     for (const body of seenBodies) {
       assert.equal('response_format' in body, false);
