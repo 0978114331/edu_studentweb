@@ -16,8 +16,10 @@ import {
   hasBinaryPdfAttachment,
   isImageGenerationTool,
 } from './aiRouter.ts';
+import process from 'node:process';
 import {
   buildOpenAiMessages,
+  generateOpenAiImage,
   OpenAiRequestError,
   parseOpenAiErrorPayload,
 } from './openai.ts';
@@ -327,6 +329,54 @@ test('buildOpenAiMessages keeps text-only turns as string content and preserves 
   );
   assert.equal(msgs[1].content, 'Hello OpenAI');
   assert.ok(Array.isArray(msgs[2].content));
+});
+
+test('generateOpenAiImage omits response_format and preserves first meaningful org-verification error', async () => {
+  const prevKey = process.env.OPENAI_API_KEY;
+  const origFetch = globalThis.fetch;
+  process.env.OPENAI_API_KEY = 'sk-test-mock-key';
+
+  const seenBodies: Array<Record<string, unknown>> = [];
+  globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+    const parsed = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+    seenBodies.push(parsed);
+    if (parsed.model === 'gpt-image-1') {
+      return new Response(
+        JSON.stringify({
+          error: {
+            message: 'Your organization must be verified to use the model `gpt-image-1`.',
+          },
+        }),
+        { status: 403 }
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        error: { message: 'Model unavailable in this tier', code: 'model_not_found' },
+      }),
+      { status: 404 }
+    );
+  }) as typeof fetch;
+
+  try {
+    await assert.rejects(
+      () => generateOpenAiImage({ prompt: 'Solar system diagram' }),
+      (err: unknown) =>
+        err instanceof OpenAiRequestError && err.code === 'OPENAI_ORG_VERIFICATION_REQUIRED'
+    );
+    assert.equal(seenBodies.length, 3);
+    assert.deepEqual(
+      seenBodies.map((b) => b.model),
+      ['gpt-image-1', 'gpt-image-1-mini', 'dall-e-3']
+    );
+    for (const body of seenBodies) {
+      assert.equal('response_format' in body, false);
+    }
+  } finally {
+    globalThis.fetch = origFetch;
+    if (prevKey === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = prevKey;
+  }
 });
 
 

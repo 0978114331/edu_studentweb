@@ -330,15 +330,21 @@ export async function generateOpenAiImage(params: {
     ? `${params.prompt.trim()}\n\nStyle direction: ${params.styleHint}`
     : params.prompt.trim();
 
-  const tryModels = [
-    { model: 'gpt-image-1', size: params.size ?? '1024x1024', includeResponseFormat: false },
+  const tryModels: Array<{ model: string; size: string }> = [
+    { model: 'gpt-image-1', size: params.size ?? '1024x1024' },
+    { model: 'gpt-image-1-mini', size: params.size ?? '1024x1024' },
     {
       model: 'dall-e-3',
-      size: params.size === '1536x1024' ? '1792x1024' : params.size === '1024x1536' ? '1024x1792' : '1024x1024',
-      includeResponseFormat: true,
+      size:
+        params.size === '1536x1024'
+          ? '1792x1024'
+          : params.size === '1024x1536'
+            ? '1024x1792'
+            : '1024x1024',
     },
   ];
 
+  let firstErr: unknown;
   let lastErr: unknown;
   for (const cfg of tryModels) {
     const body: Record<string, unknown> = {
@@ -347,9 +353,6 @@ export async function generateOpenAiImage(params: {
       size: cfg.size,
       n: 1,
     };
-    if (cfg.includeResponseFormat) {
-      body.response_format = 'b64_json';
-    }
 
     const res = await fetch('https://api.openai.com/v1/images/generations', {
       method: 'POST',
@@ -373,6 +376,20 @@ export async function generateOpenAiImage(params: {
         };
       }
       if (first?.url) {
+        try {
+          const imgRes = await fetch(first.url);
+          if (imgRes.ok) {
+            const ct = imgRes.headers.get('content-type') || 'image/png';
+            const buf = Buffer.from(await imgRes.arrayBuffer());
+            return {
+              imageDataUrl: `data:${ct};base64,${buf.toString('base64')}`,
+              revisedPrompt: first.revised_prompt,
+              model: cfg.model,
+            };
+          }
+        } catch {
+          // Fall back to direct URL
+        }
         return {
           imageDataUrl: first.url,
           revisedPrompt: first.revised_prompt,
@@ -382,6 +399,7 @@ export async function generateOpenAiImage(params: {
     } else {
       const errText = await res.text().catch(() => '');
       lastErr = parseOpenAiErrorPayload(res.status, errText);
+      if (!firstErr) firstErr = lastErr;
       if (
         lastErr instanceof OpenAiRequestError &&
         (lastErr.status === 401 || lastErr.status === 402 || lastErr.status === 429)
@@ -391,7 +409,11 @@ export async function generateOpenAiImage(params: {
     }
   }
 
-  throw lastErr ?? new OpenAiRequestError('Failed to generate image via OpenAI.', 502, 'OPENAI_IMAGE_FAILED');
+  throw (
+    firstErr ??
+    lastErr ??
+    new OpenAiRequestError('Failed to generate image via OpenAI.', 502, 'OPENAI_IMAGE_FAILED')
+  );
 }
 
 function decodeDataUrlToBlob(dataUrl: string): Blob {
