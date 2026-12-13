@@ -108,6 +108,7 @@ export default function PhotoStudioPage() {
   const [outfitPanX, setOutfitPanX] = useState<number>(0);
   const [outfitScale, setOutfitScale] = useState<number>(100);
   const [glassesId, setGlassesId] = useState<EyeglassesPresetId>('none');
+  const [glassesImage, setGlassesImage] = useState<HTMLImageElement | null>(null);
   const [glassesOffsetX, setGlassesOffsetX] = useState<number>(0);
   const [glassesOffsetY, setGlassesOffsetY] = useState<number>(0);
   const [glassesScale, setGlassesScale] = useState<number>(100);
@@ -294,6 +295,35 @@ export default function PhotoStudioPage() {
     [selectedTemplateId]
   );
 
+  const selectedGlassesPreset = useMemo(
+    () => EYEGLASSES_PRESETS.find((g) => g.id === glassesId),
+    [glassesId]
+  );
+
+  // Load transparent studio eyeglasses PNG when a photographic glasses preset is chosen
+  useEffect(() => {
+    const targetUrl = selectedGlassesPreset?.imageUrl;
+    if (!targetUrl) {
+      setGlassesImage(null);
+      return;
+    }
+
+    let cancelled = false;
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      if (!cancelled) setGlassesImage(img);
+    };
+    img.onerror = () => {
+      if (!cancelled) setGlassesImage(null);
+    };
+    img.src = targetUrl;
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedGlassesPreset]);
+
   // Build transparent extracted suit torso whenever a real outfit template or custom suit is selected
   useEffect(() => {
     const targetUrl =
@@ -311,7 +341,7 @@ export default function PhotoStudioPage() {
       if (cancelled) return;
       const topFrac = selectedTemplate?.collarTopFrac ?? 0.52;
       const dropFrac = selectedTemplate?.throatDropFrac ?? 0.20;
-      const garment = buildOutfitGarmentCanvas(img, topFrac, dropFrac);
+      const garment = buildOutfitGarmentCanvas(img, topFrac, dropFrac, selectedTemplate?.isPreCutout);
       setOutfitGarmentCanvas(garment);
     };
     img.onerror = () => {
@@ -391,6 +421,8 @@ export default function PhotoStudioPage() {
         oCanvas.height = Math.max(256, Math.round(outfitImg.naturalHeight * oScale));
         const oCtx = oCanvas.getContext('2d');
         if (oCtx) {
+          oCtx.fillStyle = '#ffffff';
+          oCtx.fillRect(0, 0, oCanvas.width, oCanvas.height);
           oCtx.drawImage(outfitImg, 0, 0, oCanvas.width, oCanvas.height);
           outfitDataUrl = oCanvas.toDataURL('image/jpeg', 0.88);
         }
@@ -546,7 +578,7 @@ export default function PhotoStudioPage() {
             drawRect,
             width,
             height,
-            suitRect.dy + suitRect.dh * 0.07,
+            suitRect.dy + Math.min(height * 0.045, suitRect.dh * 0.07),
             outfitScale,
             filterCss
           );
@@ -611,7 +643,8 @@ export default function PhotoStudioPage() {
           glassesId,
           glassesOffsetX,
           glassesOffsetY,
-          glassesScale
+          glassesScale,
+          glassesImage
         );
       }
 
@@ -652,6 +685,7 @@ export default function PhotoStudioPage() {
       cutoutCanvas,
       frameId,
       glassesId,
+      glassesImage,
       glassesOffsetX,
       glassesOffsetY,
       glassesScale,
@@ -1450,8 +1484,8 @@ export default function PhotoStudioPage() {
                 </div>
               </div>
 
-              {/* Real Photographic Formal Outfit Templates (2-6) */}
-              <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5">
+              {/* Real Photographic Formal Outfit Templates */}
+              <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2.5">
                 <button
                   type="button"
                   onClick={() => {
@@ -1484,17 +1518,27 @@ export default function PhotoStudioPage() {
                         setOutfitScale(100);
                         setTryOnError(null);
                       }}
+                      title={isKm ? tpl.labelKm : tpl.labelEn}
                       className={`group overflow-hidden rounded-xl border text-left transition ${
                         selected
                           ? 'border-brand-500 ring-2 ring-brand-500/25 bg-brand-50/40 dark:bg-brand-950/40'
                           : 'border-slate-200 dark:border-slate-800 hover:border-brand-300'
                       }`}
                     >
-                      <div className="aspect-[3/4] w-full overflow-hidden bg-slate-100 dark:bg-slate-800">
+                      <div
+                        className={`aspect-[3/4] w-full overflow-hidden ${
+                          tpl.isPreCutout
+                            ? 'p-1.5 flex items-end justify-center bg-gradient-to-b from-sky-100/90 via-blue-50 to-slate-200/90 dark:from-slate-800 dark:via-slate-800/80 dark:to-slate-900'
+                            : 'bg-slate-100 dark:bg-slate-800'
+                        }`}
+                      >
                         <img
                           src={tpl.imageUrl}
                           alt={isKm ? tpl.labelKm : tpl.labelEn}
-                          className="w-full h-full object-cover object-top group-hover:scale-105 transition-transform duration-300"
+                          loading="lazy"
+                          className={`w-full h-full transition-transform duration-300 group-hover:scale-105 ${
+                            tpl.isPreCutout ? 'object-contain object-bottom' : 'object-cover object-top'
+                          }`}
                         />
                       </div>
                       <div className="px-1.5 py-1 text-[10px] font-semibold truncate text-slate-700 dark:text-slate-200">
@@ -1657,9 +1701,38 @@ export default function PhotoStudioPage() {
                 )}
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
                 {EYEGLASSES_PRESETS.map((gl) => {
                   const selected = glassesId === gl.id;
+                  if (gl.imageUrl) {
+                    return (
+                      <button
+                        key={gl.id}
+                        type="button"
+                        onClick={() => {
+                          setGlassesId(gl.id);
+                          setDragTarget('glasses');
+                        }}
+                        className={`group flex flex-col items-stretch overflow-hidden rounded-xl border text-left transition ${
+                          selected
+                            ? 'bg-brand-50 dark:bg-brand-950/50 border-brand-500 text-brand-700 dark:text-brand-300 ring-2 ring-brand-500/20'
+                            : 'border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-brand-300'
+                        }`}
+                      >
+                        <div className="h-12 w-full bg-gradient-to-b from-amber-50/90 to-slate-100/90 dark:from-slate-800 dark:to-slate-900 flex items-center justify-center p-1.5">
+                          <img
+                            src={gl.imageUrl}
+                            alt={isKm ? gl.labelKm : gl.labelEn}
+                            loading="lazy"
+                            className="max-h-full max-w-full object-contain group-hover:scale-105 transition-transform duration-200"
+                          />
+                        </div>
+                        <span className="px-2 py-1.5 text-[11px] font-semibold truncate">
+                          {isKm ? gl.labelKm : gl.labelEn}
+                        </span>
+                      </button>
+                    );
+                  }
                   return (
                     <button
                       key={gl.id}
@@ -1690,7 +1763,7 @@ export default function PhotoStudioPage() {
               </div>
 
               {glassesId !== 'none' && (
-                <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <label className="block text-xs">
                     <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
                       <span>{t('photo.glassesHeight')}</span>
@@ -1703,6 +1776,21 @@ export default function PhotoStudioPage() {
                       step={0.01}
                       value={glassesOffsetY}
                       onChange={(e) => setGlassesOffsetY(Number(e.target.value))}
+                      className="w-full accent-brand-500"
+                    />
+                  </label>
+                  <label className="block text-xs">
+                    <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
+                      <span>{isKm ? 'ឆ្វេង / ស្តាំ វែនតា' : 'Left / Right'}</span>
+                      <span>{Math.round(glassesOffsetX * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-0.3}
+                      max={0.3}
+                      step={0.01}
+                      value={glassesOffsetX}
+                      onChange={(e) => setGlassesOffsetX(Number(e.target.value))}
                       className="w-full accent-brand-500"
                     />
                   </label>

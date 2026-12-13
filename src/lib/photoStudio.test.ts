@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -29,21 +31,37 @@ test('photo size presets default to 4x6 and include 4x5, 3x4, 2x3, passport, and
   assert.equal(fourByFive.heightPx, 1181);
 });
 
-test('formal outfit templates 2-6 reference valid local image assets', () => {
-  assert.equal(PHOTO_OUTFIT_TEMPLATES.length, 5);
+test('formal outfit templates include all 16 local studio assets and exist on disk', () => {
+  assert.equal(PHOTO_OUTFIT_TEMPLATES.length, 16);
   for (const tpl of PHOTO_OUTFIT_TEMPLATES) {
-    assert.ok(tpl.imageUrl.startsWith('/assets/aistudio/'));
-    assert.ok(tpl.collarTopFrac > 0.3 && tpl.collarTopFrac < 0.8);
+    assert.ok(
+      tpl.imageUrl.startsWith('/assets/aistudio/') || tpl.imageUrl.startsWith('/assets/photo-studio/')
+    );
+    const diskPath = path.join(process.cwd(), 'public', tpl.imageUrl.replace(/^\//, ''));
+    assert.equal(fs.existsSync(diskPath), true, `Missing outfit asset: ${diskPath}`);
+    if (tpl.isPreCutout) {
+      assert.equal(tpl.collarTopFrac, 0);
+    } else {
+      assert.ok(tpl.collarTopFrac > 0.3 && tpl.collarTopFrac < 0.8);
+    }
   }
 });
 
-test('expanded attire and eyeglasses presets provide rich formal studio options', () => {
+test('expanded attire and eyeglasses presets provide rich formal studio options and valid cutout files', () => {
   assert.ok(ATTIRE_PRESETS.length >= 8);
   assert.ok(ATTIRE_PRESETS.some((a) => a.id === 'student-uniform'));
   assert.ok(ATTIRE_PRESETS.some((a) => a.id === 'academic-gown'));
-  assert.ok(EYEGLASSES_PRESETS.length >= 5);
+  assert.ok(EYEGLASSES_PRESETS.length >= 11);
+  assert.ok(EYEGLASSES_PRESETS.some((g) => g.id === 'bold-black-frame'));
+  assert.ok(EYEGLASSES_PRESETS.some((g) => g.id === 'browline-clubmaster'));
   assert.ok(EYEGLASSES_PRESETS.some((g) => g.id === 'classic-black'));
   assert.ok(EYEGLASSES_PRESETS.some((g) => g.id === 'gold-round'));
+  for (const gl of EYEGLASSES_PRESETS) {
+    if (gl.imageUrl) {
+      const diskPath = path.join(process.cwd(), 'public', gl.imageUrl.replace(/^\//, ''));
+      assert.equal(fs.existsSync(diskPath), true, `Missing glasses asset: ${diskPath}`);
+    }
+  }
 });
 
 test('background presets provide crisp standard studio colors', () => {

@@ -12,6 +12,11 @@ export type AttirePresetId =
   | 'academic-gown';
 export type EyeglassesPresetId =
   | 'none'
+  | 'bold-black-frame'
+  | 'slim-hex-wire'
+  | 'matte-round-tint'
+  | 'crystal-clear-round'
+  | 'browline-clubmaster'
   | 'classic-black'
   | 'gold-round'
   | 'rimless-modern'
@@ -23,6 +28,7 @@ export interface EyeglassesPreset {
   labelEn: string;
   labelKm: string;
   swatchColor: string;
+  imageUrl?: string;
 }
 
 export interface PhotoSizePreset {
@@ -62,13 +68,124 @@ export interface OutfitTemplate {
   description: string;
   collarTopFrac: number;
   throatDropFrac: number;
+  isPreCutout?: boolean;
 }
 
 export const PHOTO_OUTFIT_TEMPLATES: OutfitTemplate[] = [
   {
-    id: 'navy-open-women',
+    id: 'white-lace-women',
+    labelEn: 'White Lace Blouse (Women)',
+    labelKm: 'អាវសប៉ាក់ផ្កា (នារី)',
+    imageUrl: '/assets/photo-studio/outfit-white-lace.png',
+    description: 'Elegant white embroidered floral lace high-neck blouse for women',
+    collarTopFrac: 0,
+    throatDropFrac: 0.11,
+    isPreCutout: true,
+  },
+  {
+    id: 'navy-women-open-blazer',
     labelEn: 'Navy Blazer (Women)',
-    labelKm: 'ឈុតអាវធំខៀវ (នារី)',
+    labelKm: 'ឈុតអាវធំខៀវ កបើក (នារី)',
+    imageUrl: '/assets/photo-studio/outfit-navy-women-open.png',
+    description: 'Navy blue formal women blazer with crisp pointed white collar',
+    collarTopFrac: 0,
+    throatDropFrac: 0.21,
+    isPreCutout: true,
+  },
+  {
+    id: 'royal-blue-women-blazer',
+    labelEn: 'Royal Blazer (Women)',
+    labelKm: 'ឈុតខៀវស្រស់ (នារី)',
+    imageUrl: '/assets/photo-studio/outfit-royal-women.png',
+    description: 'Royal blue tailored women blazer with open white collared shirt',
+    collarTopFrac: 0,
+    throatDropFrac: 0.22,
+    isPreCutout: true,
+  },
+  {
+    id: 'black-classic-tie',
+    labelEn: 'Black Suit · Black Tie',
+    labelKm: 'ឈុតខ្មៅ + ក្រវ៉ាត់កខ្មៅ',
+    imageUrl: '/assets/photo-studio/outfit-black-classic.png',
+    description: 'Classic black formal suit with white dress shirt and solid black tie',
+    collarTopFrac: 0,
+    throatDropFrac: 0.16,
+    isPreCutout: true,
+  },
+  {
+    id: 'black-silver-tie',
+    labelEn: 'Black Suit · Silver Tie',
+    labelKm: 'ឈុតខ្មៅ + ក្រវ៉ាត់កប្រាក់',
+    imageUrl: '/assets/photo-studio/outfit-black-silver.png',
+    description: 'Sharp black formal suit with white dress shirt and silver satin tie',
+    collarTopFrac: 0,
+    throatDropFrac: 0.15,
+    isPreCutout: true,
+  },
+  {
+    id: 'navy-blue-tie',
+    labelEn: 'Navy Suit · Blue Tie',
+    labelKm: 'ឈុតខៀវចាស់ + ក្រវ៉ាត់កខៀវ',
+    imageUrl: '/assets/photo-studio/outfit-navy-blue-tie.png',
+    description: 'Deep navy formal suit with white collared shirt and royal blue necktie',
+    collarTopFrac: 0,
+    throatDropFrac: 0.16,
+    isPreCutout: true,
+  },
+  {
+    id: 'navy-dotted-tie',
+    labelEn: 'Suit · Sky Shirt & Tie',
+    labelKm: 'ឈុតខ្មៅ អាវផ្ទៃមេឃ',
+    imageUrl: '/assets/photo-studio/outfit-navy-dotted-tie.png',
+    description: 'Dark formal suit with pale blue collared shirt and dotted navy tie',
+    collarTopFrac: 0,
+    throatDropFrac: 0.16,
+    isPreCutout: true,
+  },
+  {
+    id: 'navy-plaid-tie',
+    labelEn: 'Navy Suit · Plaid Tie',
+    labelKm: 'ឈុតខៀវ + ក្រវ៉ាត់កការ៉ូ',
+    imageUrl: '/assets/photo-studio/outfit-navy-plaid-tie.png',
+    description: 'Classic navy formal blazer with white dress shirt and plaid blue tie',
+    collarTopFrac: 0,
+    throatDropFrac: 0.15,
+    isPreCutout: true,
+  },
+  {
+    id: 'charcoal-blue-tie',
+    labelEn: 'Slate Suit · Striped Tie',
+    labelKm: 'ឈុតប្រផេះ + ក្រវ៉ាត់កឆ្នូត',
+    imageUrl: '/assets/photo-studio/outfit-charcoal-blue-tie.png',
+    description: 'Slate navy suit with crisp white shirt and striped blue tie',
+    collarTopFrac: 0,
+    throatDropFrac: 0.15,
+    isPreCutout: true,
+  },
+  {
+    id: 'black-maroon-tie',
+    labelEn: 'Black Suit · Maroon Tie',
+    labelKm: 'ឈុតខ្មៅ + ក្រវ៉ាត់កក្រហមចាស់',
+    imageUrl: '/assets/photo-studio/outfit-black-maroon-tie.png',
+    description: 'Classic black suit with white shirt and patterned maroon necktie',
+    collarTopFrac: 0,
+    throatDropFrac: 0.16,
+    isPreCutout: true,
+  },
+  {
+    id: 'sky-shirt-black-tie',
+    labelEn: 'Sky Shirt · Black Tie',
+    labelKm: 'អាវខៀវ + ក្រវ៉ាត់កខ្មៅ',
+    imageUrl: '/assets/photo-studio/outfit-sky-shirt-tie.png',
+    description: 'Light sky-blue collared dress shirt paired with slim black necktie',
+    collarTopFrac: 0,
+    throatDropFrac: 0.15,
+    isPreCutout: true,
+  },
+  {
+    id: 'navy-open-women',
+    labelEn: 'Navy Blazer · Portrait',
+    labelKm: 'អាវធំខៀវ កបើក',
     imageUrl: '/assets/aistudio/___________________2bc78e2e.jpg',
     description: 'Navy blue formal blazer with crisp white open-collar dress shirt',
     collarTopFrac: 0.60,
@@ -202,6 +319,41 @@ export const ATTIRE_PRESETS: AttirePreset[] = [
 
 export const EYEGLASSES_PRESETS: EyeglassesPreset[] = [
   { id: 'none', labelEn: 'No Glasses', labelKm: 'គ្មានវែនតា', swatchColor: 'transparent' },
+  {
+    id: 'bold-black-frame',
+    labelEn: 'Bold Square Black',
+    labelKm: 'ស៊ុមខ្មៅជ្រុងក្រាស់',
+    swatchColor: '#111827',
+    imageUrl: '/assets/photo-studio/glasses-bold-black.png',
+  },
+  {
+    id: 'slim-hex-wire',
+    labelEn: 'Slim Geometric Wire',
+    labelKm: 'ស៊ុមខ្មៅតូចទំនើប',
+    swatchColor: '#334155',
+    imageUrl: '/assets/photo-studio/glasses-slim-hex.png',
+  },
+  {
+    id: 'matte-round-tint',
+    labelEn: 'Round Tinted Black',
+    labelKm: 'វែនតាមូលស្រមោលខ្មៅ',
+    swatchColor: '#1e293b',
+    imageUrl: '/assets/photo-studio/glasses-matte-tinted.png',
+  },
+  {
+    id: 'crystal-clear-round',
+    labelEn: 'Crystal Clear Round',
+    labelKm: 'វែនតាមូលកញ្ចក់ថ្លា',
+    swatchColor: '#e2e8f0',
+    imageUrl: '/assets/photo-studio/glasses-crystal-clear.png',
+  },
+  {
+    id: 'browline-clubmaster',
+    labelEn: 'Half-Rim Browline',
+    labelKm: 'វែនតាខ្មៅកន្លះស៊ុម',
+    swatchColor: '#0f172a',
+    imageUrl: '/assets/photo-studio/glasses-browline-tint.png',
+  },
   { id: 'classic-black', labelEn: 'Classic Black', labelKm: 'ស៊ុមខ្មៅស្តង់ដារ', swatchColor: '#111827' },
   { id: 'gold-round', labelEn: 'Gold Wire Round', labelKm: 'វែនតាមូលពណ៌មាស', swatchColor: '#d97706' },
   { id: 'rimless-modern', labelEn: 'Silver Rimless', labelKm: 'វែនតាគ្មានស៊ុមទំនើប', swatchColor: '#94a3b8' },
@@ -356,7 +508,8 @@ export function drawPortraitMaskedForSuit(
 export function buildOutfitGarmentCanvas(
   img: HTMLImageElement,
   collarTopFrac = 0.52,
-  throatDropFrac = 0.2
+  throatDropFrac = 0.2,
+  isPreCutout = false
 ): HTMLCanvasElement {
   const srcW = img.naturalWidth || img.width;
   const srcH = img.naturalHeight || img.height;
@@ -373,74 +526,78 @@ export function buildOutfitGarmentCanvas(
   const imgData = ctx.getImageData(0, 0, srcW, cropH);
   const data = imgData.data;
 
-  // Sample average studio backdrop color from top-left and top-right corners
+  // Sample average studio backdrop color & alpha from top-left and top-right corners
   const sampleAt = (sx: number, sy: number) => {
     const idx = (Math.min(cropH - 1, Math.max(0, sy)) * srcW + Math.min(srcW - 1, Math.max(0, sx))) * 4;
-    return [data[idx], data[idx + 1], data[idx + 2]];
+    return [data[idx], data[idx + 1], data[idx + 2], data[idx + 3]];
   };
   const c1 = sampleAt(4, 4);
   const c2 = sampleAt(srcW - 5, 4);
-  const bgR = (c1[0] + c2[0]) / 2;
-  const bgG = (c1[1] + c2[1]) / 2;
-  const bgB = (c1[2] + c2[2]) / 2;
+  const hasTransparentCorners = isPreCutout || (c1[3] < 24 && c2[3] < 24);
 
-  // Flood-fill outer studio backdrop (protecting center chest shirt zone from white-on-white bleed)
-  const total = srcW * cropH;
-  const visited = new Uint8Array(total);
-  const queue = new Int32Array(total);
-  let head = 0;
-  let tail = 0;
+  if (!hasTransparentCorners) {
+    const bgR = (c1[0] + c2[0]) / 2;
+    const bgG = (c1[1] + c2[1]) / 2;
+    const bgB = (c1[2] + c2[2]) / 2;
 
-  const isBgPixel = (pIdx: number): number => {
-    const off = pIdx * 4;
-    const dr = data[off] - bgR;
-    const dg = data[off + 1] - bgG;
-    const db = data[off + 2] - bgB;
-    return Math.sqrt(dr * dr + dg * dg + db * db);
-  };
+    // Flood-fill outer studio backdrop (protecting center chest shirt zone from white-on-white bleed)
+    const total = srcW * cropH;
+    const visited = new Uint8Array(total);
+    const queue = new Int32Array(total);
+    let head = 0;
+    let tail = 0;
 
-  const enqueue = (x: number, y: number) => {
-    if (x < 0 || x >= srcW || y < 0 || y >= cropH) return;
-    const pIdx = y * srcW + x;
-    if (visited[pIdx]) return;
-    visited[pIdx] = 1;
-    queue[tail++] = pIdx;
-  };
+    const isBgPixel = (pIdx: number): number => {
+      const off = pIdx * 4;
+      const dr = data[off] - bgR;
+      const dg = data[off + 1] - bgG;
+      const db = data[off + 2] - bgB;
+      return Math.sqrt(dr * dr + dg * dg + db * db);
+    };
 
-  for (let x = 0; x < srcW; x += 2) {
-    enqueue(x, 0);
-  }
-  for (let y = 0; y < cropH; y += 2) {
-    enqueue(0, y);
-    enqueue(srcW - 1, y);
-  }
+    const enqueue = (x: number, y: number) => {
+      if (x < 0 || x >= srcW || y < 0 || y >= cropH) return;
+      const pIdx = y * srcW + x;
+      if (visited[pIdx]) return;
+      visited[pIdx] = 1;
+      queue[tail++] = pIdx;
+    };
 
-  while (head < tail) {
-    const pIdx = queue[head++];
-    const dist = isBgPixel(pIdx);
-    if (dist > 68) continue;
-
-    const px = pIdx % srcW;
-    const py = Math.floor(pIdx / srcW);
-
-    // Protect center white shirt below throat opening
-    if (px > srcW * 0.35 && px < srcW * 0.65 && py > cropH * 0.16) {
-      continue;
+    for (let x = 0; x < srcW; x += 2) {
+      enqueue(x, 0);
+    }
+    for (let y = 0; y < cropH; y += 2) {
+      enqueue(0, y);
+      enqueue(srcW - 1, y);
     }
 
-    const alphaFactor = dist <= 48 ? 0 : Math.min(1, (dist - 48) / 20);
-    data[pIdx * 4 + 3] = Math.round(data[pIdx * 4 + 3] * alphaFactor);
+    while (head < tail) {
+      const pIdx = queue[head++];
+      const dist = isBgPixel(pIdx);
+      if (dist > 68) continue;
 
-    if (dist <= 56) {
-      if (px > 0) enqueue(px - 1, py);
-      if (px + 1 < srcW) enqueue(px + 1, py);
-      if (py > 0) enqueue(px, py - 1);
-      if (py + 1 < cropH) enqueue(px, py + 1);
+      const px = pIdx % srcW;
+      const py = Math.floor(pIdx / srcW);
+
+      // Protect center white shirt below throat opening
+      if (px > srcW * 0.35 && px < srcW * 0.65 && py > cropH * 0.16) {
+        continue;
+      }
+
+      const alphaFactor = dist <= 48 ? 0 : Math.min(1, (dist - 48) / 20);
+      data[pIdx * 4 + 3] = Math.round(data[pIdx * 4 + 3] * alphaFactor);
+
+      if (dist <= 56) {
+        if (px > 0) enqueue(px - 1, py);
+        if (px + 1 < srcW) enqueue(px + 1, py);
+        if (py > 0) enqueue(px, py - 1);
+        if (py + 1 < cropH) enqueue(px, py + 1);
+      }
     }
   }
 
   // Smooth U-shaped throat cutout + skin-fringe cleanup so user's neck blends cleanly
-  const throatHalfW = srcW * 0.178;
+  const throatHalfW = srcW * (hasTransparentCorners ? 0.145 : 0.178);
   const throatMaxY = cropH * throatDropFrac;
   const cx = srcW * 0.5;
   const maxNeckZoneY = Math.min(cropH, Math.round(Math.max(throatMaxY + 34, cropH * 0.42)));
@@ -465,7 +622,7 @@ export function buildOutfitGarmentCanvas(
       }
 
       // Gently suppress warm neck skin tones inside center collar region above sternum
-      if (Math.abs(x - cx) < srcW * 0.22 && y < cropH * 0.40 && data[idx + 3] > 0) {
+      if (!hasTransparentCorners && Math.abs(x - cx) < srcW * 0.22 && y < cropH * 0.40 && data[idx + 3] > 0) {
         const r = data[idx];
         const g = data[idx + 1];
         const b = data[idx + 2];
@@ -874,7 +1031,8 @@ export function drawAttireOverlay(
 }
 
 /**
- * Draws crisp vector studio eyeglasses aligned to the eye region with draggable offset and scale.
+ * Draws crisp studio eyeglasses (photographic transparent cutout or vector frame)
+ * aligned to the eye region with draggable offset and scale.
  */
 export function drawEyeglassesOverlay(
   ctx: CanvasRenderingContext2D,
@@ -883,7 +1041,8 @@ export function drawEyeglassesOverlay(
   glassesId: EyeglassesPresetId,
   offsetXNorm = 0,
   offsetYNorm = 0,
-  scalePct = 100
+  scalePct = 100,
+  glassesImg?: HTMLImageElement | null
 ): void {
   if (glassesId === 'none') return;
 
@@ -891,14 +1050,35 @@ export function drawEyeglassesOverlay(
   const eyeY = height * (0.39 + offsetYNorm);
   const s = Math.max(0.65, Math.min(1.45, scalePct / 100));
 
+  if (glassesImg && (glassesImg.naturalWidth || glassesImg.width) > 0) {
+    const imgW = glassesImg.naturalWidth || glassesImg.width;
+    const imgH = glassesImg.naturalHeight || glassesImg.height;
+    const drawW = width * 0.44 * s;
+    const drawH = (drawW / imgW) * imgH;
+    ctx.save();
+    ctx.shadowColor = 'rgba(15, 23, 42, 0.18)';
+    ctx.shadowBlur = Math.max(2, width * 0.005);
+    ctx.shadowOffsetY = Math.max(1, height * 0.002);
+    ctx.drawImage(glassesImg, cx - drawW / 2, eyeY - drawH / 2, drawW, drawH);
+    ctx.restore();
+    return;
+  }
+
   const lensW = width * 0.145 * s;
   const lensH = height * 0.075 * s;
   const bridgeGap = width * 0.048 * s;
   const leftCx = cx - bridgeGap / 2 - lensW / 2;
   const rightCx = cx + bridgeGap / 2 + lensW / 2;
 
+  type VectorGlassesId =
+    | 'classic-black'
+    | 'gold-round'
+    | 'rimless-modern'
+    | 'tortoise-scholar'
+    | 'cat-eye-navy';
+
   const styles: Record<
-    Exclude<EyeglassesPresetId, 'none'>,
+    VectorGlassesId,
     { stroke: string; lineW: number; roundness: number; fill: string }
   > = {
     'classic-black': {
@@ -933,7 +1113,7 @@ export function drawEyeglassesOverlay(
     },
   };
 
-  const cfg = styles[glassesId];
+  const cfg = styles[glassesId as VectorGlassesId] ?? styles['classic-black'];
 
   ctx.save();
   ctx.strokeStyle = cfg.stroke;
