@@ -36,6 +36,12 @@ import {
   type ChatSession,
 } from '@/lib/chatHistory';
 import {
+  clearToolMemory,
+  loadToolMemory,
+  saveToolMemory,
+  type StoredMemoryMessage,
+} from '@/lib/userMemory';
+import {
   resolveFloatingVisibilityFromScroll,
   resolveFloatingVisibilityFromTouch,
 } from '@/lib/floatingHeader';
@@ -98,6 +104,7 @@ export default function AssistantPage() {
   const [editingMsgIdx, setEditingMsgIdx] = useState<number | null>(null);
   const [editingMsgText, setEditingMsgText] = useState('');
   const [revealedEditIdx, setRevealedEditIdx] = useState<number | null>(null);
+  const [accountMemoryHydratedId, setAccountMemoryHydratedId] = useState<string | null>(null);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -110,6 +117,33 @@ export default function AssistantPage() {
 
   const isKm = lang === 'km';
   const suggestions = isKm ? SUGGESTIONS_KM : SUGGESTIONS_EN;
+
+  // Restore persistent per-account AI Tutor memory across devices & logins
+  useEffect(() => {
+    const userId = session?.user?.id;
+    if (!userId) {
+      setAccountMemoryHydratedId(null);
+      return;
+    }
+    let cancelled = false;
+    loadToolMemory(userId, 'ai-tutor').then((stored) => {
+      if (cancelled) return;
+      if (stored.length > 0) {
+        setMessages((prev) =>
+          prev.length > 0
+            ? prev
+            : stored.map((m) => ({
+                role: m.role,
+                content: m.content,
+              }))
+        );
+      }
+      setAccountMemoryHydratedId(userId);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [session?.user?.id]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -140,7 +174,7 @@ export default function AssistantPage() {
     };
   }, []);
 
-  // Auto-save finished conversations to localStorage
+  // Auto-save finished conversations to localStorage AND per-account cloud memory
   useEffect(() => {
     if (loading || messages.length === 0) return;
     const hasCompletedContent = messages.some(
@@ -166,7 +200,18 @@ export default function AssistantPage() {
       saveChatHistory(next);
       return next;
     });
-  }, [messages, loading, activeSessionId]);
+
+    if (session?.user?.id && accountMemoryHydratedId === session.user.id) {
+      const memPayload: StoredMemoryMessage[] = historyMessages.map((hm) => ({
+        id: hm.id,
+        role: hm.role,
+        content: hm.content,
+        attachmentNames: hm.attachmentNames,
+        createdAt: new Date().toISOString(),
+      }));
+      void saveToolMemory(session.user.id, 'ai-tutor', memPayload);
+    }
+  }, [messages, loading, activeSessionId, session?.user?.id, accountMemoryHydratedId]);
 
   // Support optional ?q=... prompt query param
   useEffect(() => {
@@ -365,13 +410,20 @@ export default function AssistantPage() {
     if (sessionId === activeSessionId) {
       setMessages([]);
       setActiveSessionId(createSessionId());
+      if (session?.user?.id) {
+        void clearToolMemory(session.user.id, 'ai-tutor');
+      }
     }
   }
 
   function handleClearAllHistory() {
     clearChatHistoryStorage();
     setHistorySessions([]);
+    setMessages([]);
     setHistoryOpen(false);
+    if (session?.user?.id) {
+      void clearToolMemory(session.user.id, 'ai-tutor');
+    }
   }
 
   async function handleCopyMessage(idx: number, content: string) {

@@ -16,11 +16,13 @@ export default function ToolCard({ tool, isFavorite, onToggleFavorite }: ToolCar
   const Icon = getToolIcon(tool.icon);
   const tr = translateTool(tool, lang);
 
+  const targetPath = tool.slug === 'photo-studio' ? '/photo-studio' : `/tools/${tool.slug}`;
+
   return (
     <>
       {/* Compact mobile 3-4 column mini card (matching Subject cards) */}
       <Link
-        to={`/tools/${tool.slug}`}
+        to={targetPath}
         className="sm:hidden relative rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-2.5 flex flex-col items-center text-center shadow-sm hover:border-brand-400 active:scale-[0.98] transition min-h-[118px]"
       >
         {tool.is_pro && (
@@ -103,7 +105,7 @@ export default function ToolCard({ tool, isFavorite, onToggleFavorite }: ToolCar
         </div>
 
         <Link
-          to={`/tools/${tool.slug}`}
+          to={targetPath}
           className="btn-outline w-full mt-1 justify-between group-hover:bg-brand-600 group-hover:text-white group-hover:border-brand-600 transition"
         >
           <span className="inline-flex items-center gap-1.5">

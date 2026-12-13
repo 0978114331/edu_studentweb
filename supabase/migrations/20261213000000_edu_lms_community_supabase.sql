@@ -147,3 +147,49 @@ INSERT INTO site_content (section, key, value_en, value_km) VALUES
 ('dashboard', 'upgradeBanner', 'Unlock unlimited AI', 'ដោះសោការប្រើប្រាស់ AI ឥតដែនកំណត់'),
 ('dashboard', 'upgradeDesc', 'Upgrade to Pro for unlimited usage, premium tools, and priority support.', 'អាន់គ្រេតទៅ Pro ដើម្បីប្រើឧបករណ៍ AI ពិសេសទាំងអស់ និងគាំទ្រអាទិភាព។')
 ON CONFLICT (section, key) DO NOTHING;
+
+-- 7. Seed 4x6 AI Photo Studio in ai_tools for Admin limit management & analytics
+INSERT INTO ai_tools (name, slug, description, icon, category, is_pro, usage_limit_free, price, rating, reviews_count)
+VALUES (
+  '4x6 AI Photo Studio',
+  'photo-studio',
+  'Create 4x6 ID photos with AI background removal, outfits, eyeglasses, and print sheets.',
+  'Camera',
+  'Photo',
+  false,
+  5,
+  0,
+  4.9,
+  290
+)
+ON CONFLICT (slug) DO NOTHING;
+
+-- 8. Cross-device persistent per-account, per-tool AI conversation & image memory
+CREATE TABLE IF NOT EXISTS edu_user_memories (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  tool_slug text NOT NULL,
+  messages jsonb NOT NULL DEFAULT '[]'::jsonb,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (user_id, tool_slug)
+);
+ALTER TABLE edu_user_memories ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "edu_user_memories_select_own" ON edu_user_memories;
+CREATE POLICY "edu_user_memories_select_own" ON edu_user_memories FOR SELECT
+  TO authenticated USING (auth.uid() = user_id);
+
+DROP POLICY IF EXISTS "edu_user_memories_insert_own" ON edu_user_memories;
+CREATE POLICY "edu_user_memories_insert_own" ON edu_user_memories FOR INSERT
+  TO authenticated WITH CHECK (auth.uid() = user_id);
+
+DROP POLICY IF EXISTS "edu_user_memories_update_own" ON edu_user_memories;
+CREATE POLICY "edu_user_memories_update_own" ON edu_user_memories FOR UPDATE
+  TO authenticated USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
+
+DROP POLICY IF EXISTS "edu_user_memories_delete_own" ON edu_user_memories;
+CREATE POLICY "edu_user_memories_delete_own" ON edu_user_memories FOR DELETE
+  TO authenticated USING (auth.uid() = user_id);
+
+CREATE INDEX IF NOT EXISTS idx_edu_user_memories_user_tool ON edu_user_memories(user_id, tool_slug);
+

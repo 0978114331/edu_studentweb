@@ -38,6 +38,7 @@ import {
 import type { AITool, Resource, Profile, Purchase, Testimonial, SiteContentRow, Role, UsageLog } from '@/lib/supabase';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import { computeAdminAnalytics } from '@/lib/adminAnalytics';
+import AdminAiNetworkGraph from '@/components/AdminAiNetworkGraph';
 import { findMissingCatalogTools } from '@/lib/toolCatalogSync';
 import { useAuth } from '@/context/AuthContext';
 import { useLang } from '@/context/LanguageContext';
@@ -526,6 +527,9 @@ export default function AdminDashboardPage() {
                     </div>
                   </div>
                 </div>
+
+                {/* Interactive AI Network Telemetry Graph */}
+                <AdminAiNetworkGraph analytics={analytics} tools={tools} lang={lang} />
 
                 {/* Usage Charts Row */}
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -2426,8 +2430,28 @@ RETURNS boolean LANGUAGE sql SECURITY DEFINER SET search_path = public AS $$
 $$;
 
 INSERT INTO ai_tools (name, slug, description, icon, category, is_pro, usage_limit_free, price, rating, reviews_count)
-VALUES ('AI Voice Report Summarizer', 'ai-voice-report', 'Record or upload voice audio to transcribe and summarize into clean structured reports.', 'Mic', 'Audio', false, 10, 0, 4.9, 145)
+VALUES
+  ('AI Voice Report Summarizer', 'ai-voice-report', 'Record or upload voice audio to transcribe and summarize into clean structured reports.', 'Mic', 'Audio', false, 10, 0, 4.9, 145),
+  ('4x6 AI Photo Studio', 'photo-studio', 'Create 4x6 ID photos with AI background removal, outfits, eyeglasses, and print sheets.', 'Camera', 'Photo', false, 5, 0, 4.9, 290)
 ON CONFLICT (slug) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS edu_user_memories (
+  id text PRIMARY KEY,
+  user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  tool_slug text NOT NULL,
+  messages jsonb NOT NULL DEFAULT '[]'::jsonb,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (user_id, tool_slug)
+);
+ALTER TABLE edu_user_memories ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "edu_user_memories_select_own" ON edu_user_memories;
+CREATE POLICY "edu_user_memories_select_own" ON edu_user_memories FOR SELECT TO authenticated USING (auth.uid() = user_id);
+DROP POLICY IF EXISTS "edu_user_memories_insert_own" ON edu_user_memories;
+CREATE POLICY "edu_user_memories_insert_own" ON edu_user_memories FOR INSERT TO authenticated WITH CHECK (auth.uid() = user_id);
+DROP POLICY IF EXISTS "edu_user_memories_update_own" ON edu_user_memories;
+CREATE POLICY "edu_user_memories_update_own" ON edu_user_memories FOR UPDATE TO authenticated USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
+DROP POLICY IF EXISTS "edu_user_memories_delete_own" ON edu_user_memories;
+CREATE POLICY "edu_user_memories_delete_own" ON edu_user_memories FOR DELETE TO authenticated USING (auth.uid() = user_id);
 
 CREATE TABLE IF NOT EXISTS edu_courses (
   id text PRIMARY KEY,

@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   Camera,
+  Crown,
   Download,
   Eraser,
+  Eye,
   Frame,
+  Glasses,
   Grid,
   Hand,
   ImagePlus,
@@ -20,23 +24,32 @@ import {
   Undo2,
   UserCheck,
 } from 'lucide-react';
+import { useAuth } from '@/context/AuthContext';
 import { useLang } from '@/context/LanguageContext';
+import { supabase, type AITool } from '@/lib/supabase';
+import { findFallbackCatalogToolBySlug, isCatalogFallbackId } from '@/lib/toolCatalogSync';
+import { downloadImageFile } from '@/lib/downloadImage';
+import ImageSaveModal from '@/components/ImageSaveModal';
 import {
   ATTIRE_PRESETS,
   BACKGROUND_PRESETS,
+  EYEGLASSES_PRESETS,
   FRAME_PRESETS,
   PHOTO_OUTFIT_TEMPLATES,
   PHOTO_SIZE_PRESETS,
   buildOutfitGarmentCanvas,
+  clampDragOffset,
   computeCoverDrawRect,
   computeOutfitOverlayRect,
   computePrintSheetGrid,
   createDemoPortraitDataUrl,
   drawAttireOverlay,
   drawBackgroundWithSpotlight,
+  drawEyeglassesOverlay,
   drawFrameOverlay,
   drawPortraitMaskedForSuit,
   type AttirePresetId,
+  type EyeglassesPresetId,
   type FramePresetId,
   type OutfitTemplate,
   type PhotoSizeId,
@@ -50,14 +63,23 @@ import { runVirtualTryOn } from '@/lib/aiClient';
 import { formatFriendlyAiError } from '@/lib/toolPrompts';
 
 type ToolMode = 'move' | 'erase' | 'restore';
+type DragTarget = 'portrait' | 'outfit' | 'glasses';
 
 export default function PhotoStudioPage() {
+  const { session, profile } = useAuth();
   const { lang, t } = useLang();
   const isKm = lang === 'km';
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const outfitInputRef = useRef<HTMLInputElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  // Admin-managed Photo Studio quota state
+  const [studioTool, setStudioTool] = useState<AITool | null>(() =>
+    findFallbackCatalogToolBySlug('photo-studio')
+  );
+  const [usageToday, setUsageToday] = useState<number>(0);
+  const [quotaError, setQuotaError] = useState<string | null>(null);
 
   const [sourceImg, setSourceImg] = useState<HTMLImageElement | null>(null);
   const [sourceName, setSourceName] = useState<string>('portrait');
@@ -83,11 +105,19 @@ export default function PhotoStudioPage() {
   const [customOutfitUrl, setCustomOutfitUrl] = useState<string | null>(null);
   const [outfitGarmentCanvas, setOutfitGarmentCanvas] = useState<HTMLCanvasElement | null>(null);
   const [collarOffset, setCollarOffset] = useState<number>(0);
+  const [outfitPanX, setOutfitPanX] = useState<number>(0);
   const [outfitScale, setOutfitScale] = useState<number>(100);
+  const [glassesId, setGlassesId] = useState<EyeglassesPresetId>('none');
+  const [glassesOffsetX, setGlassesOffsetX] = useState<number>(0);
+  const [glassesOffsetY, setGlassesOffsetY] = useState<number>(0);
+  const [glassesScale, setGlassesScale] = useState<number>(100);
   const [isAiBlendingOutfit, setIsAiBlendingOutfit] = useState(false);
   const [isAiRetouching, setIsAiRetouching] = useState(false);
   const [tryOnError, setTryOnError] = useState<string | null>(null);
   const [preTryOnImg, setPreTryOnImg] = useState<HTMLImageElement | null>(null);
+  const [savePreviewModal, setSavePreviewModal] = useState<{ url: string; filename: string } | null>(
+    null
+  );
 
   // Image transform & color adjustments
   const [zoom, setZoom] = useState<number>(1);
@@ -101,19 +131,116 @@ export default function PhotoStudioPage() {
 
   // Interactive canvas pointer tool
   const [toolMode, setToolMode] = useState<ToolMode>('move');
+  const [dragTarget, setDragTarget] = useState<DragTarget>('portrait');
   const [brushRadius, setBrushRadius] = useState<number>(22);
   const dragStateRef = useRef<{
     active: boolean;
+    target: DragTarget;
     startX: number;
     startY: number;
     origPanX: number;
     origPanY: number;
-  }>({ active: false, startX: 0, startY: 0, origPanX: 0, origPanY: 0 });
+    origValX: number;
+    origValY: number;
+  }>({
+    active: false,
+    target: 'portrait',
+    startX: 0,
+    startY: 0,
+    origPanX: 0,
+    origPanY: 0,
+    origValX: 0,
+    origValY: 0,
+  });
 
   const activePreset = useMemo(
     () => PHOTO_SIZE_PRESETS.find((p) => p.id === sizeId) ?? PHOTO_SIZE_PRESETS[0],
     [sizeId]
   );
+
+  const hasOutfitActive = selectedTemplateId !== null || attireId !== 'none';
+  const hasGlassesActive = glassesId !== 'none';
+  const isProUser =
+    profile?.plan === 'pro' || profile?.role === 'admin' || profile?.role === 'teacher';
+  const freeQuotaLimit = Math.max(0, Number(studioTool?.usage_limit_free ?? 5));
+  const remainingQuota = Math.max(0, freeQuotaLimit - usageToday);
+
+  useEffect(() => {
+    let active = true;
+    supabase
+      .from('ai_tools')
+      .select('*')
+      .eq('slug', 'photo-studio')
+      .maybeSingle()
+      .then(({ data }) => {
+        if (!active) return;
+        if (data) {
+          setStudioTool(data as AITool);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!session?.user || !studioTool?.id) {
+      setUsageToday(0);
+      return;
+    }
+    const start = new Date();
+    start.setHours(0, 0, 0, 0);
+    supabase
+      .from('usage_logs')
+      .select('id', { count: 'exact', head: true })
+      .eq('user_id', session.user.id)
+      .eq('tool_id', studioTool.id)
+      .gte('created_at', start.toISOString())
+      .then(({ count }) => {
+        setUsageToday(count ?? 0);
+      });
+  }, [session?.user, studioTool?.id]);
+
+  useEffect(() => {
+    if (dragTarget === 'outfit' && !hasOutfitActive) {
+      setDragTarget('portrait');
+    } else if (dragTarget === 'glasses' && !hasGlassesActive) {
+      setDragTarget('portrait');
+    }
+  }, [dragTarget, hasOutfitActive, hasGlassesActive]);
+
+  const checkAndRecordStudioUsage = useCallback(async (): Promise<boolean> => {
+    setQuotaError(null);
+    if (!session?.user) {
+      if (studioTool?.is_pro && freeQuotaLimit === 0) {
+        setQuotaError(
+          isKm
+            ? 'មុខងារ 4x6 Photo Studio ត្រូវបានកំណត់ជាគម្រោង Pro។ សូមចូលគណនី ឬអាប់ដេតទៅ Pro។'
+            : '4x6 Photo Studio is currently set to Pro access. Please sign in or upgrade to Pro.'
+        );
+        return false;
+      }
+      return true;
+    }
+
+    if (!isProUser && usageToday >= freeQuotaLimit) {
+      setQuotaError(
+        isKm
+          ? `អ្នកបានប្រើប្រាស់កូតា 4x6 Photo Studio ប្រចាំថ្ងៃ (${freeQuotaLimit} ដង) អស់ហើយ។ សូមអាប់ដេតទៅ Pro ដើម្បីប្រើឥតដែនកំណត់។`
+          : `You reached your daily 4x6 Photo Studio free limit (${freeQuotaLimit} runs). Upgrade to Pro for unlimited exports and AI edits.`
+      );
+      return false;
+    }
+
+    if (studioTool && !isCatalogFallbackId(studioTool.id)) {
+      await supabase.from('usage_logs').insert({
+        tool_id: studioTool.id,
+        user_id: session.user.id,
+      });
+    }
+    setUsageToday((prev) => prev + 1);
+    return true;
+  }, [freeQuotaLimit, isKm, isProUser, session?.user, studioTool, usageToday]);
 
   // Rebuild alpha cutout canvas whenever mask, edgeSoftness, or brush strokes update
   useEffect(() => {
@@ -230,6 +357,7 @@ export default function PhotoStudioPage() {
     const templateUrl =
       selectedTemplateId === 'custom' ? customOutfitUrl : selectedTemplate?.imageUrl ?? null;
     if (!templateUrl && attireId === 'none') return;
+    if (!(await checkAndRecordStudioUsage())) return;
 
     setIsAiBlendingOutfit(true);
     setTryOnError(null);
@@ -300,6 +428,7 @@ export default function PhotoStudioPage() {
 
   const handleAiRetouchPortrait = async () => {
     if (!sourceImg || isAiRetouching) return;
+    if (!(await checkAndRecordStudioUsage())) return;
     setIsAiRetouching(true);
     setTryOnError(null);
     setBgError(null);
@@ -339,6 +468,7 @@ export default function PhotoStudioPage() {
 
   const handleRemoveBackground = async () => {
     if (!sourceImg || isRemovingBg) return;
+    if (!(await checkAndRecordStudioUsage())) return;
     setIsRemovingBg(true);
     setBgError(null);
     try {
@@ -389,7 +519,8 @@ export default function PhotoStudioPage() {
             outfitGarmentCanvas.width,
             outfitGarmentCanvas.height,
             collarOffset,
-            outfitScale
+            outfitScale,
+            outfitPanX
           )
         : null;
       const vectorShoulderY = attireId !== 'none' ? height * 0.725 + (collarOffset / 100) * height : null;
@@ -461,7 +592,27 @@ export default function PhotoStudioPage() {
         }
         ctx.restore();
       } else if (attireId !== 'none') {
-        drawAttireOverlay(ctx, width, height, attireId, (collarOffset / 100) * height);
+        drawAttireOverlay(
+          ctx,
+          width,
+          height,
+          attireId,
+          (collarOffset / 100) * height,
+          (outfitPanX / 100) * width
+        );
+      }
+
+      // 3B. Optional eyeglasses overlay
+      if (glassesId !== 'none') {
+        drawEyeglassesOverlay(
+          ctx,
+          width,
+          height,
+          glassesId,
+          glassesOffsetX,
+          glassesOffsetY,
+          glassesScale
+        );
       }
 
       // 4. Frame / border overlay
@@ -500,7 +651,12 @@ export default function PhotoStudioPage() {
       contrast,
       cutoutCanvas,
       frameId,
+      glassesId,
+      glassesOffsetX,
+      glassesOffsetY,
+      glassesScale,
       outfitGarmentCanvas,
+      outfitPanX,
       outfitScale,
       panX,
       panY,
@@ -564,21 +720,34 @@ export default function PhotoStudioPage() {
     if (toolMode === 'erase' || toolMode === 'restore') {
       dragStateRef.current = {
         active: true,
+        target: 'portrait',
         startX: e.clientX,
         startY: e.clientY,
         origPanX: panX,
         origPanY: panY,
+        origValX: 0,
+        origValY: 0,
       };
       applyBrushAtClientPoint(e.clientX, e.clientY);
       return;
     }
 
+    const activeTarget: DragTarget =
+      dragTarget === 'outfit' && !hasOutfitActive
+        ? 'portrait'
+        : dragTarget === 'glasses' && !hasGlassesActive
+        ? 'portrait'
+        : dragTarget;
+
     dragStateRef.current = {
       active: true,
+      target: activeTarget,
       startX: e.clientX,
       startY: e.clientY,
       origPanX: panX,
       origPanY: panY,
+      origValX: activeTarget === 'outfit' ? outfitPanX : glassesOffsetX,
+      origValY: activeTarget === 'outfit' ? collarOffset : glassesOffsetY,
     };
   };
 
@@ -594,8 +763,25 @@ export default function PhotoStudioPage() {
     if (rect.width <= 0 || rect.height <= 0) return;
     const deltaX = (e.clientX - dragStateRef.current.startX) / rect.width;
     const deltaY = (e.clientY - dragStateRef.current.startY) / rect.height;
-    setPanX(Math.max(-0.6, Math.min(0.6, dragStateRef.current.origPanX + deltaX)));
-    setPanY(Math.max(-0.6, Math.min(0.6, dragStateRef.current.origPanY + deltaY)));
+
+    if (dragStateRef.current.target === 'outfit') {
+      setOutfitPanX(
+        Math.round(clampDragOffset(dragStateRef.current.origValX + deltaX * 100, -35, 35))
+      );
+      setCollarOffset(
+        Math.round(clampDragOffset(dragStateRef.current.origValY + deltaY * 100, -25, 22))
+      );
+      return;
+    }
+
+    if (dragStateRef.current.target === 'glasses') {
+      setGlassesOffsetX(clampDragOffset(dragStateRef.current.origValX + deltaX, -0.35, 0.35));
+      setGlassesOffsetY(clampDragOffset(dragStateRef.current.origValY + deltaY, -0.35, 0.35));
+      return;
+    }
+
+    setPanX(clampDragOffset(dragStateRef.current.origPanX + deltaX, -0.6, 0.6));
+    setPanY(clampDragOffset(dragStateRef.current.origPanY + deltaY, -0.6, 0.6));
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -605,23 +791,34 @@ export default function PhotoStudioPage() {
     dragStateRef.current.active = false;
   };
 
-  const exportSingle = (format: 'png' | 'jpeg') => {
+  const buildSingleExportDataUrl = (format: 'png' | 'jpeg'): string | null => {
     const out = document.createElement('canvas');
     out.width = activePreset.widthPx;
     out.height = activePreset.heightPx;
     const ctx = out.getContext('2d');
-    if (!ctx) return;
+    if (!ctx) return null;
     renderComposition(ctx, out.width, out.height, false);
-
     const mime = format === 'png' ? 'image/png' : 'image/jpeg';
-    const dataUrl = out.toDataURL(mime, 0.96);
-    const link = document.createElement('a');
-    link.href = dataUrl;
-    link.download = `${sourceName}-${activePreset.id}.${format === 'png' ? 'png' : 'jpg'}`;
-    link.click();
+    return out.toDataURL(mime, 0.96);
   };
 
-  const exportPrintSheet = () => {
+  const exportSingle = async (format: 'png' | 'jpeg') => {
+    if (!(await checkAndRecordStudioUsage())) return;
+    const dataUrl = buildSingleExportDataUrl(format);
+    if (!dataUrl) return;
+    const filename = `${sourceName}-${activePreset.id}.${format === 'png' ? 'png' : 'jpg'}`;
+    const res = await downloadImageFile({
+      url: dataUrl,
+      filename,
+      title: activePreset.dimensionsCm,
+    });
+    if (!res.ok || res.method === 'preview-modal') {
+      setSavePreviewModal({ url: res.previewDataUrl, filename: res.filename });
+    }
+  };
+
+  const exportPrintSheet = async () => {
+    if (!(await checkAndRecordStudioUsage())) return;
     const single = document.createElement('canvas');
     single.width = activePreset.widthPx;
     single.height = activePreset.heightPx;
@@ -654,10 +851,25 @@ export default function PhotoStudioPage() {
       ctx.strokeRect(cell.x, cell.y, cell.w, cell.h);
     }
 
-    const link = document.createElement('a');
-    link.href = sheet.toDataURL('image/jpeg', 0.96);
-    link.download = `${sourceName}-${activePreset.id}-4R-sheet.jpg`;
-    link.click();
+    const dataUrl = sheet.toDataURL('image/jpeg', 0.96);
+    const filename = `${sourceName}-${activePreset.id}-4R-sheet.jpg`;
+    const res = await downloadImageFile({
+      url: dataUrl,
+      filename,
+      title: '4R Print Sheet',
+    });
+    if (!res.ok || res.method === 'preview-modal') {
+      setSavePreviewModal({ url: res.previewDataUrl, filename: res.filename });
+    }
+  };
+
+  const openSavePreview = () => {
+    const dataUrl = buildSingleExportDataUrl('png');
+    if (!dataUrl) return;
+    setSavePreviewModal({
+      url: dataUrl,
+      filename: `${sourceName}-${activePreset.id}.png`,
+    });
   };
 
   const resetPosition = () => {
@@ -668,7 +880,11 @@ export default function PhotoStudioPage() {
     setContrast(102);
     setSaturation(104);
     setCollarOffset(0);
+    setOutfitPanX(0);
     setOutfitScale(100);
+    setGlassesOffsetX(0);
+    setGlassesOffsetY(0);
+    setGlassesScale(100);
   };
 
   const sheetPreviewCount = useMemo(
@@ -695,6 +911,27 @@ export default function PhotoStudioPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            {session?.user && (
+              <div
+                data-testid="photo-studio-quota"
+                className={`px-3 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 ${
+                  isProUser
+                    ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300'
+                    : remainingQuota > 0
+                    ? 'bg-brand-50 dark:bg-brand-950/40 border-brand-200 dark:border-brand-800 text-brand-700 dark:text-brand-300'
+                    : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                }`}
+              >
+                <Crown className="w-3.5 h-3.5" />
+                {isProUser
+                  ? isKm
+                    ? 'Pro ឥតដែនកំណត់'
+                    : 'Pro Unlimited'
+                  : isKm
+                    ? `នៅសល់ ${remainingQuota}/${freeQuotaLimit} ថ្ងៃនេះ`
+                    : `${remainingQuota}/${freeQuotaLimit} left today`}
+              </div>
+            )}
             <input
               ref={fileInputRef}
               type="file"
@@ -726,6 +963,27 @@ export default function PhotoStudioPage() {
             </button>
           </div>
         </div>
+
+        {quotaError && (
+          <div className="mb-6 rounded-2xl border border-rose-200 dark:border-rose-800 bg-rose-50/90 dark:bg-rose-950/40 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <p className="text-xs sm:text-sm font-medium text-rose-700 dark:text-rose-300">
+              {quotaError}
+            </p>
+            <div className="flex items-center gap-2">
+              <Link to="/pricing" className="btn-primary text-xs !py-1.5 !px-3">
+                <Crown className="w-3.5 h-3.5" />
+                {isKm ? 'អាប់ដេត Pro' : 'Upgrade Pro'}
+              </Link>
+              <button
+                type="button"
+                onClick={() => setQuotaError(null)}
+                className="text-xs font-semibold text-rose-500 hover:text-rose-700 px-2"
+              >
+                ×
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Two-zone Responsive Studio Layout */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -795,12 +1053,22 @@ export default function PhotoStudioPage() {
                 </div>
               </div>
 
-              <div className="mt-3 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
                 <span className="inline-flex items-center gap-1.5">
                   {toolMode === 'move' ? (
                     <>
                       <Move className="w-3.5 h-3.5 text-brand-500" />
-                      {isKm ? 'អូសលើរូបដើម្បីតម្រឹមទីតាំង' : 'Drag portrait to reposition'}
+                      {dragTarget === 'outfit' && hasOutfitActive
+                        ? isKm
+                          ? 'អូសលើរូប 4x6 ដើម្បីរំកិលឈុតអាវ'
+                          : 'Drag inside 4x6 box to move outfit'
+                        : dragTarget === 'glasses' && hasGlassesActive
+                        ? isKm
+                          ? 'អូសលើរូប 4x6 ដើម្បីរំកិលវែនតា'
+                          : 'Drag inside 4x6 box to move eyeglasses'
+                        : isKm
+                        ? 'អូសលើរូប 4x6 ដើម្បីតម្រឹមទីតាំង'
+                        : 'Drag inside 4x6 frame to move'}
                     </>
                   ) : (
                     <>
@@ -823,6 +1091,51 @@ export default function PhotoStudioPage() {
                   </span>
                 )}
               </div>
+
+              {(hasOutfitActive || hasGlassesActive) && toolMode === 'move' && (
+                <div className="mt-2.5 flex flex-wrap items-center gap-1.5 rounded-xl bg-slate-100/80 dark:bg-slate-900/70 p-2 border border-slate-200/70 dark:border-slate-800">
+                  <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 px-1">
+                    {t('photo.dragTarget')}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setDragTarget('portrait')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition ${
+                      dragTarget === 'portrait'
+                        ? 'bg-brand-600 text-white'
+                        : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    {t('photo.dragPortrait')}
+                  </button>
+                  {hasOutfitActive && (
+                    <button
+                      type="button"
+                      onClick={() => setDragTarget('outfit')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition ${
+                        dragTarget === 'outfit'
+                          ? 'bg-brand-600 text-white'
+                          : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+                      }`}
+                    >
+                      {t('photo.dragOutfit')}
+                    </button>
+                  )}
+                  {hasGlassesActive && (
+                    <button
+                      type="button"
+                      onClick={() => setDragTarget('glasses')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition ${
+                        dragTarget === 'glasses'
+                          ? 'bg-brand-600 text-white'
+                          : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+                      }`}
+                    >
+                      {t('photo.dragGlasses')}
+                    </button>
+                  )}
+                </div>
+              )}
 
               {/* Export Buttons */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 mt-4 pt-4 border-t border-slate-100 dark:border-slate-800">
@@ -850,6 +1163,17 @@ export default function PhotoStudioPage() {
                 >
                   <Printer className="w-4 h-4 text-brand-500" />
                   {t('photo.downloadSheet')} ({sheetPreviewCount})
+                </button>
+              </div>
+
+              <div className="mt-2.5 flex items-center justify-end">
+                <button
+                  type="button"
+                  onClick={openSavePreview}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-brand-600 dark:text-brand-400 hover:underline"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  {t('photo.saveMobileHint')}
                 </button>
               </div>
             </div>
@@ -1227,7 +1551,7 @@ export default function PhotoStudioPage() {
 
               {(selectedTemplateId !== null || attireId !== 'none') && (
                 <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                     <label className="block text-xs">
                       <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
                         <span>{isKm ? 'ទីតាំងកអាវ (ឡើង / ចុះ)' : 'Collar Height'}</span>
@@ -1235,11 +1559,27 @@ export default function PhotoStudioPage() {
                       </div>
                       <input
                         type="range"
-                        min={-22}
-                        max={18}
+                        min={-25}
+                        max={22}
                         step={1}
                         value={collarOffset}
                         onChange={(e) => setCollarOffset(Number(e.target.value))}
+                        className="w-full accent-brand-500"
+                      />
+                    </label>
+
+                    <label className="block text-xs">
+                      <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
+                        <span>{isKm ? 'ឆ្វេង / ស្តាំ ឈុត' : 'Outfit Left / Right'}</span>
+                        <span>{outfitPanX > 0 ? `+${outfitPanX}` : outfitPanX}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-35}
+                        max={35}
+                        step={1}
+                        value={outfitPanX}
+                        onChange={(e) => setOutfitPanX(Number(e.target.value))}
                         className="w-full accent-brand-500"
                       />
                     </label>
@@ -1291,6 +1631,96 @@ export default function PhotoStudioPage() {
                       {tryOnError}
                     </p>
                   )}
+                </div>
+              )}
+            </section>
+
+            {/* 4A. Eyeglasses Selector */}
+            <section className="glass rounded-2xl shadow-soft p-5">
+              <div className="flex items-center justify-between gap-2 mb-3">
+                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                  <Glasses className="w-4 h-4 text-brand-500" />
+                  {t('photo.eyeglasses')}
+                </h2>
+                {glassesId !== 'none' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGlassesOffsetX(0);
+                      setGlassesOffsetY(0);
+                      setGlassesScale(100);
+                    }}
+                    className="text-xs font-semibold text-brand-600 dark:text-brand-400 hover:underline"
+                  >
+                    {t('photo.resetPos')}
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {EYEGLASSES_PRESETS.map((gl) => {
+                  const selected = glassesId === gl.id;
+                  return (
+                    <button
+                      key={gl.id}
+                      type="button"
+                      onClick={() => {
+                        setGlassesId(gl.id);
+                        if (gl.id !== 'none') {
+                          setDragTarget('glasses');
+                        }
+                      }}
+                      className={`flex items-center gap-2 px-3 py-2.5 rounded-xl border text-left text-xs font-semibold transition ${
+                        selected
+                          ? 'bg-brand-50 dark:bg-brand-950/50 border-brand-500 text-brand-700 dark:text-brand-300 ring-2 ring-brand-500/20'
+                          : 'border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-900'
+                      }`}
+                    >
+                      <span
+                        className="w-4 h-4 rounded-full border border-slate-300 dark:border-slate-600 shrink-0"
+                        style={{
+                          backgroundColor:
+                            gl.swatchColor === 'transparent' ? undefined : gl.swatchColor,
+                        }}
+                      />
+                      <span className="truncate">{isKm ? gl.labelKm : gl.labelEn}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {glassesId !== 'none' && (
+                <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <label className="block text-xs">
+                    <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
+                      <span>{t('photo.glassesHeight')}</span>
+                      <span>{Math.round(glassesOffsetY * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-0.3}
+                      max={0.3}
+                      step={0.01}
+                      value={glassesOffsetY}
+                      onChange={(e) => setGlassesOffsetY(Number(e.target.value))}
+                      className="w-full accent-brand-500"
+                    />
+                  </label>
+                  <label className="block text-xs">
+                    <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
+                      <span>{t('photo.glassesSize')}</span>
+                      <span>{glassesScale}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={70}
+                      max={140}
+                      step={1}
+                      value={glassesScale}
+                      onChange={(e) => setGlassesScale(Number(e.target.value))}
+                      className="w-full accent-brand-500"
+                    />
+                  </label>
                 </div>
               )}
             </section>
@@ -1394,6 +1824,14 @@ export default function PhotoStudioPage() {
           </div>
         </div>
       </div>
+
+      <ImageSaveModal
+        open={Boolean(savePreviewModal)}
+        imageUrl={savePreviewModal?.url ?? null}
+        filename={savePreviewModal?.filename ?? 'edu-photo-4x6.png'}
+        isKm={isKm}
+        onClose={() => setSavePreviewModal(null)}
+      />
     </div>
   );
 }

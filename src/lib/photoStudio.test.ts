@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ATTIRE_PRESETS,
+  EYEGLASSES_PRESETS,
   PHOTO_SIZE_PRESETS,
   PHOTO_OUTFIT_TEMPLATES,
   BACKGROUND_PRESETS,
+  clampDragOffset,
   computeCoverDrawRect,
   computeOutfitOverlayRect,
   computePrintSheetGrid,
@@ -34,6 +37,15 @@ test('formal outfit templates 2-6 reference valid local image assets', () => {
   }
 });
 
+test('expanded attire and eyeglasses presets provide rich formal studio options', () => {
+  assert.ok(ATTIRE_PRESETS.length >= 8);
+  assert.ok(ATTIRE_PRESETS.some((a) => a.id === 'student-uniform'));
+  assert.ok(ATTIRE_PRESETS.some((a) => a.id === 'academic-gown'));
+  assert.ok(EYEGLASSES_PRESETS.length >= 5);
+  assert.ok(EYEGLASSES_PRESETS.some((g) => g.id === 'classic-black'));
+  assert.ok(EYEGLASSES_PRESETS.some((g) => g.id === 'gold-round'));
+});
+
 test('background presets provide crisp standard studio colors', () => {
   assert.ok(BACKGROUND_PRESETS.length >= 6);
   for (const bg of BACKGROUND_PRESETS) {
@@ -55,11 +67,21 @@ test('computeCoverDrawRect scales to cover and centers by default', () => {
   assert.equal(zoomed.dy, (1000 - 1500) / 2 - 50);
 });
 
-test('computeOutfitOverlayRect positions suit torso neatly in the lower collar zone', () => {
-  const rect = computeOutfitOverlayRect(945, 1417, 600, 320, 0, 100);
+test('computeOutfitOverlayRect positions suit torso and applies horizontal/vertical drag offsets', () => {
+  const rect = computeOutfitOverlayRect(945, 1417, 600, 320, 0, 100, 0);
   assert.ok(rect.dw > 945);
   assert.ok(rect.dy > 800 && rect.dy < 950);
   assert.ok(rect.dh > 400);
+
+  const shifted = computeOutfitOverlayRect(945, 1417, 600, 320, -5, 100, 10);
+  assert.ok(Math.abs((shifted.dx - rect.dx) - 94.5) < 0.01);
+  assert.ok(Math.abs((shifted.dy - rect.dy) - (-0.05 * 1417)) < 0.01);
+});
+
+test('clampDragOffset bounds coordinates safely', () => {
+  assert.equal(clampDragOffset(0.95, -0.6, 0.6), 0.6);
+  assert.equal(clampDragOffset(-0.95, -0.6, 0.6), -0.6);
+  assert.equal(clampDragOffset(Number.NaN, -0.6, 0.6), 0);
 });
 
 test('computeSuitMaskCutoffY clips outer shoulders earlier than center neck column', () => {

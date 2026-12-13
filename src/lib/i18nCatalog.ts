@@ -76,6 +76,10 @@ export const TOOL_I18N_MAP: Record<string, BiText> = {
     nameKm: 'សង្ខេបរបាយការណ៍ពីសំឡេង AI',
     descKm: 'ថត ឬផ្ទុកឯកសារសំឡេង ដើម្បីបំប្លែងជាអត្ថបទ និងសង្ខេបជារបាយការណ៍ស្អាតៗភ្លាមៗ។',
   },
+  'photo-studio': {
+    nameKm: 'ស្ទូឌីយោរូបថត 4x6 AI',
+    descKm: 'បង្កើតរូបថត 4x6 ផ្តាច់ Background ប្តូរឈុតអាវផ្លូវការ វែនតា និងទាញយកព្រីន។',
+  },
 };
 
 export const RESOURCE_I18N_MAP: Record<string, BiText> = {
@@ -128,6 +132,7 @@ export const CATEGORY_KM_MAP: Record<string, string> = {
   Mathematics: 'គណិតវិទ្យា',
   Science: 'វិទ្យាសាស្ត្រ',
   Audio: 'សំឡេង & របាយការណ៍',
+  Photo: 'រូបថត 4x6',
   General: 'ទូទៅ',
 };
 

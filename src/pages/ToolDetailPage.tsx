@@ -60,10 +60,19 @@ import {
   canSaveEditedMessage,
   sliceConversationForEdit,
 } from '@/lib/chatMessageEdit';
+import { downloadImageFile } from '@/lib/downloadImage';
+import {
+  clearToolMemory,
+  compressImageForMemory,
+  loadToolMemory,
+  saveToolMemory,
+  type StoredMemoryMessage,
+} from '@/lib/userMemory';
 import FormattedMessage from '@/components/FormattedMessage';
 import { AttachmentPreviewList, AttachmentTriggerButton } from '@/components/AttachmentBar';
 import CameraCaptureButton from '@/components/CameraCaptureButton';
 import FloatingWorkspaceBar from '@/components/FloatingWorkspaceBar';
+import ImageSaveModal from '@/components/ImageSaveModal';
 import VoiceInputButton from '@/components/VoiceInputButton';
 import PaymentModal from '@/components/PaymentModal';
 
@@ -131,6 +140,8 @@ export default function ToolDetailPage() {
   const [editingMsgIdx, setEditingMsgIdx] = useState<number | null>(null);
   const [editingMsgText, setEditingMsgText] = useState('');
   const [revealedEditIdx, setRevealedEditIdx] = useState<number | null>(null);
+  const [memoryHydratedKey, setMemoryHydratedKey] = useState<string | null>(null);
+  const [savePreviewModal, setSavePreviewModal] = useState<{ url: string; filename: string } | null>(null);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -146,9 +157,14 @@ export default function ToolDetailPage() {
 
   useEffect(() => {
     if (!slug) return;
+    if (slug === 'photo-studio') {
+      navigate('/photo-studio', { replace: true });
+      return;
+    }
     abortRef.current?.abort();
     setLoading(true);
     setMessages([]);
+    setMemoryHydratedKey(null);
     setInput('');
     setAttachments([]);
     setError(null);
@@ -167,7 +183,75 @@ export default function ToolDetailPage() {
         setTool(resolved);
         setLoading(false);
       });
-  }, [slug]);
+  }, [slug, navigate]);
+
+  // Restore persistent per-account, per-tool memory across devices & logins
+  useEffect(() => {
+    const userId = session?.user?.id;
+    if (!userId || !slug || slug === 'photo-studio') {
+      setMemoryHydratedKey(null);
+      return;
+    }
+    const key = `${userId}:${slug}`;
+    let cancelled = false;
+    loadToolMemory(userId, slug).then((stored) => {
+      if (cancelled) return;
+      if (stored.length > 0) {
+        setMessages((prev) =>
+          prev.length > 0
+            ? prev
+            : stored.map((m) => ({
+                role: m.role,
+                content: m.content,
+                imageUrl: m.imageUrl,
+                engine: m.engine,
+                model: m.model,
+              }))
+        );
+      }
+      setMemoryHydratedKey(key);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [session?.user?.id, slug]);
+
+  // Auto-save finished messages & generated visuals to user's persistent account memory
+  useEffect(() => {
+    const userId = session?.user?.id;
+    if (!userId || !slug || slug === 'photo-studio' || running) return;
+    if (memoryHydratedKey !== `${userId}:${slug}`) return;
+    if (messages.length === 0) return;
+
+    let cancelled = false;
+    (async () => {
+      const payload: StoredMemoryMessage[] = [];
+      for (let i = 0; i < messages.length; i += 1) {
+        const m = messages[i];
+        if (!m.content.trim() && !m.imageUrl && !(m.attachments && m.attachments.length > 0)) {
+          continue;
+        }
+        const compactImage = m.imageUrl ? await compressImageForMemory(m.imageUrl) : undefined;
+        payload.push({
+          id: `${slug}-${i}-${m.role}`,
+          role: m.role,
+          content: m.content,
+          attachmentNames: m.attachments?.map((a) => a.name),
+          imageUrl: compactImage,
+          engine: m.engine,
+          model: m.model,
+          createdAt: new Date().toISOString(),
+        });
+      }
+      if (!cancelled && payload.length > 0) {
+        await saveToolMemory(userId, slug, payload);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [messages, running, session?.user?.id, slug, memoryHydratedKey]);
 
   useEffect(() => {
     if (!session?.user || !tool) return;
@@ -487,6 +571,9 @@ export default function ToolDetailPage() {
     setLastFailedTurn(null);
     setEditingMsgIdx(null);
     setRevealedEditIdx(null);
+    if (session?.user?.id && slug) {
+      void clearToolMemory(session.user.id, slug);
+    }
   }
 
   function startEditMessage(idx: number) {
@@ -559,13 +646,20 @@ export default function ToolDetailPage() {
     }
   }
 
-  function downloadGeneratedImage(imageUrl: string, idx: number) {
-    const a = document.createElement('a');
-    a.href = imageUrl;
-    a.download = `edu-ai-image-${idx + 1}.png`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
+  async function downloadGeneratedImage(imageUrl: string, idx: number) {
+    const filename = `edu-ai-image-${idx + 1}.png`;
+    try {
+      const result = await downloadImageFile({
+        url: imageUrl,
+        filename,
+        title: tool?.name || 'EDU AI Image',
+      });
+      if (!result.ok || result.method === 'preview-modal') {
+        setSavePreviewModal({ url: result.previewDataUrl, filename: result.filename });
+      }
+    } catch {
+      setSavePreviewModal({ url: imageUrl, filename });
+    }
   }
 
   async function appendFiles(files: File[]) {
@@ -1181,14 +1275,29 @@ export default function ToolDetailPage() {
                       {isFinishedAssistant && (
                         <div className="flex flex-wrap items-center gap-2 mt-3">
                           {m.imageUrl ? (
-                            <button
-                              type="button"
-                              onClick={() => downloadGeneratedImage(m.imageUrl!, i)}
-                              className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold bg-brand-600 text-white hover:bg-brand-700 transition-colors"
-                            >
-                              <Download className="w-3.5 h-3.5" />
-                              <span>{isKm ? 'ទាញយករូបភាព PNG' : 'Download PNG'}</span>
-                            </button>
+                            <div className="inline-flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => void downloadGeneratedImage(m.imageUrl!, i)}
+                                className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold bg-brand-600 text-white hover:bg-brand-700 transition-colors"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                                <span>{isKm ? 'ទាញយករូបភាព PNG' : 'Download PNG'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setSavePreviewModal({
+                                    url: m.imageUrl!,
+                                    filename: `edu-ai-image-${i + 1}.png`,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                              >
+                                <ImageIcon className="w-3.5 h-3.5" />
+                                <span>{t('photo.saveMobileHint')}</span>
+                              </button>
+                            </div>
                           ) : (
                             <button
                               type="button"
@@ -1669,6 +1778,14 @@ export default function ToolDetailPage() {
           onSuccess={() => setHasPurchased(true)}
         />
       )}
+
+      <ImageSaveModal
+        open={Boolean(savePreviewModal)}
+        imageUrl={savePreviewModal?.url ?? null}
+        filename={savePreviewModal?.filename ?? 'edu-ai-image.png'}
+        isKm={isKm}
+        onClose={() => setSavePreviewModal(null)}
+      />
     </div>
   );
 }

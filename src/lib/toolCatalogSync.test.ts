@@ -10,7 +10,7 @@ import {
 } from './toolCatalogSync';
 
 const LEGACY_REMOTE_TOOLS: AITool[] = BUILT_IN_CATALOG_TOOLS.filter(
-  (tool) => tool.slug !== 'ai-voice-report'
+  (tool) => tool.slug !== 'ai-voice-report' && tool.slug !== 'photo-studio'
 ).map((tool, index) => ({
   ...tool,
   id: `11111111-1111-4111-8111-${String(index + 1).padStart(12, '0')}`,
@@ -68,11 +68,17 @@ test('mergeToolsWithCatalog sorts combined list and applies limit for featured s
   assert.equal(merged.some((t) => t.slug === 'ai-voice-report'), true);
 });
 
-test('findFallbackCatalogToolBySlug resolves ai-voice-report cleanly', () => {
+test('findFallbackCatalogToolBySlug resolves ai-voice-report and photo-studio cleanly', () => {
   const voice = findFallbackCatalogToolBySlug('ai-voice-report');
   assert.ok(voice);
   assert.equal(voice.icon, 'Mic');
   assert.equal(voice.category, 'Audio');
-  assert.equal(findMissingCatalogTools(LEGACY_REMOTE_TOOLS).length, 1);
+
+  const studio = findFallbackCatalogToolBySlug('photo-studio');
+  assert.ok(studio);
+  assert.equal(studio.icon, 'Camera');
+  assert.equal(studio.category, 'Photo');
+
+  assert.equal(findMissingCatalogTools(LEGACY_REMOTE_TOOLS).length, 2);
   assert.equal(findFallbackCatalogToolBySlug('non-existent-tool'), null);
 });

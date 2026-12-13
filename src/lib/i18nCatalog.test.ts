@@ -36,6 +36,7 @@ const EXPECTED_TOOL_SLUGS = [
   'ai-quiz-generator',
   'ai-flashcards',
   'ai-voice-report',
+  'photo-studio',
 ];
 
 const EXPECTED_CATEGORIES = [
@@ -43,6 +44,7 @@ const EXPECTED_CATEGORIES = [
   'Language',
   'Documents',
   'Audio',
+  'Photo',
   'Creative',
   'Career',
   'Coding',

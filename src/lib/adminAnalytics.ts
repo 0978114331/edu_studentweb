@@ -178,3 +178,149 @@ export function computeAdminAnalytics(params: {
     totalCommunityEngagement,
   };
 }
+
+export interface AiNetworkNode {
+  id: string;
+  label: string;
+  sublabel: string;
+  group: 'users' | 'core' | 'tools';
+  x: number;
+  y: number;
+  count: number;
+  weight: number;
+  isHot: boolean;
+}
+
+export interface AiNetworkEdge {
+  id: string;
+  from: string;
+  to: string;
+  weight: number;
+  runs: number;
+}
+
+export interface AiNetworkTopology {
+  nodes: AiNetworkNode[];
+  edges: AiNetworkEdge[];
+}
+
+export function buildAiNetworkTopology(
+  summary: AdminAnalyticsSummary,
+  tools: AITool[]
+): AiNetworkTopology {
+  const nodes: AiNetworkNode[] = [
+    {
+      id: 'users-free',
+      label: 'Free Students',
+      sublabel: `${summary.freeUsersCount}`,
+      group: 'users',
+      x: 92,
+      y: 95,
+      count: summary.freeUsersCount,
+      weight: Math.max(0.25, summary.freeUsersCount / Math.max(1, summary.freeUsersCount + summary.proUsersCount)),
+      isHot: summary.freeUsersCount >= summary.proUsersCount,
+    },
+    {
+      id: 'users-pro',
+      label: 'Pro & Teachers',
+      sublabel: `${summary.proUsersCount}`,
+      group: 'users',
+      x: 92,
+      y: 225,
+      count: summary.proUsersCount,
+      weight: Math.max(0.25, summary.proUsersCount / Math.max(1, summary.freeUsersCount + summary.proUsersCount)),
+      isHot: summary.proUsersCount > 0,
+    },
+    {
+      id: 'core-hub',
+      label: 'EDU AI Core',
+      sublabel: `${summary.totalUsage} runs`,
+      group: 'core',
+      x: 340,
+      y: 160,
+      count: summary.totalUsage,
+      weight: 1,
+      isHot: true,
+    },
+  ];
+
+  const edges: AiNetworkEdge[] = [
+    {
+      id: 'edge-free-core',
+      from: 'users-free',
+      to: 'core-hub',
+      weight: Math.max(0.35, 1 - summary.proRatePercent / 100),
+      runs: Math.max(1, Math.round(summary.totalUsage * Math.max(0.2, 1 - summary.proRatePercent / 100))),
+    },
+    {
+      id: 'edge-pro-core',
+      from: 'users-pro',
+      to: 'core-hub',
+      weight: Math.max(0.35, summary.proRatePercent / 100),
+      runs: Math.max(1, Math.round(summary.totalUsage * Math.max(0.2, summary.proRatePercent / 100))),
+    },
+  ];
+
+  const topToolCandidates: Array<{ slug: string; name: string; count: number; toolId: string }> =
+    summary.topTools.slice(0, 4).map((t) => ({
+      slug: t.slug,
+      name: t.name,
+      count: t.count,
+      toolId: t.toolId,
+    }));
+
+  const fallbackSlugs = ['ai-math-solver', 'ai-chat', 'ai-image-generator', 'photo-studio'];
+  for (const slug of fallbackSlugs) {
+    if (topToolCandidates.length >= 4) break;
+    if (topToolCandidates.some((c) => c.slug === slug)) continue;
+    const found = tools.find((t) => t.slug === slug);
+    topToolCandidates.push({
+      slug,
+      name: found?.name ?? slug,
+      count: 0,
+      toolId: found?.id ?? slug,
+    });
+  }
+
+  // Always spotlight Photo Studio (4x6) if not already in top 4
+  if (!topToolCandidates.some((c) => c.slug === 'photo-studio')) {
+    const ps = tools.find((t) => t.slug === 'photo-studio');
+    const psLog = summary.topTools.find((t) => t.slug === 'photo-studio');
+    if (topToolCandidates.length >= 4) topToolCandidates.pop();
+    topToolCandidates.push({
+      slug: 'photo-studio',
+      name: ps?.name ?? '4x6 AI Photo Studio',
+      count: psLog?.count ?? 0,
+      toolId: ps?.id ?? 'photo-studio',
+    });
+  }
+
+  const maxCount = Math.max(1, ...topToolCandidates.map((c) => c.count));
+  const yPositions = [46, 122, 198, 274];
+
+  topToolCandidates.forEach((item, idx) => {
+    const nodeId = `tool-${item.slug}`;
+    const weight = item.count > 0 ? Math.max(0.28, item.count / maxCount) : 0.22;
+    nodes.push({
+      id: nodeId,
+      label: item.name,
+      sublabel: item.slug,
+      group: 'tools',
+      x: 598,
+      y: yPositions[idx] ?? 160,
+      count: item.count,
+      weight,
+      isHot: idx === 0 && item.count > 0,
+    });
+    edges.push({
+      id: `edge-core-${item.slug}`,
+      from: 'core-hub',
+      to: nodeId,
+      weight,
+      runs: item.count,
+    });
+  });
+
+  return { nodes, edges };
+}
+

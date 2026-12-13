@@ -135,3 +135,25 @@ test('computeAdminAnalytics aggregates most reached tool, category, daily series
   assert.equal(summary.proRatePercent, 67);
   assert.equal(summary.totalCommunityEngagement, 3);
 });
+
+test('buildAiNetworkTopology connects Users -> EDU AI Core -> Top Tools & Photo Studio', async () => {
+  const { buildAiNetworkTopology } = await import('./adminAnalytics');
+  const summary = computeAdminAnalytics({
+    usageLogs: [
+      { id: '1', user_id: 'u1', tool_id: 't1', created_at: '2026-12-13T08:00:00' },
+      { id: '2', user_id: 'u2', tool_id: 't2', created_at: '2026-12-13T09:00:00' },
+    ],
+    tools: sampleTools,
+    profiles: sampleProfiles,
+    courses: sampleCourses,
+    posts: samplePosts,
+    referenceDate: new Date('2026-12-13T12:00:00'),
+  });
+
+  const net = buildAiNetworkTopology(summary, sampleTools);
+  assert.equal(net.nodes.filter((n) => n.group === 'users').length, 2);
+  assert.equal(net.nodes.filter((n) => n.group === 'core').length, 1);
+  assert.equal(net.nodes.filter((n) => n.group === 'tools').length, 4);
+  assert.equal(net.edges.length, 6);
+  assert.ok(net.nodes.some((n) => n.id === 'tool-photo-studio'));
+});

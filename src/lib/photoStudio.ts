@@ -1,6 +1,29 @@
 export type PhotoSizeId = '4x6' | '4x5' | '3x4' | '2x3' | '3.5x4.5' | '1x1';
 export type FramePresetId = 'none' | 'thin-white' | 'classic-double' | 'rounded' | 'studio-card';
-export type AttirePresetId = 'none' | 'navy-suit' | 'black-blazer' | 'white-shirt';
+export type AttirePresetId =
+  | 'none'
+  | 'navy-suit'
+  | 'black-blazer'
+  | 'white-shirt'
+  | 'student-uniform'
+  | 'sky-shirt'
+  | 'emerald-blazer'
+  | 'burgundy-vest'
+  | 'academic-gown';
+export type EyeglassesPresetId =
+  | 'none'
+  | 'classic-black'
+  | 'gold-round'
+  | 'rimless-modern'
+  | 'tortoise-scholar'
+  | 'cat-eye-navy';
+
+export interface EyeglassesPreset {
+  id: EyeglassesPresetId;
+  labelEn: string;
+  labelKm: string;
+  swatchColor: string;
+}
 
 export interface PhotoSizePreset {
   id: PhotoSizeId;
@@ -170,7 +193,26 @@ export const ATTIRE_PRESETS: AttirePreset[] = [
   { id: 'navy-suit', labelEn: 'Navy Suit + Tie', labelKm: 'អាវធំខៀវ + ក្រវ៉ាត់ក' },
   { id: 'black-blazer', labelEn: 'Black Blazer + Tie', labelKm: 'អាវធំខ្មៅ + ក្រវ៉ាត់ក' },
   { id: 'white-shirt', labelEn: 'Formal White Shirt', labelKm: 'អាវសាច់ក្រណាត់ស' },
+  { id: 'student-uniform', labelEn: 'Khmer Student Uniform', labelKm: 'ឯកសណ្ឋានសិស្ស (អាវស + ផ្លាក)' },
+  { id: 'sky-shirt', labelEn: 'Sky Blue Dress Shirt', labelKm: 'អាវកបើកពណ៌ផ្ទៃមេឃ' },
+  { id: 'emerald-blazer', labelEn: 'Emerald Studio Blazer', labelKm: 'អាវធំបៃតងចាស់ (ផ្លូវការ)' },
+  { id: 'burgundy-vest', labelEn: 'Charcoal Suit + Gold Tie', labelKm: 'ឈុតប្រផេះ + ក្រវ៉ាត់កមាស' },
+  { id: 'academic-gown', labelEn: 'Graduation Gown', labelKm: 'ឈុតទទួលសញ្ញាបត្រ' },
 ];
+
+export const EYEGLASSES_PRESETS: EyeglassesPreset[] = [
+  { id: 'none', labelEn: 'No Glasses', labelKm: 'គ្មានវែនតា', swatchColor: 'transparent' },
+  { id: 'classic-black', labelEn: 'Classic Black', labelKm: 'ស៊ុមខ្មៅស្តង់ដារ', swatchColor: '#111827' },
+  { id: 'gold-round', labelEn: 'Gold Wire Round', labelKm: 'វែនតាមូលពណ៌មាស', swatchColor: '#d97706' },
+  { id: 'rimless-modern', labelEn: 'Silver Rimless', labelKm: 'វែនតាគ្មានស៊ុមទំនើប', swatchColor: '#94a3b8' },
+  { id: 'tortoise-scholar', labelEn: 'Tortoise Scholar', labelKm: 'វែនតាត្នោតបណ្ឌិត', swatchColor: '#78350f' },
+  { id: 'cat-eye-navy', labelEn: 'Navy Executive', labelKm: 'វែនតាខៀវទំនើប', swatchColor: '#1e3a8a' },
+];
+
+export function clampDragOffset(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(min, Math.min(max, value));
+}
 
 export interface DrawRect {
   dx: number;
@@ -214,7 +256,8 @@ export function computeOutfitOverlayRect(
   garmentW: number,
   garmentH: number,
   collarOffsetPct = 0,
-  scalePct = 100
+  scalePct = 100,
+  outfitPanXPct = 0
 ): DrawRect {
   if (dstW <= 0 || dstH <= 0 || garmentW <= 0 || garmentH <= 0) {
     return { dx: 0, dy: Math.round(dstH * 0.6), dw: dstW, dh: Math.round(dstH * 0.45) };
@@ -222,7 +265,7 @@ export function computeOutfitOverlayRect(
   const scaleFactor = Math.max(0.75, Math.min(1.4, scalePct / 100));
   const dw = dstW * 1.04 * scaleFactor;
   const dh = (dw / garmentW) * garmentH;
-  const dx = (dstW - dw) / 2;
+  const dx = (dstW - dw) / 2 + (outfitPanXPct / 100) * dstW;
   const baseTop = dstH * 0.62;
   const dy = baseTop + (collarOffsetPct / 100) * dstH;
   return { dx, dy, dw, dh };
@@ -579,47 +622,74 @@ export function drawAttireOverlay(
   width: number,
   height: number,
   attireId: AttirePresetId,
-  verticalOffsetPx = 0
+  verticalOffsetPx = 0,
+  horizontalOffsetPx = 0
 ): void {
   if (attireId === 'none') return;
 
   ctx.save();
-  ctx.translate(0, verticalOffsetPx);
+  ctx.translate(horizontalOffsetPx, verticalOffsetPx);
 
   const cx = width * 0.5;
   const shoulderTop = height * 0.725;
   const neckCenterY = height * 0.745;
   const bottomY = height + 40;
 
-  const jacketColor =
-    attireId === 'navy-suit' ? '#172554' : attireId === 'black-blazer' ? '#111827' : '#f8fafc';
-  const jacketLapel =
-    attireId === 'navy-suit' ? '#1e3a8a' : attireId === 'black-blazer' ? '#1f2937' : '#e2e8f0';
+  if (attireId === 'white-shirt' || attireId === 'sky-shirt' || attireId === 'student-uniform') {
+    const shirtFill = attireId === 'sky-shirt' ? '#dbeafe' : '#f8fafc';
+    const collarBorder = attireId === 'sky-shirt' ? '#93c5fd' : '#cbd5e1';
 
-  if (attireId === 'white-shirt') {
-    // Crisp formal white dress shirt
-    ctx.fillStyle = '#f8fafc';
+    ctx.fillStyle = shirtFill;
     ctx.beginPath();
     ctx.moveTo(cx - width * 0.14, shoulderTop - height * 0.01);
-    ctx.quadraticCurveTo(cx - width * 0.34, shoulderTop + height * 0.04, -20, height * 0.88);
-    ctx.lineTo(-20, bottomY);
-    ctx.lineTo(width + 20, bottomY);
-    ctx.lineTo(width + 20, height * 0.88);
-    ctx.quadraticCurveTo(cx + width * 0.34, shoulderTop + height * 0.04, cx + width * 0.14, shoulderTop - height * 0.01);
+    ctx.quadraticCurveTo(cx - width * 0.36, shoulderTop + height * 0.04, -24, height * 0.88);
+    ctx.lineTo(-24, bottomY);
+    ctx.lineTo(width + 24, bottomY);
+    ctx.lineTo(width + 24, height * 0.88);
+    ctx.quadraticCurveTo(cx + width * 0.36, shoulderTop + height * 0.04, cx + width * 0.14, shoulderTop - height * 0.01);
     ctx.quadraticCurveTo(cx, neckCenterY + height * 0.06, cx - width * 0.14, shoulderTop - height * 0.01);
     ctx.closePath();
     ctx.fill();
 
-    // Subtle placket & folded collar
-    ctx.strokeStyle = '#cbd5e1';
+    // Subtle placket & button dots
+    ctx.strokeStyle = collarBorder;
     ctx.lineWidth = Math.max(2, width * 0.004);
     ctx.beginPath();
     ctx.moveTo(cx, neckCenterY + height * 0.045);
     ctx.lineTo(cx, bottomY);
     ctx.stroke();
 
+    ctx.fillStyle = '#e2e8f0';
+    for (const btnY of [0.83, 0.90, 0.96]) {
+      ctx.beginPath();
+      ctx.arc(cx, height * btnY, Math.max(3, width * 0.006), 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Student uniform left pocket & school badge
+    if (attireId === 'student-uniform') {
+      const px = cx + width * 0.155;
+      const py = height * 0.845;
+      const pw = width * 0.11;
+      const ph = height * 0.09;
+      ctx.strokeStyle = '#94a3b8';
+      ctx.lineWidth = Math.max(1.5, width * 0.0028);
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.roundRect(px, py, pw, ph, Math.max(4, width * 0.008));
+      ctx.fill();
+      ctx.stroke();
+
+      // Blue & gold Khmer student crest stripe
+      ctx.fillStyle = '#1d4ed8';
+      ctx.fillRect(px + pw * 0.18, py + ph * 0.2, pw * 0.64, ph * 0.22);
+      ctx.fillStyle = '#f59e0b';
+      ctx.fillRect(px + pw * 0.18, py + ph * 0.45, pw * 0.64, ph * 0.14);
+    }
+
     // Collar wings
-    ctx.fillStyle = '#ffffff';
+    ctx.fillStyle = attireId === 'sky-shirt' ? '#eff6ff' : '#ffffff';
+    ctx.strokeStyle = collarBorder;
     ctx.beginPath();
     ctx.moveTo(cx - width * 0.135, shoulderTop - height * 0.015);
     ctx.lineTo(cx, neckCenterY + height * 0.048);
@@ -639,6 +709,71 @@ export function drawAttireOverlay(
     ctx.restore();
     return;
   }
+
+  if (attireId === 'academic-gown') {
+    // Black graduation gown with royal blue & gold academic stole
+    ctx.fillStyle = '#0f172a';
+    ctx.beginPath();
+    ctx.moveTo(cx - width * 0.16, shoulderTop - height * 0.01);
+    ctx.quadraticCurveTo(cx - width * 0.4, shoulderTop + height * 0.04, -24, height * 0.89);
+    ctx.lineTo(-24, bottomY);
+    ctx.lineTo(width + 24, bottomY);
+    ctx.lineTo(width + 24, height * 0.89);
+    ctx.quadraticCurveTo(cx + width * 0.4, shoulderTop + height * 0.04, cx + width * 0.16, shoulderTop - height * 0.01);
+    ctx.lineTo(cx, height * 0.94);
+    ctx.closePath();
+    ctx.fill();
+
+    // Crisp white collar peek inside gown
+    ctx.fillStyle = '#f8fafc';
+    ctx.beginPath();
+    ctx.moveTo(cx - width * 0.105, shoulderTop);
+    ctx.lineTo(cx, height * 0.88);
+    ctx.lineTo(cx + width * 0.105, shoulderTop);
+    ctx.closePath();
+    ctx.fill();
+
+    // Academic stole V-bands (gold trim + royal blue satin)
+    const drawStoleSide = (dir: -1 | 1) => {
+      ctx.fillStyle = '#1d4ed8';
+      ctx.beginPath();
+      ctx.moveTo(cx + dir * width * 0.105, shoulderTop - height * 0.005);
+      ctx.lineTo(cx + dir * width * 0.195, shoulderTop + height * 0.015);
+      ctx.lineTo(cx + dir * width * 0.07, bottomY);
+      ctx.lineTo(cx + dir * width * 0.005, bottomY);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = '#fbbf24';
+      ctx.lineWidth = Math.max(2.5, width * 0.0055);
+      ctx.beginPath();
+      ctx.moveTo(cx + dir * width * 0.105, shoulderTop - height * 0.005);
+      ctx.lineTo(cx + dir * width * 0.005, bottomY);
+      ctx.stroke();
+    };
+    drawStoleSide(-1);
+    drawStoleSide(1);
+
+    ctx.restore();
+    return;
+  }
+
+  const jacketColor =
+    attireId === 'navy-suit'
+      ? '#172554'
+      : attireId === 'emerald-blazer'
+      ? '#064e3b'
+      : attireId === 'burgundy-vest'
+      ? '#334155'
+      : '#111827';
+  const jacketLapel =
+    attireId === 'navy-suit'
+      ? '#1e3a8a'
+      : attireId === 'emerald-blazer'
+      ? '#047857'
+      : attireId === 'burgundy-vest'
+      ? '#475569'
+      : '#1f2937';
 
   // Suit jacket torso + shoulders
   ctx.fillStyle = jacketColor;
@@ -664,7 +799,14 @@ export function drawAttireOverlay(
   ctx.fill();
 
   // Tie
-  const tieColor = attireId === 'navy-suit' ? '#991b1b' : '#1e3a8a';
+  const tieColor =
+    attireId === 'navy-suit'
+      ? '#991b1b'
+      : attireId === 'emerald-blazer'
+      ? '#0f172a'
+      : attireId === 'burgundy-vest'
+      ? '#b45309'
+      : '#1e3a8a';
   ctx.fillStyle = tieColor;
   ctx.beginPath();
   ctx.moveTo(cx - width * 0.028, neckCenterY + height * 0.036);
@@ -727,6 +869,139 @@ export function drawAttireOverlay(
   ctx.lineTo(cx + width * 0.115, shoulderTop + height * 0.012);
   ctx.closePath();
   ctx.fill();
+
+  ctx.restore();
+}
+
+/**
+ * Draws crisp vector studio eyeglasses aligned to the eye region with draggable offset and scale.
+ */
+export function drawEyeglassesOverlay(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  glassesId: EyeglassesPresetId,
+  offsetXNorm = 0,
+  offsetYNorm = 0,
+  scalePct = 100
+): void {
+  if (glassesId === 'none') return;
+
+  const cx = width * (0.5 + offsetXNorm);
+  const eyeY = height * (0.39 + offsetYNorm);
+  const s = Math.max(0.65, Math.min(1.45, scalePct / 100));
+
+  const lensW = width * 0.145 * s;
+  const lensH = height * 0.075 * s;
+  const bridgeGap = width * 0.048 * s;
+  const leftCx = cx - bridgeGap / 2 - lensW / 2;
+  const rightCx = cx + bridgeGap / 2 + lensW / 2;
+
+  const styles: Record<
+    Exclude<EyeglassesPresetId, 'none'>,
+    { stroke: string; lineW: number; roundness: number; fill: string }
+  > = {
+    'classic-black': {
+      stroke: '#111827',
+      lineW: Math.max(4, width * 0.009 * s),
+      roundness: Math.min(lensW, lensH) * 0.28,
+      fill: 'rgba(226, 232, 240, 0.14)',
+    },
+    'gold-round': {
+      stroke: '#d97706',
+      lineW: Math.max(2.6, width * 0.0052 * s),
+      roundness: Math.min(lensW, lensH) * 0.5,
+      fill: 'rgba(254, 243, 199, 0.11)',
+    },
+    'rimless-modern': {
+      stroke: '#94a3b8',
+      lineW: Math.max(1.8, width * 0.0032 * s),
+      roundness: Math.min(lensW, lensH) * 0.22,
+      fill: 'rgba(241, 245, 249, 0.16)',
+    },
+    'tortoise-scholar': {
+      stroke: '#78350f',
+      lineW: Math.max(4.2, width * 0.0092 * s),
+      roundness: Math.min(lensW, lensH) * 0.36,
+      fill: 'rgba(254, 249, 195, 0.10)',
+    },
+    'cat-eye-navy': {
+      stroke: '#1e3a8a',
+      lineW: Math.max(3.8, width * 0.0082 * s),
+      roundness: Math.min(lensW, lensH) * 0.32,
+      fill: 'rgba(219, 234, 254, 0.14)',
+    },
+  };
+
+  const cfg = styles[glassesId];
+
+  ctx.save();
+  ctx.strokeStyle = cfg.stroke;
+  ctx.lineWidth = cfg.lineW;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.shadowColor = 'rgba(15, 23, 42, 0.22)';
+  ctx.shadowBlur = Math.max(2, width * 0.005);
+  ctx.shadowOffsetY = Math.max(1, height * 0.002);
+
+  // Left & Right lenses
+  for (const [lx, isRight] of [
+    [leftCx, false],
+    [rightCx, true],
+  ] as const) {
+    const x0 = lx - lensW / 2;
+    const y0 = eyeY - lensH / 2;
+
+    ctx.fillStyle = cfg.fill;
+    ctx.beginPath();
+    if (glassesId === 'gold-round') {
+      ctx.ellipse(lx, eyeY, lensW * 0.48, lensH * 0.54, 0, 0, Math.PI * 2);
+    } else if (glassesId === 'cat-eye-navy') {
+      const lift = lensH * 0.18;
+      if (!isRight) {
+        ctx.moveTo(x0, y0 - lift);
+        ctx.lineTo(x0 + lensW, y0 + lift * 0.3);
+        ctx.quadraticCurveTo(x0 + lensW, y0 + lensH, x0 + lensW * 0.5, y0 + lensH);
+        ctx.quadraticCurveTo(x0, y0 + lensH, x0, y0 - lift);
+      } else {
+        ctx.moveTo(x0, y0 + lift * 0.3);
+        ctx.lineTo(x0 + lensW, y0 - lift);
+        ctx.quadraticCurveTo(x0 + lensW, y0 + lensH, x0 + lensW * 0.5, y0 + lensH);
+        ctx.quadraticCurveTo(x0, y0 + lensH, x0, y0 + lift * 0.3);
+      }
+      ctx.closePath();
+    } else {
+      ctx.roundRect(x0, y0, lensW, lensH, cfg.roundness);
+    }
+    ctx.fill();
+    ctx.stroke();
+
+    // Subtle glass sheen highlight
+    ctx.save();
+    ctx.shadowColor = 'transparent';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.38)';
+    ctx.lineWidth = Math.max(1.2, width * 0.0022 * s);
+    ctx.beginPath();
+    ctx.moveTo(x0 + lensW * 0.18, y0 + lensH * 0.36);
+    ctx.lineTo(x0 + lensW * 0.36, y0 + lensH * 0.18);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Nose bridge arc
+  ctx.beginPath();
+  ctx.moveTo(leftCx + lensW / 2 - cfg.lineW * 0.2, eyeY - lensH * 0.1);
+  ctx.quadraticCurveTo(cx, eyeY - lensH * 0.28, rightCx - lensW / 2 + cfg.lineW * 0.2, eyeY - lensH * 0.1);
+  ctx.stroke();
+
+  // Short temple arms toward ears
+  const templeLen = width * 0.052 * s;
+  ctx.beginPath();
+  ctx.moveTo(leftCx - lensW / 2, eyeY - lensH * 0.15);
+  ctx.lineTo(leftCx - lensW / 2 - templeLen, eyeY - lensH * 0.24);
+  ctx.moveTo(rightCx + lensW / 2, eyeY - lensH * 0.15);
+  ctx.lineTo(rightCx + lensW / 2 + templeLen, eyeY - lensH * 0.24);
+  ctx.stroke();
 
   ctx.restore();
 }
