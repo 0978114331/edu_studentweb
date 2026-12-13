@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import {
-  ArrowLeft,
   Sparkles,
   Trash2,
   AlertCircle,
@@ -35,8 +34,14 @@ import {
   type ChatHistoryMessage,
   type ChatSession,
 } from '@/lib/chatHistory';
+import {
+  resolveFloatingVisibilityFromScroll,
+  resolveFloatingVisibilityFromTouch,
+} from '@/lib/floatingHeader';
 import FormattedMessage from '@/components/FormattedMessage';
 import { AttachmentPreviewList, AttachmentTriggerButton } from '@/components/AttachmentBar';
+import CameraCaptureButton from '@/components/CameraCaptureButton';
+import FloatingWorkspaceBar from '@/components/FloatingWorkspaceBar';
 import VoiceInputButton from '@/components/VoiceInputButton';
 
 interface UiChatMessage {
@@ -380,16 +385,13 @@ export default function AssistantPage() {
       return;
     }
 
-    if (currentTop <= 16) {
-      setFloatingBackVisible(true);
-      return;
-    }
-
-    if (currentTop - prevTop > 8 && currentTop > 28) {
-      setFloatingBackVisible(false);
-    } else if (prevTop - currentTop > 4) {
-      setFloatingBackVisible(true);
-    }
+    setFloatingBackVisible((vis) =>
+      resolveFloatingVisibilityFromScroll({
+        scrollTop: currentTop,
+        prevScrollTop: prevTop,
+        currentlyVisible: vis,
+      })
+    );
   }
 
   function handleStreamTouchStart(e: React.TouchEvent<HTMLDivElement>) {
@@ -402,17 +404,14 @@ export default function AssistantPage() {
     if (e.touches.length !== 1 || touchStartYRef.current === null) return;
     const currentY = e.touches[0].clientY;
     const deltaY = currentY - touchStartYRef.current;
-    if (deltaY > 6) {
-      setFloatingBackVisible(true);
-      touchStartYRef.current = currentY;
-    } else if (deltaY < -10 && (scrollRef.current?.scrollTop ?? 0) > 12) {
-      setFloatingBackVisible(false);
-      touchStartYRef.current = currentY;
-    }
+    if (Math.abs(deltaY) < 4) return;
+    const scrollTop = scrollRef.current?.scrollTop ?? 0;
+    setFloatingBackVisible((vis) => resolveFloatingVisibilityFromTouch(deltaY, scrollTop, vis));
+    touchStartYRef.current = currentY;
   }
 
   function handleStreamWheel(e: React.WheelEvent<HTMLDivElement>) {
-    if (e.deltaY < -4) {
+    if (e.deltaY < -3) {
       setFloatingBackVisible(true);
     } else if (e.deltaY > 8 && (scrollRef.current?.scrollTop ?? 0) > 24) {
       setFloatingBackVisible(false);
@@ -431,25 +430,23 @@ export default function AssistantPage() {
         isDragging ? 'bg-brand-50/40 dark:bg-brand-950/20' : ''
       }`}
     >
-      {/* Slim Header Bar (clean without cluttered static Back pill) */}
-      <div className="shrink-0 border-b border-slate-200/70 dark:border-slate-800/80 bg-white/70 dark:bg-slate-950/70 backdrop-blur-md">
-        <div className="max-w-4xl mx-auto px-3 sm:px-4 h-12 sm:h-14 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <div className="grid place-items-center w-8 h-8 rounded-lg bg-gradient-to-br from-brand-500 to-accent-500 text-white shrink-0">
-              <Sparkles className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <h1 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
-                {isKm ? 'ជំនួយការឆាត AI' : 'AI Chat Assistant'}
-              </h1>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-1.5 shrink-0">
+      <FloatingWorkspaceBar
+        visible={floatingBackVisible}
+        onBack={() => {
+          if (window.history.length > 1) {
+            navigate(-1);
+          } else {
+            navigate('/');
+          }
+        }}
+        backLabel={isKm ? 'ត្រឡប់' : 'Back'}
+        backAriaLabel={isKm ? 'ត្រឡប់ក្រោយ' : 'Go back'}
+        rightActions={
+          <>
             <button
               type="button"
               onClick={() => setHistoryOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-full px-2.5 sm:px-3 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
               aria-label={t('chat.history')}
             >
               <History className="w-3.5 h-3.5" />
@@ -465,37 +462,15 @@ export default function AssistantPage() {
               <button
                 type="button"
                 onClick={startNewChat}
-                className="inline-flex items-center gap-1 rounded-full px-2.5 sm:px-3 py-1.5 text-xs font-medium bg-brand-600 text-white hover:bg-brand-700 transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold bg-brand-600 text-white hover:bg-brand-700 transition-colors whitespace-nowrap shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>{t('chat.newChat')}</span>
               </button>
             )}
-          </div>
-        </div>
-      </div>
-
-      {/* Scroll-Aware Floating Back Pill */}
-      <button
-        type="button"
-        onClick={() => {
-          if (window.history.length > 1) {
-            navigate(-1);
-          } else {
-            navigate('/');
-          }
-        }}
-        aria-label={isKm ? 'ត្រឡប់ក្រោយ' : 'Go back'}
-        title={isKm ? 'ត្រឡប់ក្រោយ' : 'Back'}
-        className={`fixed top-[7.6rem] sm:top-[8.1rem] left-3 sm:left-6 z-30 inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 min-h-[40px] text-xs font-semibold text-slate-700 dark:text-slate-100 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border border-slate-200/90 dark:border-slate-700/80 shadow-glass hover:bg-white dark:hover:bg-slate-800 transition-[opacity,transform] duration-200 ease-out whitespace-nowrap ${
-          floatingBackVisible
-            ? 'opacity-100 translate-y-0 scale-100'
-            : 'opacity-0 -translate-y-3 scale-95 pointer-events-none'
-        }`}
-      >
-        <ArrowLeft className="w-3.5 h-3.5" />
-        <span>{isKm ? 'ត្រឡប់' : 'Back'}</span>
-      </button>
+          </>
+        }
+      />
 
       {/* Centered Gemini-Style Conversation Stream */}
       <div
@@ -506,7 +481,7 @@ export default function AssistantPage() {
         onWheel={handleStreamWheel}
         className="flex-1 min-w-0 w-full overflow-y-auto overflow-x-hidden"
       >
-        <div className="w-full min-w-0 max-w-3xl mx-auto px-3.5 sm:px-4 pt-14 sm:pt-12 pb-5 sm:pb-10 space-y-5 sm:space-y-7">
+        <div className="w-full min-w-0 max-w-3xl mx-auto px-3.5 sm:px-4 pt-16 sm:pt-16 pb-5 sm:pb-10 space-y-5 sm:space-y-7">
           {messages.length === 0 && (
             <div className="py-2 sm:py-8">
               <div className="flex flex-col items-center text-center mb-5 sm:mb-8">
@@ -711,6 +686,17 @@ export default function AssistantPage() {
                   disabled={loading}
                   count={attachments.length}
                   onFilesAdded={(items) => {
+                    setError(null);
+                    setAttachments((prev) => [...prev, ...items]);
+                  }}
+                  onError={(msg) => setError(msg)}
+                  isKm={isKm}
+                />
+                <CameraCaptureButton
+                  variant="composer"
+                  disabled={loading}
+                  count={attachments.length}
+                  onCapture={(items) => {
                     setError(null);
                     setAttachments((prev) => [...prev, ...items]);
                   }}

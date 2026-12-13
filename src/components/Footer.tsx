@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom';
 import { Github, Twitter, Facebook, Youtube, Mail, ArrowUpRight } from 'lucide-react';
 import { useLang } from '@/context/LanguageContext';
+import { useSiteContent } from '@/context/SiteContentContext';
 
 const SOCIALS = [
   { icon: Github, href: 'https://github.com/', label: 'GitHub' },
@@ -12,6 +13,7 @@ const SOCIALS = [
 
 export default function Footer() {
   const { t, lang } = useLang();
+  const { get: c } = useSiteContent();
 
   const footerLinks = [
     {
@@ -58,7 +60,7 @@ export default function Footer() {
               </span>
             </Link>
             <p className="mt-3 text-sm text-slate-500 dark:text-slate-400 max-w-xs leading-relaxed">
-              {t('footer.tagline')}
+              {c('footer', 'tagline', t('footer.tagline'))}
             </p>
             <div className="flex items-center gap-2 mt-5">
               {SOCIALS.map((s) => (
@@ -99,8 +101,8 @@ export default function Footer() {
         </div>
 
         <div className="mt-10 pt-6 border-t border-slate-200/80 dark:border-slate-800/80 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400">
-          <p>© {new Date().getFullYear()} EDU. {t('footer.rights')}</p>
-          <p>{t('footer.built')}</p>
+          <p>© {new Date().getFullYear()} EDU. {c('footer', 'rights', t('footer.rights'))}</p>
+          <p>{c('footer', 'built', t('footer.built'))}</p>
         </div>
       </div>
     </footer>

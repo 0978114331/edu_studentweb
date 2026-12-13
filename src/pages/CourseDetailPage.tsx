@@ -11,6 +11,7 @@ import {
   EyeOff,
   FileDown,
   FileText,
+  Image as ImageIcon,
   Lightbulb,
   Loader2,
   Lock,
@@ -24,6 +25,10 @@ import { useLang } from '@/context/LanguageContext';
 import { computeCourseProgress, gradeQuiz } from '@/lib/lmsEngine';
 import { checkCourseAccess } from '@/lib/rbac';
 import FormattedMessage from '@/components/FormattedMessage';
+import { AttachmentPreviewList, AttachmentTriggerButton } from '@/components/AttachmentBar';
+import CameraCaptureButton from '@/components/CameraCaptureButton';
+import VoiceInputButton from '@/components/VoiceInputButton';
+import { formatFileSize, type ChatAttachment } from '@/lib/fileAttachments';
 import { exportMarkdownAsPdf } from '@/lib/pdfExport';
 import { translateCourseLevel, translateGradeLevel, translateLessonType } from '@/lib/i18nCatalog';
 import { streamAssistantChat } from '@/lib/aiClient';
@@ -57,9 +62,11 @@ export default function CourseDetailPage() {
   const [revealedExerciseIds, setRevealedExerciseIds] = useState<Record<string, boolean>>({});
   const [inlineAiOpen, setInlineAiOpen] = useState(false);
   const [inlineAiMessages, setInlineAiMessages] = useState<
-    { id: string; role: 'user' | 'assistant'; content: string }[]
+    { id: string; role: 'user' | 'assistant'; content: string; attachments?: ChatAttachment[] }[]
   >([]);
   const [inlineAiInput, setInlineAiInput] = useState('');
+  const [inlineAiAttachments, setInlineAiAttachments] = useState<ChatAttachment[]>([]);
+  const [inlineAiError, setInlineAiError] = useState<string | null>(null);
   const [inlineAiStreaming, setInlineAiStreaming] = useState(false);
 
   useEffect(() => {
@@ -70,6 +77,8 @@ export default function CourseDetailPage() {
     setRevealedExerciseIds({});
     setInlineAiOpen(false);
     setInlineAiMessages([]);
+    setInlineAiAttachments([]);
+    setInlineAiError(null);
   }, [id]);
 
   if (!course) {
@@ -142,25 +151,57 @@ export default function CourseDetailPage() {
     setRevealedExerciseIds((prev) => ({ ...prev, [exId]: !prev[exId] }));
   }
 
-  async function askInlineCourseAi(promptText: string) {
+  async function askInlineCourseAi(promptText: string, explicitAttachments?: ChatAttachment[]) {
     if (!course || !currentLesson || inlineAiStreaming) return;
+    const activeAttachments = explicitAttachments ?? inlineAiAttachments;
     const trimmed = promptText.trim();
-    if (!trimmed) return;
+    if (!trimmed && activeAttachments.length === 0) return;
+
+    const effectivePrompt =
+      trimmed ||
+      (isKm
+        ? 'សូមពិនិត្យមើលរូបភាព ឬឯកសារនេះ ហើយជួយពន្យល់ឱ្យច្បាស់លាស់តាមមេរៀន។'
+        : 'Please inspect the attached photo or file and explain it clearly for this lesson.');
 
     setInlineAiOpen(true);
     setInlineAiInput('');
+    setInlineAiAttachments([]);
+    setInlineAiError(null);
 
-    const userMsg = { id: `u-${Date.now()}`, role: 'user' as const, content: trimmed };
+    const userMsg = {
+      id: `u-${Date.now()}`,
+      role: 'user' as const,
+      content: effectivePrompt,
+      attachments: activeAttachments.length > 0 ? activeAttachments : undefined,
+    };
     const botId = `a-${Date.now() + 1}`;
     const lessonTitle = isKm ? currentLesson.titleKm : currentLesson.titleEn;
     const lessonBody = (isKm ? currentLesson.contentKm : currentLesson.contentEn).slice(0, 1400);
     const courseTitle = isKm ? course.titleKm : course.titleEn;
 
     const historyForApi = [
-      ...inlineAiMessages.slice(-4).map((m) => ({ role: m.role, content: m.content })),
+      ...inlineAiMessages.slice(-4).map((m) => ({
+        role: m.role,
+        content: m.content,
+        attachments: m.attachments?.map(({ name, mimeType, kind, data }) => ({
+          name,
+          mimeType,
+          kind,
+          data,
+        })),
+      })),
       {
         role: 'user' as const,
-        content: `[Course Context: ${courseTitle} | Lesson: ${lessonTitle}]\n${lessonBody}\n\nStudent Question: ${trimmed}`,
+        content: `[Course Context: ${courseTitle} | Lesson: ${lessonTitle}]\n${lessonBody}\n\nStudent Question: ${effectivePrompt}`,
+        attachments:
+          activeAttachments.length > 0
+            ? activeAttachments.map(({ name, mimeType, kind, data }) => ({
+                name,
+                mimeType,
+                kind,
+                data,
+              }))
+            : undefined,
       },
     ];
 
@@ -453,7 +494,36 @@ export default function CourseDetailPage() {
                               }`}
                             >
                               {msg.role === 'user' ? (
-                                <p className="whitespace-pre-wrap">{msg.content}</p>
+                                <div className="space-y-2">
+                                  {msg.attachments && msg.attachments.length > 0 && (
+                                    <div className="flex flex-wrap gap-2">
+                                      {msg.attachments.map((att) =>
+                                        att.kind === 'image' && att.previewUrl ? (
+                                          <img
+                                            key={att.id}
+                                            src={att.previewUrl}
+                                            alt={att.name}
+                                            className="w-24 h-20 rounded-lg object-cover border border-white/25"
+                                          />
+                                        ) : (
+                                          <span
+                                            key={att.id}
+                                            className="inline-flex items-center gap-1 rounded-lg bg-white/15 px-2 py-1 text-[11px]"
+                                          >
+                                            {att.kind === 'image' ? (
+                                              <ImageIcon className="w-3 h-3" />
+                                            ) : (
+                                              <FileText className="w-3 h-3" />
+                                            )}
+                                            <span className="truncate max-w-[120px]">{att.name}</span>
+                                            <span>({formatFileSize(att.size)})</span>
+                                          </span>
+                                        )
+                                      )}
+                                    </div>
+                                  )}
+                                  <p className="whitespace-pre-wrap">{msg.content}</p>
+                                </div>
                               ) : msg.content ? (
                                 <FormattedMessage content={msg.content} />
                               ) : (
@@ -467,30 +537,81 @@ export default function CourseDetailPage() {
                         </div>
                       )}
 
+                      {inlineAiError && (
+                        <div className="rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 px-3 py-2 text-xs text-rose-600 dark:text-rose-400">
+                          {inlineAiError}
+                        </div>
+                      )}
+
                       <form
                         onSubmit={(e) => {
                           e.preventDefault();
                           askInlineCourseAi(inlineAiInput);
                         }}
-                        className="flex items-center gap-2"
+                        className="rounded-2xl border border-slate-200/90 dark:border-slate-700 bg-white dark:bg-slate-900 p-2 space-y-1.5"
                       >
-                        <input
-                          value={inlineAiInput}
-                          onChange={(e) => setInlineAiInput(e.target.value)}
-                          placeholder={t('courses.inlineAiPlaceholder')}
-                          className="input !py-2 !min-h-[40px] text-xs flex-1"
+                        <AttachmentPreviewList
+                          attachments={inlineAiAttachments}
+                          onRemove={(attId) =>
+                            setInlineAiAttachments((prev) => prev.filter((a) => a.id !== attId))
+                          }
+                          isKm={isKm}
                         />
-                        <button
-                          type="submit"
-                          disabled={inlineAiStreaming || !inlineAiInput.trim()}
-                          className="btn-primary !py-2 !px-3.5 !min-h-[40px] text-xs shrink-0"
-                        >
-                          {inlineAiStreaming ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          ) : (
-                            <Send className="w-3.5 h-3.5" />
-                          )}
-                        </button>
+                        <div className="flex items-center gap-1.5">
+                          <AttachmentTriggerButton
+                            variant="composer"
+                            disabled={inlineAiStreaming}
+                            count={inlineAiAttachments.length}
+                            onFilesAdded={(items) => {
+                              setInlineAiError(null);
+                              setInlineAiAttachments((prev) => [...prev, ...items]);
+                            }}
+                            onError={(msg) => setInlineAiError(msg)}
+                            isKm={isKm}
+                          />
+                          <CameraCaptureButton
+                            variant="composer"
+                            disabled={inlineAiStreaming}
+                            count={inlineAiAttachments.length}
+                            onCapture={(items) => {
+                              setInlineAiError(null);
+                              setInlineAiAttachments((prev) => [...prev, ...items]);
+                            }}
+                            onError={(msg) => setInlineAiError(msg)}
+                            isKm={isKm}
+                          />
+                          <VoiceInputButton
+                            disabled={inlineAiStreaming}
+                            isKm={isKm}
+                            onAppendTranscript={(spoken) =>
+                              setInlineAiInput((prev) =>
+                                prev.trim() ? `${prev.trimEnd()} ${spoken}` : spoken
+                              )
+                            }
+                            onError={(msg) => setInlineAiError(msg)}
+                          />
+                          <input
+                            value={inlineAiInput}
+                            onChange={(e) => setInlineAiInput(e.target.value)}
+                            placeholder={t('courses.inlineAiPlaceholder')}
+                            className="flex-1 min-w-0 bg-transparent px-2 py-1.5 text-xs sm:text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none"
+                          />
+                          <button
+                            type="submit"
+                            disabled={
+                              inlineAiStreaming ||
+                              (!inlineAiInput.trim() && inlineAiAttachments.length === 0)
+                            }
+                            aria-label={isKm ? 'ផ្ញើសំណួរទៅ AI' : 'Send question to AI'}
+                            className="btn-primary !py-2 !px-3.5 !min-h-[38px] text-xs shrink-0"
+                          >
+                            {inlineAiStreaming ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Send className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                        </div>
                       </form>
                     </section>
                   )}

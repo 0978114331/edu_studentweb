@@ -236,7 +236,7 @@ export async function runVirtualTryOn(params: {
 
   const contentType = response.headers.get('content-type') ?? '';
   if (!contentType.includes('application/json')) {
-    throw new Error('Studio enhancement endpoint is unavailable on this preview.');
+    throw new Error('Studio enhancement API endpoint is unavailable on this preview.');
   }
 
   const payload = (await response.json().catch(() => ({}))) as {

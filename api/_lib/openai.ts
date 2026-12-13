@@ -342,14 +342,16 @@ export async function generateOpenAiImage(params: {
             ? '1024x1792'
             : '1024x1024',
     },
+    { model: 'dall-e-2', size: '1024x1024' },
   ];
 
   let firstErr: unknown;
   let lastErr: unknown;
   for (const cfg of tryModels) {
+    const promptForModel = cfg.model === 'dall-e-2' ? fullPrompt.slice(0, 950) : fullPrompt;
     const body: Record<string, unknown> = {
       model: cfg.model,
-      prompt: fullPrompt,
+      prompt: promptForModel,
       size: cfg.size,
       n: 1,
     };

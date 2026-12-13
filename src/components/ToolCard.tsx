@@ -54,9 +54,9 @@ export default function ToolCard({ tool, isFavorite, onToggleFavorite }: ToolCar
       </Link>
 
       {/* Rich tablet & desktop card */}
-      <div className="hidden sm:flex card p-5 flex-col gap-3 group hover:border-brand-300 dark:hover:border-brand-700 transition">
+      <div className="hidden sm:flex card edu-desktop-lift p-5 flex-col gap-3 group hover:border-brand-300 dark:hover:border-brand-700">
         <div className="flex items-start justify-between">
-          <div className="grid place-items-center w-12 h-12 rounded-xl bg-brand-50 dark:bg-brand-950/60 text-brand-600 dark:text-brand-400 group-hover:scale-105 transition-transform">
+          <div className="grid place-items-center w-12 h-12 rounded-xl bg-brand-50 dark:bg-brand-950/60 text-brand-600 dark:text-brand-400 group-hover:scale-110 group-hover:rotate-3 transition-transform duration-300">
             <Icon className="w-6 h-6" />
           </div>
           <div className="flex items-center gap-2">
@@ -110,7 +110,7 @@ export default function ToolCard({ tool, isFavorite, onToggleFavorite }: ToolCar
             {tool.is_pro ? <Lock className="w-3.5 h-3.5" /> : null}
             {t('common.openTool')}
           </span>
-          <ArrowRight className="w-4 h-4" />
+          <ArrowRight className="w-4 h-4 transition-transform duration-200 group-hover:translate-x-1" />
         </Link>
       </div>
     </>

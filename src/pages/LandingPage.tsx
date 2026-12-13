@@ -316,7 +316,7 @@ export default function LandingPage() {
       <section className="hidden md:block relative overflow-hidden bg-gradient-to-b from-[#EFF6FF] via-white to-[#F1F5F9] dark:from-brand-950/30 dark:via-slate-950 dark:to-slate-950 pt-10 pb-14">
         <div className="section">
           <div className="grid grid-cols-12 gap-8 items-center">
-            <div className="col-span-12 lg:col-span-6">
+            <div className="col-span-12 lg:col-span-6 animate-edu-reveal">
               <p className="text-xs font-bold tracking-wider uppercase text-brand-600 dark:text-brand-400 mb-2">
                 {c('hero', 'badge', t('hero.slogan'))}
               </p>
@@ -373,8 +373,8 @@ export default function LandingPage() {
               </div>
             </div>
 
-            <div className="col-span-12 lg:col-span-6">
-              <div className="relative rounded-3xl overflow-hidden border border-slate-200/80 dark:border-slate-800 shadow-2xl bg-white dark:bg-slate-900">
+            <div className="col-span-12 lg:col-span-6 animate-edu-reveal [animation-delay:90ms]">
+              <div className="relative rounded-3xl overflow-hidden border border-slate-200/80 dark:border-slate-800 shadow-2xl bg-white dark:bg-slate-900 sm:hover:-translate-y-1 transition-transform duration-300">
                 <img
                   src={heroStudentsImg}
                   alt={isKm ? 'សិស្ស EDU កំពុងរៀនជាមួយគ្នា' : 'EDU Students learning together'}
@@ -412,9 +412,9 @@ export default function LandingPage() {
                 <Link
                   key={item.titleEn}
                   to={item.to}
-                  className="card p-4 text-center flex flex-col items-center hover:border-brand-400 transition group"
+                  className="card edu-desktop-lift p-4 text-center flex flex-col items-center hover:border-brand-400 group"
                 >
-                  <div className={`grid place-items-center w-11 h-11 rounded-2xl ${item.tone} mb-2.5 group-hover:scale-105 transition-transform`}>
+                  <div className={`grid place-items-center w-11 h-11 rounded-2xl ${item.tone} mb-2.5 group-hover:scale-110 group-hover:rotate-3 transition-transform duration-300`}>
                     <Icon className="w-5 h-5" />
                   </div>
                   <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
@@ -480,9 +480,9 @@ export default function LandingPage() {
                 <Link
                   key={h.titleEn}
                   to={h.to}
-                  className="rounded-xl bg-slate-50/90 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800 p-3.5 text-center hover:border-brand-300 dark:hover:border-brand-700 transition flex flex-col items-center"
+                  className="rounded-xl bg-slate-50/90 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800 p-3.5 text-center hover:border-brand-300 dark:hover:border-brand-700 edu-desktop-lift flex flex-col items-center group"
                 >
-                  <div className={`grid place-items-center w-10 h-10 rounded-xl ${h.tone} mb-2`}>
+                  <div className={`grid place-items-center w-10 h-10 rounded-xl ${h.tone} mb-2 group-hover:scale-110 transition-transform duration-300`}>
                     <Icon className="w-5 h-5" />
                   </div>
                   <div className="text-xs font-bold text-slate-900 dark:text-slate-100 leading-snug">
@@ -520,7 +520,7 @@ export default function LandingPage() {
               <Link
                 key={course.id}
                 to={`/courses/${course.id}`}
-                className="card overflow-hidden flex flex-col group"
+                className="card edu-desktop-lift overflow-hidden flex flex-col group"
               >
                 {course.coverUrl && (
                   <div className="h-28 sm:h-40 overflow-hidden bg-slate-100 dark:bg-slate-800">
@@ -576,7 +576,7 @@ export default function LandingPage() {
           {activeCommunityPosts.map((post) => {
             const trPost = translateCommunityPost(post, lang);
             return (
-              <Link key={post.id} to="/community" className="card p-5 flex flex-col">
+              <Link key={post.id} to="/community" className="card edu-desktop-lift p-5 flex flex-col">
                 <div className="text-xs font-semibold text-brand-600 dark:text-brand-400 uppercase tracking-wide">
                   {translatePostType(post.type, lang)} · {translateSubjectSlug(post.subject, lang)}
                 </div>
@@ -611,8 +611,8 @@ export default function LandingPage() {
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
           {FEATURES.map((f) => (
-            <Link key={f.key} to={f.to} className="card p-6 group">
-              <div className="grid place-items-center w-12 h-12 rounded-xl bg-gradient-to-br from-brand-500/15 to-accent-500/15 text-brand-600 dark:text-brand-400 mb-4 group-hover:scale-105 transition-transform">
+            <Link key={f.key} to={f.to} className="card edu-desktop-lift p-6 group">
+              <div className="grid place-items-center w-12 h-12 rounded-xl bg-gradient-to-br from-brand-500/15 to-accent-500/15 text-brand-600 dark:text-brand-400 mb-4 group-hover:scale-110 group-hover:rotate-3 transition-transform duration-300">
                 <f.icon className="w-6 h-6" />
               </div>
               <h3 className="font-semibold text-lg">{c('features', `${f.key}.title`, t(`feature.${f.key}.title`))}</h3>
@@ -785,10 +785,10 @@ export default function LandingPage() {
         <div className="rounded-3xl bg-gradient-to-r from-[#1D63D8] via-[#2475F5] to-[#1D4ED8] text-white p-7 sm:p-9 shadow-xl flex flex-col md:flex-row items-center justify-between gap-6">
           <div>
             <h2 className="text-xl sm:text-2xl font-extrabold">
-              {isKm ? 'រៀនជាមួយ EDU អភិវឌ្ឍជំនាញជារៀងរាល់ថ្ងៃ' : 'Learn with EDU. Grow Every Day.'}
+              {c('banner', 'title', isKm ? 'រៀនជាមួយ EDU អភិវឌ្ឍជំនាញជារៀងរាល់ថ្ងៃ' : 'Learn with EDU. Grow Every Day.')}
             </h2>
             <p className="text-sm text-blue-100 mt-1">
-              {t('hero.slogan')}
+              {c('banner', 'subtitle', t('hero.slogan'))}
             </p>
           </div>
           <div className="grid grid-cols-3 gap-6 sm:gap-10 text-center">

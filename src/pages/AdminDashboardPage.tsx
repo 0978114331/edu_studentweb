@@ -24,15 +24,19 @@ import {
   Eye,
   EyeOff,
   CheckCircle2,
+  Search,
+  Database,
 } from 'lucide-react';
 import type { AITool, Resource, Profile, Purchase, Testimonial, SiteContentRow, Role } from '@/lib/supabase';
-import { supabase } from '@/lib/supabase';
+import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import { findMissingCatalogTools } from '@/lib/toolCatalogSync';
 import { useAuth } from '@/context/AuthContext';
 import { useLang } from '@/context/LanguageContext';
 import { useSiteContent } from '@/context/SiteContentContext';
 import { useEducation } from '@/context/EducationContext';
 import { TOOL_CATEGORIES, RESOURCE_TYPES, getToolIcon, TOOL_ICONS } from '@/data/catalog';
+import { SUBJECTS } from '@/data/lmsCatalog';
+import type { CourseItem, GradeLevel, SubjectSlug } from '@/lib/lmsEngine';
 import {
   translateCategory,
   translateCreator,
@@ -62,6 +66,9 @@ export default function AdminDashboardPage() {
     courses,
     posts,
     reports,
+    supabaseSyncStatus,
+    createCourse,
+    updateCourse,
     deleteCourse,
     deletePost,
     setPostStatus,
@@ -92,6 +99,9 @@ export default function AdminDashboardPage() {
   const [showResourceModal, setShowResourceModal] = useState(false);
   const [editingTestimonial, setEditingTestimonial] = useState<Testimonial | null>(null);
   const [showTestimonialModal, setShowTestimonialModal] = useState(false);
+  const [editingCourse, setEditingCourse] = useState<CourseItem | null>(null);
+  const [showCourseModal, setShowCourseModal] = useState(false);
+  const [courseSearch, setCourseSearch] = useState('');
 
   // Content management
   const { content, refresh: refreshContent } = useSiteContent();
@@ -309,6 +319,30 @@ export default function AdminDashboardPage() {
     setTimeout(() => setContentMsg(null), 3000);
   }
 
+  async function addContentKey(section: string, key: string, valueEn: string, valueKm: string) {
+    setContentSaving(true);
+    const { error } = await supabase.from('site_content').upsert(
+      {
+        section: section.trim(),
+        key: key.trim(),
+        value_en: valueEn,
+        value_km: valueKm,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'section,key' }
+    );
+    setContentSaving(false);
+    if (error) {
+      setContentMsg('Error: ' + error.message);
+      return false;
+    }
+    setContentMsg(t('admin.codeChanged'));
+    setContentSection(section.trim());
+    refreshContent();
+    setTimeout(() => setContentMsg(null), 3000);
+    return true;
+  }
+
   return (
     <div className="pt-16 min-h-screen">
       <div className="section py-10">
@@ -524,15 +558,43 @@ export default function AdminDashboardPage() {
             {/* Courses */}
             {tab === 'courses' && (
               <div>
-                <div className="flex items-center justify-between mb-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
                   <h2 className="text-xl font-bold">
                     {t('admin.courses')} ({courses.length})
                   </h2>
-                  <Link to="/teacher" className="btn-primary text-sm">
-                    <Plus className="w-4 h-4" />
-                    {t('teacher.createCourse')}
-                  </Link>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingCourse(null);
+                        setShowCourseModal(true);
+                      }}
+                      className="btn-primary text-sm"
+                    >
+                      <Plus className="w-4 h-4" />
+                      {t('teacher.createCourse')}
+                    </button>
+                    <Link to="/teacher" className="btn-outline text-sm">
+                      <ExternalLink className="w-4 h-4" />
+                      {lang === 'km' ? 'គ្រប់គ្រងមេរៀន & Quiz' : 'Lessons Studio'}
+                    </Link>
+                  </div>
                 </div>
+
+                <div className="relative mb-4">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    value={courseSearch}
+                    onChange={(e) => setCourseSearch(e.target.value)}
+                    placeholder={
+                      lang === 'km'
+                        ? 'ស្វែងរកវគ្គសិក្សាតាមឈ្មោះ មុខវិជ្ជា ឬគ្រូបង្រៀន...'
+                        : 'Filter courses by title, subject, or instructor...'
+                    }
+                    className="input !pl-10"
+                  />
+                </div>
+
                 <div className="card overflow-hidden">
                   <div className="overflow-x-auto">
                     <table className="w-full text-sm">
@@ -546,52 +608,80 @@ export default function AdminDashboardPage() {
                         </tr>
                       </thead>
                       <tbody>
-                        {courses.map((course) => (
-                          <tr
-                            key={course.id}
-                            className="border-t border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900/30"
-                          >
-                            <td className="p-3">
-                              <div className="font-medium">
-                                {lang === 'km' ? course.titleKm : course.titleEn}
-                              </div>
-                              <div className="text-xs text-slate-400 capitalize">
-                                {translateSubjectSlug(course.subject, lang)}
-                              </div>
-                            </td>
-                            <td className="p-3 text-slate-600 dark:text-slate-300">
-                              {course.teacherName}
-                            </td>
-                            <td className="p-3 text-slate-500">
-                              {course.lessons.length} · {course.quiz.length}
-                            </td>
-                            <td className="p-3">
-                              {course.isPremium ? (
-                                <span className="badge-pro">{t('common.pro')}</span>
-                              ) : (
-                                <span className="badge-free">{t('common.free')}</span>
-                              )}
-                            </td>
-                            <td className="p-3">
-                              <div className="flex items-center gap-1">
-                                <Link
-                                  to={`/courses/${course.id}`}
-                                  className="btn-ghost !p-2"
-                                  aria-label={`Open ${course.titleEn}`}
-                                >
-                                  <ExternalLink className="w-4 h-4" />
-                                </Link>
-                                <button
-                                  onClick={() => deleteCourse(course.id)}
-                                  className="btn-ghost !p-2 text-rose-500 hover:text-rose-600"
-                                  aria-label={`Delete ${course.titleEn}`}
-                                >
-                                  <Trash2 className="w-4 h-4" />
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        ))}
+                        {courses
+                          .filter((course) => {
+                            const qLower = courseSearch.trim().toLowerCase();
+                            if (!qLower) return true;
+                            return (
+                              course.titleEn.toLowerCase().includes(qLower) ||
+                              course.titleKm.toLowerCase().includes(qLower) ||
+                              course.teacherName.toLowerCase().includes(qLower) ||
+                              course.subject.toLowerCase().includes(qLower)
+                            );
+                          })
+                          .map((course) => (
+                            <tr
+                              key={course.id}
+                              className="border-t border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900/30"
+                            >
+                              <td className="p-3">
+                                <div className="font-medium">
+                                  {lang === 'km' ? course.titleKm : course.titleEn}
+                                </div>
+                                <div className="text-xs text-slate-400 capitalize">
+                                  {translateSubjectSlug(course.subject, lang)}
+                                  {course.gradeLevel ? ` · G${course.gradeLevel}` : ''}
+                                </div>
+                              </td>
+                              <td className="p-3 text-slate-600 dark:text-slate-300">
+                                {course.teacherName}
+                              </td>
+                              <td className="p-3 text-slate-500 tabular-nums">
+                                {course.lessons.length} · {course.quiz.length}
+                              </td>
+                              <td className="p-3">
+                                {course.isPremium ? (
+                                  <span className="badge-pro">{t('common.pro')}</span>
+                                ) : (
+                                  <span className="badge-free">{t('common.free')}</span>
+                                )}
+                              </td>
+                              <td className="p-3">
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingCourse(course);
+                                      setShowCourseModal(true);
+                                    }}
+                                    className="btn-ghost !p-2"
+                                    aria-label={`Edit ${course.titleEn}`}
+                                  >
+                                    <Pencil className="w-4 h-4" />
+                                  </button>
+                                  <Link
+                                    to={`/courses/${course.id}`}
+                                    className="btn-ghost !p-2"
+                                    aria-label={`Open ${course.titleEn}`}
+                                  >
+                                    <ExternalLink className="w-4 h-4" />
+                                  </Link>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (confirm(t('admin.confirmDelete'))) {
+                                        deleteCourse(course.id);
+                                      }
+                                    }}
+                                    className="btn-ghost !p-2 text-rose-500 hover:text-rose-600"
+                                    aria-label={`Delete ${course.titleEn}`}
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          ))}
                       </tbody>
                     </table>
                   </div>
@@ -880,6 +970,7 @@ export default function AdminDashboardPage() {
                 saving={contentSaving}
                 msg={contentMsg}
                 onSave={saveContentRow}
+                onAddKey={addContentKey}
               />
             )}
 
@@ -936,6 +1027,58 @@ export default function AdminDashboardPage() {
                 </div>
 
                 <div className="card p-6 space-y-3">
+                  <h2 className="text-lg font-bold flex items-center gap-2">
+                    <Database className="w-5 h-5 text-brand-500" />
+                    {lang === 'km' ? 'ការតភ្ជាប់ទិន្នន័យ Supabase Cloud' : 'Supabase Database Sync'}
+                  </h2>
+                  <p className="text-sm text-slate-500 dark:text-slate-400">
+                    {lang === 'km'
+                      ? 'ស្ថានភាពតារាង Auth, CMS, វគ្គសិក្សា និងសហគមន៍។'
+                      : 'Cloud persistence status for Auth, CMS, Courses, and Community.'}
+                  </p>
+                  <div className="space-y-2 text-sm pt-2">
+                    <div className="flex justify-between py-2 border-b border-slate-100 dark:border-slate-800">
+                      <span>{lang === 'km' ? 'ការកំណត់ Supabase Env' : 'Supabase Client Config'}</span>
+                      <span
+                        className={`font-semibold ${
+                          isSupabaseConfigured ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600'
+                        }`}
+                      >
+                        {isSupabaseConfigured
+                          ? lang === 'km'
+                            ? 'បានតភ្ជាប់ Cloud'
+                            : 'Cloud Connected'
+                          : lang === 'km'
+                            ? 'Demo Local Mode'
+                            : 'Demo Local Mode'}
+                      </span>
+                    </div>
+                    <div className="flex justify-between py-2">
+                      <span>{lang === 'km' ? 'តារាង Courses & Community' : 'Courses & Community Sync'}</span>
+                      <span
+                        className={`font-semibold ${
+                          supabaseSyncStatus === 'synced'
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-slate-500'
+                        }`}
+                      >
+                        {supabaseSyncStatus === 'synced'
+                          ? lang === 'km'
+                            ? 'Synced ជាមួយ Supabase'
+                            : 'Synced with Supabase'
+                          : supabaseSyncStatus === 'fallback'
+                            ? lang === 'km'
+                              ? 'Local Fallback (ត្រូវការ Migration ថ្មី)'
+                              : 'Local Fallback (Run SQL Migration)'
+                            : lang === 'km'
+                              ? 'រក្សាទុកក្នុងឧបករណ៍'
+                              : 'LocalStorage Mode'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="card p-6 space-y-3 md:col-span-2">
                   <h2 className="text-lg font-bold">
                     {lang === 'km' ? 'គណនីតួនាទីសាកល្បង (RBAC)' : 'Demo Role Accounts'}
                   </h2>
@@ -944,7 +1087,7 @@ export default function AdminDashboardPage() {
                       ? 'ប្រើគណនីខាងក្រោមដើម្បីសាកល្បងសិទ្ធិ Student, Teacher និង Admin។'
                       : 'Use these built-in test accounts when running in demo mode.'}
                   </p>
-                  <div className="space-y-2 text-xs font-mono pt-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs font-mono pt-1">
                     <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60">
                       Student: student@edu.app / password123
                     </div>
@@ -1006,6 +1149,25 @@ export default function AdminDashboardPage() {
               setTestimonials((prev) => [saved, ...prev]);
             }
             setShowTestimonialModal(false);
+          }}
+        />
+      )}
+
+      {/* Course create/edit modal */}
+      {showCourseModal && (
+        <CourseModal
+          course={editingCourse}
+          onClose={() => setShowCourseModal(false)}
+          onSave={(payload) => {
+            if (editingCourse) {
+              updateCourse(editingCourse.id, payload);
+            } else {
+              createCourse({
+                ...payload,
+                teacherId: session.user.id,
+              });
+            }
+            setShowCourseModal(false);
           }}
         />
       )}
@@ -1277,32 +1439,72 @@ const CONTENT_SECTIONS = [
   { key: 'faq', labelEn: 'FAQ Section', labelKm: 'ផ្នែកសំណួរញឹកញាប់' },
   { key: 'contact', labelEn: 'Contact Section', labelKm: 'ផ្នែកទំនាក់ទំនង' },
   { key: 'pricing', labelEn: 'Pricing Section', labelKm: 'ផ្នែកតម្លៃ' },
+  { key: 'banner', labelEn: 'Bottom Banner', labelKm: 'ផ្ទាំងខាងក្រោម' },
+  { key: 'footer', labelEn: 'Footer', labelKm: 'ផ្នែកខាងក្រោម (Footer)' },
 ];
 
-function ContentCMSEditor({ content, contentSection, setContentSection, saving, msg, onSave }: {
+function ContentCMSEditor({ content, contentSection, setContentSection, saving, msg, onSave, onAddKey }: {
   content: Record<string, SiteContentRow>;
   contentSection: string;
   setContentSection: (s: string) => void;
   saving: boolean;
   msg: string | null;
   onSave: (row: SiteContentRow, valueEn: string, valueKm: string) => void;
+  onAddKey: (section: string, key: string, valueEn: string, valueKm: string) => Promise<boolean>;
 }) {
   const { lang } = useLang();
+  const [newKey, setNewKey] = useState('');
+  const [newEn, setNewEn] = useState('');
+  const [newKm, setNewKm] = useState('');
+  const [showAddForm, setShowAddForm] = useState(false);
+
+  const knownKeys = new Set(CONTENT_SECTIONS.map((s) => s.key));
+  const extraSections = Array.from(
+    new Set(Object.values(content).map((r) => r.section))
+  ).filter((s) => !knownKeys.has(s));
+
   const sectionRows = Object.values(content).filter((r) => r.section === contentSection);
+
+  async function handleAddSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newKey.trim()) return;
+    const ok = await onAddKey(contentSection, newKey.trim(), newEn, newKm);
+    if (ok) {
+      setNewKey('');
+      setNewEn('');
+      setNewKm('');
+      setShowAddForm(false);
+    }
+  }
 
   return (
     <div>
-      <h2 className="text-xl font-bold mb-4">
-        {lang === 'km' ? 'ការគ្រប់គ្រងខ្លឹមសារគេហទំព័រ' : 'Content Management'}
-      </h2>
-      <p className="text-sm text-slate-500 dark:text-slate-400 mb-4">
-        {lang === 'km'
-          ? 'កែប្រែខ្លឹមសារទំព័រនៅទីនេះ។ ការផ្លាស់ប្តូរនឹងបង្ហាញភ្លាមៗនៅលើគេហទំព័រ។'
-          : 'Edit page content here. Changes appear instantly on the frontend.'}
-      </p>
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+        <div>
+          <h2 className="text-xl font-bold">
+            {lang === 'km' ? 'ការគ្រប់គ្រងខ្លឹមសារគេហទំព័រ' : 'Content Management'}
+          </h2>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+            {lang === 'km'
+              ? 'កែប្រែខ្លឹមសារទំព័រនៅទីនេះ។ ការផ្លាស់ប្តូរនឹងបង្ហាញភ្លាមៗនៅលើគេហទំព័រ។'
+              : 'Edit page content here. Changes appear instantly on the frontend.'}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setShowAddForm((o) => !o)}
+          className="btn-outline text-xs sm:text-sm"
+        >
+          <Plus className="w-4 h-4" />
+          {lang === 'km' ? 'បន្ថែម Key ខ្លឹមសារថ្មី' : 'Add Content Key'}
+        </button>
+      </div>
 
       <div className="flex flex-wrap gap-2 mb-6">
-        {CONTENT_SECTIONS.map((s) => (
+        {[
+          ...CONTENT_SECTIONS,
+          ...extraSections.map((s) => ({ key: s, labelEn: s, labelKm: s })),
+        ].map((s) => (
           <button
             key={s.key}
             onClick={() => setContentSection(s.key)}
@@ -1312,6 +1514,44 @@ function ContentCMSEditor({ content, contentSection, setContentSection, saving, 
           </button>
         ))}
       </div>
+
+      {showAddForm && (
+        <form onSubmit={handleAddSubmit} className="card p-4 mb-5 space-y-3 border-brand-200 dark:border-brand-800">
+          <div className="text-xs font-bold text-brand-600 dark:text-brand-400">
+            {lang === 'km' ? `បន្ថែមក្នុងផ្នែក "${contentSection}"` : `New key in "${contentSection}"`}
+          </div>
+          <input
+            required
+            value={newKey}
+            onChange={(e) => setNewKey(e.target.value)}
+            placeholder={lang === 'km' ? 'ឈ្មោះ Key (ឧ. tagline)' : 'Key name (e.g. tagline)'}
+            className="input text-sm font-mono"
+          />
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <input
+              value={newEn}
+              onChange={(e) => setNewEn(e.target.value)}
+              placeholder="English value"
+              className="input text-sm"
+            />
+            <input
+              value={newKm}
+              onChange={(e) => setNewKm(e.target.value)}
+              placeholder="ខ្មែរ (Khmer value)"
+              className="input text-sm"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setShowAddForm(false)} className="btn-ghost text-xs">
+              {lang === 'km' ? 'បោះបង់' : 'Cancel'}
+            </button>
+            <button type="submit" disabled={saving || !newKey.trim()} className="btn-primary text-xs">
+              {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+              {lang === 'km' ? 'រក្សាទុក Key' : 'Save Key'}
+            </button>
+          </div>
+        </form>
+      )}
 
       {msg && (
         <div className="text-sm text-accent-600 dark:text-accent-400 bg-accent-50 dark:bg-accent-950/40 rounded-lg p-3 mb-4">
@@ -1467,6 +1707,180 @@ function TestimonialModal({ testimonial, onClose, onSave }: { testimonial: Testi
           <button type="button" onClick={onClose} className="btn-outline flex-1">{t('common.cancel')}</button>
           <button type="submit" disabled={saving} className="btn-primary flex-1">
             {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : t('common.save')}
+          </button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+}
+
+function CourseModal({
+  course,
+  onClose,
+  onSave,
+}: {
+  course: CourseItem | null;
+  onClose: () => void;
+  onSave: (payload: {
+    titleEn: string;
+    titleKm: string;
+    descriptionEn: string;
+    descriptionKm: string;
+    subject: SubjectSlug;
+    gradeLevel?: GradeLevel;
+    level: 'Beginner' | 'Intermediate' | 'Advanced';
+    teacherName: string;
+    coverUrl?: string;
+    isPremium: boolean;
+  }) => void;
+}) {
+  const { t, lang } = useLang();
+  const [form, setForm] = useState({
+    titleEn: course?.titleEn ?? '',
+    titleKm: course?.titleKm ?? '',
+    descriptionEn: course?.descriptionEn ?? '',
+    descriptionKm: course?.descriptionKm ?? '',
+    subject: (course?.subject ?? 'math') as SubjectSlug,
+    gradeLevel: course?.gradeLevel ? String(course.gradeLevel) : '',
+    level: (course?.level ?? 'Beginner') as 'Beginner' | 'Intermediate' | 'Advanced',
+    teacherName: course?.teacherName ?? 'EDU Instructor',
+    coverUrl: course?.coverUrl ?? '',
+    isPremium: course?.isPremium ?? false,
+  });
+
+  function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    onSave({
+      titleEn: form.titleEn.trim(),
+      titleKm: form.titleKm.trim() || form.titleEn.trim(),
+      descriptionEn: form.descriptionEn.trim(),
+      descriptionKm: form.descriptionKm.trim() || form.descriptionEn.trim(),
+      subject: form.subject,
+      gradeLevel: form.gradeLevel ? (Number(form.gradeLevel) as GradeLevel) : undefined,
+      level: form.level,
+      teacherName: form.teacherName.trim() || 'EDU Instructor',
+      coverUrl: form.coverUrl.trim() || undefined,
+      isPremium: form.isPremium,
+    });
+  }
+
+  return (
+    <ModalShell
+      title={course ? (lang === 'km' ? 'កែប្រែវគ្គសិក្សា' : 'Edit Course') : t('teacher.createCourse')}
+      onClose={onClose}
+    >
+      <form onSubmit={handleSubmit} className="space-y-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <Field label={lang === 'km' ? 'ចំណងជើង (អង់គ្លេស)' : 'Title (English)'}>
+            <input
+              required
+              value={form.titleEn}
+              onChange={(e) => setForm({ ...form, titleEn: e.target.value })}
+              className="input"
+            />
+          </Field>
+          <Field label={lang === 'km' ? 'ចំណងជើង (ខ្មែរ)' : 'Title (Khmer)'}>
+            <input
+              value={form.titleKm}
+              onChange={(e) => setForm({ ...form, titleKm: e.target.value })}
+              className="input"
+            />
+          </Field>
+        </div>
+
+        <Field label={lang === 'km' ? 'ការពិពណ៌នា (អង់គ្លេស)' : 'Description (English)'}>
+          <textarea
+            rows={2}
+            value={form.descriptionEn}
+            onChange={(e) => setForm({ ...form, descriptionEn: e.target.value })}
+            className="input resize-none"
+          />
+        </Field>
+        <Field label={lang === 'km' ? 'ការពិពណ៌នា (ខ្មែរ)' : 'Description (Khmer)'}>
+          <textarea
+            rows={2}
+            value={form.descriptionKm}
+            onChange={(e) => setForm({ ...form, descriptionKm: e.target.value })}
+            className="input resize-none"
+          />
+        </Field>
+
+        <div className="grid grid-cols-3 gap-2.5">
+          <Field label={lang === 'km' ? 'មុខវិជ្ជា' : 'Subject'}>
+            <select
+              value={form.subject}
+              onChange={(e) => setForm({ ...form, subject: e.target.value as SubjectSlug })}
+              className="input"
+            >
+              {SUBJECTS.map((s) => (
+                <option key={s.slug} value={s.slug}>
+                  {lang === 'km' ? s.nameKm : s.nameEn}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label={lang === 'km' ? 'កម្រិតថ្នាក់' : 'Grade'}>
+            <select
+              value={form.gradeLevel}
+              onChange={(e) => setForm({ ...form, gradeLevel: e.target.value })}
+              className="input"
+            >
+              <option value="">{lang === 'km' ? 'ទូទៅ' : 'All'}</option>
+              {[7, 8, 9, 10, 11, 12].map((g) => (
+                <option key={g} value={g}>
+                  {lang === 'km' ? `ថ្នាក់ទី ${g}` : `Grade ${g}`}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label={lang === 'km' ? 'កម្រិត' : 'Level'}>
+            <select
+              value={form.level}
+              onChange={(e) => setForm({ ...form, level: e.target.value as typeof form.level })}
+              className="input"
+            >
+              <option value="Beginner">Beginner</option>
+              <option value="Intermediate">Intermediate</option>
+              <option value="Advanced">Advanced</option>
+            </select>
+          </Field>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <Field label={lang === 'km' ? 'ឈ្មោះគ្រូបង្រៀន' : 'Instructor Name'}>
+            <input
+              required
+              value={form.teacherName}
+              onChange={(e) => setForm({ ...form, teacherName: e.target.value })}
+              className="input"
+            />
+          </Field>
+          <Field label={lang === 'km' ? 'រូបភាពគម្រប (URL)' : 'Cover Image URL'}>
+            <input
+              value={form.coverUrl}
+              onChange={(e) => setForm({ ...form, coverUrl: e.target.value })}
+              placeholder="https://..."
+              className="input"
+            />
+          </Field>
+        </div>
+
+        <label className="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={form.isPremium}
+            onChange={(e) => setForm({ ...form, isPremium: e.target.checked })}
+            className="rounded"
+          />
+          {t('admin.resourceIsPremium')}
+        </label>
+
+        <div className="flex gap-2 pt-2">
+          <button type="button" onClick={onClose} className="btn-outline flex-1">
+            {t('common.cancel')}
+          </button>
+          <button type="submit" className="btn-primary flex-1">
+            {t('common.save')}
           </button>
         </div>
       </form>

@@ -19,14 +19,106 @@ import {
   type CommunityReport,
   type CourseItem,
   type EduNotification,
+  type GradeLevel,
   type LessonItem,
   type QuizAttempt,
   type QuizQuestion,
   type SubjectSlug,
 } from '@/lib/lmsEngine';
+import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import { useAuth } from '@/context/AuthContext';
 
 const LMS_STORAGE_KEY = 'edu_lms_state_v1';
+
+export type SupabaseLmsSyncStatus = 'demo' | 'synced' | 'fallback';
+
+function courseToDbRow(c: CourseItem) {
+  return {
+    id: c.id,
+    slug: c.slug,
+    subject: c.subject,
+    grade_level: c.gradeLevel ?? null,
+    level: c.level,
+    title_en: c.titleEn,
+    title_km: c.titleKm,
+    description_en: c.descriptionEn,
+    description_km: c.descriptionKm,
+    cover_url: c.coverUrl ?? null,
+    teacher_id: c.teacherId,
+    teacher_name: c.teacherName,
+    is_premium: c.isPremium,
+    featured: Boolean(c.featured),
+    rating: c.rating,
+    enrolled_count: c.enrolledCount,
+    lessons: c.lessons,
+    quiz: c.quiz,
+  };
+}
+
+function dbRowToCourse(row: Record<string, unknown>): CourseItem {
+  return {
+    id: String(row.id),
+    slug: String(row.slug ?? row.id),
+    subject: (row.subject as SubjectSlug) ?? 'math',
+    gradeLevel: typeof row.grade_level === 'number' ? (row.grade_level as GradeLevel) : undefined,
+    level: (row.level as CourseItem['level']) ?? 'Beginner',
+    titleEn: String(row.title_en ?? ''),
+    titleKm: String(row.title_km ?? row.title_en ?? ''),
+    descriptionEn: String(row.description_en ?? ''),
+    descriptionKm: String(row.description_km ?? row.description_en ?? ''),
+    coverUrl: row.cover_url ? String(row.cover_url) : undefined,
+    teacherId: String(row.teacher_id ?? 'teacher-1'),
+    teacherName: String(row.teacher_name ?? 'EDU Instructor'),
+    isPremium: Boolean(row.is_premium),
+    featured: Boolean(row.featured),
+    rating: Number(row.rating ?? 5),
+    enrolledCount: Number(row.enrolled_count ?? 0),
+    lessons: Array.isArray(row.lessons) ? (row.lessons as LessonItem[]) : [],
+    quiz: Array.isArray(row.quiz) ? (row.quiz as QuizQuestion[]) : [],
+  };
+}
+
+function postToDbRow(p: CommunityPost) {
+  return {
+    id: p.id,
+    author_id: p.authorId,
+    author_name: p.authorName,
+    author_role: p.authorRole,
+    type: p.type,
+    subject: p.subject,
+    title: p.title,
+    title_km: p.titleKm ?? null,
+    content: p.content,
+    content_km: p.contentKm ?? null,
+    likes: p.likes,
+    saved_by: p.savedBy,
+    comments: p.comments,
+    reports_count: p.reportsCount,
+    status: p.status,
+    created_at: p.createdAt,
+  };
+}
+
+function dbRowToPost(row: Record<string, unknown>): CommunityPost {
+  return {
+    id: String(row.id),
+    authorId: String(row.author_id ?? ''),
+    authorName: String(row.author_name ?? 'Student'),
+    authorRole: (row.author_role as CommunityPost['authorRole']) ?? 'user',
+    type: (row.type as CommunityPost['type']) ?? 'question',
+    subject: (row.subject as CommunityPost['subject']) ?? 'general',
+    title: String(row.title ?? ''),
+    titleKm: row.title_km ? String(row.title_km) : undefined,
+    content: String(row.content ?? ''),
+    contentKm: row.content_km ? String(row.content_km) : undefined,
+    likes: Array.isArray(row.likes) ? (row.likes as string[]) : [],
+    savedBy: Array.isArray(row.saved_by) ? (row.saved_by as string[]) : [],
+    comments: Array.isArray(row.comments) ? (row.comments as CommunityPost['comments']) : [],
+    reportsCount: Number(row.reports_count ?? 0),
+    status: (row.status as CommunityPost['status']) ?? 'active',
+    createdAt: String(row.created_at ?? new Date().toISOString()),
+  };
+}
 
 interface UserProgressBucket {
   enrolledCourseIds: string[];
@@ -117,6 +209,7 @@ interface EducationContextValue {
   notifications: EduNotification[];
   unreadNotificationsCount: number;
   userProgress: UserProgressBucket;
+  supabaseSyncStatus: SupabaseLmsSyncStatus;
   markNotificationsRead: () => void;
   enrollCourse: (courseId: string) => void;
   toggleSaveCourse: (courseId: string) => void;
@@ -124,6 +217,7 @@ interface EducationContextValue {
   toggleLessonComplete: (courseId: string, lessonId: string) => void;
   recordQuizAttempt: (attempt: Omit<QuizAttempt, 'id' | 'userId' | 'completedAt'>) => void;
   createCourse: (course: Omit<CourseItem, 'id' | 'slug' | 'rating' | 'enrolledCount' | 'lessons' | 'quiz'>) => CourseItem;
+  updateCourse: (courseId: string, updates: Partial<Omit<CourseItem, 'id' | 'lessons' | 'quiz'>>) => void;
   deleteCourse: (courseId: string) => void;
   addLessonToCourse: (courseId: string, lesson: Omit<LessonItem, 'id' | 'courseId' | 'order'>) => void;
   addQuizQuestionToCourse: (courseId: string, question: Omit<QuizQuestion, 'id'>) => void;
@@ -149,10 +243,53 @@ function makeId(prefix: string): string {
 export function EducationProvider({ children }: { children: ReactNode }) {
   const { session, profile } = useAuth();
   const [state, setState] = useState<StoredEducationState>(() => loadLmsState());
+  const [supabaseSyncStatus, setSupabaseSyncStatus] = useState<SupabaseLmsSyncStatus>(
+    isSupabaseConfigured ? 'synced' : 'demo'
+  );
 
   useEffect(() => {
     saveLmsState(state);
   }, [state]);
+
+  useEffect(() => {
+    if (!isSupabaseConfigured) return;
+    let active = true;
+    Promise.all([
+      supabase.from('edu_courses').select('*').order('created_at', { ascending: false }),
+      supabase.from('edu_community_posts').select('*').order('created_at', { ascending: false }),
+    ])
+      .then(([coursesRes, postsRes]) => {
+        if (!active) return;
+        if (coursesRes.error || postsRes.error) {
+          setSupabaseSyncStatus('fallback');
+          return;
+        }
+        setSupabaseSyncStatus('synced');
+        setState((prev) => {
+          const remoteCourses = Array.isArray(coursesRes.data)
+            ? (coursesRes.data as Record<string, unknown>[]).map(dbRowToCourse)
+            : [];
+          const remotePosts = Array.isArray(postsRes.data)
+            ? (postsRes.data as Record<string, unknown>[]).map(dbRowToPost)
+            : [];
+          return {
+            ...prev,
+            courses:
+              remoteCourses.length > 0
+                ? mergeDefaultCourses(remoteCourses, INITIAL_COURSES)
+                : prev.courses,
+            posts: remotePosts.length > 0 ? remotePosts : prev.posts,
+          };
+        });
+      })
+      .catch(() => {
+        if (active) setSupabaseSyncStatus('fallback');
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const userKey = session?.user?.id ?? 'guest';
   const userName = profile?.full_name || session?.user?.email?.split('@')[0] || 'Student';
@@ -254,6 +391,26 @@ export function EducationProvider({ children }: { children: ReactNode }) {
     }));
   }
 
+  function syncCourseUpsert(courseItem: CourseItem) {
+    if (!isSupabaseConfigured || supabaseSyncStatus === 'fallback') return;
+    void supabase
+      .from('edu_courses')
+      .upsert(courseToDbRow(courseItem), { onConflict: 'id' })
+      .then(({ error }) => {
+        if (error) setSupabaseSyncStatus('fallback');
+      });
+  }
+
+  function syncPostUpsert(postItem: CommunityPost) {
+    if (!isSupabaseConfigured || supabaseSyncStatus === 'fallback') return;
+    void supabase
+      .from('edu_community_posts')
+      .upsert(postToDbRow(postItem), { onConflict: 'id' })
+      .then(({ error }) => {
+        if (error) setSupabaseSyncStatus('fallback');
+      });
+  }
+
   function createCourse(
     course: Omit<CourseItem, 'id' | 'slug' | 'rating' | 'enrolledCount' | 'lessons' | 'quiz'>
   ): CourseItem {
@@ -276,7 +433,24 @@ export function EducationProvider({ children }: { children: ReactNode }) {
       ...prev,
       courses: [created, ...prev.courses],
     }));
+    syncCourseUpsert(created);
     return created;
+  }
+
+  function updateCourse(
+    courseId: string,
+    updates: Partial<Omit<CourseItem, 'id' | 'lessons' | 'quiz'>>
+  ) {
+    let updatedItem: CourseItem | null = null;
+    setState((prev) => ({
+      ...prev,
+      courses: prev.courses.map((c) => {
+        if (c.id !== courseId) return c;
+        updatedItem = { ...c, ...updates };
+        return updatedItem;
+      }),
+    }));
+    if (updatedItem) syncCourseUpsert(updatedItem);
   }
 
   function deleteCourse(courseId: string) {
@@ -285,12 +459,16 @@ export function EducationProvider({ children }: { children: ReactNode }) {
       courses: prev.courses.filter((c) => c.id !== courseId),
       assignments: prev.assignments.filter((a) => a.courseId !== courseId),
     }));
+    if (isSupabaseConfigured && supabaseSyncStatus !== 'fallback') {
+      void supabase.from('edu_courses').delete().eq('id', courseId);
+    }
   }
 
   function addLessonToCourse(
     courseId: string,
     lesson: Omit<LessonItem, 'id' | 'courseId' | 'order'>
   ) {
+    let updatedCourse: CourseItem | null = null;
     setState((prev) => ({
       ...prev,
       courses: prev.courses.map((course) => {
@@ -302,20 +480,25 @@ export function EducationProvider({ children }: { children: ReactNode }) {
           courseId,
           order: nextOrder,
         };
-        return { ...course, lessons: [...course.lessons, created] };
+        updatedCourse = { ...course, lessons: [...course.lessons, created] };
+        return updatedCourse;
       }),
     }));
+    if (updatedCourse) syncCourseUpsert(updatedCourse);
   }
 
   function addQuizQuestionToCourse(courseId: string, question: Omit<QuizQuestion, 'id'>) {
+    let updatedCourse: CourseItem | null = null;
     setState((prev) => ({
       ...prev,
       courses: prev.courses.map((course) => {
         if (course.id !== courseId) return course;
         const created: QuizQuestion = { ...question, id: makeId('qq') };
-        return { ...course, quiz: [...course.quiz, created] };
+        updatedCourse = { ...course, quiz: [...course.quiz, created] };
+        return updatedCourse;
       }),
     }));
+    if (updatedCourse) syncCourseUpsert(updatedCourse);
   }
 
   function createAssignment(assignment: Omit<AssignmentItem, 'id'>) {
@@ -376,16 +559,18 @@ export function EducationProvider({ children }: { children: ReactNode }) {
       ...prev,
       posts: [created, ...prev.posts],
     }));
+    syncPostUpsert(created);
   }
 
   function addComment(postId: string, content: string) {
     const trimmed = content.trim();
     if (!trimmed) return;
+    let updatedPost: CommunityPost | null = null;
     setState((prev) => ({
       ...prev,
       posts: prev.posts.map((p) => {
         if (p.id !== postId) return p;
-        return {
+        updatedPost = {
           ...p,
           comments: [
             ...p.comments,
@@ -399,39 +584,48 @@ export function EducationProvider({ children }: { children: ReactNode }) {
             },
           ],
         };
+        return updatedPost;
       }),
     }));
+    if (updatedPost) syncPostUpsert(updatedPost);
   }
 
   function toggleLikePost(postId: string) {
+    let updatedPost: CommunityPost | null = null;
     setState((prev) => ({
       ...prev,
       posts: prev.posts.map((p) => {
         if (p.id !== postId) return p;
         const liked = p.likes.includes(userKey);
-        return {
+        updatedPost = {
           ...p,
           likes: liked ? p.likes.filter((id) => id !== userKey) : [...p.likes, userKey],
         };
+        return updatedPost;
       }),
     }));
+    if (updatedPost) syncPostUpsert(updatedPost);
   }
 
   function toggleSavePost(postId: string) {
+    let updatedPost: CommunityPost | null = null;
     setState((prev) => ({
       ...prev,
       posts: prev.posts.map((p) => {
         if (p.id !== postId) return p;
         const saved = p.savedBy.includes(userKey);
-        return {
+        updatedPost = {
           ...p,
           savedBy: saved ? p.savedBy.filter((id) => id !== userKey) : [...p.savedBy, userKey],
         };
+        return updatedPost;
       }),
     }));
+    if (updatedPost) syncPostUpsert(updatedPost);
   }
 
   function reportPost(postId: string, reason: string) {
+    let updatedPost: CommunityPost | null = null;
     setState((prev) => {
       const target = prev.posts.find((p) => p.id === postId);
       if (!target) return prev;
@@ -446,12 +640,15 @@ export function EducationProvider({ children }: { children: ReactNode }) {
       };
       return {
         ...prev,
-        posts: prev.posts.map((p) =>
-          p.id === postId ? { ...p, reportsCount: p.reportsCount + 1 } : p
-        ),
+        posts: prev.posts.map((p) => {
+          if (p.id !== postId) return p;
+          updatedPost = { ...p, reportsCount: p.reportsCount + 1 };
+          return updatedPost;
+        }),
         reports: [report, ...prev.reports],
       };
     });
+    if (updatedPost) syncPostUpsert(updatedPost);
   }
 
   function deletePost(postId: string) {
@@ -460,16 +657,26 @@ export function EducationProvider({ children }: { children: ReactNode }) {
       posts: prev.posts.filter((p) => p.id !== postId),
       reports: prev.reports.filter((r) => r.postId !== postId),
     }));
+    if (isSupabaseConfigured && supabaseSyncStatus !== 'fallback') {
+      void supabase.from('edu_community_posts').delete().eq('id', postId);
+    }
   }
 
   function setPostStatus(postId: string, status: 'active' | 'hidden') {
+    let updatedPost: CommunityPost | null = null;
     setState((prev) => ({
       ...prev,
-      posts: prev.posts.map((p) => (p.id === postId ? { ...p, status } : p)),
+      posts: prev.posts.map((p) => {
+        if (p.id !== postId) return p;
+        updatedPost = { ...p, status };
+        return updatedPost;
+      }),
     }));
+    if (updatedPost) syncPostUpsert(updatedPost);
   }
 
   function resolveReport(reportId: string, hidePost = false) {
+    let updatedPost: CommunityPost | null = null;
     setState((prev) => {
       const target = prev.reports.find((r) => r.id === reportId);
       return {
@@ -479,10 +686,15 @@ export function EducationProvider({ children }: { children: ReactNode }) {
         ),
         posts:
           hidePost && target
-            ? prev.posts.map((p) => (p.id === target.postId ? { ...p, status: 'hidden' } : p))
+            ? prev.posts.map((p) => {
+                if (p.id !== target.postId) return p;
+                updatedPost = { ...p, status: 'hidden' };
+                return updatedPost;
+              })
             : prev.posts,
       };
     });
+    if (updatedPost) syncPostUpsert(updatedPost);
   }
 
   const unreadNotificationsCount = state.notifications.filter((n) => !n.read).length;
@@ -498,6 +710,7 @@ export function EducationProvider({ children }: { children: ReactNode }) {
         notifications: state.notifications,
         unreadNotificationsCount,
         userProgress,
+        supabaseSyncStatus,
         markNotificationsRead,
         enrollCourse,
         toggleSaveCourse,
@@ -505,6 +718,7 @@ export function EducationProvider({ children }: { children: ReactNode }) {
         toggleLessonComplete,
         recordQuizAttempt,
         createCourse,
+        updateCourse,
         deleteCourse,
         addLessonToCourse,
         addQuizQuestionToCourse,

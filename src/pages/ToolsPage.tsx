@@ -106,7 +106,7 @@ export default function ToolsPage() {
   return (
     <div className="pt-16 min-h-screen">
       <div className="section py-10">
-        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 animate-edu-reveal">
           <div>
             <h1 className="text-3xl font-extrabold">{t('tools.title')}</h1>
             <p className="text-slate-500 dark:text-slate-400 mt-2">
@@ -218,7 +218,7 @@ export default function ToolsPage() {
             <p>{t('tools.noResults')}</p>
           </div>
         ) : (
-          <div className="grid grid-cols-3 min-[460px]:grid-cols-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-5 mt-6">
+          <div className="grid grid-cols-3 min-[460px]:grid-cols-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 sm:gap-5 mt-6 animate-edu-reveal">
             {filtered.map((item) => (
               <ToolCard
                 key={item.id}

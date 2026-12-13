@@ -142,6 +142,11 @@ function createInitialDb(): MockDatabase {
     ['pricing', 'pro.name', 'Pro', 'Pro'],
     ['pricing', 'pro.desc', 'For serious learners', 'សម្រាប់អ្នករៀនពិតជា'],
     ['pricing', 'pro.features', 'Unlimited AI usage, All premium AI tools, Premium courses & resources, Faster AI response times, Priority support, Cloud history, Advanced features', 'ការប្រើ AI មិនកំណត់, ឧបករណ៍ AI ពិសេសទាំងអស់, វគ្គសិក្សា និងធនធានពិសេស, ការឆ្លើយតប AI លឿន, គាំទ្រអាទិភាព, ប្រវត្តិក្នុងពពក, មុខងារកម្រិតខ្ពស់'],
+    ['banner', 'title', 'Learn with EDU. Grow Every Day.', 'រៀនជាមួយ EDU អភិវឌ្ឍជំនាញជារៀងរាល់ថ្ងៃ'],
+    ['banner', 'subtitle', 'Smart AI Learning Platform for Students & Teachers', 'វេទិកាសិក្សា AI ដ៏ឆ្លាតវៃសម្រាប់សិស្ស និងគ្រូបង្រៀន'],
+    ['footer', 'tagline', 'Smart AI education platform helping students study faster with bilingual tools, courses, and an interactive tutor.', 'វេទិកាអប់រំ AI ដ៏ឆ្លាតវៃ ជួយសិស្សរៀនលឿនជាងមុនជាមួយឧបករណ៍ វគ្គសិក្សា និងគ្រូជំនួយ AI ពីរភាសា។'],
+    ['footer', 'rights', 'All rights reserved.', 'រក្សាសិទ្ធិគ្រប់យ៉ាង។'],
+    ['footer', 'built', 'Built for Khmer & Global Learners', 'បង្កើតឡើងសម្រាប់អ្នកសិក្សាខ្មែរ និងសកល'],
   ];
 
   const site_content: SiteContentRow[] = contentEntries.map(([section, key, value_en, value_km], idx) => ({
@@ -187,11 +192,18 @@ function loadDb(): MockDatabase {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as MockDatabase;
-      const seedTools = createInitialDb().ai_tools;
+      const seedDb = createInitialDb();
       const existingSlugs = new Set((parsed.ai_tools ?? []).map((t) => t.slug));
-      const missingTools = seedTools.filter((t) => !existingSlugs.has(t.slug));
-      if (missingTools.length > 0) {
+      const missingTools = seedDb.ai_tools.filter((t) => !existingSlugs.has(t.slug));
+      const existingContentKeys = new Set(
+        (parsed.site_content ?? []).map((c) => `${c.section}.${c.key}`)
+      );
+      const missingContent = seedDb.site_content.filter(
+        (c) => !existingContentKeys.has(`${c.section}.${c.key}`)
+      );
+      if (missingTools.length > 0 || missingContent.length > 0) {
         parsed.ai_tools = [...(parsed.ai_tools ?? []), ...missingTools];
+        parsed.site_content = [...(parsed.site_content ?? []), ...missingContent];
         saveDb(parsed);
       }
       return parsed;
@@ -299,6 +311,12 @@ class MockQueryBuilder implements PromiseLike<QueryResult<unknown>> {
     return this;
   }
 
+  upsert(values: Record<string, unknown> | Array<Record<string, unknown>>, _opts?: { onConflict?: string }) {
+    this.op = 'upsert' as 'insert';
+    this.payload = values;
+    return this;
+  }
+
   update(values: Record<string, unknown>) {
     this.op = 'update';
     this.payload = values;
@@ -345,9 +363,23 @@ class MockQueryBuilder implements PromiseLike<QueryResult<unknown>> {
     const session = loadSession();
     const rows = db[this.table] as unknown as Array<Record<string, unknown>>;
 
-    if (this.op === 'insert') {
+    if (this.op === 'insert' || (this.op as string) === 'upsert') {
       const items = Array.isArray(this.payload) ? this.payload : [this.payload ?? {}];
-      const inserted = items.map((item) => {
+      const upserted: Array<Record<string, unknown>> = [];
+      for (const item of items) {
+        const matchIdx =
+          (this.op as string) === 'upsert'
+            ? rows.findIndex(
+                (r) =>
+                  (item.id && r.id === item.id) ||
+                  (this.table === 'site_content' && r.section === item.section && r.key === item.key)
+              )
+            : -1;
+        if (matchIdx >= 0) {
+          rows[matchIdx] = { ...rows[matchIdx], ...item };
+          upserted.push(rows[matchIdx]);
+          continue;
+        }
         const record: Record<string, unknown> = {
           id: item.id ?? uuid(),
           created_at: item.created_at ?? now(),
@@ -367,14 +399,14 @@ class MockQueryBuilder implements PromiseLike<QueryResult<unknown>> {
           record.rating = record.rating ?? 0;
           record.is_premium = record.is_premium ?? false;
         }
-        return record;
-      });
-      (db[this.table] as unknown as Array<Record<string, unknown>>).push(...inserted);
+        rows.push(record);
+        upserted.push(record);
+      }
       saveDb(db);
       if (this.singleMode !== 'none') {
-        return { data: inserted[0] ?? null, error: null };
+        return { data: upserted[0] ?? null, error: null };
       }
-      return { data: this.returnInsertedOrUpdated ? inserted : inserted, error: null };
+      return { data: upserted, error: null };
     }
 
     if (this.op === 'update') {

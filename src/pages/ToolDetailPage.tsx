@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   AlertCircle,
-  ArrowLeft,
   ArrowUp,
   Check,
   Copy,
@@ -51,8 +50,14 @@ import { formatFriendlyAiError, getToolStarterPrompts } from '@/lib/toolPrompts'
 import { translateTool } from '@/lib/i18nCatalog';
 import { normalizeAudioMimeType } from '@/lib/speechRecognition';
 import { findFallbackCatalogToolBySlug, isCatalogFallbackId } from '@/lib/toolCatalogSync';
+import {
+  resolveFloatingVisibilityFromScroll,
+  resolveFloatingVisibilityFromTouch,
+} from '@/lib/floatingHeader';
 import FormattedMessage from '@/components/FormattedMessage';
 import { AttachmentPreviewList, AttachmentTriggerButton } from '@/components/AttachmentBar';
+import CameraCaptureButton from '@/components/CameraCaptureButton';
+import FloatingWorkspaceBar from '@/components/FloatingWorkspaceBar';
 import VoiceInputButton from '@/components/VoiceInputButton';
 import PaymentModal from '@/components/PaymentModal';
 
@@ -116,6 +121,7 @@ export default function ToolDetailPage() {
   const [voiceRecording, setVoiceRecording] = useState(false);
   const [voiceSeconds, setVoiceSeconds] = useState(0);
   const [voiceProcessing, setVoiceProcessing] = useState(false);
+  const [floatingBarVisible, setFloatingBarVisible] = useState(true);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -124,6 +130,9 @@ export default function ToolDetailPage() {
   const voiceRecorderRef = useRef<MediaRecorder | null>(null);
   const voiceStreamRef = useRef<MediaStream | null>(null);
   const voiceTimerRef = useRef<number | null>(null);
+  const lastScrollTopRef = useRef(0);
+  const touchStartYRef = useRef<number | null>(null);
+  const programmaticScrollUntilRef = useRef(0);
 
   useEffect(() => {
     if (!slug) return;
@@ -188,12 +197,59 @@ export default function ToolDetailPage() {
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
+    programmaticScrollUntilRef.current = Date.now() + 450;
     if (messages.length === 0 && !error) {
+      setFloatingBarVisible(true);
       el.scrollTo({ top: 0, behavior: 'auto' });
       return;
     }
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    if (el.scrollHeight > el.clientHeight + 56) {
+      setFloatingBarVisible(false);
+    }
   }, [messages, running, error]);
+
+  function handleStreamScroll() {
+    const el = scrollRef.current;
+    if (!el) return;
+    const currentTop = el.scrollTop;
+    const prevTop = lastScrollTopRef.current;
+    lastScrollTopRef.current = currentTop;
+
+    if (Date.now() < programmaticScrollUntilRef.current) return;
+    setFloatingBarVisible((vis) =>
+      resolveFloatingVisibilityFromScroll({
+        scrollTop: currentTop,
+        prevScrollTop: prevTop,
+        currentlyVisible: vis,
+      })
+    );
+  }
+
+  function handleStreamTouchStart(e: React.TouchEvent<HTMLDivElement>) {
+    if (e.touches.length === 1) {
+      touchStartYRef.current = e.touches[0].clientY;
+    }
+  }
+
+  function handleStreamTouchMove(e: React.TouchEvent<HTMLDivElement>) {
+    if (e.touches.length !== 1 || touchStartYRef.current === null) return;
+    const currentY = e.touches[0].clientY;
+    const deltaY = currentY - touchStartYRef.current;
+    if (Math.abs(deltaY) < 4) return;
+    const scrollTop = scrollRef.current?.scrollTop ?? 0;
+    setFloatingBarVisible((vis) => resolveFloatingVisibilityFromTouch(deltaY, scrollTop, vis));
+    touchStartYRef.current = currentY;
+  }
+
+  function handleStreamWheel(e: React.WheelEvent<HTMLDivElement>) {
+    const scrollTop = scrollRef.current?.scrollTop ?? 0;
+    if (e.deltaY < -3) {
+      setFloatingBarVisible(true);
+    } else if (e.deltaY > 8 && scrollTop > 24) {
+      setFloatingBarVisible(false);
+    }
+  }
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -693,45 +749,19 @@ export default function ToolDetailPage() {
       }}
       onDragLeave={() => setIsDragging(false)}
       onDrop={handleDrop}
-      className={`mt-16 flex flex-col h-[calc(100dvh-4rem)] overflow-hidden transition-colors ${
+      className={`relative mt-16 flex flex-col h-[calc(100dvh-4rem)] overflow-hidden transition-colors ${
         isDragging ? 'bg-brand-50/40 dark:bg-brand-950/20' : ''
       }`}
     >
-      {/* Slim Gemini-style Workspace Header */}
-      <div className="shrink-0 border-b border-slate-200/70 dark:border-slate-800/80 bg-white/60 dark:bg-slate-950/60 backdrop-blur-md">
-        <div className="max-w-4xl mx-auto px-3.5 sm:px-4 h-14 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <Link
-              to="/tools"
-              className="grid place-items-center w-8 h-8 rounded-full text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
-              aria-label={t('tool.backToTools')}
-              title={t('tool.backToTools')}
-            >
-              <ArrowLeft className="w-4 h-4" />
-            </Link>
-
-            <div className="grid place-items-center w-8 h-8 rounded-lg bg-gradient-to-br from-brand-500/15 to-accent-500/15 text-brand-600 dark:text-brand-400 shrink-0">
-              <Icon className="w-4 h-4" />
-            </div>
-
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <h1 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
-                  {tr.name}
-                </h1>
-                <span className="hidden sm:inline text-xs text-slate-400 tabular-nums whitespace-nowrap">
-                  ★ {Number(tool.rating).toFixed(1)} · {tr.category} ·{' '}
-                  <span className={tool.is_pro ? 'text-brand-600 dark:text-brand-400 font-medium' : 'text-emerald-600 dark:text-emerald-400 font-medium'}>
-                    {tool.is_pro ? t('common.pro') : t('common.free')}
-                  </span>
-                </span>
-              </div>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-1.5 shrink-0">
+      <FloatingWorkspaceBar
+        visible={floatingBarVisible}
+        onBack={() => navigate('/tools')}
+        backLabel={isKm ? 'ត្រឡប់' : 'Back'}
+        backAriaLabel={t('tool.backToTools')}
+        rightActions={
+          <>
             {session && (
-              <span className="hidden sm:inline-flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400 px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-900 tabular-nums">
+              <span className="hidden sm:inline-flex items-center gap-1 text-xs text-slate-600 dark:text-slate-300 px-2.5 py-1 rounded-full tabular-nums">
                 <Zap className="w-3.5 h-3.5 text-brand-500" />
                 {isPro
                   ? isKm
@@ -747,7 +777,9 @@ export default function ToolDetailPage() {
               <button
                 type="button"
                 onClick={clearConversation}
-                className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+                aria-label={isKm ? 'ចាប់ផ្តើមថ្មី' : 'New Chat'}
+                title={isKm ? 'ចាប់ផ្តើមថ្មី' : 'New Chat'}
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">{isKm ? 'ចាប់ផ្តើមថ្មី' : 'New Chat'}</span>
@@ -758,29 +790,36 @@ export default function ToolDetailPage() {
               <button
                 type="button"
                 onClick={toggleFavorite}
-                className="grid place-items-center w-8 h-8 rounded-full text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                className="grid place-items-center w-7 h-7 rounded-full text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
                 aria-label={isKm ? 'ចូលចិត្ត' : 'Favorite'}
               >
-                <Heart className={`w-4 h-4 ${isFavorite ? 'fill-rose-500 text-rose-500' : ''}`} />
+                <Heart className={`w-3.5 h-3.5 ${isFavorite ? 'fill-rose-500 text-rose-500' : ''}`} />
               </button>
             )}
 
             <button
               type="button"
               onClick={() => setShowInfo(true)}
-              className="grid place-items-center w-8 h-8 rounded-full text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              className="grid place-items-center w-7 h-7 rounded-full text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
               aria-label={isKm ? 'ព័ត៌មានឧបករណ៍ និងមតិ' : 'Tool details and reviews'}
               title={isKm ? 'ព័ត៌មានឧបករណ៍ និងមតិ' : 'Tool details & reviews'}
             >
-              <Info className="w-4 h-4" />
+              <Info className="w-3.5 h-3.5" />
             </button>
-          </div>
-        </div>
-      </div>
+          </>
+        }
+      />
 
       {/* Centered Gemini-Style Conversation Stream */}
-      <div ref={scrollRef} className="flex-1 min-w-0 w-full overflow-y-auto overflow-x-hidden">
-        <div className="w-full min-w-0 max-w-3xl mx-auto px-3.5 sm:px-4 py-5 sm:py-10 space-y-5 sm:space-y-7">
+      <div
+        ref={scrollRef}
+        onScroll={handleStreamScroll}
+        onTouchStart={handleStreamTouchStart}
+        onTouchMove={handleStreamTouchMove}
+        onWheel={handleStreamWheel}
+        className="flex-1 min-w-0 w-full overflow-y-auto overflow-x-hidden"
+      >
+        <div className="w-full min-w-0 max-w-3xl mx-auto px-3.5 sm:px-4 pt-16 sm:pt-16 pb-5 sm:pb-10 space-y-5 sm:space-y-7">
           {messages.length === 0 && (
             <div className="py-2 sm:py-10">
               <div className="flex flex-col items-center text-center mb-5 sm:mb-8">
@@ -1305,6 +1344,17 @@ export default function ToolDetailPage() {
                     isKm={isKm}
                   />
                 )}
+                <CameraCaptureButton
+                  variant="composer"
+                  disabled={running}
+                  count={attachments.length}
+                  onCapture={(items) => {
+                    setError(null);
+                    setAttachments((prev) => [...prev, ...items]);
+                  }}
+                  onError={(msg) => setError(msg)}
+                  isKm={isKm}
+                />
                 <VoiceInputButton
                   disabled={running}
                   isKm={isKm}

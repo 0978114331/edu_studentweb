@@ -30,7 +30,7 @@ export default function ResourceCard({ resource }: { resource: Resource }) {
   return (
     <Link
       to={`/resources/${resource.id}`}
-      className="card overflow-hidden flex flex-col group cursor-pointer hover:shadow-lg transition-shadow"
+      className="card edu-desktop-lift overflow-hidden flex flex-col group cursor-pointer"
     >
       <div className="relative h-40 overflow-hidden bg-slate-100 dark:bg-slate-800">
         <img

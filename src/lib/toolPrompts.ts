@@ -151,11 +151,20 @@ export function formatFriendlyAiError(rawMessage: string, isKm: boolean): string
     upper.includes('VERIFY ORGANIZATION') ||
     upper.includes('ORGANIZATION VERIFICATION') ||
     upper.includes('MUST BE VERIFIED') ||
-    (upper.includes('GPT-IMAGE-1') && upper.includes('DOES NOT EXIST'))
+    upper.includes('DO NOT HAVE ACCESS TO MODEL') ||
+    upper.includes('DOES NOT HAVE ACCESS TO MODEL') ||
+    (upper.includes('GPT-IMAGE-1') &&
+      (upper.includes('DOES NOT EXIST') || upper.includes('DO NOT HAVE ACCESS')))
   ) {
     return isKm
-      ? 'ម៉ូដែលកែរូបភាព gpt-image-1 របស់ OpenAI តម្រូវឱ្យផ្ទៀងផ្ទាត់អត្តសញ្ញាណ (Verify Organization) ជាមុននៅលើ platform.openai.com/settings/organization/general ទើបអាចកែរូប ឬសាកឈុតដោយ AI បាន (ទោះបន្ថែម $5 Credits ហើយក៏ដោយ)។ ទោះយ៉ាងណា «ផ្តាច់ Background ដោយ AI» និងប្តូរពណ៌/ឈុតគំរូនៅលើស្ទូឌីយោនៅដំណើរការធម្មតា!'
-      : 'OpenAI restricts gpt-image-1 photo editing until your organization completes Identity Verification (platform.openai.com/settings/organization/general -> Verify Organization), even after adding billing credits. On-device "AI Remove Background" and suit templates still work immediately!';
+      ? 'OpenAI បដិសេធសិទ្ធិ (403) សម្រាប់ gpt-image-1។ ប្រសិនបើអ្នកបានផ្ទៀងផ្ទាត់អត្តសញ្ញាណ (Approved) និងបន្ថែម $5 Credits រួចហើយ សូមចូល platform.openai.com/api-keys បង្កើត «API Key ថ្មី» នៅក្នុង Verified Organization រួចយក Key ថ្មីមកជំនួសក្នុង Settings > Secrets (AI Studio) និង Vercel Environment Variables (រួច Redeploy) និងពិនិត្យ Project > Limits ឱ្យប្រាកដថា gpt-image-1 បើកដំណើរការ។ (នៅ Photo Studio អ្នកនៅតែអាចប្រើ «ផ្តាច់ Background ដោយ AI» និងប្តូរពណ៌/ឈុតបានធម្មតា!)'
+      : 'OpenAI returned 403 access denied for gpt-image-1. If you already completed Verify Organization (Approved) and added $5 credits, generate a fresh API key at platform.openai.com/api-keys inside your verified organization, replace OPENAI_API_KEY in AI Studio Secrets & Vercel Environment Variables (then redeploy), and verify Project > Limits allows gpt-image-1. On-device AI Background Removal and studio templates still work right now!';
+  }
+
+  if (upper.includes('ENDPOINT IS UNAVAILABLE')) {
+    return isKm
+      ? 'មិនអាចភ្ជាប់ទៅ API ម៉ាស៊ីនមេនៅលើ Preview នេះបានទេ។ សូម Refresh ទំព័រ ឬពិនិត្យការកំណត់ Server Deployment។'
+      : rawMessage;
   }
 
   if (upper.includes('PDF ATTACHMENTS REQUIRE GEMINI')) {
@@ -174,20 +183,9 @@ export function formatFriendlyAiError(rawMessage: string, isKm: boolean): string
     const waitKm = secMatch ? `ប្រហែល ${secMatch[1]} វិនាទី` : 'ប្រហែល ១ នាទី';
 
     if (isKm) {
-      return `កូតាប្រើប្រាស់ AI ដល់កម្រិតបណ្តោះអាសន្នហើយ (Rate Limit / Quota)។ Key ឥតគិតថ្លៃមានកម្រិតចំនួនដងក្នុងមួយនាទី និងប្រចាំថ្ងៃ — សូមរង់ចាំ ${waitKm} រួចចុច «ព្យាយាមម្តងទៀត» ឬពិនិត្យ Billing/Quota នៅក្នុង Settings > Secrets ដើម្បីប្រើបានមិនកំណត់។`;
+      return `កូតាប្រើប្រាស់ AI ដល់កម្រិតបណ្តោះអាសន្នហើយ (Rate Limit / Quota)។ សូមរង់ចាំ ${waitKm} រួចចុច «ព្យាយាមម្តងទៀត» ឬពិនិត្យ Billing/Quota នៅក្នុង Settings > Secrets។`;
     }
-    return `AI rate limit or quota reached. Free keys have per-minute and daily limits — wait ${waitEn} and click Retry, or check billing/quota in Settings > Secrets for higher limits.`;
-  }
-
-  if (
-    upper.includes('HIGH DEMAND') ||
-    upper.includes('TEMPORARILY BUSY') ||
-    upper.includes('503') ||
-    upper.includes('UNAVAILABLE')
-  ) {
-    return isKm
-      ? 'ម៉ាស៊ីនមេ AI កំពុងមានអ្នកប្រើច្រើនបណ្តោះអាសន្ន។ សូមរង់ចាំបន្តិច រួចចុច «ព្យាយាមម្តងទៀត»។'
-      : rawMessage;
+    return `AI rate limit or quota reached. Please wait ${waitEn} and click Retry, or check billing/quota in Settings > Secrets.`;
   }
 
   if (upper.includes('BILLING') || upper.includes('CREDITS')) {
@@ -205,6 +203,18 @@ export function formatFriendlyAiError(rawMessage: string, isKm: boolean): string
   if (upper.includes('NOT CONFIGURED') || upper.includes('GEMINI_API_KEY')) {
     return isKm
       ? 'មិនទាន់បានភ្ជាប់ API Key ទេ។ សូមបញ្ចូល GEMINI_API_KEY ឬ OPENAI_API_KEY ក្នុង Settings > Secrets (ឬ Vercel Environment Variables) រួច Deploy ឡើងវិញ។'
+      : rawMessage;
+  }
+
+  if (
+    upper.includes('HIGH DEMAND') ||
+    upper.includes('TEMPORARILY BUSY') ||
+    upper.includes('SERVICE_UNAVAILABLE') ||
+    upper.includes('HTTP 503') ||
+    upper.includes('(503)')
+  ) {
+    return isKm
+      ? 'ម៉ាស៊ីនមេ AI កំពុងមានអ្នកប្រើច្រើនបណ្តោះអាសន្ន។ សូមរង់ចាំបន្តិច រួចចុច «ព្យាយាមម្តងទៀត»។'
       : rawMessage;
   }
 
