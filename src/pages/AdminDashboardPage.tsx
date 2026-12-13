@@ -26,9 +26,18 @@ import {
   CheckCircle2,
   Search,
   Database,
+  BarChart3,
+  Activity,
+  Copy,
+  Check,
+  LayoutDashboard,
+  Sparkles,
+  Crown,
+  MessageSquare,
 } from 'lucide-react';
-import type { AITool, Resource, Profile, Purchase, Testimonial, SiteContentRow, Role } from '@/lib/supabase';
+import type { AITool, Resource, Profile, Purchase, Testimonial, SiteContentRow, Role, UsageLog } from '@/lib/supabase';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
+import { computeAdminAnalytics } from '@/lib/adminAnalytics';
 import { findMissingCatalogTools } from '@/lib/toolCatalogSync';
 import { useAuth } from '@/context/AuthContext';
 import { useLang } from '@/context/LanguageContext';
@@ -78,12 +87,19 @@ export default function AdminDashboardPage() {
   const [tools, setTools] = useState<AITool[]>([]);
   const [resources, setResources] = useState<Resource[]>([]);
   const [users, setUsers] = useState<Profile[]>([]);
+  const [usageLogs, setUsageLogs] = useState<UsageLog[]>([]);
   const [purchases, setPurchases] = useState<Purchase[]>([]);
   const [testimonials, setTestimonials] = useState<Testimonial[]>([]);
   const [dataLoading, setDataLoading] = useState(true);
 
-  // Admin code verification
-  const [codeVerified, setCodeVerified] = useState(false);
+  // Admin code verification (persisted for current browser tab session)
+  const [codeVerified, setCodeVerified] = useState(() => {
+    try {
+      return typeof window !== 'undefined' && sessionStorage.getItem('edu_admin_code_verified') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [codeInput, setCodeInput] = useState('');
   const [codeError, setCodeError] = useState<string | null>(null);
   const [codeVerifying, setCodeVerifying] = useState(false);
@@ -101,7 +117,11 @@ export default function AdminDashboardPage() {
   const [showTestimonialModal, setShowTestimonialModal] = useState(false);
   const [editingCourse, setEditingCourse] = useState<CourseItem | null>(null);
   const [showCourseModal, setShowCourseModal] = useState(false);
+  const [editingUser, setEditingUser] = useState<Profile | null>(null);
+  const [showUserModal, setShowUserModal] = useState(false);
   const [courseSearch, setCourseSearch] = useState('');
+  const [userSearch, setUserSearch] = useState('');
+  const [sqlCopied, setSqlCopied] = useState(false);
 
   // Content management
   const { content, refresh: refreshContent } = useSiteContent();
@@ -141,7 +161,8 @@ export default function AdminDashboardPage() {
       supabase.from('profiles').select('*').order('created_at', { ascending: false }),
       supabase.from('purchases').select('*').order('created_at', { ascending: false }),
       supabase.from('testimonials').select('*').order('created_at', { ascending: false }),
-    ]).then(async ([toolsRes, resRes, usersRes, purRes, testRes]) => {
+      supabase.from('usage_logs').select('*').order('created_at', { ascending: false }).limit(2000),
+    ]).then(async ([toolsRes, resRes, usersRes, purRes, testRes, usageRes]) => {
       let loadedTools = (toolsRes.data as AITool[]) ?? [];
       const missingCatalogTools = findMissingCatalogTools(loadedTools);
       if (missingCatalogTools.length > 0 && loadedTools.length > 0) {
@@ -170,6 +191,7 @@ export default function AdminDashboardPage() {
       setUsers((usersRes.data as Profile[]) ?? []);
       setPurchases((purRes.data as Purchase[]) ?? []);
       setTestimonials((testRes.data as Testimonial[]) ?? []);
+      setUsageLogs((usageRes.data as UsageLog[]) ?? []);
       setDataLoading(false);
     });
   }, [session, profile]);
@@ -214,6 +236,11 @@ export default function AdminDashboardPage() {
               const { data } = await supabase.rpc('verify_admin_code', { input_code: codeInput });
               setCodeVerifying(false);
               if (data) {
+                try {
+                  sessionStorage.setItem('edu_admin_code_verified', '1');
+                } catch {
+                  // ignore storage errors
+                }
                 setCodeVerified(true);
               } else {
                 setCodeError(t('admin.code.invalid'));
@@ -249,6 +276,14 @@ export default function AdminDashboardPage() {
   const totalRevenue = purchases
     .filter((p) => p.status === 'completed')
     .reduce((sum, p) => sum + Number(p.amount), 0);
+
+  const analytics = computeAdminAnalytics({
+    usageLogs,
+    tools,
+    profiles: users,
+    courses,
+    posts,
+  });
 
   const tabs: { key: Tab; label: string; icon: typeof Shield }[] = [
     { key: 'overview', label: t('admin.overview'), icon: LayoutGrid },
@@ -346,15 +381,27 @@ export default function AdminDashboardPage() {
   return (
     <div className="pt-16 min-h-screen">
       <div className="section py-10">
-        <div className="flex items-center gap-3 mb-8">
-          <div className="grid place-items-center w-11 h-11 rounded-xl bg-gradient-to-br from-accent-500 to-brand-500 text-white">
-            <Shield className="w-6 h-6" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2 text-accent-600 dark:text-accent-400 mb-0.5">
-              <span className="text-sm font-semibold">{t('nav.admin')}</span>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-8">
+          <div className="flex items-center gap-3">
+            <div className="grid place-items-center w-11 h-11 rounded-xl bg-gradient-to-br from-accent-500 to-brand-500 text-white shrink-0">
+              <Shield className="w-6 h-6" />
             </div>
-            <h1 className="text-3xl font-extrabold">{t('admin.title')}</h1>
+            <div>
+              <div className="flex items-center gap-2 text-accent-600 dark:text-accent-400 mb-0.5">
+                <span className="text-sm font-semibold">{t('nav.admin')}</span>
+              </div>
+              <h1 className="text-2xl sm:text-3xl font-extrabold">{t('admin.title')}</h1>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 flex-wrap">
+            <Link to="/dashboard" className="btn-outline !py-2 !px-3.5 text-xs">
+              <LayoutDashboard className="w-4 h-4 text-brand-500" />
+              {lang === 'km' ? 'មើលផ្ទាំងសិស្ស' : 'Student View'}
+            </Link>
+            <Link to="/teacher" className="btn-outline !py-2 !px-3.5 text-xs">
+              <GraduationCap className="w-4 h-4 text-accent-500" />
+              {t('nav.teacher')}
+            </Link>
           </div>
         </div>
 
@@ -382,15 +429,286 @@ export default function AdminDashboardPage() {
           </div>
         ) : (
           <>
-            {/* Overview */}
+            {/* Overview & Usage Analytics */}
             {tab === 'overview' && (
               <div className="space-y-6">
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-4">
                   <StatBox icon={Users} label={t('admin.totalUsers')} value={users.length} color="brand" />
-                  <StatBox icon={Wrench} label={t('admin.totalTools')} value={tools.length} color="accent" />
-                  <StatBox icon={BookOpen} label={t('admin.totalResources')} value={resources.length} color="amber" />
+                  <StatBox
+                    icon={Crown}
+                    label={lang === 'km' ? 'អ្នកប្រើ Pro' : 'Pro Users'}
+                    value={`${analytics.proUsersCount} (${analytics.proRatePercent}%)`}
+                    color="amber"
+                  />
+                  <StatBox
+                    icon={Sparkles}
+                    label={lang === 'km' ? 'ការប្រើ AI សរុប' : 'AI Usage Runs'}
+                    value={analytics.totalUsage}
+                    subLabel={
+                      lang === 'km'
+                        ? `ថ្ងៃនេះ៖ ${analytics.usageToday}`
+                        : `Today: ${analytics.usageToday}`
+                    }
+                    color="accent"
+                  />
+                  <StatBox
+                    icon={GraduationCap}
+                    label={lang === 'km' ? 'វគ្គសិក្សាសរុប' : 'Courses'}
+                    value={courses.length}
+                    color="brand"
+                  />
+                  <StatBox
+                    icon={MessageSquare}
+                    label={lang === 'km' ? 'សកម្មភាពសហគមន៍' : 'Community'}
+                    value={analytics.totalCommunityEngagement}
+                    subLabel={`${posts.length} ${lang === 'km' ? 'អត្ថបទ' : 'posts'}`}
+                    color="accent"
+                  />
                   <StatBox icon={DollarSign} label={t('admin.totalRevenue')} value={`$${totalRevenue.toFixed(2)}`} color="rose" />
                 </div>
+
+                {/* Most Reached Highlight Banner */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="rounded-2xl border border-brand-200/80 dark:border-brand-800/60 bg-gradient-to-br from-brand-50/90 via-white to-slate-50 dark:from-brand-950/50 dark:via-slate-900 dark:to-slate-900 p-5 flex items-center justify-between gap-4">
+                    <div>
+                      <div className="text-xs font-bold uppercase tracking-wide text-brand-600 dark:text-brand-400">
+                        {lang === 'km' ? 'ឧបករណ៍ AI ដែលមាន Reach ខ្ពស់ជាងគេ' : 'Most Reached AI Tool'}
+                      </div>
+                      <div className="text-lg sm:text-xl font-extrabold mt-1">
+                        {analytics.mostReachedTool
+                          ? (() => {
+                              const matched = tools.find((tl) => tl.id === analytics.mostReachedTool?.toolId);
+                              return matched ? translateTool(matched, lang).name : analytics.mostReachedTool.name;
+                            })()
+                          : lang === 'km'
+                            ? 'មិនទាន់មានទិន្នន័យ'
+                            : 'No usage data yet'}
+                      </div>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                        {analytics.mostReachedTool
+                          ? lang === 'km'
+                            ? `ប្រើប្រាស់ ${analytics.mostReachedTool.count} ដង (${analytics.mostReachedTool.sharePercent}% នៃការប្រើសរុប)`
+                            : `${analytics.mostReachedTool.count} runs (${analytics.mostReachedTool.sharePercent}% of total usage)`
+                          : lang === 'km'
+                            ? 'នឹងបង្ហាញស្វ័យប្រវត្តិពេលសិស្សប្រើឧបករណ៍ AI'
+                            : 'Updates automatically as students use AI tools'}
+                      </p>
+                    </div>
+                    <div className="grid place-items-center w-12 h-12 rounded-2xl bg-brand-600 text-white shrink-0">
+                      <BarChart3 className="w-6 h-6" />
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl border border-accent-200/80 dark:border-accent-800/60 bg-gradient-to-br from-accent-50/90 via-white to-slate-50 dark:from-accent-950/50 dark:via-slate-900 dark:to-slate-900 p-5 flex items-center justify-between gap-4">
+                    <div>
+                      <div className="text-xs font-bold uppercase tracking-wide text-accent-600 dark:text-accent-400">
+                        {lang === 'km' ? 'ប្រភេទមុខងារពេញនិយមបំផុត' : 'Top Reached Category'}
+                      </div>
+                      <div className="text-lg sm:text-xl font-extrabold mt-1">
+                        {analytics.mostReachedCategory
+                          ? translateCategory(analytics.mostReachedCategory.category, lang)
+                          : lang === 'km'
+                            ? 'មិនទាន់មានទិន្នន័យ'
+                            : 'No category data yet'}
+                      </div>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                        {analytics.mostReachedCategory
+                          ? lang === 'km'
+                            ? `${analytics.mostReachedCategory.count} ដង · ${analytics.mostReachedCategory.sharePercent}%`
+                            : `${analytics.mostReachedCategory.count} runs · ${analytics.mostReachedCategory.sharePercent}% share`
+                          : lang === 'km'
+                            ? 'កំពុងរង់ចាំកំណត់ត្រាការប្រើប្រាស់'
+                            : 'Waiting for tool usage logs'}
+                      </p>
+                    </div>
+                    <div className="grid place-items-center w-12 h-12 rounded-2xl bg-accent-600 text-white shrink-0">
+                      <Activity className="w-6 h-6" />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Usage Charts Row */}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                  {/* 7-Day Usage Bar Graph */}
+                  <div className="card p-6">
+                    <div className="flex items-center justify-between gap-2 mb-5">
+                      <div>
+                        <h3 className="font-bold text-base flex items-center gap-2">
+                          <Activity className="w-4 h-4 text-brand-500" />
+                          {lang === 'km' ? 'ក្រាហ្វការប្រើប្រាស់ ៧ ថ្ងៃចុងក្រោយ' : 'Usage Over Last 7 Days'}
+                        </h3>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                          {lang === 'km'
+                            ? `សរុប ៧ ថ្ងៃ៖ ${analytics.usageLast7Days} ដង`
+                            : `${analytics.usageLast7Days} total runs in the past 7 days`}
+                        </p>
+                      </div>
+                    </div>
+                    {(() => {
+                      const maxDaily = Math.max(1, ...analytics.dailySeries.map((d) => d.count));
+                      return (
+                        <div className="grid grid-cols-7 gap-2 sm:gap-3 items-end h-44 pt-4">
+                          {analytics.dailySeries.map((pt) => {
+                            const heightPct = pt.count > 0 ? Math.max(14, Math.round((pt.count / maxDaily) * 100)) : 6;
+                            return (
+                              <div key={pt.dateKey} className="flex flex-col items-center justify-end h-full gap-1.5">
+                                <span className="text-[11px] font-bold tabular-nums text-slate-600 dark:text-slate-300">
+                                  {pt.count}
+                                </span>
+                                <div className="w-full max-w-[36px] flex-1 flex items-end bg-slate-100/70 dark:bg-slate-800/60 rounded-lg overflow-hidden p-0.5">
+                                  <div
+                                    className={`w-full rounded-md transition-all duration-500 ${
+                                      pt.count > 0
+                                        ? 'bg-gradient-to-t from-brand-600 to-accent-500'
+                                        : 'bg-slate-200 dark:bg-slate-700'
+                                    }`}
+                                    style={{ height: `${heightPct}%` }}
+                                    title={`${pt.dateKey}: ${pt.count}`}
+                                  />
+                                </div>
+                                <span className="text-[10px] font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+                                  {pt.label}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      );
+                    })()}
+                  </div>
+
+                  {/* Most Reached AI Tools Ranked Graph */}
+                  <div className="card p-6">
+                    <div className="flex items-center justify-between gap-2 mb-5">
+                      <div>
+                        <h3 className="font-bold text-base flex items-center gap-2">
+                          <BarChart3 className="w-4 h-4 text-accent-500" />
+                          {lang === 'km' ? 'ការវិភាគ Reach ឧបករណ៍ AI ពេញនិយម' : 'Most Reached AI Tools'}
+                        </h3>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                          {lang === 'km'
+                            ? 'បង្ហាញឧបករណ៍ដែលសិស្សចូលប្រើច្រើនជាងគេ'
+                            : 'Ranked by total logged runs across all students'}
+                        </p>
+                      </div>
+                    </div>
+                    {analytics.topTools.length === 0 ? (
+                      <div className="py-10 text-center text-sm text-slate-500">
+                        {lang === 'km' ? 'មិនទាន់មានទិន្នន័យការប្រើប្រាស់នៅឡើយទេ។' : 'No tool usage logs recorded yet.'}
+                      </div>
+                    ) : (
+                      <div className="space-y-3.5">
+                        {(() => {
+                          const maxTool = Math.max(1, ...analytics.topTools.map((tl) => tl.count));
+                          return analytics.topTools.map((item, idx) => {
+                            const matched = tools.find((tl) => tl.id === item.toolId);
+                            const label = matched ? translateTool(matched, lang).name : item.name;
+                            const widthPct = Math.max(8, Math.round((item.count / maxTool) * 100));
+                            return (
+                              <div key={item.toolId}>
+                                <div className="flex items-center justify-between text-xs mb-1 gap-2">
+                                  <span className="font-semibold truncate">
+                                    #{idx + 1} {label}
+                                  </span>
+                                  <span className="font-bold tabular-nums text-slate-600 dark:text-slate-300 shrink-0">
+                                    {item.count} ({item.sharePercent}%)
+                                  </span>
+                                </div>
+                                <div className="h-2.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                                  <div
+                                    className="h-full rounded-full bg-gradient-to-r from-brand-600 to-accent-500 transition-all duration-500"
+                                    style={{ width: `${widthPct}%` }}
+                                  />
+                                </div>
+                              </div>
+                            );
+                          });
+                        })()}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Category Reach + Top Enrolled Courses */}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                  <div className="card p-6 space-y-5">
+                    <div>
+                      <h3 className="font-bold text-base mb-1">
+                        {lang === 'km' ? 'សមាមាត្រតាមប្រភេទ AI & គណនី' : 'Category Reach & User Mix'}
+                      </h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {lang === 'km'
+                          ? `អ្នកប្រើសរុប ${users.length} · Pro ${analytics.proUsersCount} · Free ${analytics.freeUsersCount}`
+                          : `${users.length} Users · ${analytics.proUsersCount} Pro · ${analytics.freeUsersCount} Free`}
+                      </p>
+                      <div className="mt-3 h-3 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden flex">
+                        <div
+                          className="h-full bg-amber-500"
+                          style={{ width: `${analytics.proRatePercent}%` }}
+                          title={`Pro: ${analytics.proUsersCount}`}
+                        />
+                        <div
+                          className="h-full bg-brand-500"
+                          style={{ width: `${Math.max(0, 100 - analytics.proRatePercent)}%` }}
+                          title={`Free: ${analytics.freeUsersCount}`}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+                      {analytics.topCategories.map((cat) => (
+                        <div key={cat.category}>
+                          <div className="flex justify-between text-xs mb-1">
+                            <span className="font-semibold">{translateCategory(cat.category, lang)}</span>
+                            <span className="tabular-nums text-slate-500">
+                              {cat.count} ({cat.sharePercent}%)
+                            </span>
+                          </div>
+                          <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-accent-500"
+                              style={{ width: `${Math.max(8, cat.sharePercent)}%` }}
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="card p-6">
+                    <h3 className="font-bold text-base mb-4 flex items-center gap-2">
+                      <GraduationCap className="w-4 h-4 text-brand-500" />
+                      {lang === 'km' ? 'វគ្គសិក្សាដែលមានសិស្សចុះឈ្មោះច្រើនជាងគេ' : 'Top Enrolled Courses'}
+                    </h3>
+                    <div className="space-y-3.5">
+                      {(() => {
+                        const maxEnrolled = Math.max(1, ...analytics.topCourses.map((c) => c.enrolledCount));
+                        return analytics.topCourses.map((course) => {
+                          const widthPct = Math.max(10, Math.round((course.enrolledCount / maxEnrolled) * 100));
+                          return (
+                            <div key={course.id}>
+                              <div className="flex items-center justify-between text-xs mb-1 gap-2">
+                                <span className="font-semibold truncate">
+                                  {lang === 'km' ? course.titleKm : course.titleEn}
+                                </span>
+                                <span className="font-bold tabular-nums text-slate-600 dark:text-slate-300 shrink-0">
+                                  {course.enrolledCount} {lang === 'km' ? 'នាក់' : 'students'}
+                                </span>
+                              </div>
+                              <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                                <div
+                                  className="h-full rounded-full bg-brand-600"
+                                  style={{ width: `${widthPct}%` }}
+                                />
+                              </div>
+                            </div>
+                          );
+                        });
+                      })()}
+                    </div>
+                  </div>
+                </div>
+
                 <div className="card p-6">
                   <h3 className="font-bold mb-4 flex items-center gap-2">
                     <TrendingUp className="w-5 h-5 text-brand-500" />
@@ -692,7 +1010,24 @@ export default function AdminDashboardPage() {
             {/* Users */}
             {tab === 'users' && (
               <div>
-                <h2 className="text-xl font-bold mb-4">{t('admin.users')}</h2>
+                <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                  <h2 className="text-xl font-bold">
+                    {t('admin.users')} ({users.length})
+                  </h2>
+                </div>
+                <div className="relative mb-4">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    value={userSearch}
+                    onChange={(e) => setUserSearch(e.target.value)}
+                    placeholder={
+                      lang === 'km'
+                        ? 'ស្វែងរកអ្នកប្រើតាមឈ្មោះ តួនាទី ឬផែនការ...'
+                        : 'Filter users by name, role, or plan...'
+                    }
+                    className="input !pl-10"
+                  />
+                </div>
                 <div className="card overflow-hidden">
                   <div className="overflow-x-auto">
                     <table className="w-full text-sm">
@@ -705,53 +1040,74 @@ export default function AdminDashboardPage() {
                         </tr>
                       </thead>
                       <tbody>
-                        {users.map((u) => (
-                          <tr key={u.id} className="border-t border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900/30">
-                            <td className="p-3">
-                              <div className="font-medium">{u.full_name || '—'}</div>
-                              <div className="text-xs text-slate-400">{u.id.slice(0, 8)}...</div>
-                            </td>
-                            <td className="p-3">
-                              {u.plan === 'pro' ? <span className="badge-pro">{t('common.pro')}</span> : <span className="badge-free">{t('common.free')}</span>}
-                            </td>
-                            <td className="p-3">
-                              <span
-                                className={`badge capitalize ${
-                                  u.role === 'admin'
-                                    ? 'bg-accent-100 text-accent-700 dark:bg-accent-900/40 dark:text-accent-300'
-                                    : u.role === 'teacher'
-                                      ? 'bg-brand-100 text-brand-700 dark:bg-brand-900/40 dark:text-brand-300'
-                                      : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
-                                }`}
-                              >
-                                {translateRoleLabel(u.role, lang)}
-                              </span>
-                            </td>
-                            <td className="p-3">
-                              <div className="flex items-center gap-2 flex-wrap">
-                                {u.plan === 'free' ? (
-                                  <button onClick={() => updateUserPlan(u.id, 'pro')} className="btn-ghost !py-1 !px-2 text-xs">
-                                    {t('admin.makePro')}
-                                  </button>
-                                ) : (
-                                  <button onClick={() => updateUserPlan(u.id, 'free')} className="btn-ghost !py-1 !px-2 text-xs">
-                                    {t('admin.makeFree')}
-                                  </button>
-                                )}
-                                <select
-                                  aria-label={`${lang === 'km' ? 'ប្តូរតួនាទីសម្រាប់' : 'Change role for'} ${u.full_name || u.id}`}
-                                  value={u.role}
-                                  onChange={(e) => updateUserRole(u.id, e.target.value as Role)}
-                                  className="input !w-auto !py-1 !px-2 text-xs"
+                        {users
+                          .filter((u) => {
+                            const qLower = userSearch.trim().toLowerCase();
+                            if (!qLower) return true;
+                            return (
+                              (u.full_name ?? '').toLowerCase().includes(qLower) ||
+                              u.role.toLowerCase().includes(qLower) ||
+                              u.plan.toLowerCase().includes(qLower)
+                            );
+                          })
+                          .map((u) => (
+                            <tr key={u.id} className="border-t border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900/30">
+                              <td className="p-3">
+                                <div className="font-medium">{u.full_name || '—'}</div>
+                                <div className="text-xs text-slate-400">{u.id.slice(0, 8)}...</div>
+                              </td>
+                              <td className="p-3">
+                                {u.plan === 'pro' ? <span className="badge-pro">{t('common.pro')}</span> : <span className="badge-free">{t('common.free')}</span>}
+                              </td>
+                              <td className="p-3">
+                                <span
+                                  className={`badge capitalize ${
+                                    u.role === 'admin'
+                                      ? 'bg-accent-100 text-accent-700 dark:bg-accent-900/40 dark:text-accent-300'
+                                      : u.role === 'teacher'
+                                        ? 'bg-brand-100 text-brand-700 dark:bg-brand-900/40 dark:text-brand-300'
+                                        : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                                  }`}
                                 >
-                                  <option value="user">{translateRoleLabel('user', lang)}</option>
-                                  <option value="teacher">{translateRoleLabel('teacher', lang)}</option>
-                                  <option value="admin">{translateRoleLabel('admin', lang)}</option>
-                                </select>
-                              </div>
-                            </td>
-                          </tr>
-                        ))}
+                                  {translateRoleLabel(u.role, lang)}
+                                </span>
+                              </td>
+                              <td className="p-3">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingUser(u);
+                                      setShowUserModal(true);
+                                    }}
+                                    className="btn-ghost !p-2"
+                                    aria-label={`${t('common.edit')} ${u.full_name || u.id}`}
+                                  >
+                                    <Pencil className="w-4 h-4" />
+                                  </button>
+                                  {u.plan === 'free' ? (
+                                    <button onClick={() => updateUserPlan(u.id, 'pro')} className="btn-ghost !py-1 !px-2 text-xs">
+                                      {t('admin.makePro')}
+                                    </button>
+                                  ) : (
+                                    <button onClick={() => updateUserPlan(u.id, 'free')} className="btn-ghost !py-1 !px-2 text-xs">
+                                      {t('admin.makeFree')}
+                                    </button>
+                                  )}
+                                  <select
+                                    aria-label={`${lang === 'km' ? 'ប្តូរតួនាទីសម្រាប់' : 'Change role for'} ${u.full_name || u.id}`}
+                                    value={u.role}
+                                    onChange={(e) => updateUserRole(u.id, e.target.value as Role)}
+                                    className="input !w-auto !py-1 !px-2 text-xs"
+                                  >
+                                    <option value="user">{translateRoleLabel('user', lang)}</option>
+                                    <option value="teacher">{translateRoleLabel('teacher', lang)}</option>
+                                    <option value="admin">{translateRoleLabel('admin', lang)}</option>
+                                  </select>
+                                </div>
+                              </td>
+                            </tr>
+                          ))}
                       </tbody>
                     </table>
                   </div>
@@ -1099,6 +1455,43 @@ export default function AdminDashboardPage() {
                     </div>
                   </div>
                 </div>
+
+                <div className="card p-6 space-y-3 md:col-span-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h2 className="text-lg font-bold flex items-center gap-2">
+                        <Database className="w-5 h-5 text-brand-500" />
+                        {lang === 'km' ? 'កូដ SQL សម្រាប់ Supabase SQL Editor' : 'Supabase Migration SQL'}
+                      </h2>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                        {lang === 'km'
+                          ? 'ចម្លងកូដ SQL នេះទៅ Run ក្នុង Supabase SQL Editor ដើម្បីបើកតារាង LMS, Community និង Analytics ពេញលេញ។'
+                          : 'Copy and run this SQL in Supabase SQL Editor to enable Courses, Community, Admin Analytics RLS, and CMS seeds.'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(ADMIN_SUPABASE_SQL);
+                        setSqlCopied(true);
+                        setTimeout(() => setSqlCopied(false), 2500);
+                      }}
+                      className="btn-primary !py-2 !px-3.5 text-xs"
+                    >
+                      {sqlCopied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                      {sqlCopied
+                        ? lang === 'km'
+                          ? 'បានចម្លង SQL!'
+                          : 'SQL Copied!'
+                        : lang === 'km'
+                          ? 'ចម្លង SQL ទាំងអស់'
+                          : 'Copy Full SQL'}
+                    </button>
+                  </div>
+                  <pre className="rounded-xl bg-slate-950 text-slate-100 p-4 text-[11px] font-mono overflow-x-auto max-h-64">
+                    <code>{ADMIN_SUPABASE_SQL}</code>
+                  </pre>
+                </div>
               </div>
             )}
           </>
@@ -1171,11 +1564,35 @@ export default function AdminDashboardPage() {
           }}
         />
       )}
+
+      {/* User edit modal */}
+      {showUserModal && editingUser && (
+        <EditUserModal
+          user={editingUser}
+          onClose={() => setShowUserModal(false)}
+          onSave={(saved) => {
+            setUsers((prev) => prev.map((u) => (u.id === saved.id ? saved : u)));
+            setShowUserModal(false);
+          }}
+        />
+      )}
     </div>
   );
 }
 
-function StatBox({ icon: Icon, label, value, color }: { icon: typeof Users; label: string; value: string | number; color: string }) {
+function StatBox({
+  icon: Icon,
+  label,
+  value,
+  subLabel,
+  color,
+}: {
+  icon: typeof Users;
+  label: string;
+  value: string | number;
+  subLabel?: string;
+  color: string;
+}) {
   const colors: Record<string, string> = {
     brand: 'from-brand-500/15 to-brand-500/5 text-brand-600 dark:text-brand-400',
     accent: 'from-accent-500/15 to-accent-500/5 text-accent-600 dark:text-accent-400',
@@ -1187,8 +1604,9 @@ function StatBox({ icon: Icon, label, value, color }: { icon: typeof Users; labe
       <div className={`grid place-items-center w-10 h-10 rounded-xl bg-gradient-to-br ${colors[color]} mb-3`}>
         <Icon className="w-5 h-5" />
       </div>
-      <div className="text-2xl font-extrabold">{value}</div>
+      <div className="text-xl sm:text-2xl font-extrabold tabular-nums">{value}</div>
       <div className="text-sm text-slate-500 dark:text-slate-400">{label}</div>
+      {subLabel && <div className="text-[11px] font-medium text-brand-600 dark:text-brand-400 mt-1">{subLabel}</div>}
     </div>
   );
 }
@@ -1439,6 +1857,7 @@ const CONTENT_SECTIONS = [
   { key: 'faq', labelEn: 'FAQ Section', labelKm: 'ផ្នែកសំណួរញឹកញាប់' },
   { key: 'contact', labelEn: 'Contact Section', labelKm: 'ផ្នែកទំនាក់ទំនង' },
   { key: 'pricing', labelEn: 'Pricing Section', labelKm: 'ផ្នែកតម្លៃ' },
+  { key: 'dashboard', labelEn: 'Student Dashboard', labelKm: 'ផ្ទាំងសិស្ស' },
   { key: 'banner', labelEn: 'Bottom Banner', labelKm: 'ផ្ទាំងខាងក្រោម' },
   { key: 'footer', labelEn: 'Footer', labelKm: 'ផ្នែកខាងក្រោម (Footer)' },
 ];
@@ -1914,3 +2333,175 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
     </div>
   );
 }
+
+function EditUserModal({
+  user,
+  onClose,
+  onSave,
+}: {
+  user: Profile;
+  onClose: () => void;
+  onSave: (u: Profile) => void;
+}) {
+  const { t, lang } = useLang();
+  const [fullName, setFullName] = useState(user.full_name ?? '');
+  const [plan, setPlan] = useState<'free' | 'pro'>(user.plan);
+  const [role, setRole] = useState<Role>(user.role);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setSaving(true);
+    setError(null);
+    const { data, error: err } = await supabase
+      .from('profiles')
+      .update({ full_name: fullName.trim() || null, plan, role })
+      .eq('id', user.id)
+      .select()
+      .maybeSingle();
+    setSaving(false);
+    if (err) {
+      setError(err.message);
+      return;
+    }
+    onSave((data as Profile) ?? { ...user, full_name: fullName.trim() || null, plan, role });
+  }
+
+  return (
+    <ModalShell title={lang === 'km' ? 'កែប្រែព័ត៌មានអ្នកប្រើប្រាស់' : 'Edit User Profile'} onClose={onClose}>
+      <form onSubmit={handleSubmit} className="space-y-3">
+        <Field label={t('common.name')}>
+          <input
+            value={fullName}
+            onChange={(e) => setFullName(e.target.value)}
+            placeholder={lang === 'km' ? 'ឈ្មោះពេញ' : 'Full name'}
+            className="input"
+          />
+        </Field>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label={t('admin.userPlan')}>
+            <select
+              value={plan}
+              onChange={(e) => setPlan(e.target.value as 'free' | 'pro')}
+              className="input"
+            >
+              <option value="free">{t('common.free')}</option>
+              <option value="pro">{t('common.pro')}</option>
+            </select>
+          </Field>
+          <Field label={t('admin.userRole')}>
+            <select
+              value={role}
+              onChange={(e) => setRole(e.target.value as Role)}
+              className="input"
+            >
+              <option value="user">{translateRoleLabel('user', lang)}</option>
+              <option value="teacher">{translateRoleLabel('teacher', lang)}</option>
+              <option value="admin">{translateRoleLabel('admin', lang)}</option>
+            </select>
+          </Field>
+        </div>
+        {error && <div className="text-sm text-rose-600 bg-rose-50 dark:bg-rose-950/40 rounded-lg p-2">{error}</div>}
+        <div className="flex gap-2 pt-2">
+          <button type="button" onClick={onClose} className="btn-outline flex-1">
+            {t('common.cancel')}
+          </button>
+          <button type="submit" disabled={saving} className="btn-primary flex-1">
+            {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : t('common.save')}
+          </button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+}
+
+const ADMIN_SUPABASE_SQL = `-- EDU Platform: LMS, Community, Admin Analytics & CMS SQL
+ALTER TABLE profiles DROP CONSTRAINT IF EXISTS profiles_role_check;
+ALTER TABLE profiles ADD CONSTRAINT profiles_role_check CHECK (role IN ('user', 'teacher', 'admin'));
+
+CREATE OR REPLACE FUNCTION public.is_teacher_or_admin()
+RETURNS boolean LANGUAGE sql SECURITY DEFINER SET search_path = public AS $$
+  SELECT EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role IN ('teacher', 'admin'));
+$$;
+
+INSERT INTO ai_tools (name, slug, description, icon, category, is_pro, usage_limit_free, price, rating, reviews_count)
+VALUES ('AI Voice Report Summarizer', 'ai-voice-report', 'Record or upload voice audio to transcribe and summarize into clean structured reports.', 'Mic', 'Audio', false, 10, 0, 4.9, 145)
+ON CONFLICT (slug) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS edu_courses (
+  id text PRIMARY KEY,
+  slug text UNIQUE NOT NULL,
+  subject text NOT NULL,
+  grade_level integer,
+  level text NOT NULL DEFAULT 'Beginner' CHECK (level IN ('Beginner', 'Intermediate', 'Advanced')),
+  title_en text NOT NULL,
+  title_km text NOT NULL,
+  description_en text NOT NULL DEFAULT '',
+  description_km text NOT NULL DEFAULT '',
+  cover_url text,
+  teacher_id text NOT NULL,
+  teacher_name text NOT NULL,
+  is_premium boolean NOT NULL DEFAULT false,
+  featured boolean NOT NULL DEFAULT false,
+  rating numeric NOT NULL DEFAULT 5.0,
+  enrolled_count integer NOT NULL DEFAULT 0,
+  lessons jsonb NOT NULL DEFAULT '[]'::jsonb,
+  quiz jsonb NOT NULL DEFAULT '[]'::jsonb,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE edu_courses ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "edu_courses_read" ON edu_courses;
+CREATE POLICY "edu_courses_read" ON edu_courses FOR SELECT TO anon, authenticated USING (true);
+DROP POLICY IF EXISTS "edu_courses_write_insert" ON edu_courses;
+CREATE POLICY "edu_courses_write_insert" ON edu_courses FOR INSERT TO authenticated WITH CHECK (public.is_teacher_or_admin());
+DROP POLICY IF EXISTS "edu_courses_write_update" ON edu_courses;
+CREATE POLICY "edu_courses_write_update" ON edu_courses FOR UPDATE TO authenticated USING (public.is_admin() OR (public.is_teacher_or_admin() AND teacher_id = auth.uid()::text));
+DROP POLICY IF EXISTS "edu_courses_write_delete" ON edu_courses;
+CREATE POLICY "edu_courses_write_delete" ON edu_courses FOR DELETE TO authenticated USING (public.is_admin() OR (public.is_teacher_or_admin() AND teacher_id = auth.uid()::text));
+
+CREATE TABLE IF NOT EXISTS edu_community_posts (
+  id text PRIMARY KEY,
+  author_id text NOT NULL,
+  author_name text NOT NULL,
+  author_role text NOT NULL DEFAULT 'user',
+  type text NOT NULL DEFAULT 'question' CHECK (type IN ('question', 'knowledge', 'resource')),
+  subject text NOT NULL DEFAULT 'general',
+  title text NOT NULL,
+  title_km text,
+  content text NOT NULL,
+  content_km text,
+  likes jsonb NOT NULL DEFAULT '[]'::jsonb,
+  saved_by jsonb NOT NULL DEFAULT '[]'::jsonb,
+  comments jsonb NOT NULL DEFAULT '[]'::jsonb,
+  reports_count integer NOT NULL DEFAULT 0,
+  status text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'hidden')),
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE edu_community_posts ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "edu_community_posts_read" ON edu_community_posts;
+CREATE POLICY "edu_community_posts_read" ON edu_community_posts FOR SELECT TO anon, authenticated USING (status = 'active' OR public.is_admin() OR author_id = auth.uid()::text);
+DROP POLICY IF EXISTS "edu_community_posts_insert" ON edu_community_posts;
+CREATE POLICY "edu_community_posts_insert" ON edu_community_posts FOR INSERT TO authenticated WITH CHECK (auth.uid()::text = author_id OR public.is_admin());
+DROP POLICY IF EXISTS "edu_community_posts_update" ON edu_community_posts;
+CREATE POLICY "edu_community_posts_update" ON edu_community_posts FOR UPDATE TO authenticated USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS "edu_community_posts_delete" ON edu_community_posts;
+CREATE POLICY "edu_community_posts_delete" ON edu_community_posts FOR DELETE TO authenticated USING (public.is_admin() OR author_id = auth.uid()::text);
+
+DROP POLICY IF EXISTS "usage_logs_admin_select" ON usage_logs;
+CREATE POLICY "usage_logs_admin_select" ON usage_logs FOR SELECT TO authenticated USING (public.is_admin());
+DROP POLICY IF EXISTS "purchases_admin_select" ON purchases;
+CREATE POLICY "purchases_admin_select" ON purchases FOR SELECT TO authenticated USING (public.is_admin());
+
+INSERT INTO site_content (section, key, value_en, value_km) VALUES
+('banner', 'title', 'Learn with EDU. Grow Every Day.', 'រៀនជាមួយ EDU អភិវឌ្ឍជំនាញជារៀងរាល់ថ្ងៃ'),
+('banner', 'subtitle', 'Smart AI Learning Platform for Students & Teachers', 'វេទិកាសិក្សា AI ដ៏ឆ្លាតវៃសម្រាប់សិស្ស និងគ្រូបង្រៀន'),
+('footer', 'tagline', 'Smart AI education platform helping students study faster with bilingual tools, courses, and an interactive tutor.', 'វេទិកាអប់រំ AI ដ៏ឆ្លាតវៃ ជួយសិស្សរៀនលឿនជាងមុនជាមួយឧបករណ៍ វគ្គសិក្សា និងគ្រូជំនួយ AI ពីរភាសា។'),
+('footer', 'rights', 'All rights reserved.', 'រក្សាសិទ្ធិគ្រប់យ៉ាង។'),
+('footer', 'built', 'Built for Khmer & Global Learners', 'បង្កើតឡើងសម្រាប់អ្នកសិក្សាខ្មែរ និងសកល'),
+('dashboard', 'welcome', 'Welcome back', 'សូមស្វាគមន៍ត្រឡប់មកវិញ'),
+('dashboard', 'noticeTitle', 'New Study Sprint Open', 'ដំណឹងថ្មី៖ វគ្គត្រៀមប្រឡងជាមួយ AI បានបើកហើយ'),
+('dashboard', 'noticeBody', 'Try AI Math Solver, Voice Report, or Grade 12 courses right from your dashboard.', 'សាកល្បងដោះស្រាយលំហាត់គណិត សង្ខេបសំឡេង ឬរៀនមេរៀនថ្នាក់ទី១២ ដោយផ្ទាល់ពីផ្ទាំងរបស់អ្នក។'),
+('dashboard', 'upgradeBanner', 'Unlock unlimited AI', 'ដោះសោការប្រើប្រាស់ AI ឥតដែនកំណត់'),
+('dashboard', 'upgradeDesc', 'Upgrade to Pro for unlimited usage, premium tools, and priority support.', 'អាន់គ្រេតទៅ Pro ដើម្បីប្រើឧបករណ៍ AI ពិសេសទាំងអស់ និងគាំទ្រអាទិភាព។')
+ON CONFLICT (section, key) DO NOTHING;`;

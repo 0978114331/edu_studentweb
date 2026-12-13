@@ -147,6 +147,11 @@ function createInitialDb(): MockDatabase {
     ['footer', 'tagline', 'Smart AI education platform helping students study faster with bilingual tools, courses, and an interactive tutor.', 'វេទិកាអប់រំ AI ដ៏ឆ្លាតវៃ ជួយសិស្សរៀនលឿនជាងមុនជាមួយឧបករណ៍ វគ្គសិក្សា និងគ្រូជំនួយ AI ពីរភាសា។'],
     ['footer', 'rights', 'All rights reserved.', 'រក្សាសិទ្ធិគ្រប់យ៉ាង។'],
     ['footer', 'built', 'Built for Khmer & Global Learners', 'បង្កើតឡើងសម្រាប់អ្នកសិក្សាខ្មែរ និងសកល'],
+    ['dashboard', 'welcome', 'Welcome back', 'សូមស្វាគមន៍ត្រឡប់មកវិញ'],
+    ['dashboard', 'noticeTitle', 'New Study Sprint Open', 'ដំណឹងថ្មី៖ វគ្គត្រៀមប្រឡងជាមួយ AI បានបើកហើយ'],
+    ['dashboard', 'noticeBody', 'Try AI Math Solver, Voice Report, or Grade 12 courses right from your dashboard.', 'សាកល្បងដោះស្រាយលំហាត់គណិត សង្ខេបសំឡេង ឬរៀនមេរៀនថ្នាក់ទី១២ ដោយផ្ទាល់ពីផ្ទាំងរបស់អ្នក។'],
+    ['dashboard', 'upgradeBanner', 'Unlock unlimited AI', 'ដោះសោការប្រើប្រាស់ AI ឥតដែនកំណត់'],
+    ['dashboard', 'upgradeDesc', 'Upgrade to Pro for unlimited usage, premium tools, and priority support.', 'អាន់គ្រេតទៅ Pro ដើម្បីប្រើឧបករណ៍ AI ពិសេសទាំងអស់ និងគាំទ្រអាទិភាព។'],
   ];
 
   const site_content: SiteContentRow[] = contentEntries.map(([section, key, value_en, value_km], idx) => ({
@@ -170,13 +175,31 @@ function createInitialDb(): MockDatabase {
     { id: 'user-admin-1', full_name: 'EDU Admin', avatar_url: null, plan: 'pro', role: 'admin', created_at: baseTime },
   ];
 
+  const dayOffsetIso = (daysAgo: number) =>
+    new Date(Date.now() - daysAgo * 24 * 60 * 60 * 1000).toISOString();
+
+  const usage_logs: UsageLog[] = [
+    { id: 'log-1', user_id: 'user-student-1', tool_id: 'tool-14', created_at: dayOffsetIso(6) },
+    { id: 'log-2', user_id: 'user-student-1', tool_id: 'tool-14', created_at: dayOffsetIso(5) },
+    { id: 'log-3', user_id: 'user-teacher-1', tool_id: 'tool-12', created_at: dayOffsetIso(5) },
+    { id: 'log-4', user_id: 'user-student-1', tool_id: 'tool-2', created_at: dayOffsetIso(4) },
+    { id: 'log-5', user_id: 'user-student-1', tool_id: 'tool-14', created_at: dayOffsetIso(3) },
+    { id: 'log-6', user_id: 'user-admin-1', tool_id: 'tool-10', created_at: dayOffsetIso(3) },
+    { id: 'log-7', user_id: 'user-teacher-1', tool_id: 'tool-15', created_at: dayOffsetIso(2) },
+    { id: 'log-8', user_id: 'user-student-1', tool_id: 'tool-14', created_at: dayOffsetIso(2) },
+    { id: 'log-9', user_id: 'user-student-1', tool_id: 'tool-1', created_at: dayOffsetIso(1) },
+    { id: 'log-10', user_id: 'user-teacher-1', tool_id: 'tool-12', created_at: dayOffsetIso(1) },
+    { id: 'log-11', user_id: 'user-student-1', tool_id: 'tool-14', created_at: dayOffsetIso(0) },
+    { id: 'log-12', user_id: 'user-admin-1', tool_id: 'tool-17', created_at: dayOffsetIso(0) },
+  ];
+
   return {
     users,
     profiles,
     ai_tools,
     resources,
     favorites: [],
-    usage_logs: [],
+    usage_logs,
     purchases: [],
     testimonials,
     site_content,
@@ -288,6 +311,7 @@ class MockQueryBuilder implements PromiseLike<QueryResult<unknown>> {
   private limitCount: number | null = null;
   private singleMode: 'none' | 'maybeSingle' | 'single' = 'none';
   private returnInsertedOrUpdated = false;
+  private conflictCols: string[] = [];
 
   constructor(table: TableName) {
     this.table = table;
@@ -311,9 +335,12 @@ class MockQueryBuilder implements PromiseLike<QueryResult<unknown>> {
     return this;
   }
 
-  upsert(values: Record<string, unknown> | Array<Record<string, unknown>>, _opts?: { onConflict?: string }) {
+  upsert(values: Record<string, unknown> | Array<Record<string, unknown>>, opts?: { onConflict?: string }) {
     this.op = 'upsert' as 'insert';
     this.payload = values;
+    this.conflictCols = opts?.onConflict
+      ? opts.onConflict.split(',').map((c) => c.trim()).filter(Boolean)
+      : [];
     return this;
   }
 
@@ -371,6 +398,8 @@ class MockQueryBuilder implements PromiseLike<QueryResult<unknown>> {
           (this.op as string) === 'upsert'
             ? rows.findIndex(
                 (r) =>
+                  (this.conflictCols.length > 0 &&
+                    this.conflictCols.every((col) => item[col] !== undefined && r[col] === item[col])) ||
                   (item.id && r.id === item.id) ||
                   (this.table === 'site_content' && r.section === item.section && r.key === item.key)
               )

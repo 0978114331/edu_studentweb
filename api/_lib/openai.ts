@@ -345,8 +345,10 @@ export async function generateOpenAiImage(params: {
     { model: 'dall-e-2', size: '1024x1024' },
   ];
 
-  let firstErr: unknown;
-  let lastErr: unknown;
+  let firstErr: OpenAiRequestError | null = null;
+  let lastErr: OpenAiRequestError | null = null;
+  const failedModels: string[] = [];
+
   for (const cfg of tryModels) {
     const promptForModel = cfg.model === 'dall-e-2' ? fullPrompt.slice(0, 950) : fullPrompt;
     const body: Record<string, unknown> = {
@@ -400,17 +402,17 @@ export async function generateOpenAiImage(params: {
       }
     } else {
       const errText = await res.text().catch(() => '');
-      lastErr = parseOpenAiErrorPayload(res.status, errText);
-      if (!firstErr) firstErr = lastErr;
-      if (
-        lastErr instanceof OpenAiRequestError &&
-        (lastErr.status === 401 || lastErr.status === 402 || lastErr.status === 429)
-      ) {
-        throw lastErr;
+      const parsed = parseOpenAiErrorPayload(res.status, errText);
+      lastErr = parsed;
+      failedModels.push(`${cfg.model}:${res.status}(${parsed.code})`);
+      if (!firstErr) firstErr = parsed;
+      if (parsed.status === 401 || parsed.status === 402 || parsed.status === 429) {
+        throw parsed;
       }
     }
   }
 
+  console.warn('[OpenAI image generation failed]', failedModels.join(', '));
   throw (
     firstErr ??
     lastErr ??
@@ -468,7 +470,8 @@ export async function virtualTryOnOpenAi(params: {
       ].join(' ');
 
   const candidateModels = ['gpt-image-1', 'gpt-image-1-mini'];
-  let firstModelErr: unknown;
+  let firstModelErr: OpenAiRequestError | null = null;
+  const failedModels: string[] = [];
 
   for (const model of candidateModels) {
     const form = new FormData();
@@ -510,6 +513,7 @@ export async function virtualTryOnOpenAi(params: {
 
     const errText = await res.text().catch(() => '');
     const parsedErr = parseOpenAiErrorPayload(res.status, errText);
+    failedModels.push(`${model}:${res.status}(${parsedErr.code})`);
     if (!firstModelErr) firstModelErr = parsedErr;
 
     if (parsedErr.status === 401 || parsedErr.status === 402 || parsedErr.status === 429) {
@@ -517,6 +521,7 @@ export async function virtualTryOnOpenAi(params: {
     }
   }
 
+  console.warn('[OpenAI virtualTryOn failed]', failedModels.join(', '));
   throw firstModelErr ?? new OpenAiRequestError('OpenAI studio photo editor failed.', 502, 'OPENAI_TRYON_FAILED');
 }
 

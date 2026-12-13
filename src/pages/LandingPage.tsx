@@ -29,7 +29,6 @@ import {
   Zap,
   Heart,
 } from 'lucide-react';
-import heroStudentsImg from '@/assets/images/hero_edu_students_1796999802966.jpg';
 import mascotAiTutorImg from '@/assets/images/mascot_ai_tutor_1796999803142.jpg';
 import FeaturedSection from '@/components/FeaturedSection';
 import HeroAiTutorCard from '@/components/HeroAiTutorCard';
@@ -273,7 +272,11 @@ export default function LandingPage() {
                   : `Hi ${profile.full_name.split(' ')[0]}! 👋`
                 : t('mobile.greeting')}
             </p>
-            <h1 className="text-lg font-extrabold text-slate-900 dark:text-white leading-snug mt-0.5">
+            <h1
+              className={`text-lg font-extrabold text-slate-900 dark:text-white mt-0.5 ${
+                isKm ? 'leading-[1.45]' : 'leading-snug'
+              }`}
+            >
               {t('mobile.question')}
             </h1>
           </div>
@@ -312,17 +315,29 @@ export default function LandingPage() {
         />
       </section>
 
-      {/* DESKTOP & TABLET HERO — matches full EDU showcase mockup */}
+      {/* DESKTOP & TABLET HERO — matches full EDU showcase */}
       <section className="hidden md:block relative overflow-hidden bg-gradient-to-b from-[#EFF6FF] via-white to-[#F1F5F9] dark:from-brand-950/30 dark:via-slate-950 dark:to-slate-950 pt-10 pb-14">
-        <div className="section">
-          <div className="grid grid-cols-12 gap-8 items-center">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -top-24 right-1/4 w-96 h-96 rounded-full bg-brand-400/15 blur-3xl animate-edu-float"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute bottom-0 left-1/4 w-80 h-80 rounded-full bg-accent-400/10 blur-3xl animate-edu-wave"
+        />
+        <div className="section relative z-10">
+          <div className="grid grid-cols-12 gap-8 lg:gap-10 items-center">
             <div className="col-span-12 lg:col-span-6 animate-edu-reveal">
-              <p className="text-xs font-bold tracking-wider uppercase text-brand-600 dark:text-brand-400 mb-2">
+              <p className="text-xs font-bold tracking-wider uppercase text-brand-600 dark:text-brand-400 mb-3">
                 {c('hero', 'badge', t('hero.slogan'))}
               </p>
-              <h1 className="text-4xl xl:text-5xl font-extrabold tracking-tight text-slate-900 dark:text-white leading-[1.15]">
+              <h1
+                className={`text-3xl lg:text-4xl xl:text-[2.75rem] font-extrabold text-slate-900 dark:text-white ${
+                  isKm ? 'leading-[1.74] tracking-normal' : 'leading-[1.15] tracking-tight'
+                }`}
+              >
                 {c('hero', 'title', t('hero.title'))}{' '}
-                <span className="text-brand-600 dark:text-brand-400">
+                <span className={`text-brand-600 dark:text-brand-400 ${isKm ? '' : 'inline-block'}`}>
                   {c('hero', 'title.highlight', t('hero.title.highlight'))}
                 </span>
               </h1>
@@ -373,19 +388,21 @@ export default function LandingPage() {
               </div>
             </div>
 
-            <div className="col-span-12 lg:col-span-6 animate-edu-reveal [animation-delay:90ms]">
-              <div className="relative rounded-3xl overflow-hidden border border-slate-200/80 dark:border-slate-800 shadow-2xl bg-white dark:bg-slate-900 sm:hover:-translate-y-1 transition-transform duration-300">
-                <img
-                  src={heroStudentsImg}
-                  alt={isKm ? 'សិស្ស EDU កំពុងរៀនជាមួយគ្នា' : 'EDU Students learning together'}
-                  className="w-full aspect-[16/10] object-cover"
-                />
+            <div className="col-span-12 lg:col-span-6 animate-edu-reveal [animation-delay:110ms]">
+              <div className="relative rounded-3xl overflow-hidden border border-slate-200/80 dark:border-slate-800 shadow-2xl bg-white dark:bg-slate-900 sm:hover:-translate-y-1.5 transition-transform duration-500 group">
+                <div className="bg-gradient-to-br from-[#d9f0ff] via-[#eef7ff] to-white dark:from-slate-900 dark:to-slate-900 overflow-hidden">
+                  <img
+                    src="/assets/aistudio/image_f1d7f28c.png"
+                    alt={isKm ? 'បច្ចេកវិទ្យាអប់រំ EDU Technology' : 'EDU Technology Innovation'}
+                    className="w-full h-auto block object-cover group-hover:scale-[1.02] transition-transform duration-700"
+                  />
+                </div>
                 <div className="p-4 bg-white/95 dark:bg-slate-900/95 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-4">
                   <div className="flex items-center gap-3">
                     <img
                       src={mascotAiTutorImg}
                       alt={isKm ? 'AI Tutor របស់ EDU' : 'EDU AI Tutor'}
-                      className="w-10 h-10 rounded-xl object-cover shrink-0"
+                      className="w-10 h-10 rounded-xl object-cover shrink-0 animate-edu-float"
                     />
                     <div>
                       <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
@@ -406,13 +423,14 @@ export default function LandingPage() {
 
           {/* 6 AI Tool Shortcut Row matching reference */}
           <div className="mt-10 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3.5">
-            {quickTools.map((item) => {
+            {quickTools.map((item, idx) => {
               const Icon = item.icon;
               return (
                 <Link
                   key={item.titleEn}
                   to={item.to}
-                  className="card edu-desktop-lift p-4 text-center flex flex-col items-center hover:border-brand-400 group"
+                  style={{ animationDelay: `${idx * 55}ms` }}
+                  className="card edu-desktop-lift animate-edu-reveal p-4 text-center flex flex-col items-center hover:border-brand-400 group"
                 >
                   <div className={`grid place-items-center w-11 h-11 rounded-2xl ${item.tone} mb-2.5 group-hover:scale-110 group-hover:rotate-3 transition-transform duration-300`}>
                     <Icon className="w-5 h-5" />

@@ -13,6 +13,7 @@ import {
   Loader2,
   Lock,
   Mic,
+  Pencil,
   Presentation,
   RotateCcw,
   ShoppingCart,
@@ -54,6 +55,11 @@ import {
   resolveFloatingVisibilityFromScroll,
   resolveFloatingVisibilityFromTouch,
 } from '@/lib/floatingHeader';
+import {
+  LONG_PRESS_DURATION_MS,
+  canSaveEditedMessage,
+  sliceConversationForEdit,
+} from '@/lib/chatMessageEdit';
 import FormattedMessage from '@/components/FormattedMessage';
 import { AttachmentPreviewList, AttachmentTriggerButton } from '@/components/AttachmentBar';
 import CameraCaptureButton from '@/components/CameraCaptureButton';
@@ -122,6 +128,9 @@ export default function ToolDetailPage() {
   const [voiceSeconds, setVoiceSeconds] = useState(0);
   const [voiceProcessing, setVoiceProcessing] = useState(false);
   const [floatingBarVisible, setFloatingBarVisible] = useState(true);
+  const [editingMsgIdx, setEditingMsgIdx] = useState<number | null>(null);
+  const [editingMsgText, setEditingMsgText] = useState('');
+  const [revealedEditIdx, setRevealedEditIdx] = useState<number | null>(null);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -130,6 +139,7 @@ export default function ToolDetailPage() {
   const voiceRecorderRef = useRef<MediaRecorder | null>(null);
   const voiceStreamRef = useRef<MediaStream | null>(null);
   const voiceTimerRef = useRef<number | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
   const lastScrollTopRef = useRef(0);
   const touchStartYRef = useRef<number | null>(null);
   const programmaticScrollUntilRef = useRef(0);
@@ -144,6 +154,8 @@ export default function ToolDetailPage() {
     setError(null);
     setLastFailedTurn(null);
     setShowInfo(false);
+    setEditingMsgIdx(null);
+    setRevealedEditIdx(null);
 
     supabase
       .from('ai_tools')
@@ -262,6 +274,7 @@ export default function ToolDetailPage() {
     return () => {
       abortRef.current?.abort();
       if (voiceTimerRef.current) window.clearInterval(voiceTimerRef.current);
+      if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
       if (voiceRecorderRef.current && voiceRecorderRef.current.state !== 'inactive') {
         voiceRecorderRef.current.stop();
       }
@@ -472,6 +485,52 @@ export default function ToolDetailPage() {
     setAttachments([]);
     setError(null);
     setLastFailedTurn(null);
+    setEditingMsgIdx(null);
+    setRevealedEditIdx(null);
+  }
+
+  function startEditMessage(idx: number) {
+    if (running) return;
+    const target = messages[idx];
+    if (!target || target.role !== 'user') return;
+    setEditingMsgIdx(idx);
+    setEditingMsgText(target.content);
+    setRevealedEditIdx(null);
+  }
+
+  function cancelEditMessage() {
+    setEditingMsgIdx(null);
+    setEditingMsgText('');
+  }
+
+  function saveEditedMessage(idx: number) {
+    if (running) return;
+    const target = messages[idx];
+    if (!target || target.role !== 'user') return;
+    const origAttachments = target.attachments ?? [];
+    if (!canSaveEditedMessage(editingMsgText, origAttachments.length > 0)) return;
+    const trimmed = editingMsgText.trim();
+    const base = sliceConversationForEdit(messages, idx);
+    setEditingMsgIdx(null);
+    setEditingMsgText('');
+    setRevealedEditIdx(null);
+    void sendPrompt(trimmed, origAttachments, base);
+  }
+
+  function startBubbleLongPress(idx: number) {
+    if (running || editingMsgIdx !== null) return;
+    if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
+    longPressTimerRef.current = window.setTimeout(() => {
+      setRevealedEditIdx(idx);
+      longPressTimerRef.current = null;
+    }, LONG_PRESS_DURATION_MS);
+  }
+
+  function cancelBubbleLongPress() {
+    if (longPressTimerRef.current) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
   }
 
   async function copyMessage(idx: number, text: string) {
@@ -924,47 +983,126 @@ export default function ToolDetailPage() {
                 : [];
 
             if (m.role === 'user') {
+              const isEditingThis = editingMsgIdx === i;
+              const isMobileRevealed = revealedEditIdx === i;
               return (
-                <div key={i} className="flex justify-end min-w-0 w-full">
-                  <div className="max-w-[90%] sm:max-w-[76%] min-w-0 rounded-2xl rounded-tr-sm px-3.5 sm:px-4 py-3 text-sm bg-brand-600 text-white shadow-soft space-y-2.5 [overflow-wrap:anywhere]">
-                    {m.attachments && m.attachments.length > 0 && (
-                      <div className="flex flex-wrap gap-2">
-                        {m.attachments.map((att) => (
-                          <div
-                            key={att.id}
-                            className="flex items-center gap-2 rounded-xl bg-white/15 px-2.5 py-1.5 text-xs text-white"
-                          >
-                            {att.kind === 'image' && att.previewUrl ? (
-                              <img
-                                src={att.previewUrl}
-                                alt={att.name}
-                                className="w-11 h-11 rounded-lg object-cover shrink-0"
-                              />
-                            ) : att.kind === 'image' ? (
-                              <ImageIcon className="w-4 h-4 shrink-0" />
-                            ) : (
-                              <FileText className="w-4 h-4 shrink-0" />
-                            )}
-                            <div className="min-w-0 max-w-[160px]">
-                              <div className="truncate font-medium">{att.name}</div>
-                              <div className="text-[11px] text-white/80 tabular-nums">
-                                {formatFileSize(att.size)}
-                              </div>
-                            </div>
-                          </div>
-                        ))}
+                <div key={i} className="group scroll-mt-24 flex flex-col items-end min-w-0 w-full gap-1.5">
+                  {isEditingThis ? (
+                    <div className="w-full max-w-[92%] sm:max-w-[78%] rounded-2xl border border-brand-400 dark:border-brand-600 bg-white dark:bg-slate-900 p-3 shadow-lg space-y-2.5">
+                      <textarea
+                        rows={3}
+                        autoFocus
+                        value={editingMsgText}
+                        onChange={(e) => setEditingMsgText(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && !e.shiftKey) {
+                            e.preventDefault();
+                            saveEditedMessage(i);
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            cancelEditMessage();
+                          }
+                        }}
+                        aria-label={isKm ? 'កែប្រែសាររបស់អ្នក' : 'Edit your message'}
+                        className="w-full resize-none rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-brand-500/40 leading-relaxed"
+                      />
+                      <div className="flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={cancelEditMessage}
+                          className="rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                        >
+                          {isKm ? 'បោះបង់' : 'Cancel'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!canSaveEditedMessage(editingMsgText, (m.attachments?.length ?? 0) > 0)}
+                          onClick={() => saveEditedMessage(i)}
+                          className="rounded-lg px-3.5 py-1.5 text-xs font-semibold bg-brand-600 text-white hover:bg-brand-700 disabled:opacity-50 transition"
+                        >
+                          {isKm ? 'រក្សាទុក និងផ្ញើឡើងវិញ' : 'Save & Resend'}
+                        </button>
                       </div>
-                    )}
-                    {m.content && (
-                      <p className="whitespace-pre-wrap leading-relaxed">{m.content}</p>
-                    )}
-                  </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div
+                        onTouchStart={() => startBubbleLongPress(i)}
+                        onTouchMove={cancelBubbleLongPress}
+                        onTouchEnd={cancelBubbleLongPress}
+                        onTouchCancel={cancelBubbleLongPress}
+                        className="max-w-[90%] sm:max-w-[76%] min-w-0 rounded-2xl rounded-tr-sm px-3.5 sm:px-4 py-3 text-sm bg-brand-600 text-white shadow-soft space-y-2.5 [overflow-wrap:anywhere] select-text"
+                      >
+                        {m.attachments && m.attachments.length > 0 && (
+                          <div className="flex flex-wrap gap-2">
+                            {m.attachments.map((att) => (
+                              <div
+                                key={att.id}
+                                className="flex items-center gap-2 rounded-xl bg-white/15 px-2.5 py-1.5 text-xs text-white"
+                              >
+                                {att.kind === 'image' && att.previewUrl ? (
+                                  <img
+                                    src={att.previewUrl}
+                                    alt={att.name}
+                                    className="w-11 h-11 rounded-lg object-cover shrink-0"
+                                  />
+                                ) : att.kind === 'image' ? (
+                                  <ImageIcon className="w-4 h-4 shrink-0" />
+                                ) : (
+                                  <FileText className="w-4 h-4 shrink-0" />
+                                )}
+                                <div className="min-w-0 max-w-[160px]">
+                                  <div className="truncate font-medium">{att.name}</div>
+                                  <div className="text-[11px] text-white/80 tabular-nums">
+                                    {formatFileSize(att.size)}
+                                  </div>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        {m.content && (
+                          <p className="whitespace-pre-wrap leading-relaxed">{m.content}</p>
+                        )}
+                      </div>
+
+                      {!running && (
+                        <div
+                          className={`items-center gap-1 transition-all duration-150 ${
+                            isMobileRevealed
+                              ? 'flex opacity-100 pointer-events-auto translate-y-0'
+                              : 'hidden md:flex md:opacity-0 md:pointer-events-none md:group-hover:opacity-100 md:group-hover:pointer-events-auto md:focus-within:opacity-100 md:focus-within:pointer-events-auto'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => startEditMessage(i)}
+                            aria-label={isKm ? 'កែប្រែសារ' : 'Edit message'}
+                            className="inline-flex items-center gap-1 rounded-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:text-brand-600 dark:hover:text-brand-400 shadow-sm transition"
+                          >
+                            <Pencil className="w-3 h-3" />
+                            <span>{isKm ? 'កែសារ' : 'Edit'}</span>
+                          </button>
+                          {isMobileRevealed && (
+                            <button
+                              type="button"
+                              onClick={() => setRevealedEditIdx(null)}
+                              aria-label={isKm ? 'បិទ' : 'Dismiss'}
+                              className="inline-flex items-center justify-center w-6 h-6 rounded-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-500 text-xs shadow-sm"
+                            >
+                              ×
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </>
+                  )}
                 </div>
               );
             }
 
             return (
-              <div key={i} className="flex flex-col sm:flex-row items-stretch sm:items-start gap-1.5 sm:gap-3.5 min-w-0 w-full">
+              <div key={i} className="scroll-mt-24 flex flex-col sm:flex-row items-stretch sm:items-start gap-1.5 sm:gap-3.5 min-w-0 w-full">
                 <div className="sm:hidden flex items-center gap-1.5 text-[11px] font-bold text-brand-600 dark:text-brand-400">
                   <span className="grid place-items-center w-5 h-5 rounded-full bg-gradient-to-br from-brand-500/15 to-accent-500/15 shrink-0">
                     <Sparkles className="w-3 h-3" />

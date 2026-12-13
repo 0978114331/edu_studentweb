@@ -128,6 +128,20 @@ export default function Navbar() {
             <PWAInstallButton compact />
           </div>
 
+          {session && isAdmin && (
+            <Link
+              to="/admin"
+              className={`hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap shrink-0 transition border ${
+                pathname.startsWith('/admin')
+                  ? 'bg-accent-600 text-white border-accent-600 shadow-sm'
+                  : 'bg-accent-50 dark:bg-accent-950/40 text-accent-700 dark:text-accent-300 border-accent-200/80 dark:border-accent-800/70 hover:bg-accent-100 dark:hover:bg-accent-900/50'
+              }`}
+            >
+              <Shield className="w-3.5 h-3.5" />
+              <span>{t('nav.admin')}</span>
+            </Link>
+          )}
+
           <button
             type="button"
             onClick={toggleLang}
@@ -281,7 +295,7 @@ export default function Navbar() {
                       className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
                     >
                       <LayoutDashboard className="w-4 h-4 text-brand-500" />
-                      {t('nav.dashboard')}
+                      {isKm ? 'ផ្ទាំងគ្រប់គ្រងសិស្ស' : 'Student Dashboard'}
                     </Link>
                     <Link
                       to="/resources"
@@ -313,10 +327,10 @@ export default function Navbar() {
                       <Link
                         to="/admin"
                         onClick={() => setProfileOpen(false)}
-                        className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm font-medium text-accent-600 dark:text-accent-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                        className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm font-semibold text-accent-700 dark:text-accent-300 bg-accent-50/80 dark:bg-accent-950/40 hover:bg-accent-100/80 dark:hover:bg-accent-900/50 transition"
                       >
                         <Shield className="w-4 h-4" />
-                        {t('nav.admin')}
+                        {isKm ? 'ផ្ទាំងគ្រប់គ្រងអេដមីន' : 'Admin Dashboard'}
                       </Link>
                     )}
                     <button

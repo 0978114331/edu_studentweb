@@ -905,7 +905,16 @@ export default function PhotoStudioPage() {
               </div>
 
               {bgError && (
-                <p className="text-xs text-rose-600 dark:text-rose-400 mb-3">{bgError}</p>
+                <div className="mb-3 rounded-xl border border-rose-200 dark:border-rose-800/70 bg-rose-50/90 dark:bg-rose-950/35 px-3.5 py-2.5 flex items-start justify-between gap-3">
+                  <p className="text-xs text-rose-700 dark:text-rose-300 leading-relaxed">{bgError}</p>
+                  <button
+                    type="button"
+                    onClick={() => setBgError(null)}
+                    className="text-xs font-semibold text-rose-500 hover:text-rose-700 shrink-0"
+                  >
+                    ×
+                  </button>
+                </div>
               )}
 
               {cutoutMask && (

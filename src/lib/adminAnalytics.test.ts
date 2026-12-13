@@ -1,0 +1,137 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { computeAdminAnalytics } from './adminAnalytics';
+import type { AITool, Profile, UsageLog } from './supabase';
+import type { CommunityPost, CourseItem } from './lmsEngine';
+
+const sampleTools: AITool[] = [
+  {
+    id: 't1',
+    name: 'AI Math Solver',
+    slug: 'ai-math-solver',
+    description: null,
+    icon: 'Calculator',
+    category: 'Study',
+    is_pro: false,
+    usage_limit_free: 10,
+    price: 0,
+    rating: 4.8,
+    reviews_count: 10,
+    created_at: '2026-01-01T00:00:00Z',
+  },
+  {
+    id: 't2',
+    name: 'AI Chat Assistant',
+    slug: 'ai-chat',
+    description: null,
+    icon: 'MessageSquare',
+    category: 'Assistant',
+    is_pro: false,
+    usage_limit_free: 20,
+    price: 0,
+    rating: 4.9,
+    reviews_count: 20,
+    created_at: '2026-01-01T00:00:00Z',
+  },
+];
+
+const sampleProfiles: Profile[] = [
+  { id: 'u1', full_name: 'Student A', avatar_url: null, plan: 'free', role: 'user', created_at: '2026-01-01T00:00:00Z' },
+  { id: 'u2', full_name: 'Student B', avatar_url: null, plan: 'pro', role: 'user', created_at: '2026-01-01T00:00:00Z' },
+  { id: 'u3', full_name: 'Admin', avatar_url: null, plan: 'pro', role: 'admin', created_at: '2026-01-01T00:00:00Z' },
+];
+
+const sampleCourses: CourseItem[] = [
+  {
+    id: 'c1',
+    slug: 'math-12',
+    subject: 'math',
+    level: 'Advanced',
+    titleEn: 'Calculus',
+    titleKm: 'គណិត',
+    descriptionEn: '',
+    descriptionKm: '',
+    teacherId: 'u3',
+    teacherName: 'Teacher',
+    isPremium: false,
+    featured: true,
+    rating: 4.9,
+    enrolledCount: 120,
+    lessons: [],
+    quiz: [],
+    createdAt: '2026-01-01T00:00:00Z',
+  },
+  {
+    id: 'c2',
+    slug: 'eng-1',
+    subject: 'english',
+    level: 'Beginner',
+    titleEn: 'English',
+    titleKm: 'អង់គ្លេស',
+    descriptionEn: '',
+    descriptionKm: '',
+    teacherId: 'u3',
+    teacherName: 'Teacher',
+    isPremium: false,
+    featured: false,
+    rating: 4.7,
+    enrolledCount: 45,
+    lessons: [],
+    quiz: [],
+    createdAt: '2026-01-01T00:00:00Z',
+  },
+];
+
+const samplePosts: CommunityPost[] = [
+  {
+    id: 'p1',
+    authorId: 'u1',
+    authorName: 'Student A',
+    authorRole: 'user',
+    type: 'question',
+    subject: 'math',
+    title: 'Help',
+    content: 'How to integrate?',
+    likes: ['u2', 'u3'],
+    savedBy: [],
+    comments: [{ id: 'cm1', authorId: 'u2', authorName: 'Student B', text: 'Try substitution', createdAt: '2026-12-13T00:00:00Z' }],
+    reportsCount: 0,
+    status: 'active',
+    createdAt: '2026-12-13T00:00:00Z',
+  },
+];
+
+test('computeAdminAnalytics aggregates most reached tool, category, daily series, and pro share', () => {
+  const ref = new Date('2026-12-13T12:00:00');
+  const usageLogs: UsageLog[] = [
+    { id: '1', user_id: 'u1', tool_id: 't1', created_at: '2026-12-13T08:00:00' },
+    { id: '2', user_id: 'u1', tool_id: 't1', created_at: '2026-12-13T09:00:00' },
+    { id: '3', user_id: 'u2', tool_id: 't1', created_at: '2026-12-12T08:00:00' },
+    { id: '4', user_id: 'u2', tool_id: 't2', created_at: '2026-12-10T08:00:00' },
+    { id: '5', user_id: 'u2', tool_id: 't1', created_at: '2026-11-01T08:00:00' },
+  ];
+
+  const summary = computeAdminAnalytics({
+    usageLogs,
+    tools: sampleTools,
+    profiles: sampleProfiles,
+    courses: sampleCourses,
+    posts: samplePosts,
+    referenceDate: ref,
+    days: 7,
+  });
+
+  assert.equal(summary.totalUsage, 5);
+  assert.equal(summary.usageToday, 2);
+  assert.equal(summary.usageLast7Days, 4);
+  assert.equal(summary.dailySeries.length, 7);
+  assert.equal(summary.mostReachedTool?.toolId, 't1');
+  assert.equal(summary.mostReachedTool?.count, 4);
+  assert.equal(summary.mostReachedTool?.sharePercent, 80);
+  assert.equal(summary.mostReachedCategory?.category, 'Study');
+  assert.equal(summary.topCourses[0].id, 'c1');
+  assert.equal(summary.proUsersCount, 2);
+  assert.equal(summary.freeUsersCount, 1);
+  assert.equal(summary.proRatePercent, 67);
+  assert.equal(summary.totalCommunityEngagement, 3);
+});

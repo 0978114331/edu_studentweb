@@ -16,13 +16,16 @@ import {
   CheckCircle2,
   Bookmark,
   X,
+  Shield,
 } from 'lucide-react';
 import type { AITool } from '@/lib/supabase';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/context/AuthContext';
 import { useLang } from '@/context/LanguageContext';
+import { useSiteContent } from '@/context/SiteContentContext';
 import { useEducation } from '@/context/EducationContext';
 import { getToolIcon } from '@/data/catalog';
+import { isAdminRole } from '@/lib/rbac';
 import { translateCourseLevel, translateTool } from '@/lib/i18nCatalog';
 import {
   calculateStudyStreak,
@@ -33,6 +36,7 @@ import {
 export default function DashboardPage() {
   const { session, profile, loading } = useAuth();
   const { lang, t } = useLang();
+  const { content } = useSiteContent();
   const { courses, posts, userProgress } = useEducation();
   const [favorites, setFavorites] = useState<AITool[]>([]);
   const [recent, setRecent] = useState<AITool[]>([]);
@@ -42,6 +46,14 @@ export default function DashboardPage() {
   });
   const [certCourseTitle, setCertCourseTitle] = useState<string | null>(null);
   const isKm = lang === 'km';
+  const isAdmin = isAdminRole(profile?.role);
+
+  const c = (section: string, key: string, fallback: string) => {
+    const row = content[`${section}.${key}`];
+    if (!row) return fallback;
+    const val = isKm ? row.value_km || row.value_en : row.value_en || row.value_km;
+    return val || fallback;
+  };
 
   useEffect(() => {
     if (!session?.user) return;
@@ -128,10 +140,19 @@ export default function DashboardPage() {
               <span className="text-sm font-semibold">{t('dashboard.title')}</span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-extrabold">
-              {t('dashboard.welcome')}, {profile?.full_name || (isKm ? 'សិស្ស' : 'Student')}!
+              {c('dashboard', 'welcome', t('dashboard.welcome'))}, {profile?.full_name || (isKm ? 'សិស្ស' : 'Student')}!
             </h1>
           </div>
           <div className="flex items-center gap-2 flex-wrap">
+            {isAdmin && (
+              <Link
+                to="/admin"
+                className="btn-accent !py-2 !px-3.5 text-xs shadow-sm"
+              >
+                <Shield className="w-4 h-4" />
+                {isKm ? 'ផ្ទាំងគ្រប់គ្រងអេដមីន' : 'Admin Control Center'}
+              </Link>
+            )}
             <Link to="/courses" className="btn-outline !py-2 !px-3.5 text-xs">
               <BookOpen className="w-4 h-4" />
               {t('nav.courses')}
@@ -147,6 +168,23 @@ export default function DashboardPage() {
             )}
           </div>
         </div>
+
+        {/* Admin-controlled Student Notice Banner */}
+        {(c('dashboard', 'noticeTitle', '') || c('dashboard', 'noticeBody', '')) && (
+          <div className="mb-6 rounded-2xl border border-brand-200/80 dark:border-brand-800/60 bg-gradient-to-r from-brand-50/80 via-white to-accent-50/70 dark:from-brand-950/40 dark:via-slate-900 dark:to-accent-950/30 p-4 sm:p-5 flex items-start gap-3.5">
+            <div className="grid place-items-center w-10 h-10 rounded-xl bg-brand-600 text-white shrink-0">
+              <Bell className="w-5 h-5" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-extrabold text-slate-900 dark:text-slate-100">
+                {c('dashboard', 'noticeTitle', isKm ? 'សេចក្តីជូនដំណឹងសិក្សា' : 'Student Notice')}
+              </div>
+              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">
+                {c('dashboard', 'noticeBody', '')}
+              </p>
+            </div>
+          </div>
+        )}
 
         {/* KPI Cards */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
@@ -180,9 +218,11 @@ export default function DashboardPage() {
         {!isPro && (
           <div className="glass-strong rounded-2xl p-5 sm:p-6 mb-8 flex flex-col sm:flex-row items-center justify-between gap-4">
             <div>
-              <h3 className="font-semibold text-lg">{t('dashboard.upgradeBanner')}</h3>
+              <h3 className="font-semibold text-lg">
+                {c('dashboard', 'upgradeBanner', t('dashboard.upgradeBanner'))}
+              </h3>
               <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-                {t('dashboard.upgradeDesc')}
+                {c('dashboard', 'upgradeDesc', t('dashboard.upgradeDesc'))}
               </p>
             </div>
             <Link to="/pricing" className="btn-primary whitespace-nowrap text-xs sm:text-sm">

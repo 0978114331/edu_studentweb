@@ -125,11 +125,25 @@ CREATE POLICY "edu_community_posts_delete" ON edu_community_posts FOR DELETE
 
 CREATE INDEX IF NOT EXISTS idx_edu_community_posts_created ON edu_community_posts(created_at DESC);
 
--- 5. Seed editable Banner & Footer CMS copy into site_content
+-- 5. Admin Analytics SELECT policies on usage_logs & purchases
+DROP POLICY IF EXISTS "usage_logs_admin_select" ON usage_logs;
+CREATE POLICY "usage_logs_admin_select" ON usage_logs FOR SELECT
+  TO authenticated USING (public.is_admin());
+
+DROP POLICY IF EXISTS "purchases_admin_select" ON purchases;
+CREATE POLICY "purchases_admin_select" ON purchases FOR SELECT
+  TO authenticated USING (public.is_admin());
+
+-- 6. Seed editable Banner, Footer & Student Dashboard CMS copy into site_content
 INSERT INTO site_content (section, key, value_en, value_km) VALUES
 ('banner', 'title', 'Learn with EDU. Grow Every Day.', 'រៀនជាមួយ EDU អភិវឌ្ឍជំនាញជារៀងរាល់ថ្ងៃ'),
 ('banner', 'subtitle', 'Smart AI Learning Platform for Students & Teachers', 'វេទិកាសិក្សា AI ដ៏ឆ្លាតវៃសម្រាប់សិស្ស និងគ្រូបង្រៀន'),
 ('footer', 'tagline', 'Smart AI education platform helping students study faster with bilingual tools, courses, and an interactive tutor.', 'វេទិកាអប់រំ AI ដ៏ឆ្លាតវៃ ជួយសិស្សរៀនលឿនជាងមុនជាមួយឧបករណ៍ វគ្គសិក្សា និងគ្រូជំនួយ AI ពីរភាសា។'),
 ('footer', 'rights', 'All rights reserved.', 'រក្សាសិទ្ធិគ្រប់យ៉ាង។'),
-('footer', 'built', 'Built for Khmer & Global Learners', 'បង្កើតឡើងសម្រាប់អ្នកសិក្សាខ្មែរ និងសកល')
+('footer', 'built', 'Built for Khmer & Global Learners', 'បង្កើតឡើងសម្រាប់អ្នកសិក្សាខ្មែរ និងសកល'),
+('dashboard', 'welcome', 'Welcome back', 'សូមស្វាគមន៍ត្រឡប់មកវិញ'),
+('dashboard', 'noticeTitle', 'New Study Sprint Open', 'ដំណឹងថ្មី៖ វគ្គត្រៀមប្រឡងជាមួយ AI បានបើកហើយ'),
+('dashboard', 'noticeBody', 'Try AI Math Solver, Voice Report, or Grade 12 courses right from your dashboard.', 'សាកល្បងដោះស្រាយលំហាត់គណិត សង្ខេបសំឡេង ឬរៀនមេរៀនថ្នាក់ទី១២ ដោយផ្ទាល់ពីផ្ទាំងរបស់អ្នក។'),
+('dashboard', 'upgradeBanner', 'Unlock unlimited AI', 'ដោះសោការប្រើប្រាស់ AI ឥតដែនកំណត់'),
+('dashboard', 'upgradeDesc', 'Upgrade to Pro for unlimited usage, premium tools, and priority support.', 'អាន់គ្រេតទៅ Pro ដើម្បីប្រើឧបករណ៍ AI ពិសេសទាំងអស់ និងគាំទ្រអាទិភាព។')
 ON CONFLICT (section, key) DO NOTHING;

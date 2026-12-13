@@ -208,16 +208,16 @@ export default function BottomNav() {
                     className="btn-primary !py-2.5 !px-3 text-xs"
                   >
                     <LayoutDashboard className="w-4 h-4" />
-                    {t('nav.dashboard')}
+                    {lang === 'km' ? 'ផ្ទាំងសិស្ស' : 'Student View'}
                   </Link>
                   {isAdmin ? (
                     <Link
                       to="/admin"
                       onClick={() => setMenuOpen(false)}
-                      className="btn-outline !py-2.5 !px-3 text-xs"
+                      className="btn-accent !py-2.5 !px-3 text-xs"
                     >
                       <Shield className="w-4 h-4" />
-                      {t('nav.admin')}
+                      {lang === 'km' ? 'ផ្ទាំងអេដមីន' : 'Admin Panel'}
                     </Link>
                   ) : isTeacher ? (
                     <Link

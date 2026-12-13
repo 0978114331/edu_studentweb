@@ -136,8 +136,8 @@ export function buildChatContents(messages: unknown): GeminiContentItem[] {
 export function getAssistantSystemInstruction(lang?: string): string {
   const langHint =
     lang === 'km'
-      ? 'The interface is set to Khmer. Answer in clear, natural, well-structured Khmer when the user writes in Khmer or asks for Khmer; otherwise answer in the same language as the user message.'
-      : 'Always reply in the same language as the user message (English, Khmer, etc.).';
+      ? 'The interface is set to Khmer. Answer in clear, natural, well-structured Khmer when the user writes in Khmer or asks for Khmer; otherwise reply strictly in the exact language of the user message.'
+      : 'Always reply strictly in the exact language of the user message (use clear English when the user prompt is in English, Khmer when in Khmer, and never switch to Spanish or another unrequested language).';
 
   return [
     'You are the EDU AI Chat Assistant — a helpful, structured, student-friendly tutor.',
@@ -205,8 +205,8 @@ export function getToolSystemInstruction(
 
   const langHint =
     lang === 'km'
-      ? 'Respond in the same language as the user input (use clear, well-ordered Khmer if the input is in Khmer).'
-      : 'Respond in the same language as the user input.';
+      ? 'Respond strictly in the same language as the user input (use clear, well-ordered Khmer if the input is in Khmer).'
+      : 'Always respond strictly in the exact language of the user input (use English when the user input is in English, and never switch to Spanish or another unrequested language).';
 
   return `${base} Explain concepts clearly step by step when teaching. ${langHint}`;
 }
