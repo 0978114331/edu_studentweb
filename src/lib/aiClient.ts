@@ -115,7 +115,42 @@ export async function streamAssistantChat(params: {
   }
 }
 
-export async function runAiTool(params: {
+export interface AiHealthStatus {
+  aiConfigured: boolean;
+  geminiConfigured: boolean;
+  openAiConfigured: boolean;
+  anthropicConfigured: boolean;
+}
+
+export async function fetchAiHealth(): Promise<AiHealthStatus> {
+  try {
+    const res = await fetch('/api/health');
+    if (!res.ok) {
+      return {
+        aiConfigured: false,
+        geminiConfigured: false,
+        openAiConfigured: false,
+        anthropicConfigured: false,
+      };
+    }
+    const data = (await res.json().catch(() => ({}))) as Partial<AiHealthStatus>;
+    return {
+      aiConfigured: Boolean(data.aiConfigured),
+      geminiConfigured: Boolean(data.geminiConfigured),
+      openAiConfigured: Boolean(data.openAiConfigured),
+      anthropicConfigured: Boolean(data.anthropicConfigured),
+    };
+  } catch {
+    return {
+      aiConfigured: false,
+      geminiConfigured: false,
+      openAiConfigured: false,
+      anthropicConfigured: false,
+    };
+  }
+}
+
+export async function runAiToolDetailed(params: {
   slug: string;
   name?: string;
   description?: string | null;
@@ -123,7 +158,12 @@ export async function runAiTool(params: {
   attachments?: AiAttachmentPayload[];
   lang?: string;
   signal?: AbortSignal;
-}): Promise<string> {
+}): Promise<{
+  output: string;
+  engine?: string;
+  model?: string;
+  enginesUsed?: string[];
+}> {
   const response = await fetch('/api/ai/tool', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -150,6 +190,9 @@ export async function runAiTool(params: {
 
   const payload = (await response.json().catch(() => ({}))) as {
     output?: string;
+    engine?: string;
+    model?: string;
+    enginesUsed?: string[];
     error?: string;
   };
 
@@ -161,7 +204,25 @@ export async function runAiTool(params: {
     throw new Error('The AI service returned an empty response.');
   }
 
-  return payload.output;
+  return {
+    output: payload.output,
+    engine: payload.engine,
+    model: payload.model,
+    enginesUsed: Array.isArray(payload.enginesUsed) ? payload.enginesUsed : undefined,
+  };
+}
+
+export async function runAiTool(params: {
+  slug: string;
+  name?: string;
+  description?: string | null;
+  input: string;
+  attachments?: AiAttachmentPayload[];
+  lang?: string;
+  signal?: AbortSignal;
+}): Promise<string> {
+  const detailed = await runAiToolDetailed(params);
+  return detailed.output;
 }
 
 export async function generateAiImage(params: {

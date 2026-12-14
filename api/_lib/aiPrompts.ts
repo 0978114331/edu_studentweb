@@ -133,6 +133,13 @@ export function buildChatContents(messages: unknown): GeminiContentItem[] {
   return sliced;
 }
 
+export const NO_THAI_SCRIPT_GUARD =
+  'CRITICAL LANGUAGE GUARD: NEVER output Thai script characters (\\u0E00-\\u0E7F) or Thai language words under any circumstances. Always write exclusively in Khmer script (\\u1780-\\u17FF) or English (or the user-specified non-Thai language).';
+
+export function containsThaiScript(text: string): boolean {
+  return /[\u0E00-\u0E7F]/.test(text);
+}
+
 export function getAssistantSystemInstruction(lang?: string): string {
   const langHint =
     lang === 'km'
@@ -149,6 +156,7 @@ export function getAssistantSystemInstruction(lang?: string): string {
     'When images, PDFs, or code files are attached, inspect them carefully and reference exact details.',
     'When helpful or requested, include valid clickable Markdown links [Title](https://...) to official documentation, study references, or places.',
     langHint,
+    NO_THAI_SCRIPT_GUARD,
   ].join(' ');
 }
 
@@ -208,7 +216,7 @@ export function getToolSystemInstruction(
       ? 'Respond strictly in the same language as the user input (use clear, well-ordered Khmer if the input is in Khmer).'
       : 'Always respond strictly in the exact language of the user input (use English when the user input is in English, and never switch to Spanish or another unrequested language).';
 
-  return `${base} Explain concepts clearly step by step when teaching. ${langHint}`;
+  return `${base} Explain concepts clearly step by step when teaching. ${langHint} ${NO_THAI_SCRIPT_GUARD}`;
 }
 
 function unwrapNestedErrorMessage(raw: string): { message: string; code?: number; statusText?: string } {

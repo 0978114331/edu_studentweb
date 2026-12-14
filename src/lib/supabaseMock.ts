@@ -10,6 +10,7 @@ import type {
   Testimonial,
   UsageLog,
 } from './supabase';
+import { isSubscriptionExpired } from './subscriptionEngine';
 
 const STORAGE_KEY = 'edu_mock_db_v1';
 const SESSION_KEY = 'edu_mock_session_v1';
@@ -235,10 +236,21 @@ function loadDb(): MockDatabase {
       const missingContent = seedDb.site_content.filter(
         (c) => !existingContentKeys.has(`${c.section}.${c.key}`)
       );
+      let changed = false;
       if (!Array.isArray(parsed.edu_user_memories)) {
         parsed.edu_user_memories = [];
+        changed = true;
       }
-      if (missingTools.length > 0 || missingContent.length > 0) {
+      if (Array.isArray(parsed.profiles)) {
+        parsed.profiles = parsed.profiles.map((p) => {
+          if (isSubscriptionExpired(p)) {
+            changed = true;
+            return { ...p, plan: 'free' };
+          }
+          return p;
+        });
+      }
+      if (missingTools.length > 0 || missingContent.length > 0 || changed) {
         parsed.ai_tools = [...(parsed.ai_tools ?? []), ...missingTools];
         parsed.site_content = [...(parsed.site_content ?? []), ...missingContent];
         saveDb(parsed);

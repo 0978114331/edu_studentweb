@@ -200,3 +200,64 @@ export async function clearToolMemory(
     // ignore remote errors
   }
 }
+
+export interface AccountToolMemorySummary {
+  toolSlug: string;
+  messages: StoredMemoryMessage[];
+  updatedAt: string;
+}
+
+export async function listAccountToolMemories(
+  userId: string | undefined
+): Promise<AccountToolMemorySummary[]> {
+  if (!userId) return [];
+  const bySlug = new Map<string, AccountToolMemorySummary>();
+
+  if (typeof localStorage !== 'undefined') {
+    const prefix = `${LOCAL_MEMORY_PREFIX}:${userId}:`;
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const k = localStorage.key(i);
+      if (!k || !k.startsWith(prefix)) continue;
+      const toolSlug = k.slice(prefix.length);
+      if (!toolSlug) continue;
+      const messages = normalizeToolMemoryMessages(readLocalCache(userId, toolSlug));
+      if (messages.length === 0) continue;
+      const updatedAt =
+        messages[messages.length - 1]?.createdAt || new Date().toISOString();
+      bySlug.set(toolSlug, { toolSlug, messages, updatedAt });
+    }
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('edu_user_memories')
+      .select('tool_slug, messages, updated_at')
+      .eq('user_id', userId);
+
+    if (!error && Array.isArray(data)) {
+      for (const row of data as Array<{
+        tool_slug?: string;
+        messages?: StoredMemoryMessage[];
+        updated_at?: string;
+      }>) {
+        if (!row.tool_slug || !Array.isArray(row.messages)) continue;
+        const messages = normalizeToolMemoryMessages(row.messages);
+        if (messages.length === 0) continue;
+        bySlug.set(row.tool_slug, {
+          toolSlug: row.tool_slug,
+          messages,
+          updatedAt:
+            row.updated_at ||
+            messages[messages.length - 1]?.createdAt ||
+            new Date().toISOString(),
+        });
+      }
+    }
+  } catch {
+    // keep local cache entries
+  }
+
+  return Array.from(bySlug.values()).sort((a, b) =>
+    b.updatedAt.localeCompare(a.updatedAt)
+  );
+}

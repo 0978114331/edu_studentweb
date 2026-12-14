@@ -168,6 +168,22 @@ html {
   display: none;
 }
 
+@media (max-width: 767px) {
+  html,
+  body,
+  * {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+  html::-webkit-scrollbar,
+  body::-webkit-scrollbar,
+  *::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+}
+
 .edu-math-display .katex-display {
   margin: 0.15rem 0;
   overflow-x: auto;

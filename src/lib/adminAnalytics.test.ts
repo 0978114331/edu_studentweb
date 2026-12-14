@@ -59,7 +59,6 @@ const sampleCourses: CourseItem[] = [
     enrolledCount: 120,
     lessons: [],
     quiz: [],
-    createdAt: '2026-01-01T00:00:00Z',
   },
   {
     id: 'c2',
@@ -78,7 +77,6 @@ const sampleCourses: CourseItem[] = [
     enrolledCount: 45,
     lessons: [],
     quiz: [],
-    createdAt: '2026-01-01T00:00:00Z',
   },
 ];
 
@@ -94,7 +92,7 @@ const samplePosts: CommunityPost[] = [
     content: 'How to integrate?',
     likes: ['u2', 'u3'],
     savedBy: [],
-    comments: [{ id: 'cm1', authorId: 'u2', authorName: 'Student B', text: 'Try substitution', createdAt: '2026-12-13T00:00:00Z' }],
+    comments: [{ id: 'cm1', authorId: 'u2', authorName: 'Student B', authorRole: 'user', content: 'Try substitution', createdAt: '2026-12-13T00:00:00Z' }],
     reportsCount: 0,
     status: 'active',
     createdAt: '2026-12-13T00:00:00Z',
@@ -156,4 +154,66 @@ test('buildAiNetworkTopology connects Users -> EDU AI Core -> Top Tools & Photo 
   assert.equal(net.nodes.filter((n) => n.group === 'tools').length, 4);
   assert.equal(net.edges.length, 6);
   assert.ok(net.nodes.some((n) => n.id === 'tool-photo-studio'));
+
+  const wideNet = buildAiNetworkTopology(summary, sampleTools, { maxTools: 6 });
+  assert.equal(wideNet.nodes.filter((n) => n.group === 'tools').length, 6);
+  assert.equal(wideNet.edges.length, 8);
 });
+
+test('computeMeteredUsageBreakdown separates metered AI runs from standard chat runs', async () => {
+  const { computeMeteredUsageBreakdown } = await import('./adminAnalytics');
+  const extendedTools: AITool[] = [
+    ...sampleTools,
+    { ...sampleTools[0], id: 't-ps', slug: 'photo-studio', name: '4x6 AI Photo Studio' },
+    { ...sampleTools[0], id: 't-img', slug: 'ai-image-generator', name: 'AI Image Generator' },
+    { ...sampleTools[0], id: 't-voice', slug: 'ai-voice-report', name: 'AI Voice Report' },
+  ];
+  const logs: UsageLog[] = [
+    { id: '1', user_id: 'u1', tool_id: 't-ps', created_at: '2026-12-14T08:00:00' },
+    { id: '2', user_id: 'u1', tool_id: 't-ps', created_at: '2026-12-14T09:00:00' },
+    { id: '3', user_id: 'u1', tool_id: 't-img', created_at: '2026-12-14T10:00:00' },
+    { id: '4', user_id: 'u2', tool_id: 't-voice', created_at: '2026-12-14T11:00:00' },
+    { id: '5', user_id: 'u2', tool_id: 't1', created_at: '2026-12-14T12:00:00' },
+  ];
+
+  const breakdown = computeMeteredUsageBreakdown(logs, extendedTools);
+  assert.equal(breakdown.photoStudioRuns, 2);
+  assert.equal(breakdown.imageGenRuns, 1);
+  assert.equal(breakdown.voiceReportRuns, 1);
+  assert.equal(breakdown.totalMeteredRuns, 4);
+  assert.equal(breakdown.standardChatRuns, 1);
+  assert.equal(breakdown.meteredSharePercent, 80);
+});
+
+test('rolloverMonthlyArchives archives closed prior months and leaves current month fresh', async () => {
+  const { filterLogsByMonth, getMonthKey, rolloverMonthlyArchives } = await import('./adminAnalytics');
+  const logs: UsageLog[] = [
+    { id: '1', user_id: 'u1', tool_id: 't1', created_at: '2026-11-15T08:00:00' },
+    { id: '2', user_id: 'u2', tool_id: 't2', created_at: '2026-11-20T09:00:00' },
+    { id: '3', user_id: 'u1', tool_id: 't1', created_at: '2026-12-03T10:00:00' },
+  ];
+  const purchases = [
+    { user_id: 'u2', amount: 9, status: 'completed', created_at: '2026-11-20T09:00:00' },
+    { user_id: 'u1', amount: 79, status: 'completed', created_at: '2026-12-05T10:00:00' },
+  ];
+
+  const res = rolloverMonthlyArchives({
+    usageLogs: logs,
+    purchases,
+    tools: sampleTools,
+    existingArchives: [],
+    currentMonthKey: '2026-12',
+    now: new Date('2026-12-14T12:00:00'),
+  });
+
+  assert.equal(res.changed, true);
+  assert.equal(res.archives.length, 1);
+  assert.equal(res.archives[0].monthKey, '2026-11');
+  assert.equal(res.archives[0].totalUsage, 2);
+  assert.equal(res.archives[0].revenue, 9);
+  assert.equal(res.archives[0].activeUsersCount, 2);
+
+  assert.equal(getMonthKey(new Date('2026-12-14T12:00:00')), '2026-12');
+  assert.equal(filterLogsByMonth(logs, '2026-12').length, 1);
+});
+

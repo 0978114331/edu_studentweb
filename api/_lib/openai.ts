@@ -572,7 +572,7 @@ export async function transcribeAudioWithOpenAi(params: {
   form.append('model', 'whisper-1');
   form.append(
     'prompt',
-    'Bilingual Khmer and English conversation. សន្ទនាជាភាសាខ្មែរ និងភាសាអង់គ្លេស។'
+    'Bilingual Khmer (អក្សរខ្មែរ) and English only. Never transcribe as Thai. សន្ទនាជាភាសាខ្មែរ និងភាសាអង់គ្លេស។'
   );
 
   const res = await fetch('https://api.openai.com/v1/audio/transcriptions', {

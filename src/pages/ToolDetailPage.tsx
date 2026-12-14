@@ -8,6 +8,7 @@ import {
   Download,
   FileText,
   Heart,
+  History,
   Image as ImageIcon,
   Info,
   Loader2,
@@ -31,10 +32,13 @@ import { getToolIcon } from '@/data/catalog';
 import { useAuth } from '@/context/AuthContext';
 import { useLang } from '@/context/LanguageContext';
 import {
+  fetchAiHealth,
   generateAiImage,
+  runAiToolDetailed,
   streamAssistantChat,
   transcribeVoiceAudio,
   type AiChatMessage,
+  type AiHealthStatus,
 } from '@/lib/aiClient';
 import {
   formatFileSize,
@@ -47,6 +51,8 @@ import {
   exportPresentationPdf,
   parsePresentationSlides,
 } from '@/lib/pdfExport';
+import { downloadWordDocument } from '@/lib/wordExport';
+import { getEffectiveDailyQuota } from '@/lib/subscriptionEngine';
 import { formatFriendlyAiError, getToolStarterPrompts } from '@/lib/toolPrompts';
 import { translateTool } from '@/lib/i18nCatalog';
 import { normalizeAudioMimeType } from '@/lib/speechRecognition';
@@ -64,8 +70,10 @@ import { downloadImageFile } from '@/lib/downloadImage';
 import {
   clearToolMemory,
   compressImageForMemory,
+  listAccountToolMemories,
   loadToolMemory,
   saveToolMemory,
+  type AccountToolMemorySummary,
   type StoredMemoryMessage,
 } from '@/lib/userMemory';
 import FormattedMessage from '@/components/FormattedMessage';
@@ -83,6 +91,7 @@ interface ToolChatMessage {
   imageUrl?: string;
   engine?: string;
   model?: string;
+  enginesUsed?: string[];
 }
 
 const IMAGE_ASPECT_OPTIONS: Array<{
@@ -142,6 +151,9 @@ export default function ToolDetailPage() {
   const [revealedEditIdx, setRevealedEditIdx] = useState<number | null>(null);
   const [memoryHydratedKey, setMemoryHydratedKey] = useState<string | null>(null);
   const [savePreviewModal, setSavePreviewModal] = useState<{ url: string; filename: string } | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [accountMemories, setAccountMemories] = useState<AccountToolMemorySummary[]>([]);
+  const [aiHealth, setAiHealth] = useState<AiHealthStatus | null>(null);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -252,6 +264,31 @@ export default function ToolDetailPage() {
       cancelled = true;
     };
   }, [messages, running, session?.user?.id, slug, memoryHydratedKey]);
+
+  useEffect(() => {
+    if (slug !== 'ai-voice-report') {
+      setAiHealth(null);
+      return;
+    }
+    let active = true;
+    fetchAiHealth().then((status) => {
+      if (active) setAiHealth(status);
+    });
+    return () => {
+      active = false;
+    };
+  }, [slug]);
+
+  useEffect(() => {
+    if (!historyOpen || !session?.user?.id) return;
+    let active = true;
+    listAccountToolMemories(session.user.id).then((items) => {
+      if (active) setAccountMemories(items);
+    });
+    return () => {
+      active = false;
+    };
+  }, [historyOpen, session?.user?.id, messages.length]);
 
   useEffect(() => {
     if (!session?.user || !tool) return;
@@ -396,12 +433,20 @@ export default function ToolDetailPage() {
       return;
     }
 
-    const isPro = profile?.plan === 'pro';
-    if (!isPro && usageToday >= tool.usage_limit_free) {
+    const quota = getEffectiveDailyQuota({
+      profile,
+      toolLimitFree: tool.usage_limit_free,
+      usedToday: usageToday,
+    });
+    if (quota.reachedLimit) {
       setError(
-        isKm
-          ? 'អ្នកបានប្រើប្រាស់អស់ដែនកំណត់ប្រចាំថ្ងៃហើយ។ សូមអាប់គ្រេតទៅ Pro ដើម្បីប្រើមិនកំណត់។'
-          : 'You have reached your daily free limit for this tool. Upgrade to Pro for unlimited usage.'
+        quota.isAdminCappedPro
+          ? isKm
+            ? `គណនី Pro របស់អ្នកបានដល់កម្រិតប្រើប្រាស់ប្រចាំថ្ងៃ (${quota.limit} ដង) ដែល Admin បានកំណត់។`
+            : `Your Pro account reached its daily admin cap (${quota.limit} runs).`
+          : isKm
+            ? 'អ្នកបានប្រើប្រាស់អស់ដែនកំណត់ប្រចាំថ្ងៃហើយ។ សូមអាប់គ្រេតទៅ Pro ដើម្បីប្រើមិនកំណត់។'
+            : 'You have reached your daily free limit for this tool. Upgrade to Pro for unlimited usage.'
       );
       return;
     }
@@ -462,6 +507,44 @@ export default function ToolDetailPage() {
               imageUrl: generated.imageDataUrl,
               engine: generated.engine,
               model: generated.model,
+            };
+          }
+          return updated;
+        });
+
+        if (!isCatalogFallbackId(tool.id)) {
+          await supabase
+            .from('usage_logs')
+            .insert({ tool_id: tool.id, user_id: session.user.id });
+        }
+        setUsageToday((u) => u + 1);
+      } else if (tool.slug === 'ai-voice-report') {
+        const detailed = await runAiToolDetailed({
+          slug: tool.slug,
+          name: tool.name,
+          description: tool.description,
+          input: content,
+          attachments: attached.map(({ name, mimeType, kind, data }) => ({
+            name,
+            mimeType,
+            kind,
+            data,
+          })),
+          lang,
+          signal: controller.signal,
+        });
+
+        receivedAnyText = true;
+        setMessages((prev) => {
+          const updated = [...prev];
+          const lastIdx = updated.length - 1;
+          if (lastIdx >= 0 && updated[lastIdx].role === 'assistant') {
+            updated[lastIdx] = {
+              ...updated[lastIdx],
+              content: detailed.output,
+              engine: detailed.engine,
+              model: detailed.model,
+              enginesUsed: detailed.enginesUsed,
             };
           }
           return updated;
@@ -883,11 +966,16 @@ export default function ToolDetailPage() {
 
   const Icon = getToolIcon(tool.icon);
   const tr = translateTool(tool, lang);
-  const isPro = profile?.plan === 'pro';
-  const limit = isPro ? Infinity : tool.usage_limit_free;
-  const remaining = Math.max(0, limit - usageToday);
+  const quotaState = getEffectiveDailyQuota({
+    profile,
+    toolLimitFree: tool.usage_limit_free,
+    usedToday: usageToday,
+  });
+  const isPro = quotaState.effectivePlan === 'pro';
+  const effectiveLimit = quotaState.limit ?? tool.usage_limit_free;
+  const remaining = quotaState.remaining ?? 0;
   const starterPrompts = getToolStarterPrompts(tool.slug, isKm);
-  const limitReached = Boolean(session && !isPro && remaining === 0);
+  const limitReached = Boolean(session && quotaState.reachedLimit);
   const isImageTool = tool.slug === 'ai-image-generator' || tool.slug === 'ai-logo-generator';
   const isPresentationTool = tool.slug === 'ai-presentation';
   const isMathTool = tool.slug === 'ai-math-solver';
@@ -916,21 +1004,41 @@ export default function ToolDetailPage() {
             {session && (
               <span className="hidden sm:inline-flex items-center gap-1 text-xs text-slate-600 dark:text-slate-300 px-2.5 py-1 rounded-full tabular-nums">
                 <Zap className="w-3.5 h-3.5 text-brand-500" />
-                {isPro
+                {quotaState.isUnlimited
                   ? isKm
                     ? 'មិនកំណត់'
                     : 'Unlimited'
-                  : isKm
-                    ? `នៅសល់ ${remaining}/${tool.usage_limit_free}`
-                    : `${remaining}/${tool.usage_limit_free} left`}
+                  : isPro
+                    ? isKm
+                      ? `Pro ${remaining}/${effectiveLimit}`
+                      : `Pro ${remaining}/${effectiveLimit}`
+                    : isKm
+                      ? `នៅសល់ ${remaining}/${effectiveLimit}`
+                      : `${remaining}/${effectiveLimit} left`}
               </span>
             )}
+
+            <button
+              type="button"
+              data-testid="tool-history-btn"
+              onClick={() => setHistoryOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 min-h-[44px] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+              aria-label={t('chat.history')}
+            >
+              <History className="w-3.5 h-3.5" />
+              <span>{t('chat.history')}</span>
+              {messages.length > 0 && (
+                <span className="rounded-full bg-brand-100 dark:bg-brand-900/60 text-brand-700 dark:text-brand-300 px-1.5 py-0.5 text-[10px] font-bold tabular-nums">
+                  {messages.length}
+                </span>
+              )}
+            </button>
 
             {messages.length > 0 && (
               <button
                 type="button"
                 onClick={clearConversation}
-                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 min-h-[38px] text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
                 aria-label={isKm ? 'ចាប់ផ្តើមថ្មី' : 'New Chat'}
                 title={isKm ? 'ចាប់ផ្តើមថ្មី' : 'New Chat'}
               >
@@ -943,7 +1051,7 @@ export default function ToolDetailPage() {
               <button
                 type="button"
                 onClick={toggleFavorite}
-                className="grid place-items-center w-7 h-7 rounded-full text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                className="grid place-items-center w-8 h-8 rounded-full text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
                 aria-label={isKm ? 'ចូលចិត្ត' : 'Favorite'}
               >
                 <Heart className={`w-3.5 h-3.5 ${isFavorite ? 'fill-rose-500 text-rose-500' : ''}`} />
@@ -953,7 +1061,7 @@ export default function ToolDetailPage() {
             <button
               type="button"
               onClick={() => setShowInfo(true)}
-              className="grid place-items-center w-7 h-7 rounded-full text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              className="grid place-items-center w-8 h-8 rounded-full text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
               aria-label={isKm ? 'ព័ត៌មានឧបករណ៍ និងមតិ' : 'Tool details and reviews'}
               title={isKm ? 'ព័ត៌មានឧបករណ៍ និងមតិ' : 'Tool details & reviews'}
             >
@@ -988,64 +1096,156 @@ export default function ToolDetailPage() {
               </div>
 
               {isVoiceReportTool && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
-                  <button
-                    type="button"
-                    disabled={running || voiceProcessing}
-                    onClick={toggleVoiceReportRecording}
-                    className={`flex items-center gap-3 rounded-2xl border p-4 text-left transition-all ${
-                      voiceRecording
-                        ? 'border-rose-500 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-200 animate-pulse'
-                        : 'border-brand-500/40 bg-brand-50/60 dark:bg-brand-950/30 text-slate-900 dark:text-white hover:border-brand-500'
-                    } disabled:opacity-50`}
+                <div className="space-y-3 mb-4">
+                  {/* Live 3-Key Network Pipeline Card */}
+                  <div
+                    data-testid="voice-pipeline-card"
+                    className="rounded-2xl border border-slate-800/80 bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 text-slate-100 p-4 shadow-soft"
                   >
-                    <div
-                      className={`grid place-items-center w-10 h-10 rounded-xl shrink-0 ${
-                        voiceRecording ? 'bg-rose-600 text-white' : 'bg-brand-600 text-white'
-                      }`}
-                    >
-                      {voiceRecording ? <Square className="w-4 h-4 fill-current" /> : <Mic className="w-5 h-5" />}
-                    </div>
-                    <div className="min-w-0">
-                      <div className="text-sm font-bold">
-                        {voiceRecording
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-sky-400">
+                        {isKm
+                          ? 'ប្រព័ន្ធបញ្ជូន AI ៣ ជាន់ (Voice → Word)'
+                          : 'Live 3-Key AI Pipeline (Voice → Word)'}
+                      </span>
+                      <span className="text-[11px] text-slate-400">
+                        {voiceProcessing || running
                           ? isKm
-                            ? `បញ្ឈប់ និងសង្ខេប (${Math.floor(voiceSeconds / 60)}:${String(voiceSeconds % 60).padStart(2, '0')})`
-                            : `Stop & Summarize (${Math.floor(voiceSeconds / 60)}:${String(voiceSeconds % 60).padStart(2, '0')})`
+                            ? 'កំពុងដំណើរការ...'
+                            : 'Active pipeline...'
                           : isKm
-                            ? 'ថតសំឡេងរបាយការណ៍ឥឡូវនេះ'
-                            : 'Record Voice Report Now'}
-                      </div>
-                      <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                        {isKm ? 'និយាយខ្មែរ ឬអង់គ្លេស រួច AI នឹងសង្ខេបជារបាយការណ៍' : 'Speak in Khmer or English to auto-summarize'}
-                      </div>
+                            ? 'ត្រៀមរួចរាល់'
+                            : 'Ready'}
+                      </span>
                     </div>
-                  </button>
 
-                  <button
-                    type="button"
-                    disabled={running || voiceRecording || voiceProcessing}
-                    onClick={() => audioInputRef.current?.click()}
-                    className="flex items-center gap-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-4 text-left hover:border-brand-500/60 transition-all disabled:opacity-50"
-                  >
-                    <div className="grid place-items-center w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-brand-600 dark:text-brand-400 shrink-0">
-                      {voiceProcessing ? <Loader2 className="w-5 h-5 animate-spin" /> : <Upload className="w-5 h-5" />}
+                    <div className="flex flex-wrap items-center justify-center sm:justify-between gap-1.5">
+                      {[
+                        {
+                          id: 'audio',
+                          label: isKm ? 'សំឡេង' : 'Audio',
+                          active: voiceRecording || voiceProcessing,
+                          ready: true,
+                        },
+                        {
+                          id: 'gemini',
+                          label: 'Gemini',
+                          active: voiceProcessing || running,
+                          ready: aiHealth?.geminiConfigured ?? true,
+                        },
+                        {
+                          id: 'openai',
+                          label: 'OpenAI',
+                          active: running,
+                          ready: aiHealth?.openAiConfigured ?? false,
+                        },
+                        {
+                          id: 'claude',
+                          label: 'Claude',
+                          active: running,
+                          ready: aiHealth?.anthropicConfigured ?? false,
+                        },
+                        {
+                          id: 'word',
+                          label: 'Word .doc',
+                          active: false,
+                          ready: true,
+                        },
+                      ].map((step, sIdx, arr) => (
+                        <div key={step.id} className="flex items-center gap-1.5 shrink-0">
+                          <div
+                            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-semibold transition ${
+                              step.active
+                                ? 'border-sky-400 bg-sky-500/20 text-white animate-pulse'
+                                : step.ready
+                                  ? 'border-slate-700 bg-slate-900/90 text-slate-200'
+                                  : 'border-slate-800 bg-slate-950/60 text-slate-500'
+                            }`}
+                          >
+                            <span
+                              className={`w-2 h-2 rounded-full ${
+                                step.active
+                                  ? 'bg-sky-400 animate-ping'
+                                  : step.ready
+                                    ? 'bg-emerald-400'
+                                    : 'bg-slate-600'
+                              }`}
+                            />
+                            <span>{step.label}</span>
+                          </div>
+                          {sIdx < arr.length - 1 && (
+                            <span
+                              className={`text-xs font-bold ${
+                                voiceProcessing || running ? 'text-sky-400 animate-pulse' : 'text-slate-600'
+                              }`}
+                            >
+                              →
+                            </span>
+                          )}
+                        </div>
+                      ))}
                     </div>
-                    <div className="min-w-0">
-                      <div className="text-sm font-bold text-slate-900 dark:text-white">
-                        {voiceProcessing
-                          ? isKm
-                            ? 'កំពុងបំប្លែងសំឡេង...'
-                            : 'Transcribing audio...'
-                          : isKm
-                            ? 'ផ្ទុកឯកសារសំឡេង (MP3 / WAV / M4A)'
-                            : 'Upload Audio File (MP3 / WAV / M4A)'}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <button
+                      type="button"
+                      disabled={running || voiceProcessing}
+                      onClick={toggleVoiceReportRecording}
+                      className={`flex items-center gap-3 rounded-2xl border p-4 text-left transition-all ${
+                        voiceRecording
+                          ? 'border-rose-500 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-200 animate-pulse'
+                          : 'border-brand-500/40 bg-brand-50/60 dark:bg-brand-950/30 text-slate-900 dark:text-white hover:border-brand-500'
+                      } disabled:opacity-50`}
+                    >
+                      <div
+                        className={`grid place-items-center w-10 h-10 rounded-xl shrink-0 ${
+                          voiceRecording ? 'bg-rose-600 text-white' : 'bg-brand-600 text-white'
+                        }`}
+                      >
+                        {voiceRecording ? <Square className="w-4 h-4 fill-current" /> : <Mic className="w-5 h-5" />}
                       </div>
-                      <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                        {isKm ? 'ជ្រើសរើសឯកសារសំឡេងរហូតដល់ 10 MB' : 'Upload recorded audio up to 10 MB'}
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold">
+                          {voiceRecording
+                            ? isKm
+                              ? `បញ្ឈប់ និងសង្ខេប (${Math.floor(voiceSeconds / 60)}:${String(voiceSeconds % 60).padStart(2, '0')})`
+                              : `Stop & Summarize (${Math.floor(voiceSeconds / 60)}:${String(voiceSeconds % 60).padStart(2, '0')})`
+                            : isKm
+                              ? 'ថតសំឡេងរបាយការណ៍ឥឡូវនេះ'
+                              : 'Record Voice Report Now'}
+                        </div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                          {isKm ? 'និយាយខ្មែរ ឬអង់គ្លេស រួច AI នឹងសង្ខេបជារបាយការណ៍' : 'Speak in Khmer or English to auto-summarize'}
+                        </div>
                       </div>
-                    </div>
-                  </button>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={running || voiceRecording || voiceProcessing}
+                      onClick={() => audioInputRef.current?.click()}
+                      className="flex items-center gap-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-4 text-left hover:border-brand-500/60 transition-all disabled:opacity-50"
+                    >
+                      <div className="grid place-items-center w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-brand-600 dark:text-brand-400 shrink-0">
+                        {voiceProcessing ? <Loader2 className="w-5 h-5 animate-spin" /> : <Upload className="w-5 h-5" />}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold text-slate-900 dark:text-white">
+                          {voiceProcessing
+                            ? isKm
+                              ? 'កំពុងបំប្លែងសំឡេង...'
+                              : 'Transcribing audio...'
+                            : isKm
+                              ? 'ផ្ទុកឯកសារសំឡេង (MP3 / WAV / M4A)'
+                              : 'Upload Audio File (MP3 / WAV / M4A)'}
+                        </div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                          {isKm ? 'ជ្រើសរើសឯកសារសំឡេងរហូតដល់ 10 MB' : 'Upload recorded audio up to 10 MB'}
+                        </div>
+                      </div>
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -1321,34 +1521,58 @@ export default function ToolDetailPage() {
                           )}
 
                           {!m.imageUrl && m.content.trim().length > 0 && (
-                            <button
-                              type="button"
-                              disabled={exportingPdfIdx === i}
-                              onClick={() => handleExportPdf(i, m.content, isPresentationTool)}
-                              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold text-brand-600 dark:text-brand-400 bg-brand-50 dark:bg-brand-950/50 hover:bg-brand-100 dark:hover:bg-brand-900/60 transition-colors disabled:opacity-50"
-                            >
-                              <Download className="w-3.5 h-3.5" />
-                              <span>
-                                {exportingPdfIdx === i
-                                  ? isKm
-                                    ? 'កំពុងបង្កើត PDF...'
-                                    : 'Exporting PDF...'
-                                  : isPresentationTool
+                            <>
+                              <button
+                                type="button"
+                                disabled={exportingPdfIdx === i}
+                                onClick={() => handleExportPdf(i, m.content, isPresentationTool)}
+                                className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold text-brand-600 dark:text-brand-400 bg-brand-50 dark:bg-brand-950/50 hover:bg-brand-100 dark:hover:bg-brand-900/60 transition-colors disabled:opacity-50"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                                <span>
+                                  {exportingPdfIdx === i
                                     ? isKm
-                                      ? 'ទាញយកស្លាយ PDF'
-                                      : 'Download Slides PDF'
-                                    : isKm
-                                      ? 'ទាញយកជា PDF'
-                                      : 'Download PDF'}
-                              </span>
-                            </button>
+                                      ? 'កំពុងបង្កើត PDF...'
+                                      : 'Exporting PDF...'
+                                    : isPresentationTool
+                                      ? isKm
+                                        ? 'ទាញយកស្លាយ PDF'
+                                        : 'Download Slides PDF'
+                                      : isKm
+                                        ? 'ទាញយកជា PDF'
+                                        : 'Download PDF'}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                data-testid="download-word-btn"
+                                onClick={() =>
+                                  downloadWordDocument(
+                                    {
+                                      title: tr.name,
+                                      subtitle: tr.category,
+                                      contentMarkdown: m.content,
+                                    },
+                                    tool.slug
+                                  )
+                                }
+                                className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 transition-colors"
+                              >
+                                <FileText className="w-3.5 h-3.5" />
+                                <span>{isKm ? 'ទាញយក Word (.doc)' : 'Download Word (.doc)'}</span>
+                              </button>
+                            </>
                           )}
 
-                          {m.engine && (
+                          {(m.enginesUsed?.length || m.engine) && (
                             <span className="text-[11px] font-medium text-slate-400 px-2 py-0.5">
-                              {m.engine === 'openai'
-                                ? `OpenAI${m.model ? ` · ${m.model}` : ''}`
-                                : `Gemini${m.model ? ` · ${m.model}` : ''}`}
+                              {m.enginesUsed && m.enginesUsed.length > 0
+                                ? m.enginesUsed.map((e) => e.toUpperCase()).join(' → ')
+                                : m.engine === 'openai'
+                                  ? `OpenAI${m.model ? ` · ${m.model}` : ''}`
+                                  : m.engine === 'claude'
+                                    ? `Claude${m.model ? ` · ${m.model}` : ''}`
+                                    : `Gemini${m.model ? ` · ${m.model}` : ''}`}
                             </span>
                           )}
                         </div>
@@ -1622,9 +1846,9 @@ export default function ToolDetailPage() {
               </div>
 
               <div className="flex items-center gap-2">
-                {session && !isPro && (
+                {session && !quotaState.isUnlimited && (
                   <span className="text-xs text-slate-400 sm:hidden tabular-nums">
-                    {remaining}/{tool.usage_limit_free}
+                    {remaining}/{effectiveLimit}
                   </span>
                 )}
                 {running ? (
@@ -1786,6 +2010,156 @@ export default function ToolDetailPage() {
         isKm={isKm}
         onClose={() => setSavePreviewModal(null)}
       />
+
+      {/* Account & Tool Memory History Drawer */}
+      {historyOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-sm flex justify-end"
+          onClick={() => setHistoryOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-label={t('chat.history')}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md h-full bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col"
+          >
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <History className="w-4 h-4 text-brand-600 dark:text-brand-400" />
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                  {t('chat.history')}
+                </h2>
+              </div>
+              <div className="flex items-center gap-2">
+                {messages.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearConversation();
+                      setHistoryOpen(false);
+                    }}
+                    className="rounded-lg px-2.5 py-1 text-xs font-medium text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                  >
+                    {t('chat.clearHistory')}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setHistoryOpen(false)}
+                  aria-label={isKm ? 'បិទ' : 'Close'}
+                  className="grid place-items-center w-8 h-8 rounded-full text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 space-y-4">
+              <div className="rounded-2xl border border-brand-200/80 dark:border-brand-800/60 bg-brand-50/40 dark:bg-brand-950/25 p-3.5">
+                <div className="text-xs font-bold text-brand-700 dark:text-brand-300">
+                  {tr.name}
+                </div>
+                <div className="text-xs text-slate-600 dark:text-slate-300 mt-1 tabular-nums">
+                  {messages.length}{' '}
+                  {isKm ? 'សារបានរក្សាទុកក្នុងគណនី' : 'saved messages for this tool'}
+                </div>
+              </div>
+
+              {!session?.user ? (
+                <div className="py-8 text-center space-y-3">
+                  <p className="text-sm text-slate-500 dark:text-slate-400">
+                    {isKm
+                      ? 'ចូលគណនីដើម្បីរក្សាទុកប្រវត្តិ និង Memory ឆ្លងឧបករណ៍ដោយស្វ័យប្រវត្តិ។'
+                      : 'Sign in to sync your tool conversation memory across devices.'}
+                  </p>
+                  <Link
+                    to="/login"
+                    onClick={() => setHistoryOpen(false)}
+                    className="btn-primary text-xs"
+                  >
+                    {t('nav.signin')}
+                  </Link>
+                </div>
+              ) : accountMemories.length === 0 ? (
+                <div className="py-10 text-center text-sm text-slate-500 dark:text-slate-400">
+                  {t('chat.noHistory')}
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 px-1">
+                    {isKm ? 'Memory ឧបករណ៍ផ្សេងៗក្នុងគណនី' : 'Saved Account Tool Memories'}
+                  </div>
+                  {accountMemories.map((item) => {
+                    const matched = findFallbackCatalogToolBySlug(item.toolSlug);
+                    const itemTitle = matched
+                      ? translateTool(matched, lang).name
+                      : item.toolSlug === 'ai-tutor'
+                        ? isKm
+                          ? 'គ្រូជំនួយ AI ទូទៅ'
+                          : 'AI Tutor Chat'
+                        : item.toolSlug;
+                    const lastMsg = item.messages[item.messages.length - 1]?.content ?? '';
+                    const isCurrent = item.toolSlug === slug;
+                    return (
+                      <div
+                        key={item.toolSlug}
+                        className={`flex items-start justify-between gap-2 rounded-2xl border p-3 transition-colors ${
+                          isCurrent
+                            ? 'border-brand-500 bg-brand-50/50 dark:bg-brand-950/30'
+                            : 'border-slate-200/80 dark:border-slate-800 hover:border-brand-300 dark:hover:border-slate-700'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setHistoryOpen(false);
+                            if (item.toolSlug === 'ai-tutor') {
+                              navigate('/assistant');
+                            } else if (item.toolSlug !== slug) {
+                              navigate(`/tools/${item.toolSlug}`);
+                            }
+                          }}
+                          className="flex-1 min-w-0 text-left"
+                        >
+                          <div className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                            {itemTitle}
+                          </div>
+                          {lastMsg && (
+                            <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                              {lastMsg}
+                            </p>
+                          )}
+                          <div className="text-[11px] text-slate-400 mt-1 tabular-nums">
+                            {item.messages.length}{' '}
+                            {isKm ? 'សារ' : item.messages.length === 1 ? 'msg' : 'msgs'} ·{' '}
+                            {new Date(item.updatedAt).toLocaleDateString()}
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await clearToolMemory(session.user.id, item.toolSlug);
+                            setAccountMemories((prev) =>
+                              prev.filter((m) => m.toolSlug !== item.toolSlug)
+                            );
+                            if (item.toolSlug === slug) {
+                              setMessages([]);
+                            }
+                          }}
+                          aria-label={`${t('chat.deleteHistory')} ${itemTitle}`}
+                          className="grid place-items-center w-8 h-8 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 shrink-0 transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

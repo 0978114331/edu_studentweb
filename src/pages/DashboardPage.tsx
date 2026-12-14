@@ -17,8 +17,9 @@ import {
   Bookmark,
   X,
   Shield,
+  Receipt,
 } from 'lucide-react';
-import type { AITool } from '@/lib/supabase';
+import type { AITool, Purchase } from '@/lib/supabase';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/context/AuthContext';
 import { useLang } from '@/context/LanguageContext';
@@ -32,6 +33,8 @@ import {
   computeAchievements,
   computeCourseProgress,
 } from '@/lib/lmsEngine';
+import { computeDaysRemaining } from '@/lib/subscriptionEngine';
+import InvoiceModal from '@/components/InvoiceModal';
 
 export default function DashboardPage() {
   const { session, profile, loading } = useAuth();
@@ -40,6 +43,8 @@ export default function DashboardPage() {
   const { courses, posts, userProgress } = useEducation();
   const [favorites, setFavorites] = useState<AITool[]>([]);
   const [recent, setRecent] = useState<AITool[]>([]);
+  const [purchases, setPurchases] = useState<Purchase[]>([]);
+  const [selectedInvoice, setSelectedInvoice] = useState<Purchase | null>(null);
   const [usageStats, setUsageStats] = useState<{ total: number; today: number }>({
     total: 0,
     today: 0,
@@ -101,6 +106,15 @@ export default function DashboardPage() {
         ).length;
         setUsageStats({ total: data?.length ?? 0, today });
       });
+
+    supabase
+      .from('purchases')
+      .select('*')
+      .eq('user_id', uid)
+      .order('created_at', { ascending: false })
+      .then(({ data }) => {
+        setPurchases((data ?? []) as Purchase[]);
+      });
   }, [session]);
 
   if (loading) {
@@ -158,9 +172,25 @@ export default function DashboardPage() {
               {t('nav.courses')}
             </Link>
             {isPro ? (
-              <span className="badge-pro">
-                <Crown className="w-3 h-3" /> {t('dashboard.proMember')}
-              </span>
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="badge-pro">
+                  <Crown className="w-3 h-3" /> {t('dashboard.proMember')}
+                </span>
+                {profile?.pro_expires_at && (() => {
+                  const days = computeDaysRemaining(profile.pro_expires_at);
+                  if (days === null || days <= 0) return null;
+                  return (
+                    <span className="badge bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 tabular-nums">
+                      {isKm ? `សុពលភាពនៅសល់ ${days} ថ្ងៃ` : `${days}d left`}
+                    </span>
+                  );
+                })()}
+                {typeof profile?.pro_daily_limit === 'number' && profile.pro_daily_limit > 0 && (
+                  <span className="badge bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 tabular-nums">
+                    {isKm ? `កម្រិត ${profile.pro_daily_limit}/ថ្ងៃ` : `Cap ${profile.pro_daily_limit}/day`}
+                  </span>
+                )}
+              </div>
             ) : (
               <Link to="/pricing" className="btn-primary !py-2 !px-4 text-xs">
                 <Crown className="w-4 h-4" /> {t('dashboard.upgradeToPro')}
@@ -428,7 +458,95 @@ export default function DashboardPage() {
             )}
           </div>
         </section>
+        {/* Invoices & Billing History */}
+        <section className="mt-10">
+          <div className="flex items-center justify-between gap-2 mb-4">
+            <div className="flex items-center gap-2">
+              <Receipt className="w-5 h-5 text-brand-500" />
+              <h2 className="text-xl font-bold">
+                {isKm ? 'វិក្កយបត្រ និងការទូទាត់' : 'Invoices & Billing History'}
+              </h2>
+            </div>
+            <Link to="/pricing" className="text-xs font-bold text-brand-600 hover:underline">
+              {isKm ? 'មើលគម្រោង Pro' : 'View Plans'}
+            </Link>
+          </div>
+          {purchases.length === 0 ? (
+            <EmptyState
+              text={
+                isKm
+                  ? 'មិនទាន់មានវិក្កយបត្រទូទាត់នៅឡើយទេ។'
+                  : 'No invoices yet. Your Pro and tool receipts will appear here.'
+              }
+              cta
+              to="/pricing"
+            />
+          ) : (
+            <div className="card overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-100 dark:border-slate-800 text-left text-xs text-slate-400">
+                      <th className="py-3 px-4">{isKm ? 'លេខវិក្កយបត្រ' : 'Invoice #'}</th>
+                      <th className="py-3 px-4">{isKm ? 'កញ្ចប់' : 'Plan / Cycle'}</th>
+                      <th className="py-3 px-4">{isKm ? 'តម្លៃ' : 'Amount'}</th>
+                      <th className="py-3 px-4">{isKm ? 'កាលបរិច្ឆេទ' : 'Date'}</th>
+                      <th className="py-3 px-4 text-right">{isKm ? 'សកម្មភាព' : 'Action'}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {purchases.map((p) => {
+                      const invNo =
+                        p.invoice_number ||
+                        `INV-${new Date(p.created_at).getFullYear()}-${p.id.slice(0, 6).toUpperCase()}`;
+                      const cycleText =
+                        p.billing_cycle === '1y' || p.plan_months === 12
+                          ? isKm
+                            ? 'Pro ១ ឆ្នាំ'
+                            : 'Pro 1 Year'
+                          : p.item_type === 'plan'
+                            ? isKm
+                              ? 'Pro ១ ខែ'
+                              : 'Pro 1 Month'
+                            : isKm
+                              ? 'ឧបករណ៍ពិសេស'
+                              : 'Tool Unlock';
+                      return (
+                        <tr key={p.id} className="border-b border-slate-50 dark:border-slate-800/60">
+                          <td className="py-3 px-4 font-mono text-xs font-semibold">{invNo}</td>
+                          <td className="py-3 px-4 text-xs font-semibold">{cycleText}</td>
+                          <td className="py-3 px-4 font-bold tabular-nums">${Number(p.amount).toFixed(2)}</td>
+                          <td className="py-3 px-4 text-xs text-slate-500 tabular-nums">
+                            {new Date(p.created_at).toLocaleDateString()}
+                          </td>
+                          <td className="py-3 px-4 text-right">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedInvoice(p)}
+                              className="btn-outline !py-1.5 !px-3 text-xs"
+                            >
+                              <Receipt className="w-3.5 h-3.5" />
+                              {isKm ? 'មើលវិក្កយបត្រ' : 'View Invoice'}
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </section>
       </div>
+
+      <InvoiceModal
+        open={Boolean(selectedInvoice)}
+        onClose={() => setSelectedInvoice(null)}
+        purchase={selectedInvoice}
+        customerName={profile?.full_name || session?.user?.email}
+        customerEmail={session?.user?.email}
+      />
 
       {/* Printable Certificate Modal */}
       {certCourseTitle && (

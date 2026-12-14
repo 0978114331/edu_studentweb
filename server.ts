@@ -10,6 +10,7 @@ import {
   mapGeminiError,
 } from './server/aiPrompts.ts';
 import { getEnginePreference, hasBinaryPdfAttachment } from './server/aiRouter.ts';
+import { isAnthropicConfigured, runAnthropicPrompt } from './server/anthropic.ts';
 import { isGeminiConfigured, runToolPrompt, streamChatReply, transcribeAudioWithGemini } from './server/gemini.ts';
 import {
   generateOpenAiImage,
@@ -66,11 +67,13 @@ async function startServer() {
   app.get('/api/health', (_req, res) => {
     const geminiConfigured = isGeminiConfigured();
     const openAiConfigured = isOpenAiConfigured();
+    const anthropicConfigured = isAnthropicConfigured();
     res.json({
       ok: true,
-      aiConfigured: geminiConfigured || openAiConfigured,
+      aiConfigured: geminiConfigured || openAiConfigured || anthropicConfigured,
       geminiConfigured,
       openAiConfigured,
+      anthropicConfigured,
     });
   });
 
@@ -228,38 +231,76 @@ async function startServer() {
     const preferOpenAi = getEnginePreference(safeSlug) === 'openai' && !hasPdf;
     const geminiReady = isGeminiConfigured();
     const openAiReady = isOpenAiConfigured();
+    const anthropicReady = isAnthropicConfigured();
+    const isVoiceReport = safeSlug === 'ai-voice-report';
+
+    const maybePolishVoiceReportWithClaude = async (
+      draftOutput: string,
+      baseEngine: string
+    ): Promise<{ output: string; enginesUsed: string[] }> => {
+      const enginesUsed = [baseEngine];
+      if (!isVoiceReport || !anthropicReady) {
+        return { output: draftOutput, enginesUsed };
+      }
+      try {
+        const polished = await runAnthropicPrompt({
+          systemInstruction: getToolSystemInstruction(safeSlug, safeName, safeDesc, safeLang),
+          input: `Please review, refine, and format the following draft voice report into a clean, publication-ready Word document structure. Preserve every detail and follow strict Khmer/English rules (never use Thai script).\n\nSource Notes:\n${safeInput}\n\nDraft Report:\n${draftOutput}`,
+        });
+        enginesUsed.push('anthropic');
+        return { output: polished.text || draftOutput, enginesUsed };
+      } catch {
+        return { output: draftOutput, enginesUsed };
+      }
+    };
 
     try {
       if (preferOpenAi && openAiReady) {
         try {
-          const output = await runOpenAiPrompt({
+          const draft = await runOpenAiPrompt({
             input: safeInput,
             attachments,
             systemInstruction: getToolSystemInstruction(safeSlug, safeName, safeDesc, safeLang),
             model: 'gpt-4o',
           });
-          res.json({ output, engine: 'openai', model: 'gpt-4o' });
+          const finalized = await maybePolishVoiceReportWithClaude(draft, 'openai');
+          res.json({ output: finalized.output, engine: 'openai', model: 'gpt-4o', enginesUsed: finalized.enginesUsed });
           return;
         } catch (openAiErr) {
-          if (!geminiReady || !shouldFallbackFromOpenAi(openAiErr)) {
+          if ((!geminiReady && !anthropicReady) || !shouldFallbackFromOpenAi(openAiErr)) {
             throw openAiErr;
           }
         }
       }
 
       if (!geminiReady && openAiReady && !hasPdf) {
-        const output = await runOpenAiPrompt({
+        const draft = await runOpenAiPrompt({
           input: safeInput,
           attachments,
           systemInstruction: getToolSystemInstruction(safeSlug, safeName, safeDesc, safeLang),
           model: 'gpt-4o',
         });
-        res.json({ output, engine: 'openai', model: 'gpt-4o' });
+        const finalized = await maybePolishVoiceReportWithClaude(draft, 'openai');
+        res.json({ output: finalized.output, engine: 'openai', model: 'gpt-4o', enginesUsed: finalized.enginesUsed });
+        return;
+      }
+
+      if (!geminiReady && !openAiReady && anthropicReady && !hasPdf) {
+        const claude = await runAnthropicPrompt({
+          input: safeInput,
+          systemInstruction: getToolSystemInstruction(safeSlug, safeName, safeDesc, safeLang),
+        });
+        res.json({
+          output: claude.text,
+          engine: 'anthropic',
+          model: claude.model,
+          enginesUsed: ['anthropic'],
+        });
         return;
       }
 
       try {
-        const output = await runToolPrompt({
+        const draft = await runToolPrompt({
           slug: safeSlug,
           name: safeName,
           description: safeDesc,
@@ -267,16 +308,29 @@ async function startServer() {
           attachments,
           lang: safeLang,
         });
-        res.json({ output, engine: 'gemini', model: 'gemini-4-hydrogen' });
+        const finalized = await maybePolishVoiceReportWithClaude(draft, 'gemini');
+        res.json({
+          output: finalized.output,
+          engine: 'gemini',
+          model: 'gemini-4-hydrogen',
+          enginesUsed: finalized.enginesUsed,
+        });
       } catch (geminiErr) {
         if (openAiReady && !preferOpenAi && !hasPdf) {
-          const output = await runOpenAiPrompt({
+          const draft = await runOpenAiPrompt({
             input: safeInput,
             attachments,
             systemInstruction: getToolSystemInstruction(safeSlug, safeName, safeDesc, safeLang),
             model: 'gpt-4o',
           });
-          res.json({ output, engine: 'openai', model: 'gpt-4o', fallbackFrom: 'gemini' });
+          const finalized = await maybePolishVoiceReportWithClaude(draft, 'openai');
+          res.json({
+            output: finalized.output,
+            engine: 'openai',
+            model: 'gpt-4o',
+            fallbackFrom: 'gemini',
+            enginesUsed: finalized.enginesUsed,
+          });
           return;
         }
         throw geminiErr;

@@ -271,7 +271,7 @@ export async function transcribeAudioWithGemini(params: {
   const ai = getClient();
   const safeMime = normalizeAudioMimeType(params.mimeType);
   const hint =
-    'Listen carefully and transcribe the spoken audio verbatim. The speaker may speak Khmer, English, or switch between Khmer and English in the same sentence. Write Khmer words accurately in native Khmer script (អក្សរខ្មែរ) and English words in English. Preserve technical terms, numbers, and mixed phrases naturally without translating or romanizing. Return ONLY the exact transcribed text with no explanation or quotes.';
+    'Listen carefully and transcribe the spoken audio verbatim. The speaker may speak Khmer, English, or switch between Khmer and English in the same sentence. Write Khmer words accurately in native Khmer script (អក្សរខ្មែរ) and English words in English. NEVER output Thai script (ภาษาไทย) or misread Khmer speech as Thai. Preserve technical terms, numbers, and mixed phrases naturally without translating or romanizing. Return ONLY the exact transcribed text with no explanation or quotes.';
 
   let lastError: unknown;
   for (const candidateModel of TRANSCRIBE_MODEL_CANDIDATES) {

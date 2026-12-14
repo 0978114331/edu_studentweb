@@ -7,6 +7,7 @@ import {
 } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { supabase, type Profile } from '@/lib/supabase';
+import { isSubscriptionExpired } from '@/lib/subscriptionEngine';
 
 interface AuthContextValue {
   session: Session | null;
@@ -33,7 +34,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .select('*')
       .eq('id', userId)
       .maybeSingle();
-    setProfile(data as Profile | null);
+    let loaded = data as Profile | null;
+    if (loaded && isSubscriptionExpired(loaded)) {
+      await supabase.from('profiles').update({ plan: 'free' }).eq('id', userId);
+      loaded = { ...loaded, plan: 'free' };
+    }
+    setProfile(loaded);
   }
 
   useEffect(() => {

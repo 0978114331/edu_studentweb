@@ -387,4 +387,14 @@ test('generateOpenAiImage omits response_format and preserves first meaningful o
   }
 });
 
+test('system prompts enforce Zero-Thai script guard and containsThaiScript detects Thai characters', async () => {
+  const { containsThaiScript } = await import('./aiPrompts.ts');
+  const kmAssistant = getAssistantSystemInstruction('km');
+  const voiceTool = getToolSystemInstruction('ai-voice-report', undefined, undefined, 'km');
+  assert.match(kmAssistant, /NEVER output Thai script/i);
+  assert.match(voiceTool, /NEVER output Thai script/i);
+  assert.equal(containsThaiScript('សួស្តី'), false);
+  assert.equal(containsThaiScript('Hello EDU'), false);
+  assert.equal(containsThaiScript('สวัสดี'), true);
+});
 

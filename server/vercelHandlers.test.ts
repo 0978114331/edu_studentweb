@@ -74,11 +74,13 @@ test('Vercel /api/health handler returns ok JSON with provider booleans on GET a
     aiConfigured: boolean;
     geminiConfigured: boolean;
     openAiConfigured: boolean;
+    anthropicConfigured: boolean;
   };
   assert.equal(body.ok, true);
   assert.equal(typeof body.aiConfigured, 'boolean');
   assert.equal(typeof body.geminiConfigured, 'boolean');
   assert.equal(typeof body.openAiConfigured, 'boolean');
+  assert.equal(typeof body.anthropicConfigured, 'boolean');
 
   const wrong = await invokeHandler(healthHandler, 'POST');
   assert.equal(wrong.status, 405);

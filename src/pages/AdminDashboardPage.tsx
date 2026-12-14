@@ -34,11 +34,30 @@ import {
   Sparkles,
   Crown,
   MessageSquare,
+  Calendar,
+  Archive,
+  Receipt,
+  Coins,
 } from 'lucide-react';
 import type { AITool, Resource, Profile, Purchase, Testimonial, SiteContentRow, Role, UsageLog } from '@/lib/supabase';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
-import { computeAdminAnalytics } from '@/lib/adminAnalytics';
+import {
+  computeAdminAnalytics,
+  computeMeteredUsageBreakdown,
+  filterLogsByMonth,
+  filterPurchasesByMonth,
+  getMonthKey,
+  rolloverMonthlyArchives,
+  type MonthlyAnalyticsArchive,
+} from '@/lib/adminAnalytics';
+import {
+  analyzeUserCohorts,
+  computeDaysRemaining,
+  computeProExpiryIso,
+  type UserCohort,
+} from '@/lib/subscriptionEngine';
 import AdminAiNetworkGraph from '@/components/AdminAiNetworkGraph';
+import InvoiceModal from '@/components/InvoiceModal';
 import { findMissingCatalogTools } from '@/lib/toolCatalogSync';
 import { useAuth } from '@/context/AuthContext';
 import { useLang } from '@/context/LanguageContext';
@@ -56,6 +75,27 @@ import {
   translateSubjectSlug,
   translateTool,
 } from '@/lib/i18nCatalog';
+
+const MONTHLY_ARCHIVES_LS_KEY = 'edu_admin_monthly_archives_v1';
+
+function loadLocalArchives(): MonthlyAnalyticsArchive[] {
+  try {
+    const raw = localStorage.getItem(MONTHLY_ARCHIVES_LS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as MonthlyAnalyticsArchive[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveLocalArchives(archives: MonthlyAnalyticsArchive[]) {
+  try {
+    localStorage.setItem(MONTHLY_ARCHIVES_LS_KEY, JSON.stringify(archives));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 type Tab =
   | 'overview'
@@ -122,7 +162,16 @@ export default function AdminDashboardPage() {
   const [showUserModal, setShowUserModal] = useState(false);
   const [courseSearch, setCourseSearch] = useState('');
   const [userSearch, setUserSearch] = useState('');
+  const [userCohort, setUserCohort] = useState<UserCohort>('all');
   const [sqlCopied, setSqlCopied] = useState(false);
+
+  // Analytics rollover, hover tooltips, and invoices
+  const currentMonthKey = getMonthKey();
+  const [selectedMonth, setSelectedMonth] = useState<string>(currentMonthKey);
+  const [monthlyArchives, setMonthlyArchives] = useState<MonthlyAnalyticsArchive[]>(() => loadLocalArchives());
+  const [hoveredDayKey, setHoveredDayKey] = useState<string | null>(null);
+  const [hoveredToolId, setHoveredToolId] = useState<string | null>(null);
+  const [invoicePurchase, setInvoicePurchase] = useState<Purchase | null>(null);
 
   // Content management
   const { content, refresh: refreshContent } = useSiteContent();
@@ -133,6 +182,7 @@ export default function AdminDashboardPage() {
     aiConfigured: boolean;
     geminiConfigured: boolean;
     openAiConfigured: boolean;
+    anthropicConfigured: boolean;
   } | null>(null);
 
   useEffect(() => {
@@ -145,6 +195,7 @@ export default function AdminDashboardPage() {
             aiConfigured: Boolean(data.aiConfigured),
             geminiConfigured: Boolean(data.geminiConfigured),
             openAiConfigured: Boolean(data.openAiConfigured),
+            anthropicConfigured: Boolean(data.anthropicConfigured),
           });
         }
       })
@@ -196,6 +247,54 @@ export default function AdminDashboardPage() {
       setDataLoading(false);
     });
   }, [session, profile]);
+
+  // Sync archived months from site_content and auto-rollover past months
+  useEffect(() => {
+    if (dataLoading) return;
+    let seedArchives = loadLocalArchives();
+    const remoteRaw = content['analytics.monthlyArchives']?.value_en;
+    if (remoteRaw) {
+      try {
+        const parsed = JSON.parse(remoteRaw);
+        if (Array.isArray(parsed) && parsed.length > seedArchives.length) {
+          seedArchives = parsed as MonthlyAnalyticsArchive[];
+        }
+      } catch {
+        // ignore invalid remote JSON
+      }
+    }
+
+    const rolled = rolloverMonthlyArchives({
+      usageLogs,
+      purchases,
+      tools,
+      existingArchives: seedArchives,
+      currentMonthKey,
+    });
+    setMonthlyArchives(rolled.archives);
+    if (rolled.changed || rolled.archives.length > seedArchives.length) {
+      saveLocalArchives(rolled.archives);
+      if (profile?.role === 'admin' && codeVerified) {
+        const json = JSON.stringify(rolled.archives);
+        void (async () => {
+          try {
+            await supabase.from('site_content').upsert(
+              {
+                section: 'analytics',
+                key: 'monthlyArchives',
+                value_en: json,
+                value_km: json,
+                updated_at: new Date().toISOString(),
+              },
+              { onConflict: 'section,key' }
+            );
+          } catch {
+            // ignore optional cloud sync failure
+          }
+        })();
+      }
+    }
+  }, [dataLoading, usageLogs, purchases, tools, content, currentMonthKey, profile?.role, codeVerified]);
 
   if (loading) {
     return (
@@ -274,17 +373,89 @@ export default function AdminDashboardPage() {
     );
   }
 
-  const totalRevenue = purchases
+  const overviewLogs =
+    selectedMonth === 'all' ? usageLogs : filterLogsByMonth(usageLogs, selectedMonth);
+  const overviewPurchases =
+    selectedMonth === 'all' ? purchases : filterPurchasesByMonth(purchases, selectedMonth);
+
+  const totalRevenue = overviewPurchases
     .filter((p) => p.status === 'completed')
     .reduce((sum, p) => sum + Number(p.amount), 0);
 
   const analytics = computeAdminAnalytics({
-    usageLogs,
+    usageLogs: overviewLogs,
     tools,
     profiles: users,
     courses,
     posts,
   });
+
+  const meteredBreakdown = computeMeteredUsageBreakdown(overviewLogs, tools);
+  const userCohortAnalysis = analyzeUserCohorts({
+    profiles: users,
+    usageLogs,
+    purchases,
+  });
+
+  const availableArchiveMonths = Array.from(
+    new Set<string>([
+      currentMonthKey,
+      ...monthlyArchives.map((a) => a.monthKey),
+      ...usageLogs.map((l) => getMonthKey(l.created_at)),
+      ...purchases.map((p) => getMonthKey(p.created_at)),
+    ])
+  ).sort((a, b) => b.localeCompare(a));
+
+  async function archiveSelectedMonth() {
+    const targetMonth = selectedMonth === 'all' ? currentMonthKey : selectedMonth;
+    const monthLogs = filterLogsByMonth(usageLogs, targetMonth);
+    const monthPurchases = filterPurchasesByMonth(purchases, targetMonth).filter(
+      (p) => p.status === 'completed'
+    );
+    const monthMetered = computeMeteredUsageBreakdown(monthLogs, tools);
+    const monthAnalytics = computeAdminAnalytics({
+      usageLogs: monthLogs,
+      tools,
+      profiles: users,
+      courses,
+      posts,
+    });
+    const activeUsers = new Set(monthLogs.map((l) => l.user_id));
+
+    const snapshot: MonthlyAnalyticsArchive = {
+      monthKey: targetMonth,
+      archivedAt: new Date().toISOString(),
+      totalUsage: monthLogs.length,
+      revenue: monthPurchases.reduce((s, p) => s + Number(p.amount || 0), 0),
+      purchasesCount: monthPurchases.length,
+      activeUsersCount: activeUsers.size,
+      meteredRuns: monthMetered.totalMeteredRuns,
+      topToolName: monthAnalytics.mostReachedTool?.name ?? null,
+    };
+
+    const next = [
+      snapshot,
+      ...monthlyArchives.filter((a) => a.monthKey !== targetMonth),
+    ].sort((a, b) => b.monthKey.localeCompare(a.monthKey));
+    setMonthlyArchives(next);
+    saveLocalArchives(next);
+    const json = JSON.stringify(next);
+    try {
+      await supabase.from('site_content').upsert(
+        {
+          section: 'analytics',
+          key: 'monthlyArchives',
+          value_en: json,
+          value_km: json,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'section,key' }
+      );
+      refreshContent();
+    } catch {
+      // ignore if site_content isn't synced
+    }
+  }
 
   const tabs: { key: Tab; label: string; icon: typeof Shield }[] = [
     { key: 'overview', label: t('admin.overview'), icon: LayoutGrid },
@@ -312,8 +483,35 @@ export default function AdminDashboardPage() {
   }
 
   async function updateUserPlan(uid: string, plan: 'free' | 'pro') {
-    await supabase.from('profiles').update({ plan }).eq('id', uid);
-    setUsers((prev) => prev.map((u) => (u.id === uid ? { ...u, plan } : u)));
+    const patch =
+      plan === 'free' ? { plan, pro_expires_at: null } : { plan };
+    const { error } = await supabase.from('profiles').update(patch).eq('id', uid);
+    if (error) {
+      await supabase.from('profiles').update({ plan }).eq('id', uid);
+    }
+    setUsers((prev) =>
+      prev.map((u) =>
+        u.id === uid
+          ? { ...u, plan, ...(plan === 'free' ? { pro_expires_at: null } : {}) }
+          : u
+      )
+    );
+  }
+
+  async function extendUserPro(user: Profile, cycle: '1m' | '1y') {
+    const nextExpiry = computeProExpiryIso(cycle, new Date(), user.pro_expires_at);
+    const { error } = await supabase
+      .from('profiles')
+      .update({ plan: 'pro', pro_expires_at: nextExpiry })
+      .eq('id', user.id);
+    if (error) {
+      await supabase.from('profiles').update({ plan: 'pro' }).eq('id', user.id);
+    }
+    setUsers((prev) =>
+      prev.map((u) =>
+        u.id === user.id ? { ...u, plan: 'pro', pro_expires_at: nextExpiry } : u
+      )
+    );
   }
 
   async function updateUserRole(uid: string, role: Role) {
@@ -433,6 +631,82 @@ export default function AdminDashboardPage() {
             {/* Overview & Usage Analytics */}
             {tab === 'overview' && (
               <div className="space-y-6">
+                {/* Monthly Rollover & Archive Selector */}
+                <div className="card p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div className="flex items-start sm:items-center gap-3">
+                    <div className="grid place-items-center w-10 h-10 rounded-xl bg-brand-600/10 text-brand-600 dark:text-brand-400 shrink-0">
+                      <Calendar className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                        {lang === 'km'
+                          ? 'ស្ថិតិប្រចាំខែ និងប្រវត្តិរក្សាទុក (Monthly Reset)'
+                          : 'Monthly Analytics & Rollover Archive'}
+                      </div>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {lang === 'km'
+                          ? 'រាល់ខែថ្មីស្ថិតិចាប់ផ្តើមពី 0 ឡើងវិញដោយស្វ័យប្រវត្តិ និងរក្សាទុកខែចាស់ៗទុកមើលពេលក្រោយ។'
+                          : 'New months reset to 0 automatically while preserving completed month snapshots.'}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      aria-label={lang === 'km' ? 'ជ្រើសរើសខែស្ថិតិ' : 'Select analytics month'}
+                      data-testid="admin-month-select"
+                      value={selectedMonth}
+                      onChange={(e) => setSelectedMonth(e.target.value)}
+                      className="input !w-auto !py-2 !px-3 text-xs font-semibold min-h-[40px]"
+                    >
+                      <option value={currentMonthKey}>
+                        {currentMonthKey} · {lang === 'km' ? 'ខែបច្ចុប្បន្ន (Reset ថ្មី)' : 'Current Month (Active)'}
+                      </option>
+                      <option value="all">
+                        {lang === 'km' ? 'គ្រប់ពេលវេលា (All Time)' : 'All Time'}
+                      </option>
+                      {availableArchiveMonths
+                        .filter((m) => m !== currentMonthKey)
+                        .map((m) => (
+                          <option key={m} value={m}>
+                            {m} ({lang === 'km' ? 'បានរក្សាទុក' : 'Archived'})
+                          </option>
+                        ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={archiveSelectedMonth}
+                      className="btn-outline !py-2 !px-3 text-xs min-h-[40px] whitespace-nowrap shrink-0"
+                    >
+                      <Archive className="w-4 h-4 text-accent-500" />
+                      {lang === 'km' ? 'រក្សាទុកខែនេះ' : 'Archive Month'}
+                    </button>
+                  </div>
+                </div>
+
+                {monthlyArchives.length > 0 && (
+                  <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+                    {monthlyArchives.slice(0, 6).map((arc) => (
+                      <button
+                        key={arc.monthKey}
+                        type="button"
+                        onClick={() => setSelectedMonth(arc.monthKey)}
+                        className={`shrink-0 rounded-xl border px-3 py-2 text-left transition ${
+                          selectedMonth === arc.monthKey
+                            ? 'border-brand-500 bg-brand-50 dark:bg-brand-950/40'
+                            : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-brand-300'
+                        }`}
+                      >
+                        <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400 tabular-nums">
+                          {arc.monthKey}
+                        </div>
+                        <div className="text-xs font-extrabold tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
+                          {arc.totalUsage} {lang === 'km' ? 'ដង' : 'runs'} · ${arc.revenue.toFixed(0)}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
                 <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-4">
                   <StatBox icon={Users} label={t('admin.totalUsers')} value={users.length} color="brand" />
                   <StatBox
@@ -468,14 +742,14 @@ export default function AdminDashboardPage() {
                   <StatBox icon={DollarSign} label={t('admin.totalRevenue')} value={`$${totalRevenue.toFixed(2)}`} color="rose" />
                 </div>
 
-                {/* Most Reached Highlight Banner */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {/* Most Reached Highlight Banner + Metered Cost Breakdown */}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   <div className="rounded-2xl border border-brand-200/80 dark:border-brand-800/60 bg-gradient-to-br from-brand-50/90 via-white to-slate-50 dark:from-brand-950/50 dark:via-slate-900 dark:to-slate-900 p-5 flex items-center justify-between gap-4">
-                    <div>
+                    <div className="min-w-0">
                       <div className="text-xs font-bold uppercase tracking-wide text-brand-600 dark:text-brand-400">
                         {lang === 'km' ? 'ឧបករណ៍ AI ដែលមាន Reach ខ្ពស់ជាងគេ' : 'Most Reached AI Tool'}
                       </div>
-                      <div className="text-lg sm:text-xl font-extrabold mt-1">
+                      <div className="text-lg sm:text-xl font-extrabold mt-1 truncate">
                         {analytics.mostReachedTool
                           ? (() => {
                               const matched = tools.find((tl) => tl.id === analytics.mostReachedTool?.toolId);
@@ -501,11 +775,11 @@ export default function AdminDashboardPage() {
                   </div>
 
                   <div className="rounded-2xl border border-accent-200/80 dark:border-accent-800/60 bg-gradient-to-br from-accent-50/90 via-white to-slate-50 dark:from-accent-950/50 dark:via-slate-900 dark:to-slate-900 p-5 flex items-center justify-between gap-4">
-                    <div>
+                    <div className="min-w-0">
                       <div className="text-xs font-bold uppercase tracking-wide text-accent-600 dark:text-accent-400">
                         {lang === 'km' ? 'ប្រភេទមុខងារពេញនិយមបំផុត' : 'Top Reached Category'}
                       </div>
-                      <div className="text-lg sm:text-xl font-extrabold mt-1">
+                      <div className="text-lg sm:text-xl font-extrabold mt-1 truncate">
                         {analytics.mostReachedCategory
                           ? translateCategory(analytics.mostReachedCategory.category, lang)
                           : lang === 'km'
@@ -526,6 +800,46 @@ export default function AdminDashboardPage() {
                       <Activity className="w-6 h-6" />
                     </div>
                   </div>
+
+                  {/* Metered Pay-Per-Use AI Cost Tracking Card */}
+                  <div
+                    data-testid="metered-ai-card"
+                    className="rounded-2xl border border-amber-200/80 dark:border-amber-800/60 bg-gradient-to-br from-amber-50/90 via-white to-slate-50 dark:from-amber-950/40 dark:via-slate-900 dark:to-slate-900 p-5"
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-2">
+                      <span className="text-xs font-bold uppercase tracking-wide text-amber-700 dark:text-amber-300">
+                        {lang === 'km' ? 'ការប្រើ AI គិតថ្លៃតាមដង (ធ្វើម្តងគិតម្តង)' : 'Metered Pay-Per-Run AI'}
+                      </span>
+                      <Coins className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                    </div>
+                    <div className="flex items-baseline gap-2">
+                      <span className="text-2xl font-extrabold tabular-nums text-slate-900 dark:text-slate-100">
+                        {meteredBreakdown.totalMeteredRuns}
+                      </span>
+                      <span className="text-xs font-semibold text-amber-700 dark:text-amber-300 tabular-nums">
+                        ({meteredBreakdown.meteredSharePercent}% {lang === 'km' ? 'នៃការប្រើសរុប' : 'of runs'})
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5 mt-3 text-[11px]">
+                      <div className="rounded-lg bg-white/80 dark:bg-slate-800/70 px-2 py-1.5">
+                        <div className="text-slate-400 truncate">4x6 Photo</div>
+                        <div className="font-bold tabular-nums">{meteredBreakdown.photoStudioRuns}</div>
+                      </div>
+                      <div className="rounded-lg bg-white/80 dark:bg-slate-800/70 px-2 py-1.5">
+                        <div className="text-slate-400 truncate">{lang === 'km' ? 'បង្កើតរូប' : 'Image Gen'}</div>
+                        <div className="font-bold tabular-nums">{meteredBreakdown.imageGenRuns}</div>
+                      </div>
+                      <div className="rounded-lg bg-white/80 dark:bg-slate-800/70 px-2 py-1.5">
+                        <div className="text-slate-400 truncate">{lang === 'km' ? 'សំឡេង' : 'Voice Doc'}</div>
+                        <div className="font-bold tabular-nums">{meteredBreakdown.voiceReportRuns}</div>
+                      </div>
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-2 tabular-nums">
+                      {lang === 'km'
+                        ? `Standard Chat ធម្មតា៖ ${meteredBreakdown.standardChatRuns} ដង`
+                        : `Standard Chat & Study runs: ${meteredBreakdown.standardChatRuns}`}
+                    </div>
+                  </div>
                 </div>
 
                 {/* Interactive AI Network Telemetry Graph */}
@@ -533,9 +847,9 @@ export default function AdminDashboardPage() {
 
                 {/* Usage Charts Row */}
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                  {/* 7-Day Usage Bar Graph */}
+                  {/* 7-Day Usage Bar Graph with Interactive Hover Tooltip */}
                   <div className="card p-6">
-                    <div className="flex items-center justify-between gap-2 mb-5">
+                    <div className="flex items-start justify-between gap-2 mb-5">
                       <div>
                         <h3 className="font-bold text-base flex items-center gap-2">
                           <Activity className="w-4 h-4 text-brand-500" />
@@ -547,6 +861,16 @@ export default function AdminDashboardPage() {
                             : `${analytics.usageLast7Days} total runs in the past 7 days`}
                         </p>
                       </div>
+                      {hoveredDayKey && (
+                        <div
+                          data-testid="daily-chart-tooltip"
+                          className="rounded-lg bg-slate-900 dark:bg-slate-800 text-white px-2.5 py-1 text-xs font-bold tabular-nums shadow-sm animate-fade-in shrink-0"
+                        >
+                          {hoveredDayKey} ·{' '}
+                          {analytics.dailySeries.find((d) => d.dateKey === hoveredDayKey)?.count ?? 0}{' '}
+                          {lang === 'km' ? 'ដង' : 'runs'}
+                        </div>
+                      )}
                     </div>
                     {(() => {
                       const maxDaily = Math.max(1, ...analytics.dailySeries.map((d) => d.count));
@@ -554,26 +878,41 @@ export default function AdminDashboardPage() {
                         <div className="grid grid-cols-7 gap-2 sm:gap-3 items-end h-44 pt-4">
                           {analytics.dailySeries.map((pt) => {
                             const heightPct = pt.count > 0 ? Math.max(14, Math.round((pt.count / maxDaily) * 100)) : 6;
+                            const isHovered = hoveredDayKey === pt.dateKey;
                             return (
-                              <div key={pt.dateKey} className="flex flex-col items-center justify-end h-full gap-1.5">
+                              <button
+                                key={pt.dateKey}
+                                type="button"
+                                data-testid={`daily-bar-${pt.dateKey}`}
+                                onMouseEnter={() => setHoveredDayKey(pt.dateKey)}
+                                onMouseLeave={() => setHoveredDayKey((curr) => (curr === pt.dateKey ? null : curr))}
+                                onFocus={() => setHoveredDayKey(pt.dateKey)}
+                                onBlur={() => setHoveredDayKey((curr) => (curr === pt.dateKey ? null : curr))}
+                                className={`relative flex flex-col items-center justify-end h-full gap-1.5 rounded-xl p-1 transition ${
+                                  isHovered ? 'bg-brand-50/80 dark:bg-brand-950/30' : ''
+                                }`}
+                              >
                                 <span className="text-[11px] font-bold tabular-nums text-slate-600 dark:text-slate-300">
                                   {pt.count}
                                 </span>
                                 <div className="w-full max-w-[36px] flex-1 flex items-end bg-slate-100/70 dark:bg-slate-800/60 rounded-lg overflow-hidden p-0.5">
                                   <div
-                                    className={`w-full rounded-md transition-all duration-500 ${
+                                    className={`w-full rounded-md transition-all duration-300 ${
                                       pt.count > 0
-                                        ? 'bg-gradient-to-t from-brand-600 to-accent-500'
-                                        : 'bg-slate-200 dark:bg-slate-700'
+                                        ? isHovered
+                                          ? 'bg-gradient-to-t from-brand-500 to-accent-400 scale-x-105'
+                                          : 'bg-gradient-to-t from-brand-600 to-accent-500'
+                                        : isHovered
+                                          ? 'bg-brand-300 dark:bg-brand-700'
+                                          : 'bg-slate-200 dark:bg-slate-700'
                                     }`}
                                     style={{ height: `${heightPct}%` }}
-                                    title={`${pt.dateKey}: ${pt.count}`}
                                   />
                                 </div>
                                 <span className="text-[10px] font-medium text-slate-500 dark:text-slate-400 tabular-nums">
                                   {pt.label}
                                 </span>
-                              </div>
+                              </button>
                             );
                           })}
                         </div>
@@ -581,9 +920,9 @@ export default function AdminDashboardPage() {
                     })()}
                   </div>
 
-                  {/* Most Reached AI Tools Ranked Graph */}
+                  {/* Most Reached AI Tools Ranked Graph with Hover Inspection */}
                   <div className="card p-6">
-                    <div className="flex items-center justify-between gap-2 mb-5">
+                    <div className="flex items-start justify-between gap-2 mb-5">
                       <div>
                         <h3 className="font-bold text-base flex items-center gap-2">
                           <BarChart3 className="w-4 h-4 text-accent-500" />
@@ -595,21 +934,38 @@ export default function AdminDashboardPage() {
                             : 'Ranked by total logged runs across all students'}
                         </p>
                       </div>
+                      {hoveredToolId && (() => {
+                        const found = analytics.topTools.find((tl) => tl.toolId === hoveredToolId);
+                        if (!found) return null;
+                        return (
+                          <div className="rounded-lg bg-slate-900 dark:bg-slate-800 text-white px-2.5 py-1 text-xs font-bold tabular-nums shrink-0 animate-fade-in">
+                            {translateCategory(found.category, lang)} · {found.count} ({found.sharePercent}%)
+                          </div>
+                        );
+                      })()}
                     </div>
                     {analytics.topTools.length === 0 ? (
                       <div className="py-10 text-center text-sm text-slate-500">
                         {lang === 'km' ? 'មិនទាន់មានទិន្នន័យការប្រើប្រាស់នៅឡើយទេ។' : 'No tool usage logs recorded yet.'}
                       </div>
                     ) : (
-                      <div className="space-y-3.5">
+                      <div className="space-y-3">
                         {(() => {
                           const maxTool = Math.max(1, ...analytics.topTools.map((tl) => tl.count));
                           return analytics.topTools.map((item, idx) => {
                             const matched = tools.find((tl) => tl.id === item.toolId);
                             const label = matched ? translateTool(matched, lang).name : item.name;
                             const widthPct = Math.max(8, Math.round((item.count / maxTool) * 100));
+                            const isHovered = hoveredToolId === item.toolId;
                             return (
-                              <div key={item.toolId}>
+                              <div
+                                key={item.toolId}
+                                onMouseEnter={() => setHoveredToolId(item.toolId)}
+                                onMouseLeave={() => setHoveredToolId((curr) => (curr === item.toolId ? null : curr))}
+                                className={`rounded-xl p-2 -mx-2 transition ${
+                                  isHovered ? 'bg-slate-100/80 dark:bg-slate-800/70' : ''
+                                }`}
+                              >
                                 <div className="flex items-center justify-between text-xs mb-1 gap-2">
                                   <span className="font-semibold truncate">
                                     #{idx + 1} {label}
@@ -620,7 +976,7 @@ export default function AdminDashboardPage() {
                                 </div>
                                 <div className="h-2.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
                                   <div
-                                    className="h-full rounded-full bg-gradient-to-r from-brand-600 to-accent-500 transition-all duration-500"
+                                    className="h-full rounded-full bg-gradient-to-r from-brand-600 to-accent-500 transition-all duration-300"
                                     style={{ width: `${widthPct}%` }}
                                   />
                                 </div>
@@ -718,7 +1074,11 @@ export default function AdminDashboardPage() {
                     <TrendingUp className="w-5 h-5 text-brand-500" />
                     {t('admin.purchases')}
                   </h3>
-                  <PurchaseTable purchases={purchases.slice(0, 10)} tools={tools} />
+                  <PurchaseTable
+                    purchases={overviewPurchases.slice(0, 10)}
+                    tools={tools}
+                    onViewInvoice={(p) => setInvoicePurchase(p)}
+                  />
                 </div>
                 <div className="card p-6">
                   <h3 className="font-bold mb-4 flex items-center gap-2">
@@ -1019,6 +1379,43 @@ export default function AdminDashboardPage() {
                     {t('admin.users')} ({users.length})
                   </h2>
                 </div>
+
+                {/* User Cohort Filter Tabs */}
+                <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-3 mb-3">
+                  {(
+                    [
+                      { key: 'all', en: 'All Users', km: 'ទាំងអស់' },
+                      { key: 'new_buyers', en: 'New Buyers', km: 'អ្នកទិញថ្មី' },
+                      { key: 'active_pro', en: 'Active Pro', km: 'Pro សកម្ម' },
+                      { key: 'expiring_soon', en: 'Expiring <=7d', km: 'ជិតផុតកំណត់' },
+                      { key: 'inactive', en: 'Inactive (0 runs)', km: 'មិនទាន់ប្រើ AI' },
+                      { key: 'heavy', en: 'Heavy Users', km: 'ប្រើច្រើន' },
+                      { key: 'expired', en: 'Expired', km: 'ផុតកំណត់' },
+                    ] as Array<{ key: UserCohort; en: string; km: string }>
+                  ).map((c) => {
+                    const count = userCohortAnalysis.cohorts[c.key] ?? 0;
+                    const active = userCohort === c.key;
+                    return (
+                      <button
+                        key={c.key}
+                        type="button"
+                        data-testid={`cohort-tab-${c.key}`}
+                        onClick={() => setUserCohort(c.key)}
+                        className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 border transition flex items-center gap-1.5 ${
+                          active
+                            ? 'bg-brand-600 text-white border-brand-600 shadow-sm'
+                            : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:border-brand-400'
+                        }`}
+                      >
+                        <span>{lang === 'km' ? c.km : c.en}</span>
+                        <span className={`tabular-nums text-[11px] ${active ? 'text-white/90' : 'text-slate-400'}`}>
+                          {count}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
                 <div className="relative mb-4">
                   <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
@@ -1039,6 +1436,7 @@ export default function AdminDashboardPage() {
                         <tr>
                           <th className="p-3">{t('common.name')}</th>
                           <th className="p-3">{t('admin.userPlan')}</th>
+                          <th className="p-3">{lang === 'km' ? 'សុពលភាព & កម្រិតប្រចាំថ្ងៃ' : 'Expiry & Daily Cap'}</th>
                           <th className="p-3">{t('admin.userRole')}</th>
                           <th className="p-3">{t('common.actions')}</th>
                         </tr>
@@ -1046,6 +1444,10 @@ export default function AdminDashboardPage() {
                       <tbody>
                         {users
                           .filter((u) => {
+                            if (userCohort !== 'all') {
+                              const info = userCohortAnalysis.perUser.get(u.id);
+                              if (!info || !info.tags.has(userCohort)) return false;
+                            }
                             const qLower = userSearch.trim().toLowerCase();
                             if (!qLower) return true;
                             return (
@@ -1054,64 +1456,118 @@ export default function AdminDashboardPage() {
                               u.plan.toLowerCase().includes(qLower)
                             );
                           })
-                          .map((u) => (
-                            <tr key={u.id} className="border-t border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900/30">
-                              <td className="p-3">
-                                <div className="font-medium">{u.full_name || '—'}</div>
-                                <div className="text-xs text-slate-400">{u.id.slice(0, 8)}...</div>
-                              </td>
-                              <td className="p-3">
-                                {u.plan === 'pro' ? <span className="badge-pro">{t('common.pro')}</span> : <span className="badge-free">{t('common.free')}</span>}
-                              </td>
-                              <td className="p-3">
-                                <span
-                                  className={`badge capitalize ${
-                                    u.role === 'admin'
-                                      ? 'bg-accent-100 text-accent-700 dark:bg-accent-900/40 dark:text-accent-300'
-                                      : u.role === 'teacher'
-                                        ? 'bg-brand-100 text-brand-700 dark:bg-brand-900/40 dark:text-brand-300'
-                                        : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
-                                  }`}
-                                >
-                                  {translateRoleLabel(u.role, lang)}
-                                </span>
-                              </td>
-                              <td className="p-3">
-                                <div className="flex items-center gap-2 flex-wrap">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setEditingUser(u);
-                                      setShowUserModal(true);
-                                    }}
-                                    className="btn-ghost !p-2"
-                                    aria-label={`${t('common.edit')} ${u.full_name || u.id}`}
+                          .map((u) => {
+                            const userInfo = userCohortAnalysis.perUser.get(u.id);
+                            const daysLeft = computeDaysRemaining(u.pro_expires_at);
+                            const hasCap = typeof u.pro_daily_limit === 'number' && u.pro_daily_limit > 0;
+                            return (
+                              <tr key={u.id} className="border-t border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900/30">
+                                <td className="p-3">
+                                  <div className="font-medium">{u.full_name || '—'}</div>
+                                  <div className="text-xs text-slate-400 tabular-nums">
+                                    {u.id.slice(0, 8)}... · {userInfo?.usageCount ?? 0} {lang === 'km' ? 'ដង' : 'runs'}
+                                  </div>
+                                </td>
+                                <td className="p-3">
+                                  {u.plan === 'pro' ? <span className="badge-pro">{t('common.pro')}</span> : <span className="badge-free">{t('common.free')}</span>}
+                                </td>
+                                <td className="p-3 text-xs tabular-nums">
+                                  <div className="font-semibold text-slate-700 dark:text-slate-200">
+                                    {u.plan === 'pro'
+                                      ? u.pro_expires_at
+                                        ? daysLeft !== null && daysLeft > 0
+                                          ? lang === 'km'
+                                            ? `នៅសល់ ${daysLeft} ថ្ងៃ`
+                                            : `${daysLeft}d left`
+                                          : lang === 'km'
+                                            ? 'ផុតកំណត់'
+                                            : 'Expired'
+                                        : lang === 'km'
+                                          ? 'អចិន្ត្រៃយ៍'
+                                          : 'No expiry'
+                                      : '—'}
+                                  </div>
+                                  <div className="text-slate-400">
+                                    {u.plan === 'pro'
+                                      ? hasCap
+                                        ? lang === 'km'
+                                          ? `កម្រិត៖ ${u.pro_daily_limit}/ថ្ងៃ`
+                                          : `Cap: ${u.pro_daily_limit}/day`
+                                        : lang === 'km'
+                                          ? 'ឥតដែនកំណត់'
+                                          : 'Unlimited'
+                                      : lang === 'km'
+                                        ? 'គម្រោងឥតគិតថ្លៃ'
+                                        : 'Free tier'}
+                                  </div>
+                                </td>
+                                <td className="p-3">
+                                  <span
+                                    className={`badge capitalize ${
+                                      u.role === 'admin'
+                                        ? 'bg-accent-100 text-accent-700 dark:bg-accent-900/40 dark:text-accent-300'
+                                        : u.role === 'teacher'
+                                          ? 'bg-brand-100 text-brand-700 dark:bg-brand-900/40 dark:text-brand-300'
+                                          : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                                    }`}
                                   >
-                                    <Pencil className="w-4 h-4" />
-                                  </button>
-                                  {u.plan === 'free' ? (
-                                    <button onClick={() => updateUserPlan(u.id, 'pro')} className="btn-ghost !py-1 !px-2 text-xs">
-                                      {t('admin.makePro')}
+                                    {translateRoleLabel(u.role, lang)}
+                                  </span>
+                                </td>
+                                <td className="p-3">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <button
+                                      type="button"
+                                      data-testid={`edit-user-${u.id}`}
+                                      onClick={() => {
+                                        setEditingUser(u);
+                                        setShowUserModal(true);
+                                      }}
+                                      className="btn-ghost !p-2"
+                                      aria-label={`${t('common.edit')} ${u.full_name || u.id}`}
+                                    >
+                                      <Pencil className="w-4 h-4" />
                                     </button>
-                                  ) : (
-                                    <button onClick={() => updateUserPlan(u.id, 'free')} className="btn-ghost !py-1 !px-2 text-xs">
-                                      {t('admin.makeFree')}
+                                    {u.plan === 'free' ? (
+                                      <button onClick={() => updateUserPlan(u.id, 'pro')} className="btn-ghost !py-1 !px-2 text-xs whitespace-nowrap">
+                                        {t('admin.makePro')}
+                                      </button>
+                                    ) : (
+                                      <button onClick={() => updateUserPlan(u.id, 'free')} className="btn-ghost !py-1 !px-2 text-xs whitespace-nowrap">
+                                        {t('admin.makeFree')}
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => extendUserPro(u, '1m')}
+                                      className="btn-outline !py-1 !px-2 text-[11px] whitespace-nowrap"
+                                      title={lang === 'km' ? 'បន្ថែម ១ ខែ Pro' : 'Grant or extend +1 Month Pro'}
+                                    >
+                                      +1M
                                     </button>
-                                  )}
-                                  <select
-                                    aria-label={`${lang === 'km' ? 'ប្តូរតួនាទីសម្រាប់' : 'Change role for'} ${u.full_name || u.id}`}
-                                    value={u.role}
-                                    onChange={(e) => updateUserRole(u.id, e.target.value as Role)}
-                                    className="input !w-auto !py-1 !px-2 text-xs"
-                                  >
-                                    <option value="user">{translateRoleLabel('user', lang)}</option>
-                                    <option value="teacher">{translateRoleLabel('teacher', lang)}</option>
-                                    <option value="admin">{translateRoleLabel('admin', lang)}</option>
-                                  </select>
-                                </div>
-                              </td>
-                            </tr>
-                          ))}
+                                    <button
+                                      type="button"
+                                      onClick={() => extendUserPro(u, '1y')}
+                                      className="btn-outline !py-1 !px-2 text-[11px] whitespace-nowrap"
+                                      title={lang === 'km' ? 'បន្ថែម ១ ឆ្នាំ Pro' : 'Grant or extend +1 Year Pro'}
+                                    >
+                                      +1Y
+                                    </button>
+                                    <select
+                                      aria-label={`${lang === 'km' ? 'ប្តូរតួនាទីសម្រាប់' : 'Change role for'} ${u.full_name || u.id}`}
+                                      value={u.role}
+                                      onChange={(e) => updateUserRole(u.id, e.target.value as Role)}
+                                      className="input !w-auto !py-1 !px-2 text-xs"
+                                    >
+                                      <option value="user">{translateRoleLabel('user', lang)}</option>
+                                      <option value="teacher">{translateRoleLabel('teacher', lang)}</option>
+                                      <option value="admin">{translateRoleLabel('admin', lang)}</option>
+                                    </select>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
                       </tbody>
                     </table>
                   </div>
@@ -1124,7 +1580,11 @@ export default function AdminDashboardPage() {
               <div>
                 <h2 className="text-xl font-bold mb-4">{t('admin.purchases')}</h2>
                 <div className="card overflow-hidden">
-                  <PurchaseTable purchases={purchases} tools={tools} />
+                  <PurchaseTable
+                    purchases={purchases}
+                    tools={tools}
+                    onViewInvoice={(p) => setInvoicePurchase(p)}
+                  />
                 </div>
               </div>
             )}
@@ -1371,6 +1831,18 @@ export default function AdminDashboardPage() {
                             : 'Not configured'}
                       </span>
                     </div>
+                    <div className="flex justify-between py-2 border-b border-slate-100 dark:border-slate-800">
+                      <span>{lang === 'km' ? 'ប្រព័ន្ធ Claude (Anthropic)' : 'Claude Engine (Anthropic)'}</span>
+                      <span className="font-semibold">
+                        {healthStatus?.anthropicConfigured
+                          ? lang === 'km'
+                            ? 'បានកំណត់រចនាសម្ព័ន្ធ'
+                            : 'Configured'
+                          : lang === 'km'
+                            ? 'មិនទាន់កំណត់'
+                            : 'Not configured'}
+                      </span>
+                    </div>
                     <div className="flex justify-between py-2">
                       <span>{lang === 'km' ? 'ការគាំទ្រ PWA Offline' : 'PWA Service Worker Support'}</span>
                       <span className="font-semibold">
@@ -1580,6 +2052,26 @@ export default function AdminDashboardPage() {
           }}
         />
       )}
+
+      {/* Invoice Modal */}
+      {(() => {
+        const matchedUser = invoicePurchase
+          ? users.find((u) => u.id === invoicePurchase.user_id)
+          : undefined;
+        const matchedTool =
+          invoicePurchase?.item_type === 'tool'
+            ? tools.find((tl) => tl.id === invoicePurchase.item_id)
+            : undefined;
+        return (
+          <InvoiceModal
+            open={Boolean(invoicePurchase)}
+            onClose={() => setInvoicePurchase(null)}
+            purchase={invoicePurchase}
+            customerName={matchedUser?.full_name}
+            itemName={matchedTool ? translateTool(matchedTool, lang).name : undefined}
+          />
+        );
+      })()}
     </div>
   );
 }
@@ -1615,7 +2107,15 @@ function StatBox({
   );
 }
 
-function PurchaseTable({ purchases, tools }: { purchases: Purchase[]; tools: AITool[] }) {
+function PurchaseTable({
+  purchases,
+  tools,
+  onViewInvoice,
+}: {
+  purchases: Purchase[];
+  tools: AITool[];
+  onViewInvoice: (p: Purchase) => void;
+}) {
   const { t, lang } = useLang();
   if (purchases.length === 0) {
     return <div className="p-6 text-center text-sm text-slate-500">{t('admin.purchases')}</div>;
@@ -1629,22 +2129,48 @@ function PurchaseTable({ purchases, tools }: { purchases: Purchase[]; tools: AIT
             <th className="p-3">{t('admin.purchaseAmount')}</th>
             <th className="p-3">{t('admin.purchaseMethod')}</th>
             <th className="p-3">{t('admin.purchaseDate')}</th>
+            <th className="p-3">{t('common.actions')}</th>
           </tr>
         </thead>
         <tbody>
           {purchases.map((p) => {
             const matchedTool = p.item_type === 'tool' ? tools.find((tl) => tl.id === p.item_id) : undefined;
+            const cycleTag =
+              p.billing_cycle === '1y' || p.plan_months === 12
+                ? lang === 'km'
+                  ? '១ ឆ្នាំ'
+                  : '1 Year'
+                : p.item_type === 'plan'
+                  ? lang === 'km'
+                    ? '១ ខែ'
+                    : '1 Month'
+                  : '';
             const toolName = matchedTool
               ? translateTool(matchedTool, lang).name
               : lang === 'km'
-                ? 'ផែនការ Pro'
-                : 'Pro Plan';
+                ? `ផែនការ Pro${cycleTag ? ` (${cycleTag})` : ''}`
+                : `Pro Plan${cycleTag ? ` (${cycleTag})` : ''}`;
             return (
               <tr key={p.id} className="border-t border-slate-100 dark:border-slate-800">
-                <td className="p-3 font-medium">{toolName}</td>
-                <td className="p-3 font-semibold">${Number(p.amount).toFixed(2)}</td>
+                <td className="p-3 font-medium">
+                  <div>{toolName}</div>
+                  {p.invoice_number && (
+                    <div className="text-[11px] font-mono text-slate-400">{p.invoice_number}</div>
+                  )}
+                </td>
+                <td className="p-3 font-semibold tabular-nums">${Number(p.amount).toFixed(2)}</td>
                 <td className="p-3 text-slate-500">{p.payment_method} {p.card_last4 ? `****${p.card_last4}` : ''}</td>
-                <td className="p-3 text-slate-500">{new Date(p.created_at).toLocaleDateString()}</td>
+                <td className="p-3 text-slate-500 tabular-nums">{new Date(p.created_at).toLocaleDateString()}</td>
+                <td className="p-3">
+                  <button
+                    type="button"
+                    onClick={() => onViewInvoice(p)}
+                    className="btn-outline !py-1.5 !px-2.5 text-xs whitespace-nowrap"
+                  >
+                    <Receipt className="w-3.5 h-3.5 text-brand-500" />
+                    {lang === 'km' ? 'វិក្កយបត្រ' : 'Invoice'}
+                  </button>
+                </td>
               </tr>
             );
           })}
@@ -2351,6 +2877,14 @@ function EditUserModal({
   const [fullName, setFullName] = useState(user.full_name ?? '');
   const [plan, setPlan] = useState<'free' | 'pro'>(user.plan);
   const [role, setRole] = useState<Role>(user.role);
+  const [expiresDate, setExpiresDate] = useState(
+    user.pro_expires_at ? user.pro_expires_at.slice(0, 10) : ''
+  );
+  const [dailyLimit, setDailyLimit] = useState(
+    typeof user.pro_daily_limit === 'number' && user.pro_daily_limit > 0
+      ? String(user.pro_daily_limit)
+      : ''
+  );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -2358,18 +2892,52 @@ function EditUserModal({
     e.preventDefault();
     setSaving(true);
     setError(null);
-    const { data, error: err } = await supabase
+    const parsedLimit =
+      dailyLimit.trim() !== '' && Number(dailyLimit) > 0
+        ? Math.floor(Number(dailyLimit))
+        : null;
+    const parsedExpiry =
+      plan === 'pro' && expiresDate.trim()
+        ? new Date(`${expiresDate.trim()}T23:59:59.000Z`).toISOString()
+        : null;
+
+    const fullPayload = {
+      full_name: fullName.trim() || null,
+      plan,
+      role,
+      pro_expires_at: parsedExpiry,
+      pro_daily_limit: plan === 'pro' ? parsedLimit : null,
+    };
+
+    let { data, error: err } = await supabase
       .from('profiles')
-      .update({ full_name: fullName.trim() || null, plan, role })
+      .update(fullPayload)
       .eq('id', user.id)
       .select()
       .maybeSingle();
+
+    if (err && /column|schema|pro_expires_at|pro_daily_limit/i.test(err.message)) {
+      const fallback = await supabase
+        .from('profiles')
+        .update({ full_name: fullName.trim() || null, plan, role })
+        .eq('id', user.id)
+        .select()
+        .maybeSingle();
+      data = fallback.data;
+      err = fallback.error;
+    }
+
     setSaving(false);
     if (err) {
       setError(err.message);
       return;
     }
-    onSave((data as Profile) ?? { ...user, full_name: fullName.trim() || null, plan, role });
+    onSave(
+      (data as Profile) ?? {
+        ...user,
+        ...fullPayload,
+      }
+    );
   }
 
   return (
@@ -2406,6 +2974,30 @@ function EditUserModal({
             </select>
           </Field>
         </div>
+        {plan === 'pro' && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+            <Field label={lang === 'km' ? 'ថ្ងៃផុតកំណត់ Pro (ទំនេរ = គ្មាន)' : 'Pro Expiry Date (optional)'}>
+              <input
+                type="date"
+                data-testid="edit-user-expiry"
+                value={expiresDate}
+                onChange={(e) => setExpiresDate(e.target.value)}
+                className="input"
+              />
+            </Field>
+            <Field label={lang === 'km' ? 'កម្រិតប្រើប្រាស់ប្រចាំថ្ងៃ (ទំនេរ = ឥតដែនកំណត់)' : 'Daily Pro Cap (empty = Unlimited)'}>
+              <input
+                type="number"
+                min="0"
+                data-testid="edit-user-daily-cap"
+                value={dailyLimit}
+                onChange={(e) => setDailyLimit(e.target.value)}
+                placeholder={lang === 'km' ? 'ឧ. 30 (ទំនេរ=ឥតកំណត់)' : 'e.g. 30 (empty=unlimited)'}
+                className="input"
+              />
+            </Field>
+          </div>
+        )}
         {error && <div className="text-sm text-rose-600 bg-rose-50 dark:bg-rose-950/40 rounded-lg p-2">{error}</div>}
         <div className="flex gap-2 pt-2">
           <button type="button" onClick={onClose} className="btn-outline flex-1">
@@ -2420,9 +3012,16 @@ function EditUserModal({
   );
 }
 
-const ADMIN_SUPABASE_SQL = `-- EDU Platform: LMS, Community, Admin Analytics & CMS SQL
+const ADMIN_SUPABASE_SQL = `-- EDU Platform: LMS, Community, Admin Analytics, Pro Expiry & CMS SQL
 ALTER TABLE profiles DROP CONSTRAINT IF EXISTS profiles_role_check;
 ALTER TABLE profiles ADD CONSTRAINT profiles_role_check CHECK (role IN ('user', 'teacher', 'admin'));
+ALTER TABLE profiles ADD COLUMN IF NOT EXISTS pro_expires_at timestamptz;
+ALTER TABLE profiles ADD COLUMN IF NOT EXISTS pro_daily_limit integer;
+
+ALTER TABLE purchases ADD COLUMN IF NOT EXISTS billing_cycle text;
+ALTER TABLE purchases ADD COLUMN IF NOT EXISTS plan_months integer;
+ALTER TABLE purchases ADD COLUMN IF NOT EXISTS invoice_number text;
+ALTER TABLE purchases ADD COLUMN IF NOT EXISTS expires_at timestamptz;
 
 CREATE OR REPLACE FUNCTION public.is_teacher_or_admin()
 RETURNS boolean LANGUAGE sql SECURITY DEFINER SET search_path = public AS $$

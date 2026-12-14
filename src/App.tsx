@@ -9,6 +9,7 @@ import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import BottomNav from '@/components/BottomNav';
 import FloatingAiTutor from '@/components/FloatingAiTutor';
+import PullToRefresh from '@/components/PullToRefresh';
 import { PWAConnectivityAndUpdate } from '@/components/PWAControls';
 import LandingPage from '@/pages/LandingPage';
 import CoursesPage from '@/pages/CoursesPage';
@@ -50,6 +51,7 @@ function AppShell() {
   return (
     <div className="min-h-screen flex flex-col">
       <ScrollToTop />
+      <PullToRefresh />
       <Navbar />
       <main className="flex-1 flex flex-col">
         <Routes>

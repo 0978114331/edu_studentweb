@@ -11,7 +11,7 @@ if (!isSupabaseConfigured) {
 }
 
 export const supabase: SupabaseClient = isSupabaseConfigured
-  ? createClient(supabaseUrl, supabaseAnonKey, {
+  ? createClient(supabaseUrl!, supabaseAnonKey!, {
       auth: {
         persistSession: true,
         autoRefreshToken: true,
@@ -29,6 +29,8 @@ export interface Profile {
   avatar_url: string | null;
   plan: Plan;
   role: Role;
+  pro_expires_at?: string | null;
+  pro_daily_limit?: number | null;
   created_at: string;
 }
 
@@ -57,6 +59,10 @@ export interface Purchase {
   payment_method: string | null;
   status: 'pending' | 'completed' | 'failed';
   card_last4: string | null;
+  billing_cycle?: '1m' | '1y' | null;
+  plan_months?: number | null;
+  invoice_number?: string | null;
+  expires_at?: string | null;
   created_at: string;
 }
 

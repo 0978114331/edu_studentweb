@@ -22,7 +22,7 @@ export default function AdminAiNetworkGraph({
   const isKm = lang === 'km';
 
   const topology = useMemo(
-    () => buildAiNetworkTopology(analytics, tools),
+    () => buildAiNetworkTopology(analytics, tools, { maxTools: 6 }),
     [analytics, tools]
   );
 
@@ -80,8 +80,8 @@ export default function AdminAiNetworkGraph({
       {/* Interactive SVG Topology Canvas */}
       <div className="relative rounded-xl bg-slate-950/80 border border-slate-800/90 p-2 sm:p-3">
         <svg
-          viewBox="0 0 720 320"
-          className="w-full h-auto min-h-[210px] select-none"
+          viewBox="0 0 740 390"
+          className="w-full h-auto min-h-[240px] select-none"
           role="img"
           aria-label={isKm ? 'ក្រាហ្វបណ្ដាញ AI' : 'AI Network Topology Graph'}
         >
@@ -103,11 +103,11 @@ export default function AdminAiNetworkGraph({
 
           {/* Subtle background grid */}
           <g stroke="rgba(148,163,184,0.08)" strokeWidth="1">
-            {[80, 160, 240].map((y) => (
-              <line key={`h-${y}`} x1="16" y1={y} x2="704" y2={y} />
+            {[95, 190, 285].map((y) => (
+              <line key={`h-${y}`} x1="16" y1={y} x2="724" y2={y} />
             ))}
-            {[180, 340, 500].map((x) => (
-              <line key={`v-${x}`} x1={x} y1="14" x2={x} y2="306" />
+            {[185, 348, 512].map((x) => (
+              <line key={`v-${x}`} x1={x} y1="14" x2={x} y2="376" />
             ))}
           </g>
 
@@ -163,8 +163,11 @@ export default function AdminAiNetworkGraph({
               return (
                 <g
                   key={node.id}
+                  data-testid={`network-node-${node.id}`}
                   transform={`translate(${node.x}, ${node.y})`}
                   onClick={() => setSelectedNodeId(node.id)}
+                  onMouseEnter={() => setSelectedNodeId(node.id)}
+                  onFocus={() => setSelectedNodeId(node.id)}
                   role="button"
                   tabIndex={0}
                   aria-label={title}
@@ -211,8 +214,8 @@ export default function AdminAiNetworkGraph({
               );
             }
 
-            const boxW = node.group === 'users' ? 152 : 192;
-            const boxH = 52;
+            const boxW = node.group === 'users' ? 152 : 204;
+            const boxH = 48;
             const accentStroke =
               node.id === 'users-pro'
                 ? '#f59e0b'
@@ -223,8 +226,11 @@ export default function AdminAiNetworkGraph({
             return (
               <g
                 key={node.id}
+                data-testid={`network-node-${node.id}`}
                 transform={`translate(${node.x}, ${node.y})`}
                 onClick={() => setSelectedNodeId(node.id)}
+                onMouseEnter={() => setSelectedNodeId(node.id)}
+                onFocus={() => setSelectedNodeId(node.id)}
                 role="button"
                 tabIndex={0}
                 aria-label={`${title} (${node.count})`}

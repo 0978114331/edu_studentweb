@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { isAnthropicConfigured } from './_lib/anthropic';
 import { isGeminiConfigured } from './_lib/gemini';
 import { isOpenAiConfigured } from './_lib/openai';
 
@@ -19,15 +20,17 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
   const geminiConfigured = isGeminiConfigured();
   const openAiConfigured = isOpenAiConfigured();
+  const anthropicConfigured = isAnthropicConfigured();
 
   res.statusCode = 200;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.end(
     JSON.stringify({
       ok: true,
-      aiConfigured: geminiConfigured || openAiConfigured,
+      aiConfigured: geminiConfigured || openAiConfigured || anthropicConfigured,
       geminiConfigured,
       openAiConfigured,
+      anthropicConfigured,
     })
   );
 }

@@ -61,9 +61,11 @@ import {
 } from '@/lib/bgRemoval';
 import { runVirtualTryOn } from '@/lib/aiClient';
 import { formatFriendlyAiError } from '@/lib/toolPrompts';
+import { getEffectiveDailyQuota } from '@/lib/subscriptionEngine';
 
 type ToolMode = 'move' | 'erase' | 'restore';
 type DragTarget = 'portrait' | 'outfit' | 'glasses';
+type StudioTabId = 'size' | 'bg' | 'outfits' | 'glasses' | 'frame';
 
 export default function PhotoStudioPage() {
   const { session, profile } = useAuth();
@@ -73,6 +75,12 @@ export default function PhotoStudioPage() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const outfitInputRef = useRef<HTMLInputElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const beforeCanvasRef = useRef<HTMLCanvasElement>(null);
+  const stageBoxRef = useRef<HTMLDivElement>(null);
+
+  const [activeTab, setActiveTab] = useState<StudioTabId>('size');
+  const [compareMode, setCompareMode] = useState<boolean>(false);
+  const [compareSplit, setCompareSplit] = useState<number>(50);
 
   // Admin-managed Photo Studio quota state
   const [studioTool, setStudioTool] = useState<AITool | null>(() =>
@@ -161,10 +169,19 @@ export default function PhotoStudioPage() {
 
   const hasOutfitActive = selectedTemplateId !== null || attireId !== 'none';
   const hasGlassesActive = glassesId !== 'none';
-  const isProUser =
-    profile?.plan === 'pro' || profile?.role === 'admin' || profile?.role === 'teacher';
   const freeQuotaLimit = Math.max(0, Number(studioTool?.usage_limit_free ?? 5));
-  const remainingQuota = Math.max(0, freeQuotaLimit - usageToday);
+  const quotaState = useMemo(
+    () =>
+      getEffectiveDailyQuota({
+        profile,
+        toolLimitFree: freeQuotaLimit || 5,
+        usedToday: usageToday,
+      }),
+    [freeQuotaLimit, profile, usageToday]
+  );
+  const isProUser = quotaState.effectivePlan === 'pro';
+  const remainingQuota = quotaState.remaining ?? 0;
+  const effectiveLimit = quotaState.limit ?? freeQuotaLimit;
 
   useEffect(() => {
     let active = true;
@@ -224,11 +241,15 @@ export default function PhotoStudioPage() {
       return true;
     }
 
-    if (!isProUser && usageToday >= freeQuotaLimit) {
+    if (quotaState.reachedLimit) {
       setQuotaError(
-        isKm
-          ? `អ្នកបានប្រើប្រាស់កូតា 4x6 Photo Studio ប្រចាំថ្ងៃ (${freeQuotaLimit} ដង) អស់ហើយ។ សូមអាប់ដេតទៅ Pro ដើម្បីប្រើឥតដែនកំណត់។`
-          : `You reached your daily 4x6 Photo Studio free limit (${freeQuotaLimit} runs). Upgrade to Pro for unlimited exports and AI edits.`
+        quotaState.isAdminCappedPro
+          ? isKm
+            ? `គណនី Pro របស់អ្នកបានដល់កម្រិតប្រើប្រាស់ប្រចាំថ្ងៃ (${effectiveLimit} ដង) ដែល Admin បានកំណត់។`
+            : `Your Pro account reached its daily admin limit (${effectiveLimit} runs).`
+          : isKm
+          ? `អ្នកបានប្រើប្រាស់កូតា 4x6 Photo Studio ប្រចាំថ្ងៃ (${effectiveLimit} ដង) អស់ហើយ។ សូមអាប់ដេតទៅ Pro ដើម្បីប្រើឥតដែនកំណត់។`
+          : `You reached your daily 4x6 Photo Studio free limit (${effectiveLimit} runs). Upgrade to Pro for unlimited exports and AI edits.`
       );
       return false;
     }
@@ -241,7 +262,7 @@ export default function PhotoStudioPage() {
     }
     setUsageToday((prev) => prev + 1);
     return true;
-  }, [freeQuotaLimit, isKm, isProUser, session?.user, studioTool, usageToday]);
+  }, [effectiveLimit, freeQuotaLimit, isKm, quotaState.isAdminCappedPro, quotaState.reachedLimit, session?.user, studioTool]);
 
   // Rebuild alpha cutout canvas whenever mask, edgeSoftness, or brush strokes update
   useEffect(() => {
@@ -712,6 +733,30 @@ export default function PhotoStudioPage() {
     renderComposition(ctx, canvas.width, canvas.height, showGuides);
   }, [activePreset, renderComposition, showGuides]);
 
+  // Paint synced Before reference canvas when Before/After comparison is toggled on
+  useEffect(() => {
+    if (!compareMode) return;
+    const canvas = beforeCanvasRef.current;
+    const beforeImg = preTryOnImg ?? sourceImg;
+    if (!canvas || !beforeImg) return;
+    canvas.width = activePreset.widthPx;
+    canvas.height = activePreset.heightPx;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    const rect = computeCoverDrawRect(
+      beforeImg.naturalWidth || beforeImg.width,
+      beforeImg.naturalHeight || beforeImg.height,
+      canvas.width,
+      canvas.height,
+      zoom,
+      panX,
+      panY
+    );
+    ctx.drawImage(beforeImg, rect.dx, rect.dy, rect.dw, rect.dh);
+  }, [activePreset, compareMode, panX, panY, preTryOnImg, sourceImg, zoom]);
+
   const applyBrushAtClientPoint = (clientX: number, clientY: number) => {
     const canvas = canvasRef.current;
     if (!canvas || !cutoutMask || !sourceImg || (toolMode !== 'erase' && toolMode !== 'restore')) {
@@ -948,8 +993,8 @@ export default function PhotoStudioPage() {
             {session?.user && (
               <div
                 data-testid="photo-studio-quota"
-                className={`px-3 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 ${
-                  isProUser
+                className={`px-3 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 tabular-nums ${
+                  quotaState.isUnlimited
                     ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300'
                     : remainingQuota > 0
                     ? 'bg-brand-50 dark:bg-brand-950/40 border-brand-200 dark:border-brand-800 text-brand-700 dark:text-brand-300'
@@ -957,13 +1002,17 @@ export default function PhotoStudioPage() {
                 }`}
               >
                 <Crown className="w-3.5 h-3.5" />
-                {isProUser
+                {quotaState.isUnlimited
                   ? isKm
                     ? 'Pro ឥតដែនកំណត់'
                     : 'Pro Unlimited'
+                  : isProUser
+                  ? isKm
+                    ? `Pro ${remainingQuota}/${effectiveLimit} ថ្ងៃនេះ`
+                    : `Pro ${remainingQuota}/${effectiveLimit} today`
                   : isKm
-                    ? `នៅសល់ ${remainingQuota}/${freeQuotaLimit} ថ្ងៃនេះ`
-                    : `${remainingQuota}/${freeQuotaLimit} left today`}
+                  ? `នៅសល់ ${remainingQuota}/${effectiveLimit} ថ្ងៃនេះ`
+                  : `${remainingQuota}/${effectiveLimit} left today`}
               </div>
             )}
             <input
@@ -1026,15 +1075,29 @@ export default function PhotoStudioPage() {
             <div className="glass rounded-2xl shadow-soft p-4 sm:p-5">
               {/* Top Stage Toolbar */}
               <div className="flex flex-wrap items-center justify-between gap-2 pb-3 mb-4 border-b border-slate-100 dark:border-slate-800">
-                <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                <div className="text-xs font-semibold text-slate-700 dark:text-slate-300 tabular-nums">
                   {activePreset.dimensionsCm} · {activePreset.widthPx}×{activePreset.heightPx} px
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="compare-toggle"
+                    onClick={() => setCompareMode((v) => !v)}
+                    aria-pressed={compareMode}
+                    className={`px-2.5 py-1.5 min-h-[36px] rounded-lg text-xs font-medium inline-flex items-center gap-1.5 border transition whitespace-nowrap shrink-0 ${
+                      compareMode
+                        ? 'bg-brand-600 border-brand-600 text-white'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    {isKm ? 'មុន / ក្រោយ' : 'Before / After'}
+                  </button>
                   <button
                     type="button"
                     onClick={() => setShowGuides((v) => !v)}
                     aria-pressed={showGuides}
-                    className={`px-2.5 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 border transition ${
+                    className={`px-2.5 py-1.5 min-h-[36px] rounded-lg text-xs font-medium inline-flex items-center gap-1.5 border transition whitespace-nowrap shrink-0 ${
                       showGuides
                         ? 'bg-brand-50 dark:bg-brand-950/50 border-brand-300 dark:border-brand-700 text-brand-700 dark:text-brand-300'
                         : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -1046,7 +1109,7 @@ export default function PhotoStudioPage() {
                   <button
                     type="button"
                     onClick={resetPosition}
-                    className="px-2.5 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                    className="px-2.5 py-1.5 min-h-[36px] rounded-lg text-xs font-medium inline-flex items-center gap-1.5 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition whitespace-nowrap shrink-0"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
                     {t('photo.resetPos')}
@@ -1064,6 +1127,7 @@ export default function PhotoStudioPage() {
                 }}
               >
                 <div
+                  ref={stageBoxRef}
                   className="relative shadow-2xl rounded-lg overflow-hidden bg-white max-w-full"
                   style={{
                     width:
@@ -1084,8 +1148,144 @@ export default function PhotoStudioPage() {
                       toolMode === 'move' ? 'cursor-grab active:cursor-grabbing' : 'cursor-crosshair'
                     }`}
                   />
+
+                  {/* Before / After Interactive Comparison Overlay */}
+                  {compareMode && (preTryOnImg || sourceImg) && (
+                    <div
+                      data-testid="compare-overlay"
+                      className="absolute inset-0 pointer-events-none select-none"
+                    >
+                      <canvas
+                        ref={beforeCanvasRef}
+                        data-testid="photo-studio-before-canvas"
+                        className="w-full h-full block"
+                        style={{
+                          clipPath: `inset(0 ${100 - compareSplit}% 0 0)`,
+                        }}
+                      />
+                      <div
+                        className="absolute inset-y-0 w-0.5 bg-white shadow-[0_0_8px_rgba(15,23,42,0.75)]"
+                        style={{ left: `${compareSplit}%` }}
+                      >
+                        <div className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-7 h-7 rounded-full bg-white text-slate-900 shadow-lg border border-slate-200 flex items-center justify-center text-[10px] font-bold">
+                          ↔
+                        </div>
+                      </div>
+                      <span className="absolute top-2 left-2 px-2 py-0.5 rounded bg-slate-900/75 text-white text-[10px] font-bold">
+                        {isKm ? 'មុន (ដើម)' : 'Before'}
+                      </span>
+                      <span className="absolute top-2 right-2 px-2 py-0.5 rounded bg-brand-600/90 text-white text-[10px] font-bold">
+                        {isKm ? 'ក្រោយ (4x6)' : 'After'}
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Animated AI Network Pipeline Overlay during processing */}
+                  {(isRemovingBg || isAiBlendingOutfit || isAiRetouching) && (
+                    <div
+                      data-testid="studio-network-overlay"
+                      className="absolute inset-0 z-20 bg-slate-950/82 backdrop-blur-sm flex flex-col items-center justify-center p-4 text-white"
+                    >
+                      <svg
+                        viewBox="0 0 280 96"
+                        className="w-full max-w-[260px] h-24 mb-2 overflow-visible"
+                        aria-hidden="true"
+                      >
+                        <defs>
+                          <linearGradient id="studioNetFlow" x1="0%" y1="0%" x2="100%" y2="0%">
+                            <stop offset="0%" stopColor="#38bdf8" />
+                            <stop offset="50%" stopColor="#818cf8" />
+                            <stop offset="100%" stopColor="#34d399" />
+                          </linearGradient>
+                        </defs>
+                        <line
+                          x1="44"
+                          y1="42"
+                          x2="140"
+                          y2="42"
+                          stroke="url(#studioNetFlow)"
+                          strokeWidth="3"
+                          strokeDasharray="6 6"
+                          className="animate-pulse"
+                        />
+                        <line
+                          x1="140"
+                          y1="42"
+                          x2="236"
+                          y2="42"
+                          stroke="url(#studioNetFlow)"
+                          strokeWidth="3"
+                          strokeDasharray="6 6"
+                          className="animate-pulse"
+                        />
+                        <circle cx="44" cy="42" r="16" fill="#0f172a" stroke="#38bdf8" strokeWidth="2.5" />
+                        <circle cx="140" cy="42" r="20" fill="#1e1b4b" stroke="#818cf8" strokeWidth="3" className="animate-pulse" />
+                        <circle cx="236" cy="42" r="16" fill="#064e3b" stroke="#34d399" strokeWidth="2.5" />
+                        <text x="44" y="46" textAnchor="middle" fill="#e0f2fe" fontSize="9" fontWeight="700">
+                          IMG
+                        </text>
+                        <text x="140" y="46" textAnchor="middle" fill="#e0e7ff" fontSize="10" fontWeight="800">
+                          AI
+                        </text>
+                        <text x="236" y="46" textAnchor="middle" fill="#d1fae5" fontSize="9" fontWeight="700">
+                          4×6
+                        </text>
+                        <text x="44" y="76" textAnchor="middle" fill="#94a3b8" fontSize="9" fontWeight="600">
+                          {isKm ? 'រូបដើម' : 'Source'}
+                        </text>
+                        <text x="140" y="76" textAnchor="middle" fill="#c7d2fe" fontSize="9" fontWeight="700">
+                          {isRemovingBg
+                            ? isKm
+                              ? 'ផ្តាច់ AI'
+                              : 'AI Cutout'
+                            : isAiBlendingOutfit
+                            ? isKm
+                              ? 'ប្តូរឈុត AI'
+                              : 'AI Suit'
+                            : isKm
+                            ? 'កែសម្រួល AI'
+                            : 'AI Retouch'}
+                        </text>
+                        <text x="236" y="76" textAnchor="middle" fill="#6ee7b7" fontSize="9" fontWeight="600">
+                          {isKm ? 'ស្ទូឌីយោ HD' : 'HD Studio'}
+                        </text>
+                      </svg>
+                      <p className="text-xs font-semibold text-sky-100 text-center">
+                        {isRemovingBg
+                          ? isKm
+                            ? 'កំពុងបញ្ជូនទិន្នន័យកាត់ផ្ទៃក្រោយដោយ AI...'
+                            : 'Routing portrait through AI segmentation...'
+                          : isAiBlendingOutfit
+                          ? isKm
+                            ? 'កំពុងផ្គុំឈុតអាវផ្លូវការដោយ AI...'
+                            : 'Blending formal attire onto portrait...'
+                          : isKm
+                          ? 'កំពុងកែពន្លឺ និងផ្ទៃស្ទូឌីយោ HD...'
+                          : 'Enhancing studio portrait lighting...'}
+                      </p>
+                    </div>
+                  )}
                 </div>
               </div>
+
+              {compareMode && (preTryOnImg || sourceImg) && (
+                <div className="mt-3 rounded-xl bg-slate-100/90 dark:bg-slate-900/80 px-3 py-2 border border-slate-200/80 dark:border-slate-800">
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    <span>{isKm ? 'អូសប្រៀបធៀប មុន ↔ ក្រោយ' : 'Slide to compare Before ↔ After'}</span>
+                    <span className="tabular-nums">{compareSplit}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    data-testid="compare-slider"
+                    aria-label={isKm ? 'ប្រៀបធៀបរូបមុន និងក្រោយ' : 'Compare before and after slider'}
+                    min={0}
+                    max={100}
+                    value={compareSplit}
+                    onChange={(e) => setCompareSplit(Number(e.target.value))}
+                    className="w-full accent-brand-600"
+                  />
+                </div>
+              )}
 
               <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
                 <span className="inline-flex items-center gap-1.5">
@@ -1213,20 +1413,20 @@ export default function PhotoStudioPage() {
             </div>
           </div>
 
-          {/* Right Controls Deck */}
-          <div className="lg:col-span-7 space-y-5">
-            {/* 1. AI Background Removal Card */}
-            <section className="glass rounded-2xl shadow-soft p-5">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+          {/* Right Controls Deck: Compact AI Bar + Single-Row Horizontal Tabbed Panel */}
+          <div className="lg:col-span-7 space-y-4">
+            {/* Compact AI Quick Actions Strip */}
+            <section className="glass rounded-2xl shadow-soft p-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
-                  <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                  <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
                     <Sparkles className="w-4 h-4 text-brand-500" />
                     {t('photo.aiRemoveBg')}
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                     {isKm
-                      ? 'ផ្តាច់ផ្ទៃខាងក្រោយដោយ AI ដោយស្វ័យប្រវត្តិ រួចអាចដូរពណ៌ផ្ទៃក្រោយភ្លាមៗ។'
-                      : 'Instant on-device AI segmentation to swap any studio background cleanly.'}
+                      ? 'ផ្តាច់ផ្ទៃក្រោយ ឬកែពន្លឺស្ទូឌីយោ AI រួចជ្រើសទំហំ ពណ៌ និងឈុតខាងក្រោម។'
+                      : 'Cut out background or retouch with AI, then pick Size, BG, and Outfits below.'}
                   </p>
                 </div>
 
@@ -1235,7 +1435,7 @@ export default function PhotoStudioPage() {
                     type="button"
                     onClick={handleRemoveBackground}
                     disabled={!sourceImg || isRemovingBg}
-                    className="btn-primary text-xs sm:text-sm !py-2.5 shrink-0 disabled:opacity-60"
+                    className="btn-primary text-xs !py-2 !px-3.5 min-h-[42px] shrink-0 disabled:opacity-60"
                   >
                     <Sparkles className={`w-4 h-4 ${isRemovingBg ? 'animate-spin' : ''}`} />
                     {isRemovingBg ? t('photo.aiRemoving') : t('photo.aiRemoveBg')}
@@ -1244,7 +1444,7 @@ export default function PhotoStudioPage() {
                     type="button"
                     onClick={handleAiRetouchPortrait}
                     disabled={!sourceImg || isAiRetouching}
-                    className="btn-outline text-xs sm:text-sm !py-2.5 shrink-0 disabled:opacity-60"
+                    className="btn-outline text-xs !py-2 !px-3.5 min-h-[42px] shrink-0 disabled:opacity-60"
                   >
                     <Sparkles className={`w-4 h-4 text-brand-500 ${isAiRetouching ? 'animate-spin' : ''}`} />
                     {isAiRetouching ? t('photo.aiRetouchRunning') : t('photo.aiRetouch')}
@@ -1253,7 +1453,7 @@ export default function PhotoStudioPage() {
                     <button
                       type="button"
                       onClick={handleRestoreOriginal}
-                      className="btn-outline text-xs !py-2.5 shrink-0"
+                      className="btn-outline text-xs !py-2 !px-3 min-h-[42px] shrink-0"
                     >
                       <Undo2 className="w-3.5 h-3.5" />
                       {t('photo.restoreBg')}
@@ -1263,7 +1463,7 @@ export default function PhotoStudioPage() {
               </div>
 
               {bgError && (
-                <div className="mb-3 rounded-xl border border-rose-200 dark:border-rose-800/70 bg-rose-50/90 dark:bg-rose-950/35 px-3.5 py-2.5 flex items-start justify-between gap-3">
+                <div className="mt-3 rounded-xl border border-rose-200 dark:border-rose-800/70 bg-rose-50/90 dark:bg-rose-950/35 px-3.5 py-2.5 flex items-start justify-between gap-3">
                   <p className="text-xs text-rose-700 dark:text-rose-300 leading-relaxed">{bgError}</p>
                   <button
                     type="button"
@@ -1276,7 +1476,7 @@ export default function PhotoStudioPage() {
               )}
 
               {cutoutMask && (
-                <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3">
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
@@ -1320,7 +1520,7 @@ export default function PhotoStudioPage() {
                     <label className="block text-xs">
                       <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
                         <span>{t('photo.edgeSoftness')}</span>
-                        <span>{Math.round(edgeSoftness * 100)}%</span>
+                        <span className="tabular-nums">{Math.round(edgeSoftness * 100)}%</span>
                       </div>
                       <input
                         type="range"
@@ -1336,7 +1536,7 @@ export default function PhotoStudioPage() {
                       <label className="block text-xs">
                         <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
                           <span>{isKm ? 'ទំហំជក់' : 'Brush Size'}</span>
-                          <span>{brushRadius}px</span>
+                          <span className="tabular-nums">{brushRadius}px</span>
                         </div>
                         <input
                           type="range"
@@ -1354,559 +1554,606 @@ export default function PhotoStudioPage() {
               )}
             </section>
 
-            {/* 2. Size Presets Card */}
-            <section className="glass rounded-2xl shadow-soft p-5">
-              <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2 mb-3.5">
-                <Layers className="w-4 h-4 text-brand-500" />
-                {t('photo.sizePreset')}
-              </h2>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                {PHOTO_SIZE_PRESETS.map((preset) => {
-                  const selected = preset.id === sizeId;
+            {/* Tabbed Studio Workspace Card */}
+            <section className="glass rounded-2xl shadow-soft overflow-hidden">
+              {/* Single-Row Horizontal Tab Bar */}
+              <div
+                role="tablist"
+                aria-label={isKm ? 'ការកំណត់រូបថត 4x6' : 'Photo studio controls'}
+                className="flex items-center gap-1.5 overflow-x-auto no-scrollbar border-b border-slate-100 dark:border-slate-800 p-2 bg-slate-50/70 dark:bg-slate-900/60"
+              >
+                {(
+                  [
+                    { id: 'size', label: isKm ? 'ទំហំរូប' : 'Size', icon: Layers },
+                    { id: 'bg', label: isKm ? 'ផ្ទៃក្រោយ' : 'BG', icon: Palette },
+                    { id: 'outfits', label: isKm ? 'ឈុតអាវ' : 'Outfits', icon: Shirt },
+                    { id: 'glasses', label: isKm ? 'វែនតា' : 'Glasses', icon: Glasses },
+                    { id: 'frame', label: isKm ? 'ស៊ុម & ពន្លឺ' : 'Frame & Adjust', icon: Sliders },
+                  ] as const
+                ).map((tab) => {
+                  const Icon = tab.icon;
+                  const selected = activeTab === tab.id;
                   return (
                     <button
-                      key={preset.id}
+                      key={tab.id}
                       type="button"
-                      onClick={() => setSizeId(preset.id)}
-                      className={`text-left p-3 rounded-xl border transition ${
+                      role="tab"
+                      data-testid={`studio-tab-${tab.id}`}
+                      aria-selected={selected}
+                      onClick={() => setActiveTab(tab.id)}
+                      className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition ${
                         selected
-                          ? 'bg-brand-50/90 dark:bg-brand-950/50 border-brand-500 ring-2 ring-brand-500/20'
-                          : 'bg-slate-50/60 dark:bg-slate-900/50 border-slate-200 dark:border-slate-800 hover:border-brand-300 dark:hover:border-brand-700'
+                          ? 'bg-brand-600 text-white shadow-sm'
+                          : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800 border border-transparent hover:border-slate-200 dark:hover:border-slate-700'
                       }`}
                     >
-                      <div className="font-bold text-sm text-slate-900 dark:text-slate-100">
-                        {preset.dimensionsCm}
-                      </div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                        {isKm ? preset.labelKm : preset.labelEn}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
-
-            {/* 3. Studio Background Colors Card */}
-            <section className="glass rounded-2xl shadow-soft p-5">
-              <div className="flex items-center justify-between gap-3 mb-3.5">
-                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                  <Palette className="w-4 h-4 text-brand-500" />
-                  {t('photo.bgColor')}
-                </h2>
-
-                <button
-                  type="button"
-                  onClick={() => setSpotlight((v) => !v)}
-                  aria-pressed={spotlight}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 border transition ${
-                    spotlight
-                      ? 'bg-brand-50 dark:bg-brand-950/50 border-brand-300 dark:border-brand-700 text-brand-700 dark:text-brand-300'
-                      : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  <SunMedium className="w-3.5 h-3.5" />
-                  {t('photo.studioLight')}
-                </button>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2.5">
-                {BACKGROUND_PRESETS.map((preset) => {
-                  const active = bgColor.toLowerCase() === preset.hex.toLowerCase();
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      onClick={() => setBgColor(preset.hex)}
-                      aria-label={isKm ? preset.nameKm : preset.nameEn}
-                      title={isKm ? preset.nameKm : preset.nameEn}
-                      className={`group flex items-center gap-2 px-2.5 py-1.5 rounded-xl border text-xs font-medium transition ${
-                        active
-                          ? 'border-brand-500 bg-brand-50/70 dark:bg-brand-950/40 text-brand-700 dark:text-brand-300 ring-2 ring-brand-500/20'
-                          : 'border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-slate-300'
-                      }`}
-                    >
-                      <span
-                        className="w-5 h-5 rounded-md border border-slate-300/80 dark:border-slate-600 shrink-0 shadow-inner"
-                        style={{ backgroundColor: preset.hex }}
-                      />
-                      <span>{isKm ? preset.nameKm : preset.nameEn}</span>
-                    </button>
-                  );
-                })}
-
-                <label className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer hover:border-brand-400">
-                  <input
-                    type="color"
-                    value={bgColor}
-                    onChange={(e) => setBgColor(e.target.value)}
-                    aria-label="Custom background color"
-                    className="w-5 h-5 rounded cursor-pointer border-0 bg-transparent p-0"
-                  />
-                  <span>{isKm ? 'ពណ៌ផ្សេងទៀត' : 'Custom'}</span>
-                </label>
-              </div>
-            </section>
-
-            {/* 4. Formal Outfit Virtual Try-On + Frame Styles */}
-            <section className="glass rounded-2xl shadow-soft p-5">
-              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                <div>
-                  <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                    <Shirt className="w-4 h-4 text-brand-500" />
-                    {t('photo.attireStyle')}
-                  </h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    {isKm
-                      ? 'ជ្រើសឈុតអាវផ្លូវការគំរូ ឬបញ្ចូលឈុតផ្ទាល់ខ្លួន ហើយអាចកែកម្ពស់ ឬប្តូរដោយ AI (HD)។'
-                      : 'Pick a real suit template or upload a suit photo, then align or blend with AI.'}
-                  </p>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <input
-                    ref={outfitInputRef}
-                    type="file"
-                    accept="image/*"
-                    className="hidden"
-                    onChange={(e) => {
-                      handleCustomOutfitChange(e.target.files?.[0]);
-                      e.target.value = '';
-                    }}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => outfitInputRef.current?.click()}
-                    className="btn-outline text-xs !py-1.5 !px-3"
-                  >
-                    <ImagePlus className="w-3.5 h-3.5" />
-                    {t('photo.customOutfit')}
-                  </button>
-                </div>
-              </div>
-
-              {/* Real Photographic Formal Outfit Templates */}
-              <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedTemplateId(null);
-                    setAttireId('none');
-                    setTryOnError(null);
-                  }}
-                  className={`flex flex-col items-center justify-center rounded-xl border p-2 text-center transition min-h-[88px] ${
-                    !selectedTemplateId && attireId === 'none'
-                      ? 'border-brand-500 bg-brand-50 dark:bg-brand-950/50 text-brand-700 dark:text-brand-300 ring-2 ring-brand-500/20'
-                      : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-slate-300'
-                  }`}
-                >
-                  <Undo2 className="w-4 h-4 mb-1" />
-                  <span className="text-[11px] font-semibold leading-tight">
-                    {isKm ? 'អាវដើម' : 'Original'}
-                  </span>
-                </button>
-
-                {PHOTO_OUTFIT_TEMPLATES.map((tpl) => {
-                  const selected = selectedTemplateId === tpl.id;
-                  return (
-                    <button
-                      key={tpl.id}
-                      type="button"
-                      onClick={() => {
-                        setSelectedTemplateId(tpl.id);
-                        setAttireId('none');
-                        setCollarOffset(0);
-                        setOutfitScale(100);
-                        setTryOnError(null);
-                      }}
-                      title={isKm ? tpl.labelKm : tpl.labelEn}
-                      className={`group overflow-hidden rounded-xl border text-left transition ${
-                        selected
-                          ? 'border-brand-500 ring-2 ring-brand-500/25 bg-brand-50/40 dark:bg-brand-950/40'
-                          : 'border-slate-200 dark:border-slate-800 hover:border-brand-300'
-                      }`}
-                    >
-                      <div
-                        className={`aspect-[3/4] w-full overflow-hidden ${
-                          tpl.isPreCutout
-                            ? 'p-1.5 flex items-end justify-center bg-gradient-to-b from-sky-100/90 via-blue-50 to-slate-200/90 dark:from-slate-800 dark:via-slate-800/80 dark:to-slate-900'
-                            : 'bg-slate-100 dark:bg-slate-800'
-                        }`}
-                      >
-                        <img
-                          src={tpl.imageUrl}
-                          alt={isKm ? tpl.labelKm : tpl.labelEn}
-                          loading="lazy"
-                          className={`w-full h-full transition-transform duration-300 group-hover:scale-105 ${
-                            tpl.isPreCutout ? 'object-contain object-bottom' : 'object-cover object-top'
-                          }`}
-                        />
-                      </div>
-                      <div className="px-1.5 py-1 text-[10px] font-semibold truncate text-slate-700 dark:text-slate-200">
-                        {isKm ? tpl.labelKm : tpl.labelEn}
-                      </div>
+                      <Icon className="w-3.5 h-3.5" />
+                      {tab.label}
                     </button>
                   );
                 })}
               </div>
 
-              {/* Optional Custom Suit Preview Chip + Vector Quick Collars */}
-              <div className="mt-3 flex flex-wrap items-center gap-2">
-                {customOutfitUrl && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedTemplateId('custom');
-                      setAttireId('none');
-                    }}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-xs font-semibold transition ${
-                      selectedTemplateId === 'custom'
-                        ? 'border-brand-500 bg-brand-50 dark:bg-brand-950/50 text-brand-700 dark:text-brand-300'
-                        : 'border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
-                    }`}
-                  >
-                    <img
-                      src={customOutfitUrl}
-                      alt="Custom suit"
-                      className="w-5 h-5 rounded object-cover"
-                    />
-                    {t('photo.customOutfit')}
-                  </button>
+              <div role="tabpanel" className="p-4 sm:p-5">
+                {activeTab === 'size' && (
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                        {t('photo.sizePreset')}
+                      </h3>
+                      <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                        4R Sheet: {sheetPreviewCount} {isKm ? 'រូប' : 'photos'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                      {PHOTO_SIZE_PRESETS.map((preset) => {
+                        const selected = preset.id === sizeId;
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => setSizeId(preset.id)}
+                            className={`text-left p-3 rounded-xl border transition min-h-[60px] ${
+                              selected
+                                ? 'bg-brand-50/90 dark:bg-brand-950/50 border-brand-500 ring-2 ring-brand-500/20'
+                                : 'bg-slate-50/60 dark:bg-slate-900/50 border-slate-200 dark:border-slate-800 hover:border-brand-300 dark:hover:border-brand-700'
+                            }`}
+                          >
+                            <div className="font-bold text-sm text-slate-900 dark:text-slate-100 tabular-nums">
+                              {preset.dimensionsCm}
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                              {isKm ? preset.labelKm : preset.labelEn}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                 )}
 
-                {ATTIRE_PRESETS.filter((a) => a.id !== 'none').map((attire) => (
-                  <button
-                    key={attire.id}
-                    type="button"
-                    onClick={() => {
-                      setSelectedTemplateId(null);
-                      setAttireId(attire.id);
-                      setTryOnError(null);
-                    }}
-                    className={`px-2.5 py-1 rounded-xl border text-xs font-medium transition ${
-                      !selectedTemplateId && attireId === attire.id
-                        ? 'bg-brand-50 dark:bg-brand-950/50 border-brand-500 text-brand-700 dark:text-brand-300'
-                        : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-900'
-                    }`}
-                  >
-                    {isKm ? attire.labelKm : attire.labelEn}
-                  </button>
-                ))}
-              </div>
-
-              {(selectedTemplateId !== null || attireId !== 'none') && (
-                <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3">
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                    <label className="block text-xs">
-                      <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
-                        <span>{isKm ? 'ទីតាំងកអាវ (ឡើង / ចុះ)' : 'Collar Height'}</span>
-                        <span>{collarOffset > 0 ? `+${collarOffset}` : collarOffset}%</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={-25}
-                        max={22}
-                        step={1}
-                        value={collarOffset}
-                        onChange={(e) => setCollarOffset(Number(e.target.value))}
-                        className="w-full accent-brand-500"
-                      />
-                    </label>
-
-                    <label className="block text-xs">
-                      <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
-                        <span>{isKm ? 'ឆ្វេង / ស្តាំ ឈុត' : 'Outfit Left / Right'}</span>
-                        <span>{outfitPanX > 0 ? `+${outfitPanX}` : outfitPanX}%</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={-35}
-                        max={35}
-                        step={1}
-                        value={outfitPanX}
-                        onChange={(e) => setOutfitPanX(Number(e.target.value))}
-                        className="w-full accent-brand-500"
-                      />
-                    </label>
-
-                    {selectedTemplateId !== null && (
-                      <label className="block text-xs">
-                        <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
-                          <span>{isKm ? 'ទំហំឈុតអាវ' : 'Suit Scale'}</span>
-                          <span>{outfitScale}%</span>
-                        </div>
-                        <input
-                          type="range"
-                          min={82}
-                          max={128}
-                          step={1}
-                          value={outfitScale}
-                          onChange={(e) => setOutfitScale(Number(e.target.value))}
-                          className="w-full accent-brand-500"
-                        />
-                      </label>
-                    )}
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      disabled={isAiBlendingOutfit || !sourceImg}
-                      onClick={handleAiVirtualTryOn}
-                      className="btn-primary text-xs !py-2 !px-3.5 disabled:opacity-60"
-                    >
-                      <Sparkles className={`w-3.5 h-3.5 ${isAiBlendingOutfit ? 'animate-spin' : ''}`} />
-                      {isAiBlendingOutfit ? t('photo.aiTryOnRunning') : t('photo.aiTryOn')}
-                    </button>
-
-                    {preTryOnImg && (
+                {activeTab === 'bg' && (
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between gap-3">
+                      <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                        {t('photo.bgColor')}
+                      </h3>
                       <button
                         type="button"
-                        onClick={handleRestoreOriginal}
-                        className="btn-outline text-xs !py-2 !px-3"
+                        onClick={() => setSpotlight((v) => !v)}
+                        aria-pressed={spotlight}
+                        className={`px-3 py-1.5 min-h-[38px] rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 border transition ${
+                          spotlight
+                            ? 'bg-brand-50 dark:bg-brand-950/50 border-brand-300 dark:border-brand-700 text-brand-700 dark:text-brand-300'
+                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                        }`}
                       >
-                        <Undo2 className="w-3.5 h-3.5" />
-                        {t('photo.restoreBg')}
+                        <SunMedium className="w-3.5 h-3.5" />
+                        {t('photo.studioLight')}
                       </button>
-                    )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      {BACKGROUND_PRESETS.map((preset) => {
+                        const active = bgColor.toLowerCase() === preset.hex.toLowerCase();
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => setBgColor(preset.hex)}
+                            aria-label={isKm ? preset.nameKm : preset.nameEn}
+                            title={isKm ? preset.nameKm : preset.nameEn}
+                            className={`group flex items-center gap-2 px-3 py-2 min-h-[42px] rounded-xl border text-xs font-medium transition ${
+                              active
+                                ? 'border-brand-500 bg-brand-50/70 dark:bg-brand-950/40 text-brand-700 dark:text-brand-300 ring-2 ring-brand-500/20'
+                                : 'border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-slate-300'
+                            }`}
+                          >
+                            <span
+                              className="w-5 h-5 rounded-md border border-slate-300/80 dark:border-slate-600 shrink-0 shadow-inner"
+                              style={{ backgroundColor: preset.hex }}
+                            />
+                            <span>{isKm ? preset.nameKm : preset.nameEn}</span>
+                          </button>
+                        );
+                      })}
+
+                      <label className="flex items-center gap-2 px-3 py-2 min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer hover:border-brand-400">
+                        <input
+                          type="color"
+                          value={bgColor}
+                          onChange={(e) => setBgColor(e.target.value)}
+                          aria-label="Custom background color"
+                          className="w-5 h-5 rounded cursor-pointer border-0 bg-transparent p-0"
+                        />
+                        <span>{isKm ? 'ពណ៌ផ្សេងទៀត' : 'Custom'}</span>
+                      </label>
+                    </div>
                   </div>
-
-                  {tryOnError && (
-                    <p className="text-xs text-rose-600 dark:text-rose-400 leading-relaxed">
-                      {tryOnError}
-                    </p>
-                  )}
-                </div>
-              )}
-            </section>
-
-            {/* 4A. Eyeglasses Selector */}
-            <section className="glass rounded-2xl shadow-soft p-5">
-              <div className="flex items-center justify-between gap-2 mb-3">
-                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                  <Glasses className="w-4 h-4 text-brand-500" />
-                  {t('photo.eyeglasses')}
-                </h2>
-                {glassesId !== 'none' && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setGlassesOffsetX(0);
-                      setGlassesOffsetY(0);
-                      setGlassesScale(100);
-                    }}
-                    className="text-xs font-semibold text-brand-600 dark:text-brand-400 hover:underline"
-                  >
-                    {t('photo.resetPos')}
-                  </button>
                 )}
-              </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
-                {EYEGLASSES_PRESETS.map((gl) => {
-                  const selected = glassesId === gl.id;
-                  if (gl.imageUrl) {
-                    return (
+                {activeTab === 'outfits' && (
+                  <div className="space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                          {t('photo.attireStyle')}
+                        </h3>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                          {isKm
+                            ? 'ជ្រើសឈុតអាវផ្លូវការគំរូ ឬបញ្ចូលឈុតផ្ទាល់ខ្លួន។'
+                            : 'Pick a studio suit cutout or upload your own formal outfit.'}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <input
+                          ref={outfitInputRef}
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) => {
+                            handleCustomOutfitChange(e.target.files?.[0]);
+                            e.target.value = '';
+                          }}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => outfitInputRef.current?.click()}
+                          className="btn-outline text-xs !py-1.5 !px-3 min-h-[38px]"
+                        >
+                          <ImagePlus className="w-3.5 h-3.5" />
+                          {t('photo.customOutfit')}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2.5">
                       <button
-                        key={gl.id}
                         type="button"
                         onClick={() => {
-                          setGlassesId(gl.id);
-                          setDragTarget('glasses');
+                          setSelectedTemplateId(null);
+                          setAttireId('none');
+                          setTryOnError(null);
                         }}
-                        className={`group flex flex-col items-stretch overflow-hidden rounded-xl border text-left transition ${
-                          selected
-                            ? 'bg-brand-50 dark:bg-brand-950/50 border-brand-500 text-brand-700 dark:text-brand-300 ring-2 ring-brand-500/20'
-                            : 'border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-brand-300'
+                        className={`flex flex-col items-center justify-center rounded-xl border p-2 text-center transition min-h-[88px] ${
+                          !selectedTemplateId && attireId === 'none'
+                            ? 'border-brand-500 bg-brand-50 dark:bg-brand-950/50 text-brand-700 dark:text-brand-300 ring-2 ring-brand-500/20'
+                            : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-slate-300'
                         }`}
                       >
-                        <div className="h-12 w-full bg-gradient-to-b from-amber-50/90 to-slate-100/90 dark:from-slate-800 dark:to-slate-900 flex items-center justify-center p-1.5">
-                          <img
-                            src={gl.imageUrl}
-                            alt={isKm ? gl.labelKm : gl.labelEn}
-                            loading="lazy"
-                            className="max-h-full max-w-full object-contain group-hover:scale-105 transition-transform duration-200"
-                          />
-                        </div>
-                        <span className="px-2 py-1.5 text-[11px] font-semibold truncate">
-                          {isKm ? gl.labelKm : gl.labelEn}
+                        <Undo2 className="w-4 h-4 mb-1" />
+                        <span className="text-[11px] font-semibold leading-tight">
+                          {isKm ? 'អាវដើម' : 'Original'}
                         </span>
                       </button>
-                    );
-                  }
-                  return (
-                    <button
-                      key={gl.id}
-                      type="button"
-                      onClick={() => {
-                        setGlassesId(gl.id);
-                        if (gl.id !== 'none') {
-                          setDragTarget('glasses');
+
+                      {PHOTO_OUTFIT_TEMPLATES.map((tpl) => {
+                        const selected = selectedTemplateId === tpl.id;
+                        return (
+                          <button
+                            key={tpl.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedTemplateId(tpl.id);
+                              setAttireId('none');
+                              setCollarOffset(0);
+                              setOutfitScale(100);
+                              setTryOnError(null);
+                            }}
+                            title={isKm ? tpl.labelKm : tpl.labelEn}
+                            className={`group overflow-hidden rounded-xl border text-left transition ${
+                              selected
+                                ? 'border-brand-500 ring-2 ring-brand-500/25 bg-brand-50/40 dark:bg-brand-950/40'
+                                : 'border-slate-200 dark:border-slate-800 hover:border-brand-300'
+                            }`}
+                          >
+                            <div
+                              className={`aspect-[3/4] w-full overflow-hidden ${
+                                tpl.isPreCutout
+                                  ? 'p-1.5 flex items-end justify-center bg-gradient-to-b from-sky-100/90 via-blue-50 to-slate-200/90 dark:from-slate-800 dark:via-slate-800/80 dark:to-slate-900'
+                                  : 'bg-slate-100 dark:bg-slate-800'
+                              }`}
+                            >
+                              <img
+                                src={tpl.imageUrl}
+                                alt={isKm ? tpl.labelKm : tpl.labelEn}
+                                loading="lazy"
+                                className={`w-full h-full transition-transform duration-300 group-hover:scale-105 ${
+                                  tpl.isPreCutout ? 'object-contain object-bottom' : 'object-cover object-top'
+                                }`}
+                              />
+                            </div>
+                            <div className="px-1.5 py-1 text-[10px] font-semibold truncate text-slate-700 dark:text-slate-200">
+                              {isKm ? tpl.labelKm : tpl.labelEn}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {customOutfitUrl && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedTemplateId('custom');
+                            setAttireId('none');
+                          }}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-semibold transition ${
+                            selectedTemplateId === 'custom'
+                              ? 'border-brand-500 bg-brand-50 dark:bg-brand-950/50 text-brand-700 dark:text-brand-300'
+                              : 'border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
+                          }`}
+                        >
+                          <img
+                            src={customOutfitUrl}
+                            alt="Custom suit"
+                            className="w-5 h-5 rounded object-cover"
+                          />
+                          {t('photo.customOutfit')}
+                        </button>
+                      )}
+
+                      {ATTIRE_PRESETS.filter((a) => a.id !== 'none').map((attire) => (
+                        <button
+                          key={attire.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedTemplateId(null);
+                            setAttireId(attire.id);
+                            setTryOnError(null);
+                          }}
+                          className={`px-2.5 py-1.5 rounded-xl border text-xs font-medium transition ${
+                            !selectedTemplateId && attireId === attire.id
+                              ? 'bg-brand-50 dark:bg-brand-950/50 border-brand-500 text-brand-700 dark:text-brand-300'
+                              : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-900'
+                          }`}
+                        >
+                          {isKm ? attire.labelKm : attire.labelEn}
+                        </button>
+                      ))}
+                    </div>
+
+                    {(selectedTemplateId !== null || attireId !== 'none') && (
+                      <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                          <label className="block text-xs">
+                            <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
+                              <span>{isKm ? 'ទីតាំងកអាវ' : 'Collar Height'}</span>
+                              <span className="tabular-nums">{collarOffset > 0 ? `+${collarOffset}` : collarOffset}%</span>
+                            </div>
+                            <input
+                              type="range"
+                              min={-25}
+                              max={22}
+                              step={1}
+                              value={collarOffset}
+                              onChange={(e) => setCollarOffset(Number(e.target.value))}
+                              className="w-full accent-brand-500"
+                            />
+                          </label>
+
+                          <label className="block text-xs">
+                            <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
+                              <span>{isKm ? 'ឆ្វេង / ស្តាំ' : 'Left / Right'}</span>
+                              <span className="tabular-nums">{outfitPanX > 0 ? `+${outfitPanX}` : outfitPanX}%</span>
+                            </div>
+                            <input
+                              type="range"
+                              min={-35}
+                              max={35}
+                              step={1}
+                              value={outfitPanX}
+                              onChange={(e) => setOutfitPanX(Number(e.target.value))}
+                              className="w-full accent-brand-500"
+                            />
+                          </label>
+
+                          {selectedTemplateId !== null && (
+                            <label className="block text-xs">
+                              <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
+                                <span>{isKm ? 'ទំហំឈុតអាវ' : 'Suit Scale'}</span>
+                                <span className="tabular-nums">{outfitScale}%</span>
+                              </div>
+                              <input
+                                type="range"
+                                min={82}
+                                max={128}
+                                step={1}
+                                value={outfitScale}
+                                onChange={(e) => setOutfitScale(Number(e.target.value))}
+                                className="w-full accent-brand-500"
+                              />
+                            </label>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            disabled={isAiBlendingOutfit || !sourceImg}
+                            onClick={handleAiVirtualTryOn}
+                            className="btn-primary text-xs !py-2 !px-3.5 min-h-[42px] disabled:opacity-60"
+                          >
+                            <Sparkles className={`w-3.5 h-3.5 ${isAiBlendingOutfit ? 'animate-spin' : ''}`} />
+                            {isAiBlendingOutfit ? t('photo.aiTryOnRunning') : t('photo.aiTryOn')}
+                          </button>
+
+                          {preTryOnImg && (
+                            <button
+                              type="button"
+                              onClick={handleRestoreOriginal}
+                              className="btn-outline text-xs !py-2 !px-3 min-h-[42px]"
+                            >
+                              <Undo2 className="w-3.5 h-3.5" />
+                              {t('photo.restoreBg')}
+                            </button>
+                          )}
+                        </div>
+
+                        {tryOnError && (
+                          <p className="text-xs text-rose-600 dark:text-rose-400 leading-relaxed">
+                            {tryOnError}
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {activeTab === 'glasses' && (
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                        {t('photo.eyeglasses')}
+                      </h3>
+                      {glassesId !== 'none' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setGlassesOffsetX(0);
+                            setGlassesOffsetY(0);
+                            setGlassesScale(100);
+                          }}
+                          className="text-xs font-semibold text-brand-600 dark:text-brand-400 hover:underline"
+                        >
+                          {t('photo.resetPos')}
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
+                      {EYEGLASSES_PRESETS.map((gl) => {
+                        const selected = glassesId === gl.id;
+                        if (gl.imageUrl) {
+                          return (
+                            <button
+                              key={gl.id}
+                              type="button"
+                              onClick={() => {
+                                setGlassesId(gl.id);
+                                setDragTarget('glasses');
+                              }}
+                              className={`group flex flex-col items-stretch overflow-hidden rounded-xl border text-left transition ${
+                                selected
+                                  ? 'bg-brand-50 dark:bg-brand-950/50 border-brand-500 text-brand-700 dark:text-brand-300 ring-2 ring-brand-500/20'
+                                  : 'border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-brand-300'
+                              }`}
+                            >
+                              <div className="h-12 w-full bg-gradient-to-b from-amber-50/90 to-slate-100/90 dark:from-slate-800 dark:to-slate-900 flex items-center justify-center p-1.5">
+                                <img
+                                  src={gl.imageUrl}
+                                  alt={isKm ? gl.labelKm : gl.labelEn}
+                                  loading="lazy"
+                                  className="max-h-full max-w-full object-contain group-hover:scale-105 transition-transform duration-200"
+                                />
+                              </div>
+                              <span className="px-2 py-1.5 text-[11px] font-semibold truncate">
+                                {isKm ? gl.labelKm : gl.labelEn}
+                              </span>
+                            </button>
+                          );
                         }
-                      }}
-                      className={`flex items-center gap-2 px-3 py-2.5 rounded-xl border text-left text-xs font-semibold transition ${
-                        selected
-                          ? 'bg-brand-50 dark:bg-brand-950/50 border-brand-500 text-brand-700 dark:text-brand-300 ring-2 ring-brand-500/20'
-                          : 'border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-900'
-                      }`}
-                    >
-                      <span
-                        className="w-4 h-4 rounded-full border border-slate-300 dark:border-slate-600 shrink-0"
-                        style={{
-                          backgroundColor:
-                            gl.swatchColor === 'transparent' ? undefined : gl.swatchColor,
-                        }}
-                      />
-                      <span className="truncate">{isKm ? gl.labelKm : gl.labelEn}</span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {glassesId !== 'none' && (
-                <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  <label className="block text-xs">
-                    <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
-                      <span>{t('photo.glassesHeight')}</span>
-                      <span>{Math.round(glassesOffsetY * 100)}%</span>
+                        return (
+                          <button
+                            key={gl.id}
+                            type="button"
+                            onClick={() => {
+                              setGlassesId(gl.id);
+                              if (gl.id !== 'none') {
+                                setDragTarget('glasses');
+                              }
+                            }}
+                            className={`flex items-center gap-2 px-3 py-2.5 min-h-[44px] rounded-xl border text-left text-xs font-semibold transition ${
+                              selected
+                                ? 'bg-brand-50 dark:bg-brand-950/50 border-brand-500 text-brand-700 dark:text-brand-300 ring-2 ring-brand-500/20'
+                                : 'border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-900'
+                            }`}
+                          >
+                            <span
+                              className="w-4 h-4 rounded-full border border-slate-300 dark:border-slate-600 shrink-0"
+                              style={{
+                                backgroundColor:
+                                  gl.swatchColor === 'transparent' ? undefined : gl.swatchColor,
+                              }}
+                            />
+                            <span className="truncate">{isKm ? gl.labelKm : gl.labelEn}</span>
+                          </button>
+                        );
+                      })}
                     </div>
-                    <input
-                      type="range"
-                      min={-0.3}
-                      max={0.3}
-                      step={0.01}
-                      value={glassesOffsetY}
-                      onChange={(e) => setGlassesOffsetY(Number(e.target.value))}
-                      className="w-full accent-brand-500"
-                    />
-                  </label>
-                  <label className="block text-xs">
-                    <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
-                      <span>{isKm ? 'ឆ្វេង / ស្តាំ វែនតា' : 'Left / Right'}</span>
-                      <span>{Math.round(glassesOffsetX * 100)}%</span>
+
+                    {glassesId !== 'none' && (
+                      <div className="pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-3 gap-4">
+                        <label className="block text-xs">
+                          <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
+                            <span>{t('photo.glassesHeight')}</span>
+                            <span className="tabular-nums">{Math.round(glassesOffsetY * 100)}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={-0.3}
+                            max={0.3}
+                            step={0.01}
+                            value={glassesOffsetY}
+                            onChange={(e) => setGlassesOffsetY(Number(e.target.value))}
+                            className="w-full accent-brand-500"
+                          />
+                        </label>
+                        <label className="block text-xs">
+                          <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
+                            <span>{isKm ? 'ឆ្វេង / ស្តាំ' : 'Left / Right'}</span>
+                            <span className="tabular-nums">{Math.round(glassesOffsetX * 100)}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={-0.3}
+                            max={0.3}
+                            step={0.01}
+                            value={glassesOffsetX}
+                            onChange={(e) => setGlassesOffsetX(Number(e.target.value))}
+                            className="w-full accent-brand-500"
+                          />
+                        </label>
+                        <label className="block text-xs">
+                          <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
+                            <span>{t('photo.glassesSize')}</span>
+                            <span className="tabular-nums">{glassesScale}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={70}
+                            max={140}
+                            step={1}
+                            value={glassesScale}
+                            onChange={(e) => setGlassesScale(Number(e.target.value))}
+                            className="w-full accent-brand-500"
+                          />
+                        </label>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {activeTab === 'frame' && (
+                  <div className="space-y-5">
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2 mb-3">
+                        <Frame className="w-4 h-4 text-brand-500" />
+                        {t('photo.frameStyle')}
+                      </h3>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                        {FRAME_PRESETS.map((frame) => (
+                          <button
+                            key={frame.id}
+                            type="button"
+                            onClick={() => setFrameId(frame.id)}
+                            className={`text-left px-3 py-2.5 min-h-[42px] rounded-xl border text-xs font-semibold transition ${
+                              frameId === frame.id
+                                ? 'bg-brand-50 dark:bg-brand-950/50 border-brand-500 text-brand-700 dark:text-brand-300'
+                                : 'border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-900'
+                            }`}
+                          >
+                            {isKm ? frame.labelKm : frame.labelEn}
+                          </button>
+                        ))}
+                      </div>
                     </div>
-                    <input
-                      type="range"
-                      min={-0.3}
-                      max={0.3}
-                      step={0.01}
-                      value={glassesOffsetX}
-                      onChange={(e) => setGlassesOffsetX(Number(e.target.value))}
-                      className="w-full accent-brand-500"
-                    />
-                  </label>
-                  <label className="block text-xs">
-                    <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
-                      <span>{t('photo.glassesSize')}</span>
-                      <span>{glassesScale}%</span>
+
+                    <div className="pt-4 border-t border-slate-100 dark:border-slate-800">
+                      <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2 mb-3">
+                        <Sliders className="w-4 h-4 text-brand-500" />
+                        {t('photo.adjustments')}
+                      </h3>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <label className="block text-xs">
+                          <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
+                            <span>{t('photo.zoom')}</span>
+                            <span className="tabular-nums">{Math.round(zoom * 100)}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0.6}
+                            max={2.2}
+                            step={0.05}
+                            value={zoom}
+                            onChange={(e) => setZoom(Number(e.target.value))}
+                            className="w-full accent-brand-500"
+                          />
+                        </label>
+
+                        <label className="block text-xs">
+                          <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
+                            <span>{t('photo.brightness')}</span>
+                            <span className="tabular-nums">{brightness}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={75}
+                            max={130}
+                            step={1}
+                            value={brightness}
+                            onChange={(e) => setBrightness(Number(e.target.value))}
+                            className="w-full accent-brand-500"
+                          />
+                        </label>
+
+                        <label className="block text-xs">
+                          <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
+                            <span>{t('photo.contrast')}</span>
+                            <span className="tabular-nums">{contrast}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={75}
+                            max={130}
+                            step={1}
+                            value={contrast}
+                            onChange={(e) => setContrast(Number(e.target.value))}
+                            className="w-full accent-brand-500"
+                          />
+                        </label>
+
+                        <label className="block text-xs">
+                          <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
+                            <span>{t('photo.saturation')}</span>
+                            <span className="tabular-nums">{saturation}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={60}
+                            max={140}
+                            step={1}
+                            value={saturation}
+                            onChange={(e) => setSaturation(Number(e.target.value))}
+                            className="w-full accent-brand-500"
+                          />
+                        </label>
+                      </div>
                     </div>
-                    <input
-                      type="range"
-                      min={70}
-                      max={140}
-                      step={1}
-                      value={glassesScale}
-                      onChange={(e) => setGlassesScale(Number(e.target.value))}
-                      className="w-full accent-brand-500"
-                    />
-                  </label>
-                </div>
-              )}
-            </section>
-
-            {/* 4B. Frame & Border */}
-            <section className="glass rounded-2xl shadow-soft p-5">
-              <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2 mb-3">
-                <Frame className="w-4 h-4 text-brand-500" />
-                {t('photo.frameStyle')}
-              </h2>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                {FRAME_PRESETS.map((frame) => (
-                  <button
-                    key={frame.id}
-                    type="button"
-                    onClick={() => setFrameId(frame.id)}
-                    className={`text-left px-3 py-2.5 rounded-xl border text-xs font-semibold transition ${
-                      frameId === frame.id
-                        ? 'bg-brand-50 dark:bg-brand-950/50 border-brand-500 text-brand-700 dark:text-brand-300'
-                        : 'border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-900'
-                    }`}
-                  >
-                    {isKm ? frame.labelKm : frame.labelEn}
-                  </button>
-                ))}
-              </div>
-            </section>
-
-            {/* 5. Zoom, Brightness, Contrast & Saturation */}
-            <section className="glass rounded-2xl shadow-soft p-5">
-              <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2 mb-4">
-                <Sliders className="w-4 h-4 text-brand-500" />
-                {t('photo.adjustments')}
-              </h2>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <label className="block text-xs">
-                  <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
-                    <span>{t('photo.zoom')}</span>
-                    <span>{Math.round(zoom * 100)}%</span>
                   </div>
-                  <input
-                    type="range"
-                    min={0.6}
-                    max={2.2}
-                    step={0.05}
-                    value={zoom}
-                    onChange={(e) => setZoom(Number(e.target.value))}
-                    className="w-full accent-brand-500"
-                  />
-                </label>
-
-                <label className="block text-xs">
-                  <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
-                    <span>{t('photo.brightness')}</span>
-                    <span>{brightness}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={75}
-                    max={130}
-                    step={1}
-                    value={brightness}
-                    onChange={(e) => setBrightness(Number(e.target.value))}
-                    className="w-full accent-brand-500"
-                  />
-                </label>
-
-                <label className="block text-xs">
-                  <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
-                    <span>{t('photo.contrast')}</span>
-                    <span>{contrast}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={75}
-                    max={130}
-                    step={1}
-                    value={contrast}
-                    onChange={(e) => setContrast(Number(e.target.value))}
-                    className="w-full accent-brand-500"
-                  />
-                </label>
-
-                <label className="block text-xs">
-                  <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
-                    <span>{t('photo.saturation')}</span>
-                    <span>{saturation}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={60}
-                    max={140}
-                    step={1}
-                    value={saturation}
-                    onChange={(e) => setSaturation(Number(e.target.value))}
-                    className="w-full accent-brand-500"
-                  />
-                </label>
+                )}
               </div>
             </section>
           </div>

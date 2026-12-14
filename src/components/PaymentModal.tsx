@@ -1,8 +1,13 @@
 import { useState } from 'react';
 import { X, CreditCard, Lock, CheckCircle2, Loader2 } from 'lucide-react';
-import { supabase } from '@/lib/supabase';
+import { supabase, type Purchase } from '@/lib/supabase';
 import { useAuth } from '@/context/AuthContext';
 import { useLang } from '@/context/LanguageContext';
+import {
+  computeProExpiryIso,
+  generateInvoiceNumber,
+  type BillingCycle,
+} from '@/lib/subscriptionEngine';
 
 interface PaymentModalProps {
   open: boolean;
@@ -11,7 +16,10 @@ interface PaymentModalProps {
   itemId: string | null;
   itemName: string;
   amount: number;
+  billingCycle?: BillingCycle;
+  planMonths?: 1 | 12;
   onSuccess?: () => void;
+  onPurchaseComplete?: (purchase: Purchase) => void;
 }
 
 export default function PaymentModal({
@@ -21,9 +29,12 @@ export default function PaymentModal({
   itemId,
   itemName,
   amount,
+  billingCycle,
+  planMonths,
   onSuccess,
+  onPurchaseComplete,
 }: PaymentModalProps) {
-  const { session, refreshProfile } = useAuth();
+  const { session, profile, refreshProfile } = useAuth();
   const { t, lang } = useLang();
   const isKm = lang === 'km';
   const [cardNumber, setCardNumber] = useState('');
@@ -74,8 +85,18 @@ export default function PaymentModal({
 
     setProcessing(true);
 
-    // Record the purchase in the database
-    const { error: insertError } = await supabase.from('purchases').insert({
+    const resolvedMonths: 1 | 12 | null =
+      itemType === 'plan' ? (planMonths ?? (billingCycle === '1y' ? 12 : 1)) : null;
+    const resolvedCycle: BillingCycle | null =
+      itemType === 'plan' ? (billingCycle ?? (resolvedMonths === 12 ? '1y' : '1m')) : null;
+    const invoiceNumber = generateInvoiceNumber();
+    const expiresAt =
+      itemType === 'plan' && resolvedCycle
+        ? computeProExpiryIso(resolvedCycle, new Date(), profile?.pro_expires_at)
+        : null;
+    const cardLast4 = cardNumber.replace(/\s/g, '').slice(-4);
+
+    const basePayload = {
       user_id: session.user.id,
       item_type: itemType,
       item_id: itemType === 'tool' ? itemId : null,
@@ -83,8 +104,38 @@ export default function PaymentModal({
       currency: 'USD',
       payment_method: 'Visa',
       status: 'completed',
-      card_last4: cardNumber.replace(/\s/g, '').slice(-4),
-    });
+      card_last4: cardLast4,
+    };
+
+    const fullPayload = {
+      ...basePayload,
+      billing_cycle: resolvedCycle,
+      plan_months: resolvedMonths,
+      invoice_number: invoiceNumber,
+      expires_at: expiresAt,
+    };
+
+    let insertedRow: Purchase | null = null;
+    let insertError: { message: string } | null = null;
+
+    const firstAttempt = await supabase
+      .from('purchases')
+      .insert(fullPayload)
+      .select()
+      .maybeSingle();
+
+    if (firstAttempt.error) {
+      // Fallback for un-migrated Supabase tables missing optional billing/invoice columns
+      const fallbackAttempt = await supabase
+        .from('purchases')
+        .insert(basePayload)
+        .select()
+        .maybeSingle();
+      insertError = fallbackAttempt.error;
+      insertedRow = (fallbackAttempt.data as Purchase | null) ?? null;
+    } else {
+      insertedRow = (firstAttempt.data as Purchase | null) ?? null;
+    }
 
     setProcessing(false);
 
@@ -93,14 +144,36 @@ export default function PaymentModal({
       return;
     }
 
-    // If purchasing Pro plan, upgrade the user's profile
     if (itemType === 'plan') {
-      await supabase
+      const profileUpdate = await supabase
         .from('profiles')
-        .update({ plan: 'pro' })
+        .update({ plan: 'pro', pro_expires_at: expiresAt })
         .eq('id', session.user.id);
+      if (profileUpdate.error) {
+        await supabase
+          .from('profiles')
+          .update({ plan: 'pro' })
+          .eq('id', session.user.id);
+      }
       await refreshProfile();
     }
+
+    const completedPurchase: Purchase = {
+      id: insertedRow?.id ?? `inv-${Date.now()}`,
+      user_id: session.user.id,
+      item_type: itemType,
+      item_id: itemType === 'tool' ? itemId : null,
+      amount,
+      currency: 'USD',
+      payment_method: 'Visa',
+      status: 'completed',
+      card_last4: cardLast4,
+      billing_cycle: insertedRow?.billing_cycle ?? resolvedCycle,
+      plan_months: insertedRow?.plan_months ?? resolvedMonths,
+      invoice_number: insertedRow?.invoice_number ?? invoiceNumber,
+      expires_at: insertedRow?.expires_at ?? expiresAt,
+      created_at: insertedRow?.created_at ?? new Date().toISOString(),
+    };
 
     setSuccess(true);
     setTimeout(() => {
@@ -110,8 +183,9 @@ export default function PaymentModal({
       setExpiry('');
       setCvv('');
       onSuccess?.();
+      onPurchaseComplete?.(completedPurchase);
       onClose();
-    }, 2000);
+    }, 1100);
   }
 
   return (
