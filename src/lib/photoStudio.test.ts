@@ -3,16 +3,18 @@ import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  ATTIRE_PRESETS,
   EYEGLASSES_PRESETS,
+  FRAME_PRESETS,
   PHOTO_SIZE_PRESETS,
   PHOTO_OUTFIT_TEMPLATES,
   BACKGROUND_PRESETS,
+  STUDIO_AUTO_ENHANCE_TONE,
   clampDragOffset,
   computeCoverDrawRect,
   computeOutfitOverlayRect,
   computePrintSheetGrid,
   computeSuitMaskCutoffY,
+  shouldChargeStudioAction,
 } from './photoStudio';
 
 test('photo size presets default to 4x6 and include 4x5, 3x4, 2x3, passport, and 1:1 dimensions', () => {
@@ -31,37 +33,40 @@ test('photo size presets default to 4x6 and include 4x5, 3x4, 2x3, passport, and
   assert.equal(fourByFive.heightPx, 1181);
 });
 
-test('formal outfit templates include all 16 local studio assets and exist on disk', () => {
-  assert.equal(PHOTO_OUTFIT_TEMPLATES.length, 16);
+test('formal outfit templates provide 8 transparent studio cutouts that exist on disk', () => {
+  assert.equal(PHOTO_OUTFIT_TEMPLATES.length, 8);
   for (const tpl of PHOTO_OUTFIT_TEMPLATES) {
-    assert.ok(
-      tpl.imageUrl.startsWith('/assets/aistudio/') || tpl.imageUrl.startsWith('/assets/photo-studio/')
-    );
+    assert.ok(tpl.imageUrl.startsWith('/assets/photo-studio/'));
+    assert.equal(tpl.isPreCutout, true);
+    assert.equal(tpl.collarTopFrac, 0);
     const diskPath = path.join(process.cwd(), 'public', tpl.imageUrl.replace(/^\//, ''));
     assert.equal(fs.existsSync(diskPath), true, `Missing outfit asset: ${diskPath}`);
-    if (tpl.isPreCutout) {
-      assert.equal(tpl.collarTopFrac, 0);
-    } else {
-      assert.ok(tpl.collarTopFrac > 0.3 && tpl.collarTopFrac < 0.8);
-    }
   }
 });
 
-test('expanded attire and eyeglasses presets provide rich formal studio options and valid cutout files', () => {
-  assert.ok(ATTIRE_PRESETS.length >= 8);
-  assert.ok(ATTIRE_PRESETS.some((a) => a.id === 'student-uniform'));
-  assert.ok(ATTIRE_PRESETS.some((a) => a.id === 'academic-gown'));
-  assert.ok(EYEGLASSES_PRESETS.length >= 11);
-  assert.ok(EYEGLASSES_PRESETS.some((g) => g.id === 'bold-black-frame'));
-  assert.ok(EYEGLASSES_PRESETS.some((g) => g.id === 'browline-clubmaster'));
-  assert.ok(EYEGLASSES_PRESETS.some((g) => g.id === 'classic-black'));
-  assert.ok(EYEGLASSES_PRESETS.some((g) => g.id === 'gold-round'));
-  for (const gl of EYEGLASSES_PRESETS) {
-    if (gl.imageUrl) {
-      const diskPath = path.join(process.cwd(), 'public', gl.imageUrl.replace(/^\//, ''));
-      assert.equal(fs.existsSync(diskPath), true, `Missing glasses asset: ${diskPath}`);
-    }
+test('eyeglasses presets provide none plus 5 real transparent cutouts and streamlined frames', () => {
+  assert.equal(EYEGLASSES_PRESETS.length, 6);
+  assert.equal(EYEGLASSES_PRESETS[0].id, 'none');
+  const realGlasses = EYEGLASSES_PRESETS.filter((g) => g.id !== 'none');
+  assert.equal(realGlasses.length, 5);
+  for (const gl of realGlasses) {
+    assert.ok(gl.imageUrl && gl.imageUrl.startsWith('/assets/photo-studio/'));
+    const diskPath = path.join(process.cwd(), 'public', gl.imageUrl.replace(/^\//, ''));
+    assert.equal(fs.existsSync(diskPath), true, `Missing glasses asset: ${diskPath}`);
   }
+
+  assert.deepEqual(
+    FRAME_PRESETS.map((f) => f.id),
+    ['none', 'thin-white', 'rounded']
+  );
+});
+
+test('shouldChargeStudioAction charges at most once per portrait session and skips unlimited plans', () => {
+  assert.equal(shouldChargeStudioAction(false, false), true);
+  assert.equal(shouldChargeStudioAction(true, false), false);
+  assert.equal(shouldChargeStudioAction(false, true), false);
+  assert.equal(shouldChargeStudioAction(true, true), false);
+  assert.ok(STUDIO_AUTO_ENHANCE_TONE.brightness >= 100);
 });
 
 test('background presets provide crisp standard studio colors', () => {

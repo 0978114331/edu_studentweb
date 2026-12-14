@@ -93,16 +93,6 @@ export const PHOTO_OUTFIT_TEMPLATES: OutfitTemplate[] = [
     isPreCutout: true,
   },
   {
-    id: 'royal-blue-women-blazer',
-    labelEn: 'Royal Blazer (Women)',
-    labelKm: 'ឈុតខៀវស្រស់ (នារី)',
-    imageUrl: '/assets/photo-studio/outfit-royal-women.png',
-    description: 'Royal blue tailored women blazer with open white collared shirt',
-    collarTopFrac: 0,
-    throatDropFrac: 0.22,
-    isPreCutout: true,
-  },
-  {
     id: 'black-classic-tie',
     labelEn: 'Black Suit · Black Tie',
     labelKm: 'ឈុតខ្មៅ + ក្រវ៉ាត់កខ្មៅ',
@@ -133,31 +123,11 @@ export const PHOTO_OUTFIT_TEMPLATES: OutfitTemplate[] = [
     isPreCutout: true,
   },
   {
-    id: 'navy-dotted-tie',
-    labelEn: 'Suit · Sky Shirt & Tie',
-    labelKm: 'ឈុតខ្មៅ អាវផ្ទៃមេឃ',
-    imageUrl: '/assets/photo-studio/outfit-navy-dotted-tie.png',
-    description: 'Dark formal suit with pale blue collared shirt and dotted navy tie',
-    collarTopFrac: 0,
-    throatDropFrac: 0.16,
-    isPreCutout: true,
-  },
-  {
     id: 'navy-plaid-tie',
     labelEn: 'Navy Suit · Plaid Tie',
     labelKm: 'ឈុតខៀវ + ក្រវ៉ាត់កការ៉ូ',
     imageUrl: '/assets/photo-studio/outfit-navy-plaid-tie.png',
     description: 'Classic navy formal blazer with white dress shirt and plaid blue tie',
-    collarTopFrac: 0,
-    throatDropFrac: 0.15,
-    isPreCutout: true,
-  },
-  {
-    id: 'charcoal-blue-tie',
-    labelEn: 'Slate Suit · Striped Tie',
-    labelKm: 'ឈុតប្រផេះ + ក្រវ៉ាត់កឆ្នូត',
-    imageUrl: '/assets/photo-studio/outfit-charcoal-blue-tie.png',
-    description: 'Slate navy suit with crisp white shirt and striped blue tie',
     collarTopFrac: 0,
     throatDropFrac: 0.15,
     isPreCutout: true,
@@ -181,51 +151,6 @@ export const PHOTO_OUTFIT_TEMPLATES: OutfitTemplate[] = [
     collarTopFrac: 0,
     throatDropFrac: 0.15,
     isPreCutout: true,
-  },
-  {
-    id: 'navy-open-women',
-    labelEn: 'Navy Blazer · Portrait',
-    labelKm: 'អាវធំខៀវ កបើក',
-    imageUrl: '/assets/aistudio/___________________2bc78e2e.jpg',
-    description: 'Navy blue formal blazer with crisp white open-collar dress shirt',
-    collarTopFrac: 0.60,
-    throatDropFrac: 0.24,
-  },
-  {
-    id: 'black-blue-women',
-    labelEn: 'Black Suit · Sky Shirt',
-    labelKm: 'ឈុតខ្មៅ កអាវផ្ទៃមេឃ',
-    imageUrl: '/assets/aistudio/___________b7974c02.jpg',
-    description: 'Black formal blazer with light blue collared dress shirt',
-    collarTopFrac: 0.53,
-    throatDropFrac: 0.22,
-  },
-  {
-    id: 'black-white-classic',
-    labelEn: 'Classic Black Blazer',
-    labelKm: 'ឈុតខ្មៅ កអាវសសុទ្ធ',
-    imageUrl: '/assets/aistudio/__________3c56b9c0.jpg',
-    description: 'Classic black formal suit blazer with crisp white collared shirt',
-    collarTopFrac: 0.49,
-    throatDropFrac: 0.22,
-  },
-  {
-    id: 'charcoal-red-tie',
-    labelEn: 'Suit + Red Tie (Men)',
-    labelKm: 'ឈុតខ្មៅ + ក្រវ៉ាត់កក្រហម',
-    imageUrl: '/assets/aistudio/_________ba985880.jpg',
-    description: 'Dark charcoal formal suit with white dress shirt and red striped necktie',
-    collarTopFrac: 0.50,
-    throatDropFrac: 0.16,
-  },
-  {
-    id: 'black-dark-tie',
-    labelEn: 'Suit + Dark Tie (Men)',
-    labelKm: 'ឈុតខ្មៅ + ក្រវ៉ាត់កខ្មៅ',
-    imageUrl: '/assets/aistudio/___________52db678f.JPG',
-    description: 'Black formal suit with white dress shirt and dark striped necktie',
-    collarTopFrac: 0.51,
-    throatDropFrac: 0.16,
   },
 ];
 
@@ -300,21 +225,11 @@ export const BACKGROUND_PRESETS: BackgroundPreset[] = [
 export const FRAME_PRESETS: FramePreset[] = [
   { id: 'none', labelEn: 'No Frame', labelKm: 'គ្មានស៊ុម' },
   { id: 'thin-white', labelEn: 'Clean Border', labelKm: 'ស៊ុមសស្អាត' },
-  { id: 'classic-double', labelEn: 'Classic Double', labelKm: 'ស៊ុមពីរជាន់' },
   { id: 'rounded', labelEn: 'Soft Rounded', labelKm: 'កែងមូល' },
-  { id: 'studio-card', labelEn: 'Studio Print Card', labelKm: 'កាតស្ទូឌីយោ' },
 ];
 
 export const ATTIRE_PRESETS: AttirePreset[] = [
   { id: 'none', labelEn: 'Original Outfit', labelKm: 'សម្លៀកបំពាក់ដើម' },
-  { id: 'navy-suit', labelEn: 'Navy Suit + Tie', labelKm: 'អាវធំខៀវ + ក្រវ៉ាត់ក' },
-  { id: 'black-blazer', labelEn: 'Black Blazer + Tie', labelKm: 'អាវធំខ្មៅ + ក្រវ៉ាត់ក' },
-  { id: 'white-shirt', labelEn: 'Formal White Shirt', labelKm: 'អាវសាច់ក្រណាត់ស' },
-  { id: 'student-uniform', labelEn: 'Khmer Student Uniform', labelKm: 'ឯកសណ្ឋានសិស្ស (អាវស + ផ្លាក)' },
-  { id: 'sky-shirt', labelEn: 'Sky Blue Dress Shirt', labelKm: 'អាវកបើកពណ៌ផ្ទៃមេឃ' },
-  { id: 'emerald-blazer', labelEn: 'Emerald Studio Blazer', labelKm: 'អាវធំបៃតងចាស់ (ផ្លូវការ)' },
-  { id: 'burgundy-vest', labelEn: 'Charcoal Suit + Gold Tie', labelKm: 'ឈុតប្រផេះ + ក្រវ៉ាត់កមាស' },
-  { id: 'academic-gown', labelEn: 'Graduation Gown', labelKm: 'ឈុតទទួលសញ្ញាបត្រ' },
 ];
 
 export const EYEGLASSES_PRESETS: EyeglassesPreset[] = [
@@ -354,12 +269,22 @@ export const EYEGLASSES_PRESETS: EyeglassesPreset[] = [
     swatchColor: '#0f172a',
     imageUrl: '/assets/photo-studio/glasses-browline-tint.png',
   },
-  { id: 'classic-black', labelEn: 'Classic Black', labelKm: 'ស៊ុមខ្មៅស្តង់ដារ', swatchColor: '#111827' },
-  { id: 'gold-round', labelEn: 'Gold Wire Round', labelKm: 'វែនតាមូលពណ៌មាស', swatchColor: '#d97706' },
-  { id: 'rimless-modern', labelEn: 'Silver Rimless', labelKm: 'វែនតាគ្មានស៊ុមទំនើប', swatchColor: '#94a3b8' },
-  { id: 'tortoise-scholar', labelEn: 'Tortoise Scholar', labelKm: 'វែនតាត្នោតបណ្ឌិត', swatchColor: '#78350f' },
-  { id: 'cat-eye-navy', labelEn: 'Navy Executive', labelKm: 'វែនតាខៀវទំនើប', swatchColor: '#1e3a8a' },
 ];
+
+export const STUDIO_AUTO_ENHANCE_TONE = {
+  brightness: 106,
+  contrast: 105,
+  saturation: 105,
+  edgeSoftness: 0.28,
+} as const;
+
+export function shouldChargeStudioAction(
+  hasChargedCurrentPhoto: boolean,
+  isUnlimitedPlan: boolean
+): boolean {
+  if (isUnlimitedPlan) return false;
+  return !hasChargedCurrentPhoto;
+}
 
 export function clampDragOffset(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return 0;
