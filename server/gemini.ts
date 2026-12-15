@@ -12,7 +12,7 @@ import {
   type GroundingChunkLike,
 } from './aiPrompts.ts';
 
-const MODEL_CANDIDATES = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'] as const;
+const MODEL_CANDIDATES = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-2.5-flash'] as const;
 const TRANSCRIBE_MODEL_CANDIDATES = [
   'gemini-3.5-transcribe',
   'gemini-4-hydrogen',
@@ -275,39 +275,30 @@ export async function transcribeAudioWithGemini(params: {
 
   let lastError: unknown;
   for (const candidateModel of TRANSCRIBE_MODEL_CANDIDATES) {
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      try {
-        const response = await ai.models.generateContent({
-          model: candidateModel,
-          contents: {
-            parts: [
-              {
-                inlineData: {
-                  mimeType: safeMime,
-                  data: params.audioBase64,
-                },
+    try {
+      const response = await ai.models.generateContent({
+        model: candidateModel,
+        contents: {
+          parts: [
+            {
+              inlineData: {
+                mimeType: safeMime,
+                data: params.audioBase64,
               },
-              { text: hint },
-            ],
-          },
-        });
-        const text = extractResponseText(response).trim();
-        if (text) {
-          return { text, model: candidateModel };
-        }
-        lastError = new Error('No speech detected in the audio.');
-        break;
-      } catch (err) {
-        lastError = err;
-        if (isAuthOrConfigError(err)) {
-          throw err;
-        }
-        if (!isRateLimitOrTransientError(err)) {
-          break;
-        }
-        if (attempt < 2) {
-          await new Promise((resolve) => setTimeout(resolve, 450 * attempt));
-        }
+            },
+            { text: hint },
+          ],
+        },
+      });
+      const text = extractResponseText(response).trim();
+      if (text) {
+        return { text, model: candidateModel };
+      }
+      lastError = new Error('No speech detected in the audio.');
+    } catch (err) {
+      lastError = err;
+      if (isAuthOrConfigError(err)) {
+        throw err;
       }
     }
   }

@@ -119,12 +119,14 @@ test('Vercel /api/ai/tool handler enforces POST and validates empty input cleanl
   assert.equal(badRes.status, 400);
 });
 
-test('Vercel /api/ai/image handler enforces POST, missing OpenAI key check, and request validation', async () => {
+test('Vercel /api/ai/image handler enforces POST, missing keys check, and request validation', async () => {
   const wrong = await invokeHandler(imageHandler, 'GET');
   assert.equal(wrong.status, 405);
 
   const prevOpenAi = process.env.OPENAI_API_KEY;
+  const prevGemini = process.env.GEMINI_API_KEY;
   delete process.env.OPENAI_API_KEY;
+  delete process.env.GEMINI_API_KEY;
   try {
     const missing = await invokeHandler(imageHandler, 'POST', { mode: 'generate', prompt: 'A sunset' });
     assert.equal(missing.status, 503);
@@ -150,10 +152,15 @@ test('Vercel /api/ai/image handler enforces POST, missing OpenAI key check, and 
     } else {
       process.env.OPENAI_API_KEY = prevOpenAi;
     }
+    if (prevGemini === undefined) {
+      delete process.env.GEMINI_API_KEY;
+    } else {
+      process.env.GEMINI_API_KEY = prevGemini;
+    }
   }
 });
 
-test('Vercel /api/ai/transcribe enforces POST, audio validation, and API key checks', async () => {
+test('Vercel /api/ai/transcribe enforces POST, codec-aware audio validation, and API key checks', async () => {
   const wrong = await invokeHandler(transcribeHandler, 'GET');
   assert.equal(wrong.status, 405);
 
@@ -179,6 +186,19 @@ test('Vercel /api/ai/transcribe enforces POST, audio validation, and API key che
       mimeType: 'audio/webm',
     });
     assert.equal(missing.status, 503);
+
+    // iOS Safari video/mp4 or m4a with codec suffix must normalize to audio/mp4 and reach 503 (not 400 BAD_AUDIO)
+    const iosMime = await invokeHandler(transcribeHandler, 'POST', {
+      audioBase64: 'AAAA',
+      mimeType: 'video/mp4;codecs=avc1',
+    });
+    assert.equal(iosMime.status, 503);
+
+    const m4aMime = await invokeHandler(transcribeHandler, 'POST', {
+      audioBase64: 'AAAA',
+      mimeType: 'audio/x-m4a;codecs=mp4a.40.2',
+    });
+    assert.equal(m4aMime.status, 503);
   } finally {
     if (prevGemini !== undefined) process.env.GEMINI_API_KEY = prevGemini;
     if (prevOpenAi !== undefined) process.env.OPENAI_API_KEY = prevOpenAi;

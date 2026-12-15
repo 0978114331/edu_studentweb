@@ -35,11 +35,12 @@ import {
 } from '@/lib/lmsEngine';
 import { computeDaysRemaining } from '@/lib/subscriptionEngine';
 import InvoiceModal from '@/components/InvoiceModal';
+import StudioTemplatesManagerCard from '@/components/StudioTemplatesManagerCard';
 
 export default function DashboardPage() {
   const { session, profile, loading } = useAuth();
   const { lang, t } = useLang();
-  const { content } = useSiteContent();
+  const { content, refresh: refreshContent } = useSiteContent();
   const { courses, posts, userProgress } = useEducation();
   const [favorites, setFavorites] = useState<AITool[]>([]);
   const [recent, setRecent] = useState<AITool[]>([]);
@@ -243,6 +244,17 @@ export default function DashboardPage() {
             color="rose"
           />
         </div>
+
+        {/* Admin Quick Outfit & Studio Template Upload (Synced to Supabase) */}
+        {isAdmin && (
+          <section className="mb-8" data-testid="dashboard-studio-upload">
+            <StudioTemplatesManagerCard
+              content={content}
+              lang={lang}
+              onSaved={() => refreshContent()}
+            />
+          </section>
+        )}
 
         {/* Plan banner */}
         {!isPro && (

@@ -5,7 +5,8 @@ import { isOpenAiConfigured, transcribeAudioWithOpenAi } from '../_lib/openai';
 import {
   cleanBilingualTranscript,
   detectTranscriptLanguage,
-} from '../../src/lib/transcriptClean';
+  normalizeAudioMime,
+} from '../_lib/transcriptClean';
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.statusCode = status;
@@ -58,8 +59,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
 
     const audioBase64 = typeof body.audioBase64 === 'string' ? body.audioBase64.trim() : '';
-    const rawMime = typeof body.mimeType === 'string' ? body.mimeType.trim().toLowerCase() : 'audio/webm';
-    const mimeType = rawMime === 'video/mp4' ? 'audio/mp4' : rawMime;
+    const rawMime = typeof body.mimeType === 'string' ? body.mimeType : 'audio/webm';
+    const mimeType = normalizeAudioMime(rawMime);
     const lang = typeof body.lang === 'string' ? body.lang : undefined;
 
     if (!audioBase64 || audioBase64.length > 16_000_000) {

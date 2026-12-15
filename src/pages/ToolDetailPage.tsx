@@ -33,7 +33,6 @@ import { useAuth } from '@/context/AuthContext';
 import { useLang } from '@/context/LanguageContext';
 import {
   generateAiImage,
-  runAiToolDetailed,
   streamAssistantChat,
   transcribeVoiceAudio,
   type AiChatMessage,
@@ -500,44 +499,6 @@ export default function ToolDetailPage() {
               imageUrl: generated.imageDataUrl,
               engine: generated.engine,
               model: generated.model,
-            };
-          }
-          return updated;
-        });
-
-        if (!isCatalogFallbackId(tool.id)) {
-          await supabase
-            .from('usage_logs')
-            .insert({ tool_id: tool.id, user_id: session.user.id });
-        }
-        setUsageToday((u) => u + 1);
-      } else if (tool.slug === 'ai-voice-report') {
-        const detailed = await runAiToolDetailed({
-          slug: tool.slug,
-          name: tool.name,
-          description: tool.description,
-          input: content,
-          attachments: attached.map(({ name, mimeType, kind, data }) => ({
-            name,
-            mimeType,
-            kind,
-            data,
-          })),
-          lang,
-          signal: controller.signal,
-        });
-
-        receivedAnyText = true;
-        setMessages((prev) => {
-          const updated = [...prev];
-          const lastIdx = updated.length - 1;
-          if (lastIdx >= 0 && updated[lastIdx].role === 'assistant') {
-            updated[lastIdx] = {
-              ...updated[lastIdx],
-              content: detailed.output,
-              engine: detailed.engine,
-              model: detailed.model,
-              enginesUsed: detailed.enginesUsed,
             };
           }
           return updated;

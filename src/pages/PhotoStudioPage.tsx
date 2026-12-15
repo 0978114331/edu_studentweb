@@ -111,6 +111,7 @@ export default function PhotoStudioPage() {
   const outfitInputRef = useRef<HTMLInputElement>(null);
   const hairstyleInputRef = useRef<HTMLInputElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const nodeOutputCanvasRef = useRef<HTMLCanvasElement>(null);
   const beforeCanvasRef = useRef<HTMLCanvasElement>(null);
   const stageBoxRef = useRef<HTMLDivElement>(null);
   const studioWorkspaceRef = useRef<HTMLDivElement>(null);
@@ -862,6 +863,18 @@ export default function PhotoStudioPage() {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     renderComposition(ctx, canvas.width, canvas.height, showGuides);
+
+    const nodePreview = nodeOutputCanvasRef.current;
+    if (nodePreview) {
+      const previewScale = Math.min(1, 360 / Math.max(activePreset.widthPx, activePreset.heightPx));
+      nodePreview.width = Math.max(120, Math.round(activePreset.widthPx * previewScale));
+      nodePreview.height = Math.max(120, Math.round(activePreset.heightPx * previewScale));
+      const nCtx = nodePreview.getContext('2d');
+      if (nCtx) {
+        nCtx.clearRect(0, 0, nodePreview.width, nodePreview.height);
+        nCtx.drawImage(canvas, 0, 0, nodePreview.width, nodePreview.height);
+      }
+    }
   }, [activePreset, renderComposition, showGuides]);
 
   useEffect(() => {
@@ -1358,17 +1371,16 @@ export default function PhotoStudioPage() {
             </div>
           </div>
 
-          {/* Dotted Node Canvas Workspace */}
+          {/* Dotted Animated Network Node-Flow Pipeline */}
           <div
-            className="relative p-4 sm:p-6 overflow-hidden"
+            className="relative p-3.5 sm:p-5 overflow-hidden"
             style={{
               backgroundImage:
-                'radial-gradient(rgba(148, 163, 184, 0.34) 1.2px, transparent 1.2px)',
+                'radial-gradient(rgba(148, 163, 184, 0.32) 1.2px, transparent 1.2px)',
               backgroundSize: '18px 18px',
             }}
           >
-            {/* Desktop Horizontal Pipeline with Dotted Connectors */}
-            <div className="grid grid-cols-2 lg:grid-cols-12 gap-3 lg:gap-2 items-center">
+            <div className="grid grid-cols-2 lg:grid-cols-12 gap-3 lg:gap-1.5 items-center">
               {/* Node 1: ORIGINAL PHOTO */}
               <div className="col-span-1 lg:col-span-2">
                 <button
@@ -1380,7 +1392,7 @@ export default function PhotoStudioPage() {
                     <span className="text-[10px] font-extrabold uppercase tracking-wider text-sky-600 dark:text-sky-400">
                       {isKm ? 'រូបភាពដើម' : 'ORIGINAL PHOTO'}
                     </span>
-                    <ImagePlus className="w-3.5 h-3.5 text-sky-500 opacity-75 group-hover:opacity-100" />
+                    <ImagePlus className="w-3.5 h-3.5 text-sky-500 opacity-80 group-hover:opacity-100" />
                   </div>
                   <div className="aspect-[3/4] w-full rounded-xl overflow-hidden bg-slate-100 dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700">
                     <img
@@ -1395,33 +1407,41 @@ export default function PhotoStudioPage() {
                 </button>
               </div>
 
-              {/* Dashed SVG Connector 1 (Desktop only) */}
+              {/* Animated Network Connector 1 (Desktop) */}
               <div className="hidden lg:flex lg:col-span-1 items-center justify-center" aria-hidden="true">
                 <svg viewBox="0 0 64 180" className="w-full h-40 overflow-visible">
-                  <path
-                    d="M 2 90 C 26 90, 26 24, 62 24"
-                    fill="none"
-                    stroke="#38bdf8"
-                    strokeWidth="2.4"
-                    strokeDasharray="5 5"
-                    strokeLinecap="round"
-                  />
-                  <path
-                    d="M 2 90 L 62 90"
-                    fill="none"
-                    stroke="#f43f5e"
-                    strokeWidth="2.4"
-                    strokeDasharray="5 5"
-                    strokeLinecap="round"
-                  />
-                  <path
-                    d="M 2 90 C 26 90, 26 156, 62 156"
-                    fill="none"
-                    stroke="#f59e0b"
-                    strokeWidth="2.4"
-                    strokeDasharray="5 5"
-                    strokeLinecap="round"
-                  />
+                  {[
+                    { d: 'M 2 90 C 26 90, 26 24, 62 24', stroke: '#38bdf8', dur: '1.8s' },
+                    { d: 'M 2 90 L 62 90', stroke: '#f43f5e', dur: '2.1s' },
+                    { d: 'M 2 90 C 26 90, 26 156, 62 156', stroke: '#f59e0b', dur: '2.4s' },
+                  ].map((edge) => (
+                    <g key={edge.d}>
+                      <path
+                        d={edge.d}
+                        fill="none"
+                        stroke={edge.stroke}
+                        strokeOpacity={0.28}
+                        strokeWidth="2.4"
+                        strokeLinecap="round"
+                      />
+                      <path
+                        d={edge.d}
+                        fill="none"
+                        stroke={edge.stroke}
+                        strokeWidth="2.2"
+                        strokeDasharray="6 6"
+                        strokeLinecap="round"
+                        className={isProcessingAi ? 'animate-edu-net-flow-fast' : 'animate-edu-net-flow'}
+                      />
+                      <circle r={isProcessingAi ? 3.8 : 2.8} fill={edge.stroke}>
+                        <animateMotion
+                          dur={isProcessingAi ? '0.85s' : edge.dur}
+                          repeatCount="indefinite"
+                          path={edge.d}
+                        />
+                      </circle>
+                    </g>
+                  ))}
                 </svg>
               </div>
 
@@ -1552,39 +1572,88 @@ export default function PhotoStudioPage() {
                 </button>
               </div>
 
-              {/* Dashed SVG Connector 2 (Desktop only) */}
+              {/* Animated Network Connector 2 (Desktop) */}
               <div className="hidden lg:flex lg:col-span-1 items-center justify-center" aria-hidden="true">
                 <svg viewBox="0 0 64 180" className="w-full h-40 overflow-visible">
-                  <path
-                    d="M 2 24 C 36 24, 36 90, 62 90"
-                    fill="none"
-                    stroke="#38bdf8"
-                    strokeWidth="2.4"
-                    strokeDasharray="5 5"
-                    strokeLinecap="round"
-                  />
-                  <path
-                    d="M 2 90 L 62 90"
-                    fill="none"
-                    stroke="#f43f5e"
-                    strokeWidth="2.4"
-                    strokeDasharray="5 5"
-                    strokeLinecap="round"
-                  />
-                  <path
-                    d="M 2 156 C 36 156, 36 90, 62 90"
-                    fill="none"
-                    stroke="#f59e0b"
-                    strokeWidth="2.4"
-                    strokeDasharray="5 5"
-                    strokeLinecap="round"
-                  />
+                  {[
+                    { d: 'M 2 24 C 36 24, 36 90, 62 90', stroke: '#38bdf8', dur: '1.9s' },
+                    { d: 'M 2 90 L 62 90', stroke: '#f43f5e', dur: '2.2s' },
+                    { d: 'M 2 156 C 36 156, 36 90, 62 90', stroke: '#f59e0b', dur: '2.5s' },
+                  ].map((edge) => (
+                    <g key={edge.d}>
+                      <path
+                        d={edge.d}
+                        fill="none"
+                        stroke={edge.stroke}
+                        strokeOpacity={0.28}
+                        strokeWidth="2.4"
+                        strokeLinecap="round"
+                      />
+                      <path
+                        d={edge.d}
+                        fill="none"
+                        stroke={edge.stroke}
+                        strokeWidth="2.2"
+                        strokeDasharray="6 6"
+                        strokeLinecap="round"
+                        className={isProcessingAi ? 'animate-edu-net-flow-fast' : 'animate-edu-net-flow'}
+                      />
+                      <circle r={isProcessingAi ? 3.8 : 2.8} fill={edge.stroke}>
+                        <animateMotion
+                          dur={isProcessingAi ? '0.85s' : edge.dur}
+                          repeatCount="indefinite"
+                          path={edge.d}
+                        />
+                      </circle>
+                    </g>
+                  ))}
+                </svg>
+              </div>
+
+              {/* Mobile Converging Animated Network Connector */}
+              <div className="col-span-2 lg:hidden flex items-center justify-center -my-1" aria-hidden="true">
+                <svg viewBox="0 0 280 34" className="w-full max-w-[260px] h-8 overflow-visible">
+                  {[
+                    { d: 'M 55 2 C 55 18, 140 12, 140 32', stroke: '#38bdf8', dur: '1.6s' },
+                    { d: 'M 225 2 C 225 18, 140 12, 140 32', stroke: '#6366f1', dur: '1.8s' },
+                  ].map((edge) => (
+                    <g key={edge.d}>
+                      <path
+                        d={edge.d}
+                        fill="none"
+                        stroke={edge.stroke}
+                        strokeOpacity={0.3}
+                        strokeWidth="2.2"
+                        strokeLinecap="round"
+                      />
+                      <path
+                        d={edge.d}
+                        fill="none"
+                        stroke={edge.stroke}
+                        strokeWidth="2"
+                        strokeDasharray="5 5"
+                        strokeLinecap="round"
+                        className={isProcessingAi ? 'animate-edu-net-flow-fast' : 'animate-edu-net-flow'}
+                      />
+                      <circle r="3" fill={edge.stroke}>
+                        <animateMotion
+                          dur={isProcessingAi ? '0.8s' : edge.dur}
+                          repeatCount="indefinite"
+                          path={edge.d}
+                        />
+                      </circle>
+                    </g>
+                  ))}
                 </svg>
               </div>
 
               {/* Node 3: BACKGROUND #hex */}
-              <div className="col-span-1 lg:col-span-2">
-                <div className="rounded-2xl border-2 border-indigo-400/90 bg-white dark:bg-slate-900 p-2.5 shadow-sm">
+              <div className="col-span-2 sm:col-span-1 lg:col-span-2">
+                <button
+                  type="button"
+                  onClick={() => studioWorkspaceRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })}
+                  className="w-full text-left rounded-2xl border-2 border-indigo-400/90 bg-white dark:bg-slate-900 p-2.5 shadow-sm hover:shadow-md transition"
+                >
                   <div className="flex items-center justify-between gap-1 mb-1.5">
                     <span className="text-[10px] font-extrabold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
                       {isKm ? 'ផ្ទៃខាងក្រោយ' : 'BACKGROUND'}
@@ -1594,7 +1663,7 @@ export default function PhotoStudioPage() {
                     </span>
                   </div>
                   <div
-                    className="aspect-[4/4.2] w-full rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 flex items-center justify-center relative"
+                    className="aspect-[4/3.6] lg:aspect-[4/4.2] w-full rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 flex items-center justify-center relative"
                     style={{
                       background: spotlight
                         ? `radial-gradient(circle at 50% 42%, ${bgColor}dd 0%, ${bgColor} 70%)`
@@ -1604,7 +1673,7 @@ export default function PhotoStudioPage() {
                     <img
                       src={sourcePreviewUrl}
                       alt="Background preview"
-                      className="w-[74%] h-[88%] object-cover object-top rounded-t-xl shadow-md border border-white/30"
+                      className="w-[62%] lg:w-[74%] h-[88%] object-cover object-top rounded-t-xl shadow-md border border-white/30"
                     />
                   </div>
                   <div className="mt-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 truncate text-center">
@@ -1617,32 +1686,68 @@ export default function PhotoStudioPage() {
                       : 'Custom Studio'}
                     {spotlight ? (isKm ? ' · ពន្លឺស្អាត' : ' · Soft Light') : ''}
                   </div>
-                </div>
+                </button>
               </div>
 
-              {/* Dashed SVG Connector 3 + Node 4: STUDIO AI ENGINE */}
-              <div className="col-span-1 lg:col-span-2 flex items-center gap-2">
-                <div className="hidden lg:block w-5 shrink-0" aria-hidden="true">
-                  <svg viewBox="0 0 24 20" className="w-full h-5">
+              {/* Node 4: STUDIO AI ENGINE (Full 2-col on mobile so Generate button never collides with AI Tutor FAB) */}
+              <div className="col-span-2 sm:col-span-1 lg:col-span-2 flex items-center gap-1.5">
+                <div className="hidden lg:block w-6 shrink-0" aria-hidden="true">
+                  <svg viewBox="0 0 28 24" className="w-full h-6 overflow-visible">
                     <line
                       x1="0"
-                      y1="10"
-                      x2="24"
-                      y2="10"
+                      y1="12"
+                      x2="28"
+                      y2="12"
+                      stroke="#6366f1"
+                      strokeOpacity="0.3"
+                      strokeWidth="2.4"
+                    />
+                    <line
+                      x1="0"
+                      y1="12"
+                      x2="28"
+                      y2="12"
                       stroke="#6366f1"
                       strokeWidth="2.4"
-                      strokeDasharray="4 4"
+                      strokeDasharray="5 5"
+                      className={isProcessingAi ? 'animate-edu-net-flow-fast' : 'animate-edu-net-flow'}
                     />
+                    <circle r="3" fill="#6366f1">
+                      <animateMotion
+                        dur={isProcessingAi ? '0.6s' : '1.4s'}
+                        repeatCount="indefinite"
+                        path="M 0 12 L 28 12"
+                      />
+                    </circle>
                   </svg>
                 </div>
 
                 <div className="flex-1 rounded-2xl border-2 border-violet-400/90 bg-white dark:bg-slate-900 p-3 shadow-sm text-center">
                   <div className="flex items-center justify-center gap-1 text-[11px] font-extrabold text-slate-800 dark:text-slate-100">
                     <Cpu className="w-3.5 h-3.5 text-violet-500" />
-                    <span>{isKm ? 'ម៉ាស៊ីន AI' : 'Studio AI'}</span>
+                    <span>{isKm ? 'ម៉ាស៊ីន AI ស្ទូឌីយោ' : 'Studio AI'}</span>
                   </div>
-                  <div className="text-[10px] font-semibold text-amber-600 dark:text-amber-400 mt-0.5 truncate">
-                    {preferredEngine === 'auto'
+                  <div
+                    data-testid="studio-stage-label"
+                    className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-400 mt-0.5 truncate"
+                  >
+                    {isProcessingAi
+                      ? aiPipelineProgress < 35
+                        ? isKm
+                          ? '១/៤ · កំពុងផ្តាច់ Background'
+                          : 'Step 1/4 · BG Cutout'
+                        : aiPipelineProgress < 65
+                        ? isKm
+                          ? '២/៤ · កំពុងបំពាក់ឈុត & សក់'
+                          : 'Step 2/4 · Style Blend'
+                        : isKm
+                        ? '៣/៤ · កំពុងកែពន្លឺស្ទូឌីយោ'
+                        : 'Step 3/4 · Studio Light'
+                      : aiResultReady || cutoutMask
+                      ? isKm
+                        ? '៤/៤ · រួចរាល់ (300 DPI)'
+                        : 'Step 4/4 · Print Ready'
+                      : preferredEngine === 'auto'
                       ? 'Gemini Cloud + OpenAI'
                       : preferredEngine === 'gemini'
                       ? 'Gemini Cloud · Failover'
@@ -1650,8 +1755,8 @@ export default function PhotoStudioPage() {
                   </div>
 
                   {/* Live SVG Progress Ring */}
-                  <div className="relative w-16 h-16 mx-auto my-2.5 flex items-center justify-center">
-                    <svg className="w-16 h-16 -rotate-90" viewBox="0 0 68 68">
+                  <div className="relative w-14 h-14 mx-auto my-2 flex items-center justify-center">
+                    <svg className="w-14 h-14 -rotate-90" viewBox="0 0 68 68">
                       <circle
                         cx="34"
                         cy="34"
@@ -1684,34 +1789,78 @@ export default function PhotoStudioPage() {
 
                   <button
                     type="button"
+                    data-testid="one-click-studio-ai"
                     onClick={handleOneClickStudioEnhance}
                     disabled={!sourceImg || isProcessingAi}
-                    className="w-full rounded-xl bg-gradient-to-r from-brand-600 to-indigo-600 hover:from-brand-700 hover:to-indigo-700 text-white text-[11px] font-bold py-2 px-2.5 shadow-sm transition disabled:opacity-60"
+                    className="w-full rounded-xl bg-gradient-to-r from-brand-600 to-indigo-600 hover:from-brand-700 hover:to-indigo-700 text-white text-xs font-bold py-2.5 px-3 min-h-[42px] shadow-sm transition disabled:opacity-60 inline-flex items-center justify-center gap-1.5"
                   >
+                    <Sparkles className={`w-3.5 h-3.5 ${isProcessingAi ? 'animate-spin' : ''}`} />
                     {isProcessingAi
                       ? isKm
                         ? 'កំពុងដំណើរការ...'
                         : 'Generating...'
+                      : selectedTemplateId || hasHairstyleActive || hasGlassesActive
+                      ? isKm
+                        ? 'បង្កើតស្អាត + ប្តូរស្តាយ (១ ចុច)'
+                        : 'Generate Studio & Style'
                       : isKm
                       ? 'បង្កើតស្អាត (១ ចុច)'
                       : 'Generate Studio'}
                   </button>
+
+                  <div className="mt-2 flex items-center justify-center gap-1.5 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={handleAiRetouchPortrait}
+                      disabled={!sourceImg || isProcessingAi}
+                      className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-[10px] font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+                    >
+                      {isAiRetouching ? t('photo.aiRetouchRunning') : t('photo.aiRetouch')}
+                    </button>
+                    {(cutoutMask || preTryOnImg) && (
+                      <button
+                        type="button"
+                        onClick={handleRestoreOriginal}
+                        className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-[10px] font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1"
+                      >
+                        <Undo2 className="w-3 h-3" />
+                        {t('photo.restoreBg')}
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
 
-              {/* Node 5: GENERATED OUTPUT */}
-              <div className="col-span-2 lg:col-span-2 flex items-center gap-2">
-                <div className="hidden lg:block w-5 shrink-0" aria-hidden="true">
-                  <svg viewBox="0 0 24 20" className="w-full h-5">
+              {/* Node 5: GENERATED OUTPUT (Live Composed Preview — never an empty box) */}
+              <div className="col-span-2 lg:col-span-2 flex items-center gap-1.5">
+                <div className="hidden lg:block w-6 shrink-0" aria-hidden="true">
+                  <svg viewBox="0 0 28 24" className="w-full h-6 overflow-visible">
                     <line
                       x1="0"
-                      y1="10"
-                      x2="24"
-                      y2="10"
+                      y1="12"
+                      x2="28"
+                      y2="12"
+                      stroke="#10b981"
+                      strokeOpacity="0.3"
+                      strokeWidth="2.4"
+                    />
+                    <line
+                      x1="0"
+                      y1="12"
+                      x2="28"
+                      y2="12"
                       stroke="#10b981"
                       strokeWidth="2.4"
-                      strokeDasharray="4 4"
+                      strokeDasharray="5 5"
+                      className={isProcessingAi ? 'animate-edu-net-flow-fast' : 'animate-edu-net-flow'}
                     />
+                    <circle r="3" fill="#10b981">
+                      <animateMotion
+                        dur={isProcessingAi ? '0.6s' : '1.4s'}
+                        repeatCount="indefinite"
+                        path="M 0 12 L 28 12"
+                      />
+                    </circle>
                   </svg>
                 </div>
 
@@ -1719,54 +1868,61 @@ export default function PhotoStudioPage() {
                   className={`flex-1 rounded-2xl border-2 p-2.5 shadow-sm transition ${
                     aiResultReady || cutoutMask
                       ? 'border-emerald-400 bg-white dark:bg-slate-900'
-                      : 'border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/90 dark:bg-slate-900/60'
+                      : 'border-emerald-300/70 dark:border-emerald-800/70 bg-white/95 dark:bg-slate-900/90'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-1 mb-1.5">
-                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                    <span className="inline-flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                      {(aiResultReady || cutoutMask) && <CheckCircle2 className="w-3 h-3" />}
                       {isKm ? 'លទ្ធផល 4×6' : 'GENERATED OUTPUT'}
                     </span>
                     <span className="text-[10px] font-bold text-slate-500 tabular-nums">
                       {activePreset.dimensionsCm}
                     </span>
                   </div>
-                  <div className="aspect-[4/4.2] w-full rounded-xl bg-slate-100/90 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700 flex flex-col items-center justify-center p-2 text-center">
-                    {isProcessingAi ? (
-                      <>
-                        <Sparkles className="w-6 h-6 text-brand-500 animate-spin mb-1.5" />
-                        <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                          {isKm ? 'កំពុងរៀបចំលទ្ធផល...' : 'Synthesizing HD...'}
+                  <div className="relative aspect-[3/4] max-h-[168px] lg:max-h-none mx-auto w-full max-w-[140px] lg:max-w-none rounded-xl overflow-hidden bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 flex items-center justify-center">
+                    <canvas
+                      ref={nodeOutputCanvasRef}
+                      data-testid="node-output-preview-canvas"
+                      className="w-full h-full object-contain block"
+                    />
+                    {isProcessingAi && (
+                      <div className="absolute inset-0 bg-slate-950/65 backdrop-blur-xs flex flex-col items-center justify-center p-2 text-center text-white">
+                        <Sparkles className="w-5 h-5 text-sky-400 animate-spin mb-1" />
+                        <span className="text-[10px] font-bold">
+                          {isKm ? 'កំពុងសំយោគ HD...' : 'Synthesizing...'}
                         </span>
-                      </>
-                    ) : aiResultReady || cutoutMask ? (
-                      <>
-                        <CheckCircle2 className="w-6 h-6 text-emerald-500 mb-1" />
-                        <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
-                          {isKm ? 'រួចរាល់សម្រាប់ព្រីន!' : 'Print Ready HD'}
-                        </span>
-                        {lastEngineMeta && (
-                          <span className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
-                            {lastEngineMeta.fallbackFrom
-                              ? `${lastEngineMeta.engine.toUpperCase()} (Failover)`
-                              : lastEngineMeta.engine.toUpperCase()}
-                          </span>
-                        )}
-                      </>
-                    ) : (
-                      <>
-                        <Printer className="w-5 h-5 text-slate-400 mb-1" />
-                        <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                          {isKm ? 'អាចព្រីន ១ ឬ ៨ រូប' : 'Ready (1 or 8-Up)'}
-                        </span>
-                      </>
+                      </div>
                     )}
                   </div>
                   <div className="mt-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 text-center truncate">
-                    {isKm ? 'ខ្នាតពិត · 300 DPI' : 'Exact cm · 300 DPI'}
+                    {lastEngineMeta
+                      ? `${lastEngineMeta.engine.toUpperCase()} · 300 DPI`
+                      : isKm
+                      ? 'ខ្នាតពិត · 300 DPI (1 ឬ 8 រូប)'
+                      : 'Exact cm · 300 DPI (1 or 8-Up)'}
                   </div>
                 </div>
               </div>
             </div>
+
+            {(bgError || tryOnError) && (
+              <div className="mt-3 rounded-xl border border-rose-200 dark:border-rose-800/70 bg-rose-50/95 dark:bg-rose-950/50 px-3.5 py-2.5 flex items-start justify-between gap-3">
+                <p className="text-xs text-rose-700 dark:text-rose-300 leading-relaxed">
+                  {bgError || tryOnError}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBgError(null);
+                    setTryOnError(null);
+                  }}
+                  className="text-xs font-semibold text-rose-500 hover:text-rose-700 shrink-0"
+                >
+                  ×
+                </button>
+              </div>
+            )}
           </div>
         </section>
 
@@ -2119,91 +2275,19 @@ export default function PhotoStudioPage() {
 
           {/* Right Controls Deck */}
           <div className="lg:col-span-7 space-y-4">
-            {/* Compact 1-Click Studio AI Quick Actions */}
-            <section className="glass rounded-2xl shadow-soft p-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                    <Sparkles className="w-4 h-4 text-brand-500" />
-                    {isKm ? 'កែរូបស្ទូឌីយោ AI (១ ចុចស្អាត)' : '1-Click Studio AI'}
-                  </h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    {isKm
-                      ? 'ផ្តាច់ Background បំពាក់ឈុត ម៉ូតសក់ និងវែនតាក្នុង ១ លើក (Gemini + OpenAI សហការ)។'
-                      : 'Cut out background, blend outfit, hairstyle & glasses in one photorealistic pass.'}
-                  </p>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    data-testid="one-click-studio-ai"
-                    onClick={handleOneClickStudioEnhance}
-                    disabled={!sourceImg || isProcessingAi}
-                    className="btn-primary text-xs !py-2 !px-3.5 min-h-[42px] shrink-0 disabled:opacity-60"
-                  >
-                    <Sparkles className={`w-4 h-4 ${isProcessingAi ? 'animate-spin' : ''}`} />
-                    {isRemovingBg || isAiBlendingOutfit
-                      ? isKm
-                        ? 'កំពុងដំណើរការ...'
-                        : 'Processing...'
-                      : selectedTemplateId || hasHairstyleActive || hasGlassesActive
-                      ? isKm
-                        ? 'កែរូប + ប្តូរស្តាយ AI'
-                        : '1-Click Studio & Style'
-                      : isKm
-                      ? 'ផ្តាច់ផ្ទៃ & កែស្ទូឌីយោ'
-                      : '1-Click Cutout & Studio'}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={handleAiRetouchPortrait}
-                    disabled={!sourceImg || isProcessingAi}
-                    className="btn-outline text-xs !py-2 !px-3 min-h-[42px] shrink-0 disabled:opacity-60"
-                  >
-                    <Sparkles className={`w-3.5 h-3.5 text-brand-500 ${isAiRetouching ? 'animate-spin' : ''}`} />
-                    {isAiRetouching ? t('photo.aiRetouchRunning') : t('photo.aiRetouch')}
-                  </button>
-
-                  {(cutoutMask || preTryOnImg) && (
-                    <button
-                      type="button"
-                      onClick={handleRestoreOriginal}
-                      className="btn-outline text-xs !py-2 !px-3 min-h-[42px] shrink-0"
-                    >
-                      <Undo2 className="w-3.5 h-3.5" />
-                      {t('photo.restoreBg')}
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {(bgError || tryOnError) && (
-                <div className="mt-3 rounded-xl border border-rose-200 dark:border-rose-800/70 bg-rose-50/90 dark:bg-rose-950/35 px-3.5 py-2.5 flex items-start justify-between gap-3">
-                  <p className="text-xs text-rose-700 dark:text-rose-300 leading-relaxed">
-                    {bgError || tryOnError}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setBgError(null);
-                      setTryOnError(null);
-                    }}
-                    className="text-xs font-semibold text-rose-500 hover:text-rose-700 shrink-0"
-                  >
-                    ×
-                  </button>
-                </div>
-              )}
-
-              {cutoutMask && (
-                <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3">
-                  <div className="flex flex-wrap items-center gap-2">
+            {/* Inline Cutout Brush Refine Toolbar (only shown when Cutout Mask is active) */}
+            {cutoutMask && (
+              <section className="glass rounded-2xl shadow-soft p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                    <Paintbrush className="w-3.5 h-3.5 text-brand-500" />
+                    {isKm ? 'កែគែមផ្ទៃខាងក្រោយ' : 'Refine Cutout Edges'}
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => setToolMode('move')}
-                      className={`px-3 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 border transition ${
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 border transition ${
                         toolMode === 'move'
                           ? 'bg-brand-500 text-white border-brand-500'
                           : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
@@ -2215,7 +2299,7 @@ export default function PhotoStudioPage() {
                     <button
                       type="button"
                       onClick={() => setToolMode('erase')}
-                      className={`px-3 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 border transition ${
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 border transition ${
                         toolMode === 'erase'
                           ? 'bg-rose-600 text-white border-rose-600'
                           : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
@@ -2227,7 +2311,7 @@ export default function PhotoStudioPage() {
                     <button
                       type="button"
                       onClick={() => setToolMode('restore')}
-                      className={`px-3 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 border transition ${
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 border transition ${
                         toolMode === 'restore'
                           ? 'bg-emerald-600 text-white border-emerald-600'
                           : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
@@ -2237,44 +2321,44 @@ export default function PhotoStudioPage() {
                       {t('photo.brushRestore')}
                     </button>
                   </div>
+                </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <label className="block text-xs">
+                    <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
+                      <span>{t('photo.edgeSoftness')}</span>
+                      <span className="tabular-nums">{Math.round(edgeSoftness * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.05}
+                      max={0.6}
+                      step={0.02}
+                      value={edgeSoftness}
+                      onChange={(e) => setEdgeSoftness(Number(e.target.value))}
+                      className="w-full accent-brand-500"
+                    />
+                  </label>
+                  {toolMode !== 'move' && (
                     <label className="block text-xs">
                       <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
-                        <span>{t('photo.edgeSoftness')}</span>
-                        <span className="tabular-nums">{Math.round(edgeSoftness * 100)}%</span>
+                        <span>{isKm ? 'ទំហំជក់' : 'Brush Size'}</span>
+                        <span className="tabular-nums">{brushRadius}px</span>
                       </div>
                       <input
                         type="range"
-                        min={0.05}
-                        max={0.6}
-                        step={0.02}
-                        value={edgeSoftness}
-                        onChange={(e) => setEdgeSoftness(Number(e.target.value))}
+                        min={8}
+                        max={60}
+                        step={2}
+                        value={brushRadius}
+                        onChange={(e) => setBrushRadius(Number(e.target.value))}
                         className="w-full accent-brand-500"
                       />
                     </label>
-                    {toolMode !== 'move' && (
-                      <label className="block text-xs">
-                        <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
-                          <span>{isKm ? 'ទំហំជក់' : 'Brush Size'}</span>
-                          <span className="tabular-nums">{brushRadius}px</span>
-                        </div>
-                        <input
-                          type="range"
-                          min={8}
-                          max={60}
-                          step={2}
-                          value={brushRadius}
-                          onChange={(e) => setBrushRadius(Number(e.target.value))}
-                          className="w-full accent-brand-500"
-                        />
-                      </label>
-                    )}
-                  </div>
+                  )}
                 </div>
-              )}
-            </section>
+              </section>
+            )}
 
             {/* Quick Size Selector + Background Swatches Strip */}
             <section className="glass rounded-2xl shadow-soft p-4 space-y-3">

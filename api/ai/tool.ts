@@ -92,27 +92,6 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     const geminiReady = isGeminiConfigured();
     const openAiReady = isOpenAiConfigured();
     const anthropicReady = isAnthropicConfigured();
-    const isVoiceReport = slug === 'ai-voice-report';
-
-    const maybePolishVoiceReportWithClaude = async (
-      draftOutput: string,
-      baseEngine: string
-    ): Promise<{ output: string; enginesUsed: string[] }> => {
-      const enginesUsed = [baseEngine];
-      if (!isVoiceReport || !anthropicReady) {
-        return { output: draftOutput, enginesUsed };
-      }
-      try {
-        const polished = await runAnthropicPrompt({
-          systemInstruction: getToolSystemInstruction(slug, name, description, lang),
-          input: `Please review, refine, and format the following draft voice report into a clean, publication-ready Word document structure. Preserve every detail and follow strict Khmer/English rules (never use Thai script).\n\nSource Notes:\n${input}\n\nDraft Report:\n${draftOutput}`,
-        });
-        enginesUsed.push('anthropic');
-        return { output: polished.text || draftOutput, enginesUsed };
-      } catch {
-        return { output: draftOutput, enginesUsed };
-      }
-    };
 
     if (preferOpenAi && openAiReady) {
       try {
@@ -122,12 +101,11 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           systemInstruction: getToolSystemInstruction(slug, name, description, lang),
           model: 'gpt-4o',
         });
-        const finalized = await maybePolishVoiceReportWithClaude(draft, 'openai');
         sendJson(res, 200, {
-          output: finalized.output,
+          output: draft,
           engine: 'openai',
           model: 'gpt-4o',
-          enginesUsed: finalized.enginesUsed,
+          enginesUsed: ['openai'],
         });
         return;
       } catch (openAiErr) {
@@ -144,12 +122,11 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         systemInstruction: getToolSystemInstruction(slug, name, description, lang),
         model: 'gpt-4o',
       });
-      const finalized = await maybePolishVoiceReportWithClaude(draft, 'openai');
       sendJson(res, 200, {
-        output: finalized.output,
+        output: draft,
         engine: 'openai',
         model: 'gpt-4o',
-        enginesUsed: finalized.enginesUsed,
+        enginesUsed: ['openai'],
       });
       return;
     }
@@ -177,12 +154,11 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         attachments: body.attachments,
         lang,
       });
-      const finalized = await maybePolishVoiceReportWithClaude(draft, 'gemini');
       sendJson(res, 200, {
-        output: finalized.output,
+        output: draft,
         engine: 'gemini',
         model: 'gemini-4-hydrogen',
-        enginesUsed: finalized.enginesUsed,
+        enginesUsed: ['gemini'],
       });
     } catch (geminiErr) {
       if (openAiReady && !preferOpenAi && !hasPdf) {
@@ -192,13 +168,12 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           systemInstruction: getToolSystemInstruction(slug, name, description, lang),
           model: 'gpt-4o',
         });
-        const finalized = await maybePolishVoiceReportWithClaude(draft, 'openai');
         sendJson(res, 200, {
-          output: finalized.output,
+          output: draft,
           engine: 'openai',
           model: 'gpt-4o',
           fallbackFrom: 'gemini',
-          enginesUsed: finalized.enginesUsed,
+          enginesUsed: ['openai'],
         });
         return;
       }

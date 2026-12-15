@@ -159,6 +159,23 @@ html {
   will-change: transform;
 }
 
+@keyframes eduNetFlow {
+  0% {
+    stroke-dashoffset: 24;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+.animate-edu-net-flow {
+  animation: eduNetFlow 1.35s linear infinite;
+}
+
+.animate-edu-net-flow-fast {
+  animation: eduNetFlow 0.55s linear infinite;
+}
+
 .no-scrollbar {
   -ms-overflow-style: none;
   scrollbar-width: none;
