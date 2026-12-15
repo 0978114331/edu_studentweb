@@ -32,14 +32,16 @@ import { getToolIcon } from '@/data/catalog';
 import { useAuth } from '@/context/AuthContext';
 import { useLang } from '@/context/LanguageContext';
 import {
-  fetchAiHealth,
   generateAiImage,
   runAiToolDetailed,
   streamAssistantChat,
   transcribeVoiceAudio,
   type AiChatMessage,
-  type AiHealthStatus,
 } from '@/lib/aiClient';
+import {
+  chunkAudioBlobForTranscription,
+  MAX_VOICE_FILE_BYTES,
+} from '@/lib/audioChunker';
 import {
   formatFileSize,
   MAX_ATTACHMENTS,
@@ -145,6 +147,7 @@ export default function ToolDetailPage() {
   const [voiceRecording, setVoiceRecording] = useState(false);
   const [voiceSeconds, setVoiceSeconds] = useState(0);
   const [voiceProcessing, setVoiceProcessing] = useState(false);
+  const [voiceProgressText, setVoiceProgressText] = useState<string | null>(null);
   const [floatingBarVisible, setFloatingBarVisible] = useState(true);
   const [editingMsgIdx, setEditingMsgIdx] = useState<number | null>(null);
   const [editingMsgText, setEditingMsgText] = useState('');
@@ -153,7 +156,6 @@ export default function ToolDetailPage() {
   const [savePreviewModal, setSavePreviewModal] = useState<{ url: string; filename: string } | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [accountMemories, setAccountMemories] = useState<AccountToolMemorySummary[]>([]);
-  const [aiHealth, setAiHealth] = useState<AiHealthStatus | null>(null);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -264,20 +266,6 @@ export default function ToolDetailPage() {
       cancelled = true;
     };
   }, [messages, running, session?.user?.id, slug, memoryHydratedKey]);
-
-  useEffect(() => {
-    if (slug !== 'ai-voice-report') {
-      setAiHealth(null);
-      return;
-    }
-    let active = true;
-    fetchAiHealth().then((status) => {
-      if (active) setAiHealth(status);
-    });
-    return () => {
-      active = false;
-    };
-  }, [slug]);
 
   useEffect(() => {
     if (!historyOpen || !session?.user?.id) return;
@@ -795,21 +783,36 @@ export default function ToolDetailPage() {
 
   async function transcribeAndSummarizeBlob(blob: Blob, mimeType: string) {
     setVoiceProcessing(true);
+    setVoiceProgressText(
+      isKm ? 'កំពុងរៀបចំ និងបំបែកឯកសារសំឡេង...' : 'Preparing audio stream...'
+    );
     setError(null);
     try {
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result ?? ''));
-        reader.onerror = () => reject(new Error('Failed to read audio file.'));
-        reader.readAsDataURL(blob);
-      });
-      const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
-      const res = await transcribeVoiceAudio({
-        audioBase64: base64,
-        mimeType: mimeType || 'audio/webm',
-        lang: isKm ? 'km-KH' : 'en-US',
-      });
-      const transcript = res.text.trim();
+      const chunks = await chunkAudioBlobForTranscription(blob, mimeType || 'audio/webm');
+      const partsText: string[] = [];
+
+      for (const chunk of chunks) {
+        setVoiceProgressText(
+          chunks.length > 1
+            ? isKm
+              ? `កំពុងបំប្លែងសំឡេង ផ្នែកទី ${chunk.part}/${chunk.total}...`
+              : `Transcribing part ${chunk.part}/${chunk.total}...`
+            : isKm
+              ? 'កំពុងបំប្លែងសំឡេងទៅជាអក្សរ...'
+              : 'Transcribing speech to text...'
+        );
+        const res = await transcribeVoiceAudio({
+          audioBase64: chunk.base64,
+          mimeType: chunk.mimeType,
+          lang: isKm ? 'km-KH' : 'en-US',
+        });
+        const clean = res.text.trim();
+        if (clean) {
+          partsText.push(clean);
+        }
+      }
+
+      const transcript = partsText.join('\n\n').trim();
       if (!transcript) {
         throw new Error(
           isKm
@@ -817,15 +820,21 @@ export default function ToolDetailPage() {
             : 'No speech detected in the audio. Please try recording clearly.'
         );
       }
+
+      setVoiceProgressText(
+        isKm ? 'កំពុងសំយោគរបាយការណ៍ប្រជុំ...' : 'Synthesizing structured meeting report...'
+      );
+
       const prompt = isKm
-        ? `សូមសង្ខេបខ្លឹមសារពីសំឡេងខាងក្រោមទៅជារបាយការណ៍ផ្លូវការមានចំណុចសំខាន់ៗ សេចក្តីសម្រេច និងកិច្ចការបន្ត៖\n\n"${transcript}"`
-        : `Summarize this voice transcript into a structured report with Executive Summary, Key Points, Decisions, and Action Items:\n\n"${transcript}"`;
+        ? `សូមសង្ខេបខ្លឹមសារពីសំឡេងខាងក្រោមទៅជារបាយការណ៍ប្រជុំផ្លូវការមាន ចំណងជើង, សេចក្តីសង្ខេបប្រតិបត្តិ, ចំណុចសំខាន់ៗ, សេចក្តីសម្រេច និងកិច្ចការបន្ត៖\n\n"${transcript}"`
+        : `Summarize this meeting voice transcript into a formal structured document with Title, Executive Summary, Key Discussion Points, Decisions Made, and Action Items:\n\n"${transcript}"`;
       await sendPrompt(prompt);
     } catch (err) {
       const raw = err instanceof Error ? err.message : 'Unable to transcribe voice report.';
       setError(formatFriendlyAiError(raw, isKm));
     } finally {
       setVoiceProcessing(false);
+      setVoiceProgressText(null);
     }
   }
 
@@ -936,8 +945,12 @@ export default function ToolDetailPage() {
       navigate('/login');
       return;
     }
-    if (file.size > 10 * 1024 * 1024) {
-      setError(isKm ? 'ឯកសារសំឡេងត្រូវតែមានទំហំតូចជាង 10 MB។' : 'Audio file must be under 10 MB.');
+    if (file.size > MAX_VOICE_FILE_BYTES) {
+      setError(
+        isKm
+          ? 'ឯកសារសំឡេងត្រូវតែមានទំហំតូចជាង 60 MB។'
+          : 'Audio file must be under 60 MB.'
+      );
       return;
     }
     const inferredMime = inferAudioMimeType(file);
@@ -1080,110 +1093,196 @@ export default function ToolDetailPage() {
         onWheel={handleStreamWheel}
         className="flex-1 min-w-0 w-full overflow-y-auto overflow-x-hidden"
       >
-        <div className="w-full min-w-0 max-w-3xl mx-auto px-3.5 sm:px-4 pt-16 sm:pt-16 pb-5 sm:pb-10 space-y-5 sm:space-y-7">
+        <div className="w-full min-w-0 max-w-3xl mx-auto px-3.5 sm:px-4 pt-14 sm:pt-14 pb-6 sm:pb-8 space-y-5 sm:space-y-6">
           {messages.length === 0 && (
-            <div className="py-2 sm:py-10">
-              <div className="flex flex-col items-center text-center mb-5 sm:mb-8">
-                <div className="grid place-items-center w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-gradient-to-br from-brand-500 to-accent-500 text-white shadow-soft mb-3 sm:mb-4">
-                  <Icon className="w-6 h-6 sm:w-7 sm:h-7" />
+            <div className="py-1 sm:py-4">
+              <div className="flex flex-col items-center text-center mb-4 sm:mb-5">
+                <div className="grid place-items-center w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-gradient-to-br from-brand-500 to-accent-500 text-white shadow-soft mb-2.5 sm:mb-3">
+                  <Icon className="w-5 h-5 sm:w-6 sm:h-6" />
                 </div>
                 <h2 className="text-xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white">
                   {tr.name}
                 </h2>
-                <p className="text-sm sm:text-base text-slate-500 dark:text-slate-400 mt-1.5 sm:mt-2 max-w-xl leading-relaxed">
+                <p className="text-sm sm:text-base text-slate-500 dark:text-slate-400 mt-1 sm:mt-1.5 max-w-xl leading-relaxed">
                   {tr.description}
                 </p>
               </div>
 
               {isVoiceReportTool && (
                 <div className="space-y-3 mb-4">
-                  {/* Live 3-Key Network Pipeline Card */}
+                  {/* Dark Curved-Spline Meeting Pipeline Graph */}
                   <div
                     data-testid="voice-pipeline-card"
-                    className="rounded-2xl border border-slate-800/80 bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 text-slate-100 p-4 shadow-soft"
+                    className="rounded-2xl border border-slate-800/90 bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 text-slate-100 p-4 shadow-soft overflow-hidden"
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
                       <span className="text-[11px] font-bold uppercase tracking-wider text-sky-400">
                         {isKm
-                          ? 'ប្រព័ន្ធបញ្ជូន AI ៣ ជាន់ (Voice → Word)'
-                          : 'Live 3-Key AI Pipeline (Voice → Word)'}
+                          ? 'ប្រព័ន្ធបម្លែងសំឡេងប្រជុំ → របាយការណ៍ Word & PDF'
+                          : 'Meeting Voice-to-Document Pipeline'}
                       </span>
-                      <span className="text-[11px] text-slate-400">
-                        {voiceProcessing || running
-                          ? isKm
-                            ? 'កំពុងដំណើរការ...'
-                            : 'Active pipeline...'
-                          : isKm
-                            ? 'ត្រៀមរួចរាល់'
-                            : 'Ready'}
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-300">
+                        <span
+                          className={`w-2 h-2 rounded-full ${
+                            voiceRecording
+                              ? 'bg-rose-400 animate-ping'
+                              : voiceProcessing || running
+                                ? 'bg-sky-400 animate-pulse'
+                                : 'bg-emerald-400'
+                          }`}
+                        />
+                        {voiceProgressText
+                          ? voiceProgressText
+                          : voiceRecording
+                            ? isKm
+                              ? 'កំពុងថតសំឡេងប្រជុំ...'
+                              : 'Recording meeting audio...'
+                            : voiceProcessing || running
+                              ? isKm
+                                ? 'កំពុងដំណើរការបង្កើតឯកសារ...'
+                                : 'Generating meeting document...'
+                              : isKm
+                                ? 'ត្រៀមរួចរាល់ · គាំទ្ររហូតដល់ 60 MB'
+                                : 'Ready · Supports long audio up to 60 MB'}
                       </span>
                     </div>
 
-                    <div className="flex flex-wrap items-center justify-center sm:justify-between gap-1.5">
-                      {[
-                        {
-                          id: 'audio',
-                          label: isKm ? 'សំឡេង' : 'Audio',
-                          active: voiceRecording || voiceProcessing,
-                          ready: true,
-                        },
-                        {
-                          id: 'gemini',
-                          label: 'Gemini',
-                          active: voiceProcessing || running,
-                          ready: aiHealth?.geminiConfigured ?? true,
-                        },
-                        {
-                          id: 'openai',
-                          label: 'OpenAI',
-                          active: running,
-                          ready: aiHealth?.openAiConfigured ?? false,
-                        },
-                        {
-                          id: 'claude',
-                          label: 'Claude',
-                          active: running,
-                          ready: aiHealth?.anthropicConfigured ?? false,
-                        },
-                        {
-                          id: 'word',
-                          label: 'Word .doc',
-                          active: false,
-                          ready: true,
-                        },
-                      ].map((step, sIdx, arr) => (
-                        <div key={step.id} className="flex items-center gap-1.5 shrink-0">
-                          <div
-                            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-semibold transition ${
-                              step.active
-                                ? 'border-sky-400 bg-sky-500/20 text-white animate-pulse'
-                                : step.ready
-                                  ? 'border-slate-700 bg-slate-900/90 text-slate-200'
-                                  : 'border-slate-800 bg-slate-950/60 text-slate-500'
-                            }`}
-                          >
-                            <span
-                              className={`w-2 h-2 rounded-full ${
-                                step.active
-                                  ? 'bg-sky-400 animate-ping'
-                                  : step.ready
-                                    ? 'bg-emerald-400'
-                                    : 'bg-slate-600'
-                              }`}
+                    <div className="rounded-xl bg-slate-950/85 border border-slate-800/80 p-2 sm:p-2.5">
+                      <svg
+                        viewBox="0 0 720 124"
+                        className="w-full h-auto select-none"
+                        role="img"
+                        aria-label={isKm ? 'លំហូរបម្លែងសំឡេងប្រជុំ' : 'Meeting Voice Pipeline'}
+                      >
+                        <defs>
+                          <linearGradient id="voiceSplineGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                            <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.9" />
+                            <stop offset="50%" stopColor="#6366f1" stopOpacity="0.95" />
+                            <stop offset="100%" stopColor="#a855f7" stopOpacity="0.9" />
+                          </linearGradient>
+                          <filter id="voiceNodeGlow" x="-30%" y="-30%" width="160%" height="160%">
+                            <feGaussianBlur stdDeviation="3.5" result="blur" />
+                            <feComposite in="SourceGraphic" in2="blur" operator="over" />
+                          </filter>
+                        </defs>
+
+                        {/* Subtle technical grid */}
+                        <g stroke="rgba(148,163,184,0.08)" strokeWidth="1">
+                          <line x1="12" y1="34" x2="708" y2="34" />
+                          <line x1="12" y1="90" x2="708" y2="90" />
+                          <line x1="176" y1="10" x2="176" y2="114" />
+                          <line x1="360" y1="10" x2="360" y2="114" />
+                          <line x1="544" y1="10" x2="544" y2="114" />
+                        </g>
+
+                        {/* Curved glowing splines + animated particles */}
+                        {[
+                          {
+                            id: 'sp-1',
+                            d: 'M 155 62 C 172 26, 180 98, 197 62',
+                            active: voiceRecording || voiceProcessing || running,
+                            dur: '2.1s',
+                          },
+                          {
+                            id: 'sp-2',
+                            d: 'M 339 62 C 356 98, 364 26, 381 62',
+                            active: voiceProcessing || running,
+                            dur: '2.4s',
+                          },
+                          {
+                            id: 'sp-3',
+                            d: 'M 523 62 C 540 26, 548 98, 565 62',
+                            active: running,
+                            dur: '2.7s',
+                          },
+                        ].map((sp) => (
+                          <g key={sp.id}>
+                            <path
+                              d={sp.d}
+                              fill="none"
+                              stroke="url(#voiceSplineGrad)"
+                              strokeWidth={sp.active ? 3.2 : 2}
+                              strokeOpacity={sp.active ? 0.95 : 0.45}
+                              strokeLinecap="round"
                             />
-                            <span>{step.label}</span>
-                          </div>
-                          {sIdx < arr.length - 1 && (
-                            <span
-                              className={`text-xs font-bold ${
-                                voiceProcessing || running ? 'text-sky-400 animate-pulse' : 'text-slate-600'
-                              }`}
+                            <circle
+                              r={sp.active ? 4 : 2.8}
+                              fill="#38bdf8"
+                              opacity={sp.active ? 1 : 0.55}
+                              filter="url(#voiceNodeGlow)"
                             >
-                              →
-                            </span>
-                          )}
-                        </div>
-                      ))}
+                              <animateMotion dur={sp.dur} repeatCount="indefinite" path={sp.d} />
+                            </circle>
+                          </g>
+                        ))}
+
+                        {/* 4 Pipeline Nodes (Zero raw AI brand names, centered neatly inside wider cards) */}
+                        {[
+                          {
+                            x: 84,
+                            title: isKm ? 'សំឡេងប្រជុំ' : 'Meeting Audio',
+                            sub: isKm ? 'ថត ឬ Upload 60MB' : 'Record / 60MB File',
+                            active: voiceRecording,
+                            accent: '#38bdf8',
+                          },
+                          {
+                            x: 268,
+                            title: isKm ? 'បំប្លែងអក្សរច្បាស់' : 'Smart Transcript',
+                            sub: isKm ? 'កាត់ផ្នែកស្វ័យប្រវត្តិ' : 'Auto Multi-Chunk',
+                            active: voiceProcessing,
+                            accent: '#818cf8',
+                          },
+                          {
+                            x: 452,
+                            title: isKm ? 'សំយោគរបាយការណ៍' : 'Report Summary',
+                            sub: isKm ? 'ចំណុចសំខាន់ & កិច្ចការ' : 'Decisions & Actions',
+                            active: running,
+                            accent: '#c084fc',
+                          },
+                          {
+                            x: 636,
+                            title: 'Word & PDF',
+                            sub: isKm ? 'ទាញយកភ្លាមៗ' : 'Instant Export',
+                            active: false,
+                            accent: '#34d399',
+                          },
+                        ].map((node) => (
+                          <g key={node.title} transform={`translate(${node.x}, 62)`}>
+                            <rect
+                              x={-71}
+                              y={-28}
+                              width={142}
+                              height={56}
+                              rx={13}
+                              fill={node.active ? '#1e293b' : '#0f172a'}
+                              stroke={node.active ? node.accent : '#334155'}
+                              strokeWidth={node.active ? 2 : 1.2}
+                              filter={node.active ? 'url(#voiceNodeGlow)' : undefined}
+                            />
+                            <circle cx={0} cy={-16} r={3} fill={node.accent} />
+                            <text
+                              x={0}
+                              y={-1}
+                              textAnchor="middle"
+                              fill="#f8fafc"
+                              fontSize="11.2"
+                              fontWeight="700"
+                            >
+                              {node.title}
+                            </text>
+                            <text
+                              x={0}
+                              y={16}
+                              textAnchor="middle"
+                              fill="#94a3b8"
+                              fontSize="9.8"
+                              fontWeight="600"
+                            >
+                              {node.sub}
+                            </text>
+                          </g>
+                        ))}
+                      </svg>
                     </div>
                   </div>
 
@@ -1192,6 +1291,7 @@ export default function ToolDetailPage() {
                       type="button"
                       disabled={running || voiceProcessing}
                       onClick={toggleVoiceReportRecording}
+                      data-testid="voice-record-btn"
                       className={`flex items-center gap-3 rounded-2xl border p-4 text-left transition-all ${
                         voiceRecording
                           ? 'border-rose-500 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-200 animate-pulse'
@@ -1213,10 +1313,10 @@ export default function ToolDetailPage() {
                               : `Stop & Summarize (${Math.floor(voiceSeconds / 60)}:${String(voiceSeconds % 60).padStart(2, '0')})`
                             : isKm
                               ? 'ថតសំឡេងរបាយការណ៍ឥឡូវនេះ'
-                              : 'Record Voice Report Now'}
+                              : 'Record Meeting Audio Now'}
                         </div>
                         <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                          {isKm ? 'និយាយខ្មែរ ឬអង់គ្លេស រួច AI នឹងសង្ខេបជារបាយការណ៍' : 'Speak in Khmer or English to auto-summarize'}
+                          {isKm ? 'និយាយខ្មែរ ឬអង់គ្លេស រួចបំប្លែងជារបាយការណ៍ស្វ័យប្រវត្តិ' : 'Speak Khmer or English to generate structured minutes'}
                         </div>
                       </div>
                     </button>
@@ -1225,6 +1325,7 @@ export default function ToolDetailPage() {
                       type="button"
                       disabled={running || voiceRecording || voiceProcessing}
                       onClick={() => audioInputRef.current?.click()}
+                      data-testid="voice-upload-btn"
                       className="flex items-center gap-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-4 text-left hover:border-brand-500/60 transition-all disabled:opacity-50"
                     >
                       <div className="grid place-items-center w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-brand-600 dark:text-brand-400 shrink-0">
@@ -1233,15 +1334,15 @@ export default function ToolDetailPage() {
                       <div className="min-w-0">
                         <div className="text-sm font-bold text-slate-900 dark:text-white">
                           {voiceProcessing
-                            ? isKm
-                              ? 'កំពុងបំប្លែងសំឡេង...'
-                              : 'Transcribing audio...'
+                            ? voiceProgressText || (isKm ? 'កំពុងបំប្លែងសំឡេង...' : 'Transcribing audio...')
                             : isKm
                               ? 'ផ្ទុកឯកសារសំឡេង (MP3 / WAV / M4A)'
-                              : 'Upload Audio File (MP3 / WAV / M4A)'}
+                              : 'Upload Meeting Audio (MP3 / WAV / M4A)'}
                         </div>
                         <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                          {isKm ? 'ជ្រើសរើសឯកសារសំឡេងរហូតដល់ 10 MB' : 'Upload recorded audio up to 10 MB'}
+                          {isKm
+                            ? 'គាំទ្រសំឡេងប្រជុំវែងរហូតដល់ 60 MB + ទាញយក Word & PDF'
+                            : 'Supports long recordings up to 60 MB · Export Word & PDF'}
                         </div>
                       </div>
                     </button>
@@ -1564,7 +1665,7 @@ export default function ToolDetailPage() {
                             </>
                           )}
 
-                          {(m.enginesUsed?.length || m.engine) && (
+                          {!isVoiceReportTool && (m.enginesUsed?.length || m.engine) && (
                             <span className="text-[11px] font-medium text-slate-400 px-2 py-0.5">
                               {m.enginesUsed && m.enginesUsed.length > 0
                                 ? m.enginesUsed.map((e) => e.toUpperCase()).join(' → ')
@@ -1703,6 +1804,16 @@ export default function ToolDetailPage() {
           )}
 
           {isVoiceReportTool && (
+            <input
+              ref={audioInputRef}
+              type="file"
+              accept="audio/*,.mp3,.wav,.m4a,.webm,.ogg"
+              className="hidden"
+              onChange={handleAudioFileUpload}
+            />
+          )}
+
+          {isVoiceReportTool && (messages.length > 0 || voiceProcessing || voiceRecording) && (
             <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-brand-200/80 dark:border-brand-800/60 bg-white/95 dark:bg-slate-900/95 px-3.5 py-2.5">
               <div className="flex flex-wrap items-center gap-2">
                 <button
@@ -1732,13 +1843,6 @@ export default function ToolDetailPage() {
                   )}
                 </button>
 
-                <input
-                  ref={audioInputRef}
-                  type="file"
-                  accept="audio/*,.mp3,.wav,.m4a,.webm,.ogg"
-                  className="hidden"
-                  onChange={handleAudioFileUpload}
-                />
                 <button
                   type="button"
                   disabled={running || voiceRecording || voiceProcessing}
@@ -1746,14 +1850,14 @@ export default function ToolDetailPage() {
                   className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-brand-400 disabled:opacity-50 transition-colors"
                 >
                   <Upload className="w-3.5 h-3.5" />
-                  <span>{isKm ? 'ផ្ទុកឯកសារសំឡេង (MP3/WAV)' : 'Upload Audio'}</span>
+                  <span>{isKm ? 'ផ្ទុកឯកសារសំឡេង (រហូតដល់ 60MB)' : 'Upload Audio (Up to 60MB)'}</span>
                 </button>
               </div>
 
               {voiceProcessing && (
                 <span className="inline-flex items-center gap-1.5 text-xs font-medium text-brand-600 dark:text-brand-400">
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>{isKm ? 'កំពុងបំប្លែងសំឡេង...' : 'Transcribing audio...'}</span>
+                  <span>{voiceProgressText || (isKm ? 'កំពុងបំប្លែងសំឡេង...' : 'Transcribing audio...')}</span>
                 </span>
               )}
             </div>
@@ -1835,13 +1939,17 @@ export default function ToolDetailPage() {
                   onError={(msg) => setError(msg)}
                 />
                 <span className="text-xs text-slate-400 hidden sm:inline">
-                  {isOpenAiPrimary
+                  {isVoiceReportTool
                     ? isKm
-                      ? 'OpenAI Engine · Enter ផ្ញើ'
-                      : 'OpenAI Engine · Enter to send'
-                    : isKm
-                      ? 'Gemini Engine · Enter ផ្ញើ'
-                      : 'Gemini Engine · Enter to send'}
+                      ? 'របាយការណ៍ប្រជុំស្វ័យប្រវត្តិ · Enter ផ្ញើ'
+                      : 'Meeting Voice Report · Enter to send'
+                    : isOpenAiPrimary
+                      ? isKm
+                        ? 'OpenAI Engine · Enter ផ្ញើ'
+                        : 'OpenAI Engine · Enter to send'
+                      : isKm
+                        ? 'Gemini Engine · Enter ផ្ញើ'
+                        : 'Gemini Engine · Enter to send'}
                 </span>
               </div>
 

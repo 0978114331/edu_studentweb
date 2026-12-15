@@ -163,6 +163,10 @@ function createInitialDb(): MockDatabase {
     ['dashboard', 'noticeBody', 'Try AI Math Solver, Voice Report, or Grade 12 courses right from your dashboard.', 'សាកល្បងដោះស្រាយលំហាត់គណិត សង្ខេបសំឡេង ឬរៀនមេរៀនថ្នាក់ទី១២ ដោយផ្ទាល់ពីផ្ទាំងរបស់អ្នក។'],
     ['dashboard', 'upgradeBanner', 'Unlock unlimited AI', 'ដោះសោការប្រើប្រាស់ AI ឥតដែនកំណត់'],
     ['dashboard', 'upgradeDesc', 'Upgrade to Pro for unlimited usage, premium tools, and priority support.', 'អាន់គ្រេតទៅ Pro ដើម្បីប្រើឧបករណ៍ AI ពិសេសទាំងអស់ និងគាំទ្រអាទិភាព។'],
+    ['invoice', 'qrUrl', 'https://ais-pre-zafk3wtbe5ddlzptioku3n-886495721821.asia-southeast1.run.app', 'https://ais-pre-zafk3wtbe5ddlzptioku3n-886495721821.asia-southeast1.run.app'],
+    ['invoice', 'bankInfo', 'ABA Bank / KHQR · EDU Digital Account', 'ABA Bank / KHQR · គណនី EDU Digital'],
+    ['invoice', 'supportContact', 'Khouvchvea123@gmail.com · +855 97 8114 331', 'Khouvchvea123@gmail.com · +855 97 8114 331'],
+    ['invoice', 'terms', 'Instant digital activation upon payment. Valid through the expiry date stated.', 'បើកដំណើរការភ្លាមៗបន្ទាប់ពីបង់ប្រាក់ និងមានសុពលភាពដល់ថ្ងៃផុតកំណត់ខាងលើ។'],
   ];
 
   const site_content: SiteContentRow[] = contentEntries.map(([section, key, value_en, value_km], idx) => ({
@@ -204,6 +208,25 @@ function createInitialDb(): MockDatabase {
     { id: 'log-12', user_id: 'user-admin-1', tool_id: 'tool-17', created_at: dayOffsetIso(0) },
   ];
 
+  const purchases: Purchase[] = [
+    {
+      id: 'pur-demo-101',
+      user_id: 'user-teacher-1',
+      item_type: 'plan',
+      item_id: null,
+      amount: 19.99,
+      currency: 'USD',
+      payment_method: 'khqr',
+      card_last4: null,
+      status: 'completed',
+      billing_cycle: '1y',
+      plan_months: 12,
+      invoice_number: 'INV-2026-EDU101',
+      expires_at: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString(),
+      created_at: dayOffsetIso(2),
+    },
+  ];
+
   return {
     users,
     profiles,
@@ -211,7 +234,7 @@ function createInitialDb(): MockDatabase {
     resources,
     favorites: [],
     usage_logs,
-    purchases: [],
+    purchases,
     testimonials,
     site_content,
     edu_user_memories: [],

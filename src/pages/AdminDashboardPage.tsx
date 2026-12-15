@@ -38,6 +38,7 @@ import {
   Archive,
   Receipt,
   Coins,
+  QrCode,
 } from 'lucide-react';
 import type { AITool, Resource, Profile, Purchase, Testimonial, SiteContentRow, Role, UsageLog } from '@/lib/supabase';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
@@ -58,6 +59,7 @@ import {
 } from '@/lib/subscriptionEngine';
 import AdminAiNetworkGraph from '@/components/AdminAiNetworkGraph';
 import InvoiceModal from '@/components/InvoiceModal';
+import { resolveInvoiceConfig } from '@/lib/invoiceModel';
 import { findMissingCatalogTools } from '@/lib/toolCatalogSync';
 import { useAuth } from '@/context/AuthContext';
 import { useLang } from '@/context/LanguageContext';
@@ -1575,16 +1577,87 @@ export default function AdminDashboardPage() {
               </div>
             )}
 
-            {/* Purchases */}
+            {/* Purchases & Digital Invoice QR Settings */}
             {tab === 'purchases' && (
-              <div>
-                <h2 className="text-xl font-bold mb-4">{t('admin.purchases')}</h2>
-                <div className="card overflow-hidden">
-                  <PurchaseTable
-                    purchases={purchases}
-                    tools={tools}
-                    onViewInvoice={(p) => setInvoicePurchase(p)}
-                  />
+              <div className="space-y-6">
+                <InvoiceSettingsCard
+                  content={content}
+                  lang={lang}
+                  onSaveConfig={async (vals) => {
+                    setContentSaving(true);
+                    const nowIso = new Date().toISOString();
+                    const rows = [
+                      {
+                        section: 'invoice',
+                        key: 'qrUrl',
+                        value_en: vals.qrUrl.trim(),
+                        value_km: vals.qrUrl.trim(),
+                        updated_at: nowIso,
+                      },
+                      {
+                        section: 'invoice',
+                        key: 'bankInfo',
+                        value_en: vals.bankInfo.trim(),
+                        value_km: vals.bankInfo.trim(),
+                        updated_at: nowIso,
+                      },
+                      {
+                        section: 'invoice',
+                        key: 'supportContact',
+                        value_en: vals.supportContact.trim(),
+                        value_km: vals.supportContact.trim(),
+                        updated_at: nowIso,
+                      },
+                      {
+                        section: 'invoice',
+                        key: 'terms',
+                        value_en: vals.terms.trim(),
+                        value_km: vals.terms.trim(),
+                        updated_at: nowIso,
+                      },
+                    ];
+                    const { error } = await supabase
+                      .from('site_content')
+                      .upsert(rows, { onConflict: 'section,key' });
+                    setContentSaving(false);
+                    if (!error) {
+                      refreshContent();
+                    }
+                    return error ? error.message : null;
+                  }}
+                  onPreviewInvoice={() => {
+                    if (purchases.length > 0) {
+                      setInvoicePurchase(purchases[0]);
+                    } else {
+                      setInvoicePurchase({
+                        id: 'preview-inv-1',
+                        user_id: session?.user?.id ?? 'preview-user',
+                        item_type: 'plan',
+                        item_id: null,
+                        amount: 19.99,
+                        currency: 'USD',
+                        payment_method: 'khqr',
+                        card_last4: null,
+                        status: 'completed',
+                        billing_cycle: '1y',
+                        plan_months: 12,
+                        invoice_number: `INV-${new Date().getFullYear()}-SAMPLE`,
+                        expires_at: new Date(Date.now() + 365 * 86400 * 1000).toISOString(),
+                        created_at: new Date().toISOString(),
+                      });
+                    }
+                  }}
+                />
+
+                <div>
+                  <h2 className="text-xl font-bold mb-4">{t('admin.purchases')}</h2>
+                  <div className="card overflow-hidden">
+                    <PurchaseTable
+                      purchases={purchases}
+                      tools={tools}
+                      onViewInvoice={(p) => setInvoicePurchase(p)}
+                    />
+                  </div>
                 </div>
               </div>
             )}
@@ -2107,6 +2180,186 @@ function StatBox({
   );
 }
 
+function InvoiceSettingsCard({
+  content,
+  lang,
+  onSaveConfig,
+  onPreviewInvoice,
+}: {
+  content: Record<string, SiteContentRow>;
+  lang: 'en' | 'km';
+  onSaveConfig: (vals: {
+    qrUrl: string;
+    bankInfo: string;
+    supportContact: string;
+    terms: string;
+  }) => Promise<string | null>;
+  onPreviewInvoice: () => void;
+}) {
+  const isKm = lang === 'km';
+  const originUrl = typeof window !== 'undefined' ? window.location.origin : undefined;
+  const resolved = resolveInvoiceConfig(content, lang, originUrl);
+
+  const [qrUrl, setQrUrl] = useState(resolved.qrUrl);
+  const [bankInfo, setBankInfo] = useState(resolved.bankInfo);
+  const [supportContact, setSupportContact] = useState(resolved.supportContact);
+  const [terms, setTerms] = useState(resolved.terms);
+  const [saving, setSaving] = useState(false);
+  const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    const next = resolveInvoiceConfig(content, lang, originUrl);
+    setQrUrl(next.qrUrl);
+    setBankInfo(next.bankInfo);
+    setSupportContact(next.supportContact);
+    setTerms(next.terms);
+  }, [content, lang, originUrl]);
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setSaving(true);
+    setStatusMsg(null);
+    const err = await onSaveConfig({ qrUrl, bankInfo, supportContact, terms });
+    setSaving(false);
+    if (err) {
+      setStatusMsg({ ok: false, text: err });
+    } else {
+      setStatusMsg({
+        ok: true,
+        text: isKm
+          ? 'បានរក្សាទុកតំណ QR និងព័ត៌មានវិក្កយបត្ររួចរាល់!'
+          : 'Invoice QR link & footer settings saved!',
+      });
+      setTimeout(() => setStatusMsg(null), 4000);
+    }
+  }
+
+  return (
+    <div data-testid="admin-invoice-settings" className="card p-5 sm:p-6">
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+        <div className="flex items-center gap-3">
+          <div className="grid place-items-center w-10 h-10 rounded-xl bg-sky-500/15 text-sky-600 dark:text-sky-400 shrink-0">
+            <QrCode className="w-5 h-5" />
+          </div>
+          <div>
+            <h3 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white">
+              {isKm
+                ? 'កំណត់តំណភ្ជាប់ QR វិក្កយបត្រ និងព័ត៌មានបាតទំព័រ'
+                : 'Digital Invoice QR Link & Footer Settings'}
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              {isKm
+                ? 'QR Code នៅលើវិក្កយបត្រទាំងអស់នឹងបើកតំណភ្ជាប់ខាងក្រោមនៅពេលអតិថិជនស្កេន។'
+                : 'Every invoice QR code links directly to this web URL when scanned.'}
+            </p>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={onPreviewInvoice}
+          data-testid="admin-preview-invoice-btn"
+          className="btn-outline !py-1.5 !px-3 text-xs whitespace-nowrap"
+        >
+          <Receipt className="w-3.5 h-3.5 text-brand-500" />
+          {isKm ? 'មើលគំរូវិក្កយបត្រ' : 'Preview Invoice'}
+        </button>
+      </div>
+
+      <form onSubmit={handleSubmit} className="space-y-3">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div>
+            <label
+              htmlFor="invoice-qr-url-input"
+              className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1"
+            >
+              {isKm ? 'តំណភ្ជាប់គេហទំព័រ QR Code (URL)' : 'QR Web Link (URL)'}
+            </label>
+            <input
+              id="invoice-qr-url-input"
+              type="url"
+              required
+              value={qrUrl}
+              onChange={(e) => setQrUrl(e.target.value)}
+              placeholder="https://..."
+              className="input text-xs sm:text-sm font-mono"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="invoice-bank-info-input"
+              className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1"
+            >
+              {isKm ? 'ព័ត៌មានបង់ប្រាក់ (Payment Info)' : 'Payment Info'}
+            </label>
+            <input
+              id="invoice-bank-info-input"
+              type="text"
+              value={bankInfo}
+              onChange={(e) => setBankInfo(e.target.value)}
+              className="input text-xs sm:text-sm"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="invoice-support-input"
+              className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1"
+            >
+              {isKm ? 'ទំនាក់ទំនងជំនួយ (Question ?)' : 'Support Contact (Question ?)'}
+            </label>
+            <input
+              id="invoice-support-input"
+              type="text"
+              value={supportContact}
+              onChange={(e) => setSupportContact(e.target.value)}
+              className="input text-xs sm:text-sm"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="invoice-terms-input"
+              className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1"
+            >
+              {isKm ? 'លក្ខខណ្ឌសេវាកម្ម (Terms)' : 'Terms & Conditions'}
+            </label>
+            <input
+              id="invoice-terms-input"
+              type="text"
+              value={terms}
+              onChange={(e) => setTerms(e.target.value)}
+              className="input text-xs sm:text-sm"
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          {statusMsg ? (
+            <span
+              className={`text-xs font-semibold ${
+                statusMsg.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600'
+              }`}
+            >
+              {statusMsg.text}
+            </span>
+          ) : (
+            <span className="text-[11px] text-slate-400">
+              {isKm ? 'អាចកែប្រែគ្រប់ពេលក្នុងផ្ទាំង Content CMS ផងដែរ' : 'Also synced with Content CMS ("invoice" section)'}
+            </span>
+          )}
+
+          <button type="submit" disabled={saving} className="btn-primary !py-2 !px-4 text-xs">
+            {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+            {isKm ? 'រក្សាទុកការកំណត់ QR' : 'Save QR & Invoice Info'}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
 function PurchaseTable({
   purchases,
   tools,
@@ -2390,6 +2643,7 @@ const CONTENT_SECTIONS = [
   { key: 'dashboard', labelEn: 'Student Dashboard', labelKm: 'ផ្ទាំងសិស្ស' },
   { key: 'banner', labelEn: 'Bottom Banner', labelKm: 'ផ្ទាំងខាងក្រោម' },
   { key: 'footer', labelEn: 'Footer', labelKm: 'ផ្នែកខាងក្រោម (Footer)' },
+  { key: 'invoice', labelEn: 'Digital Invoice & QR', labelKm: 'វិក្កយបត្រឌីជីថល និង QR' },
 ];
 
 function ContentCMSEditor({ content, contentSection, setContentSection, saving, msg, onSave, onAddKey }: {
@@ -3126,5 +3380,9 @@ INSERT INTO site_content (section, key, value_en, value_km) VALUES
 ('dashboard', 'noticeTitle', 'New Study Sprint Open', 'ដំណឹងថ្មី៖ វគ្គត្រៀមប្រឡងជាមួយ AI បានបើកហើយ'),
 ('dashboard', 'noticeBody', 'Try AI Math Solver, Voice Report, or Grade 12 courses right from your dashboard.', 'សាកល្បងដោះស្រាយលំហាត់គណិត សង្ខេបសំឡេង ឬរៀនមេរៀនថ្នាក់ទី១២ ដោយផ្ទាល់ពីផ្ទាំងរបស់អ្នក។'),
 ('dashboard', 'upgradeBanner', 'Unlock unlimited AI', 'ដោះសោការប្រើប្រាស់ AI ឥតដែនកំណត់'),
-('dashboard', 'upgradeDesc', 'Upgrade to Pro for unlimited usage, premium tools, and priority support.', 'អាន់គ្រេតទៅ Pro ដើម្បីប្រើឧបករណ៍ AI ពិសេសទាំងអស់ និងគាំទ្រអាទិភាព។')
+('dashboard', 'upgradeDesc', 'Upgrade to Pro for unlimited usage, premium tools, and priority support.', 'អាន់គ្រេតទៅ Pro ដើម្បីប្រើឧបករណ៍ AI ពិសេសទាំងអស់ និងគាំទ្រអាទិភាព។'),
+('invoice', 'qrUrl', 'https://ais-pre-zafk3wtbe5ddlzptioku3n-886495721821.asia-southeast1.run.app', 'https://ais-pre-zafk3wtbe5ddlzptioku3n-886495721821.asia-southeast1.run.app'),
+('invoice', 'bankInfo', 'ABA Bank / KHQR · EDU Digital Account', 'ABA Bank / KHQR · គណនី EDU Digital'),
+('invoice', 'supportContact', 'Khouvchvea123@gmail.com · +855 97 8114 331', 'Khouvchvea123@gmail.com · +855 97 8114 331'),
+('invoice', 'terms', 'Instant digital activation upon payment. Valid through the expiry date stated.', 'បើកដំណើរការភ្លាមៗបន្ទាប់ពីបង់ប្រាក់ និងមានសុពលភាពដល់ថ្ងៃផុតកំណត់ខាងលើ។')
 ON CONFLICT (section, key) DO NOTHING;`;
