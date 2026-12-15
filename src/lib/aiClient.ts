@@ -276,11 +276,15 @@ export async function runVirtualTryOn(params: {
   personDataUrl: string;
   outfitDataUrl?: string;
   outfitDescription: string;
+  hairstyleDataUrl?: string;
+  hairstyleDescription?: string;
+  glassesDescription?: string;
   bgHex: string;
   sizeLabel: string;
   mode?: 'tryon' | 'retouch';
+  preferredEngine?: 'auto' | 'gemini' | 'openai';
   signal?: AbortSignal;
-}): Promise<{ imageDataUrl: string; model: string; engine: string }> {
+}): Promise<{ imageDataUrl: string; model: string; engine: string; fallbackFrom?: string }> {
   const response = await fetch('/api/ai/image', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -289,8 +293,12 @@ export async function runVirtualTryOn(params: {
       personDataUrl: params.personDataUrl,
       outfitDataUrl: params.outfitDataUrl,
       outfitDescription: params.outfitDescription,
+      hairstyleDataUrl: params.hairstyleDataUrl,
+      hairstyleDescription: params.hairstyleDescription,
+      glassesDescription: params.glassesDescription,
       bgHex: params.bgHex,
       sizeLabel: params.sizeLabel,
+      preferredEngine: params.preferredEngine ?? 'auto',
     }),
     signal: params.signal,
   });
@@ -304,6 +312,7 @@ export async function runVirtualTryOn(params: {
     imageDataUrl?: string;
     model?: string;
     engine?: string;
+    fallbackFrom?: string;
     error?: string;
   };
 
@@ -312,13 +321,14 @@ export async function runVirtualTryOn(params: {
   }
 
   if (!payload.imageDataUrl) {
-    throw new Error('OpenAI studio editor returned an empty image.');
+    throw new Error('Studio AI editor returned an empty image.');
   }
 
   return {
     imageDataUrl: payload.imageDataUrl,
-    model: payload.model ?? 'gpt-image-2.5-sunburst',
-    engine: payload.engine ?? 'openai',
+    model: payload.model ?? 'gemini-3.1-flash-lite-image',
+    engine: payload.engine ?? 'gemini',
+    fallbackFrom: payload.fallbackFrom,
   };
 }
 
@@ -326,7 +336,7 @@ export async function transcribeVoiceAudio(params: {
   audioBase64: string;
   mimeType: string;
   lang?: string;
-}): Promise<{ text: string; engine: string }> {
+}): Promise<{ text: string; engine: string; detectedLang?: 'en' | 'km' | 'bilingual' }> {
   const response = await fetch('/api/ai/transcribe', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -341,6 +351,7 @@ export async function transcribeVoiceAudio(params: {
   const payload = (await response.json().catch(() => ({}))) as {
     text?: string;
     engine?: string;
+    detectedLang?: 'en' | 'km' | 'bilingual';
     error?: string;
   };
 
@@ -351,5 +362,6 @@ export async function transcribeVoiceAudio(params: {
   return {
     text: payload.text ?? '',
     engine: payload.engine ?? 'gemini',
+    detectedLang: payload.detectedLang,
   };
 }

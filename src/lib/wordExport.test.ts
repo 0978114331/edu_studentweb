@@ -34,3 +34,11 @@ test('buildWordHtmlDocument wraps document with Word namespaces and Khmer-compat
   assert.match(doc, /កំណត់ហេតុប្រជុំប្រចាំខែ/);
   assert.match(doc, /Dec 14, 2026/);
 });
+
+test('buildWordHtmlDocument defaults to full date and time timestamp when generatedAt is omitted', () => {
+  const doc = buildWordHtmlDocument({
+    title: 'Voice Summary',
+    contentMarkdown: '- Item 1',
+  });
+  assert.match(doc, /Date:\s*\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}/);
+});

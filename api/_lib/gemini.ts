@@ -269,7 +269,7 @@ export async function transcribeAudioWithGemini(params: {
   const ai = getClient();
   const safeMime = normalizeAudioMimeType(params.mimeType);
   const hint =
-    'Listen carefully and transcribe the spoken audio verbatim. The speaker may speak Khmer, English, or switch between Khmer and English in the same sentence. Write Khmer words accurately in native Khmer script (អក្សរខ្មែរ) and English words in English. NEVER output Thai script (ภาษาไทย) or misread Khmer speech as Thai. Preserve technical terms, numbers, and mixed phrases naturally without translating or romanizing. Return ONLY the exact transcribed text with no explanation or quotes.';
+    'Listen carefully and transcribe the spoken audio accurately into clean, natural sentences. The speaker may speak Khmer, English, or switch between Khmer and English. CRITICAL RULES: (1) Write Khmer words cleanly in native Khmer script (អក្សរខ្មែរ) as connected whole words — NEVER insert spaces between Khmer syllables or characters inside a word. (2) Write English cleanly with normal spacing and punctuation. (3) NEVER output Thai script (ภาษาไทย). Return ONLY the cleaned verbatim transcript text with no explanation or quotes.';
 
   let lastError: unknown;
   for (const candidateModel of TRANSCRIBE_MODEL_CANDIDATES) {
@@ -315,3 +315,180 @@ export async function transcribeAudioWithGemini(params: {
   }
   throw lastError ?? new Error('Audio transcription failed.');
 }
+
+const IMAGE_MODEL_CANDIDATES = ['gemini-3.1-flash-lite-image', 'gemini-2.5-flash-image'] as const;
+
+function parseDataUrlParts(dataUrl: string): { mimeType: string; data: string } | null {
+  const match = dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+  if (!match) return null;
+  return { mimeType: match[1], data: match[2] };
+}
+
+function extractGeminiImageOutput(response: GenerateContentResponse): {
+  imageDataUrl: string;
+  revisedPrompt?: string;
+} | null {
+  const parts = response.candidates?.[0]?.content?.parts ?? [];
+  let imageDataUrl = '';
+  let revisedPrompt = '';
+  for (const part of parts) {
+    if (part.thought) continue;
+    if (part.inlineData?.data && !imageDataUrl) {
+      const mime = part.inlineData.mimeType ?? 'image/png';
+      imageDataUrl = `data:${mime};base64,${part.inlineData.data}`;
+    } else if (part.text) {
+      revisedPrompt += part.text;
+    }
+  }
+  if (!imageDataUrl) return null;
+  return {
+    imageDataUrl,
+    revisedPrompt: revisedPrompt.trim() || undefined,
+  };
+}
+
+export async function generateGeminiImage(params: {
+  prompt: string;
+  size?: '1024x1024' | '1536x1024' | '1024x1536';
+  styleHint?: string;
+}): Promise<{ imageDataUrl: string; revisedPrompt?: string; model: string }> {
+  const ai = getClient();
+  const fullPrompt = params.styleHint
+    ? `${params.prompt.trim()}\n\nStyle direction: ${params.styleHint}`
+    : params.prompt.trim();
+
+  const aspectRatio =
+    params.size === '1536x1024' ? '3:2' : params.size === '1024x1536' ? '2:3' : '1:1';
+
+  let lastError: unknown;
+  for (const model of IMAGE_MODEL_CANDIDATES) {
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents: { parts: [{ text: fullPrompt }] },
+        config: {
+          imageConfig: { aspectRatio },
+        },
+      });
+      const extracted = extractGeminiImageOutput(response);
+      if (extracted) {
+        return { ...extracted, model };
+      }
+      lastError = new Error('Gemini image model returned no image.');
+    } catch (err) {
+      lastError = err;
+      if (isAuthOrConfigError(err)) throw err;
+    }
+  }
+  throw lastError ?? new Error('Gemini image generation failed.');
+}
+
+export async function virtualTryOnGemini(params: {
+  personDataUrl: string;
+  outfitDataUrl?: string;
+  outfitDescription?: string;
+  hairstyleDataUrl?: string;
+  hairstyleDescription?: string;
+  glassesDescription?: string;
+  bgHex: string;
+  sizeLabel: string;
+  mode?: 'tryon' | 'retouch';
+}): Promise<{ imageDataUrl: string; model: string }> {
+  const ai = getClient();
+  const personPart = parseDataUrlParts(params.personDataUrl);
+  if (!personPart) {
+    throw new Error('Invalid portrait image provided for Gemini Photo Studio.');
+  }
+
+  const outfitPart = params.outfitDataUrl ? parseDataUrlParts(params.outfitDataUrl) : null;
+  const hairPart = params.hairstyleDataUrl ? parseDataUrlParts(params.hairstyleDataUrl) : null;
+
+  const parts: Array<{ inlineData: { mimeType: string; data: string } } | { text: string }> = [
+    { inlineData: personPart },
+  ];
+  let refIdx = 2;
+  let outfitRefLabel = '';
+  let hairRefLabel = '';
+
+  if (outfitPart) {
+    parts.push({ inlineData: outfitPart });
+    outfitRefLabel = `Image #${refIdx}`;
+    refIdx++;
+  }
+  if (hairPart) {
+    parts.push({ inlineData: hairPart });
+    hairRefLabel = `Image #${refIdx}`;
+    refIdx++;
+  }
+
+  const instructions: string[] = [
+    `Create an authentic, ultra-crisp, natural DSLR studio ID photograph sized for ${params.sizeLabel}.`,
+    'CRITICAL REALISM RULE: 100% genuine studio DSLR photography with real natural skin texture, natural lighting, and authentic cloth texture. NEVER render cartoon, anime, CGI, illustration, or plastic airbrushed faces.',
+    'IDENTITY PRESERVATION: Keep the exact face geometry, eyes, eyebrows, nose, mouth, skin tone, and likeness of the person in Image #1 with 100% accuracy.',
+    'STUDIO ENHANCEMENT: Fix phone-camera glare or uneven shadows with balanced softbox front lighting, clean posture symmetry, and sharp focus.',
+  ];
+
+  if (params.outfitDescription && params.mode !== 'retouch') {
+    if (outfitRefLabel) {
+      instructions.push(
+        `ATTIRE CHANGE: Completely replace the person's original shirt/clothing with the formal outfit shown in ${outfitRefLabel} (${params.outfitDescription}), fitting the neck, collar, and shoulders seamlessly with zero trace of the original shirt underneath.`
+      );
+    } else {
+      instructions.push(
+        `ATTIRE CHANGE: Replace the person's original clothing with ${params.outfitDescription}, tailored naturally at the neck and shoulders.`
+      );
+    }
+  } else {
+    instructions.push('Ensure clothing appears neat, pressed, and studio-ready.');
+  }
+
+  if (params.hairstyleDescription) {
+    if (hairRefLabel) {
+      instructions.push(
+        `HAIRSTYLE CHANGE: Restyle the person's hair cleanly to match the neat realistic hairstyle shown in ${hairRefLabel} (${params.hairstyleDescription}) while keeping the person's exact forehead, ears, and facial likeness natural.`
+      );
+    } else {
+      instructions.push(
+        `HAIRSTYLE CHANGE: Style the person's hair neatly as: ${params.hairstyleDescription}, with crisp realistic hair strands.`
+      );
+    }
+  } else {
+    instructions.push('Keep the person natural hairstyle tidy and remove stray flyaway hairs.');
+  }
+
+  if (params.glassesDescription) {
+    instructions.push(
+      `EYEGLASSES: Fit clean, anti-reflective ${params.glassesDescription} naturally centered across the bridge of the nose and eyes with zero harsh glare.`
+    );
+  }
+
+  instructions.push(
+    `BACKGROUND: Replace the entire background cleanly with an even, smooth solid studio backdrop in exact hex color ${params.bgHex} with clean hair-edge separation.`
+  );
+
+  parts.push({ text: instructions.join(' ') });
+
+  let lastError: unknown;
+  for (const model of IMAGE_MODEL_CANDIDATES) {
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents: { parts },
+        config: {
+          imageConfig: { aspectRatio: '3:4' },
+        },
+      });
+      const extracted = extractGeminiImageOutput(response);
+      if (extracted) {
+        return { imageDataUrl: extracted.imageDataUrl, model };
+      }
+      lastError = new Error('Gemini studio editor returned an empty image.');
+    } catch (err) {
+      lastError = err;
+      if (isAuthOrConfigError(err)) throw err;
+    }
+  }
+
+  throw lastError ?? new Error('Gemini Cloud photo studio processing failed.');
+}
+

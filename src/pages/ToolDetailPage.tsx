@@ -70,6 +70,11 @@ import {
 } from '@/lib/chatMessageEdit';
 import { downloadImageFile } from '@/lib/downloadImage';
 import {
+  cleanBilingualTranscript,
+  detectTranscriptLanguage,
+  formatReportTimestamp,
+} from '@/lib/transcriptClean';
+import {
   clearToolMemory,
   compressImageForMemory,
   listAccountToolMemories,
@@ -705,10 +710,15 @@ export default function ToolDetailPage() {
     if (!tool || exportingPdfIdx !== null) return;
     setExportingPdfIdx(idx);
     try {
+      const trName = translateTool(tool, lang).name;
+      const trCat = translateTool(tool, lang).category;
       if (isPresentation) {
-        await exportPresentationPdf(tool.name, content);
+        await exportPresentationPdf(trName, content);
       } else {
-        await exportMarkdownAsPdf(`${tool.name} — Result`, content);
+        await exportMarkdownAsPdf(`${trName} — Result`, content, {
+          generatedAt: formatReportTimestamp(new Date(), isKm ? 'km' : 'en'),
+          subtitle: trCat,
+        });
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to export PDF.');
@@ -812,7 +822,7 @@ export default function ToolDetailPage() {
         }
       }
 
-      const transcript = partsText.join('\n\n').trim();
+      const transcript = cleanBilingualTranscript(partsText.join('\n\n'));
       if (!transcript) {
         throw new Error(
           isKm
@@ -821,13 +831,19 @@ export default function ToolDetailPage() {
         );
       }
 
+      const detectedLang = detectTranscriptLanguage(transcript);
+      const reportTime = formatReportTimestamp(new Date(), isKm ? 'km' : 'en');
+
       setVoiceProgressText(
         isKm ? 'កំពុងសំយោគរបាយការណ៍ប្រជុំ...' : 'Synthesizing structured meeting report...'
       );
 
-      const prompt = isKm
-        ? `សូមសង្ខេបខ្លឹមសារពីសំឡេងខាងក្រោមទៅជារបាយការណ៍ប្រជុំផ្លូវការមាន ចំណងជើង, សេចក្តីសង្ខេបប្រតិបត្តិ, ចំណុចសំខាន់ៗ, សេចក្តីសម្រេច និងកិច្ចការបន្ត៖\n\n"${transcript}"`
-        : `Summarize this meeting voice transcript into a formal structured document with Title, Executive Summary, Key Discussion Points, Decisions Made, and Action Items:\n\n"${transcript}"`;
+      const prompt =
+        detectedLang === 'en'
+          ? `Timestamp: ${reportTime}\nSpoken language detected: English. Produce a formal structured report with Title, Date & Time (${reportTime}), Executive Summary, Key Discussion Points, Decisions Made, and Action Items — presenting clear English first followed directly by a fluent, natural Khmer explanation/translation (ភាសាខ្មែររលូន មិនដាច់ពាក្យ) in every section.\n\nTranscript:\n"${transcript}"`
+          : detectedLang === 'km'
+            ? `កាលបរិច្ឆេទ និងម៉ោង: ${reportTime}\nភាសាសំឡេង៖ ភាសាខ្មែរ។ សូមសរសេររបាយការណ៍ផ្លូវការជាភាសាខ្មែររលូន និងតភ្ជាប់ពាក្យត្រឹមត្រូវ (ហាមលោតពាក្យដាច់ៗ) ដែលមាន ចំណងជើង, កាលបរិច្ឆេទ និងម៉ោង (${reportTime}), សេចក្តីសង្ខេបប្រតិបត្តិ, ចំណុចសំខាន់ៗ, សេចក្តីសម្រេច និងកិច្ចការបន្ត៖\n\n"${transcript}"`
+            : `Timestamp: ${reportTime}\nSpoken audio contains bilingual Khmer & English. Clean up any broken syllables and synthesize a clear structured report with Title, Date & Time (${reportTime}), Executive Summary, Key Points, Decisions Made, and Action Items (include both English & fluent Khmer explanations where helpful).\n\nTranscript:\n"${transcript}"`;
       await sendPrompt(prompt);
     } catch (err) {
       const raw = err instanceof Error ? err.message : 'Unable to transcribe voice report.';
@@ -1350,21 +1366,23 @@ export default function ToolDetailPage() {
                 </div>
               )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {starterPrompts.map((prompt) => (
-                  <button
-                    key={prompt}
-                    type="button"
-                    onClick={() => sendPrompt(prompt)}
-                    className="group text-left rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white/80 dark:bg-slate-900/50 p-4 text-sm text-slate-700 dark:text-slate-200 hover:border-brand-500/50 hover:bg-brand-50/40 dark:hover:bg-brand-950/25 transition-all"
-                  >
-                    <div className="flex items-start gap-2.5">
-                      <Sparkles className="w-4 h-4 text-brand-500 shrink-0 mt-0.5 opacity-80 group-hover:opacity-100" />
-                      <span className="leading-relaxed">{prompt}</span>
-                    </div>
-                  </button>
-                ))}
-              </div>
+              {!isVoiceReportTool && starterPrompts.length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {starterPrompts.map((prompt) => (
+                    <button
+                      key={prompt}
+                      type="button"
+                      onClick={() => sendPrompt(prompt)}
+                      className="group text-left rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white/80 dark:bg-slate-900/50 p-4 text-sm text-slate-700 dark:text-slate-200 hover:border-brand-500/50 hover:bg-brand-50/40 dark:hover:bg-brand-950/25 transition-all"
+                    >
+                      <div className="flex items-start gap-2.5">
+                        <Sparkles className="w-4 h-4 text-brand-500 shrink-0 mt-0.5 opacity-80 group-hover:opacity-100" />
+                        <span className="leading-relaxed">{prompt}</span>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -1653,6 +1671,7 @@ export default function ToolDetailPage() {
                                       title: tr.name,
                                       subtitle: tr.category,
                                       contentMarkdown: m.content,
+                                      generatedAt: formatReportTimestamp(new Date(), isKm ? 'km' : 'en'),
                                     },
                                     tool.slug
                                   )

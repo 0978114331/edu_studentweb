@@ -1,6 +1,15 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { mapGeminiError } from '../_lib/aiPrompts';
-import { generateOpenAiImage, isOpenAiConfigured, virtualTryOnOpenAi } from '../_lib/openai';
+import {
+  generateGeminiImage,
+  isGeminiConfigured,
+  virtualTryOnGemini,
+} from '../_lib/gemini';
+import {
+  generateOpenAiImage,
+  isOpenAiConfigured,
+  virtualTryOnOpenAi,
+} from '../_lib/openai';
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.statusCode = status;
@@ -32,6 +41,21 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
 
 const VALID_IMAGE_SIZES = new Set(['1024x1024', '1536x1024', '1024x1536']);
 
+type ImageProvider = 'gemini' | 'openai';
+
+function resolveProviderOrder(
+  preferred: unknown,
+  geminiReady: boolean,
+  openAiReady: boolean
+): ImageProvider[] {
+  const list: ImageProvider[] =
+    preferred === 'openai'
+      ? ['openai', 'gemini']
+      : ['gemini', 'openai'];
+
+  return list.filter((p) => (p === 'gemini' ? geminiReady : openAiReady));
+}
+
 export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
   try {
     if (req.method === 'OPTIONS') {
@@ -54,15 +78,19 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       return;
     }
 
-    if (!isOpenAiConfigured()) {
+    const geminiReady = isGeminiConfigured();
+    const openAiReady = isOpenAiConfigured();
+
+    if (!geminiReady && !openAiReady) {
       sendJson(res, 503, {
         error:
-          'OpenAI API key is not configured yet. Please add OPENAI_API_KEY in Settings > Secrets or Vercel Environment Variables.',
-        code: 'OPENAI_API_KEY_MISSING',
+          'Neither GEMINI_API_KEY nor OPENAI_API_KEY is configured yet. Please add at least one in Settings > Secrets.',
+        code: 'GEMINI_API_KEY_MISSING',
       });
       return;
     }
 
+    const providers = resolveProviderOrder(body.preferredEngine, geminiReady, openAiReady);
     const mode =
       body.mode === 'tryon' ? 'tryon' : body.mode === 'retouch' ? 'retouch' : 'generate';
 
@@ -82,10 +110,25 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         body.outfitDataUrl.trim().startsWith('data:image/')
           ? body.outfitDataUrl.trim()
           : undefined;
+      const hairstyleDataUrl =
+        mode === 'tryon' &&
+        typeof body.hairstyleDataUrl === 'string' &&
+        body.hairstyleDataUrl.trim().startsWith('data:image/')
+          ? body.hairstyleDataUrl.trim()
+          : undefined;
+
       const outfitDescription =
         typeof body.outfitDescription === 'string' && body.outfitDescription.trim()
           ? body.outfitDescription.trim().slice(0, 400)
-          : 'Formal dark blazer and white collared shirt';
+          : '';
+      const hairstyleDescription =
+        typeof body.hairstyleDescription === 'string' && body.hairstyleDescription.trim()
+          ? body.hairstyleDescription.trim().slice(0, 300)
+          : undefined;
+      const glassesDescription =
+        typeof body.glassesDescription === 'string' && body.glassesDescription.trim()
+          ? body.glassesDescription.trim().slice(0, 200)
+          : undefined;
       const bgHex =
         typeof body.bgHex === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(body.bgHex.trim())
           ? body.bgHex.trim()
@@ -95,17 +138,51 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           ? body.sizeLabel.trim().slice(0, 40)
           : '4x6 cm';
 
-      const result = await virtualTryOnOpenAi({
-        personDataUrl,
-        outfitDataUrl,
-        outfitDescription,
-        bgHex,
-        sizeLabel,
-        mode,
-      });
+      let lastErr: unknown;
+      const enginesTried: ImageProvider[] = [];
 
-      sendJson(res, 200, { ...result, engine: 'openai' });
-      return;
+      for (const provider of providers) {
+        enginesTried.push(provider);
+        try {
+          const result =
+            provider === 'gemini'
+              ? await virtualTryOnGemini({
+                  personDataUrl,
+                  outfitDataUrl,
+                  outfitDescription,
+                  hairstyleDataUrl,
+                  hairstyleDescription,
+                  glassesDescription,
+                  bgHex,
+                  sizeLabel,
+                  mode,
+                })
+              : await virtualTryOnOpenAi({
+                  personDataUrl,
+                  outfitDataUrl,
+                  outfitDescription:
+                    outfitDescription || 'Formal dark blazer and crisp white collared shirt',
+                  hairstyleDataUrl,
+                  hairstyleDescription,
+                  glassesDescription,
+                  bgHex,
+                  sizeLabel,
+                  mode,
+                });
+
+          sendJson(res, 200, {
+            ...result,
+            engine: provider,
+            enginesTried,
+            fallbackFrom: enginesTried.length > 1 ? enginesTried[0] : undefined,
+          });
+          return;
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+
+      throw lastErr;
     }
 
     const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
@@ -126,13 +203,30 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         ? body.styleHint.trim().slice(0, 300)
         : undefined;
 
-    const result = await generateOpenAiImage({
-      prompt: prompt.slice(0, 4000),
-      size,
-      styleHint,
-    });
+    let lastErr: unknown;
+    const enginesTried: ImageProvider[] = [];
 
-    sendJson(res, 200, { ...result, engine: 'openai' });
+    for (const provider of providers) {
+      enginesTried.push(provider);
+      try {
+        const result =
+          provider === 'gemini'
+            ? await generateGeminiImage({ prompt: prompt.slice(0, 4000), size, styleHint })
+            : await generateOpenAiImage({ prompt: prompt.slice(0, 4000), size, styleHint });
+
+        sendJson(res, 200, {
+          ...result,
+          engine: provider,
+          enginesTried,
+          fallbackFrom: enginesTried.length > 1 ? enginesTried[0] : undefined,
+        });
+        return;
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+
+    throw lastErr;
   } catch (err) {
     const mapped = mapGeminiError(err);
     if (!res.headersSent) {

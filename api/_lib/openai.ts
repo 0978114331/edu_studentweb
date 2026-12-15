@@ -445,40 +445,75 @@ export async function virtualTryOnOpenAi(params: {
   personDataUrl: string;
   outfitDataUrl?: string;
   outfitDescription: string;
+  hairstyleDataUrl?: string;
+  hairstyleDescription?: string;
+  glassesDescription?: string;
   bgHex: string;
   sizeLabel: string;
   mode?: 'tryon' | 'retouch';
 }): Promise<{ imageDataUrl: string; model: string }> {
   const apiKey = getOpenAiKey();
   const personBlob = decodeDataUrlToBlob(params.personDataUrl);
-  const isRetouchOnly = params.mode === 'retouch' && !params.outfitDataUrl;
+  const isRetouchOnly =
+    params.mode === 'retouch' && !params.outfitDataUrl && !params.hairstyleDataUrl;
   const outfitBlob =
     params.outfitDataUrl && params.mode !== 'retouch'
       ? decodeDataUrlToBlob(params.outfitDataUrl)
       : null;
+  const hairstyleBlob =
+    params.hairstyleDataUrl && params.mode !== 'retouch'
+      ? decodeDataUrlToBlob(params.hairstyleDataUrl)
+      : null;
+
+  const hairClause = params.hairstyleDescription
+    ? hairstyleBlob
+      ? `Also restyle the person's hair cleanly to match the neat realistic hairstyle reference (${params.hairstyleDescription}), preserving realistic hair strands and forehead proportions.`
+      : `Also neatly restyle the person's hair into: ${params.hairstyleDescription} with realistic hair texture.`
+    : 'Tidy stray hair flyaways cleanly around the edges.';
+
+  const glassesClause = params.glassesDescription
+    ? `Fit clean, anti-reflective ${params.glassesDescription} naturally across the bridge of the nose and eyes.`
+    : '';
 
   const prompt = isRetouchOnly
     ? [
-        `Transform and retouch the portrait into a crisp, handsome, balanced professional ${params.sizeLabel} studio ID photograph.`,
+        `Transform and retouch the portrait into an authentic, ultra-crisp, balanced DSLR professional ${params.sizeLabel} studio ID photograph.`,
+        'CRITICAL REALISM: 100% genuine studio DSLR photography with real skin texture — NEVER cartoon, illustration, CGI, or anime.',
         'Preserve the exact person facial identity, eyes, eyebrows, nose, mouth, glasses shape, hairstyle, and natural skin tone with 100% likeness.',
-        'Fix imperfect lighting or phone selfie flaws: remove harsh reflections or screen glare on eyeglasses, gently even out shadows and harsh blemishes while keeping natural skin texture, tidy stray hair flyaways cleanly around the edges, straighten subtle head/shoulder posture symmetry, and ensure clothing looks neatly pressed.',
-        `Replace the background completely with a clean, smooth, even studio portrait backdrop in exact hex color ${params.bgHex} with soft three-point studio front lighting and sharp photographic focus.`,
-      ].join(' ')
+        'Fix imperfect lighting or phone selfie flaws: remove harsh reflections or screen glare on eyeglasses, gently even out shadows while keeping natural skin texture, straighten subtle head/shoulder posture symmetry, and ensure clothing looks neatly pressed.',
+        hairClause,
+        glassesClause,
+        `Replace the background completely with a smooth, even studio portrait backdrop in exact hex color ${params.bgHex} with soft three-point studio front lighting and sharp photographic focus.`,
+      ]
+        .filter(Boolean)
+        .join(' ')
     : outfitBlob
     ? [
-        `Create a crisp, handsome, high-definition professional ${params.sizeLabel} studio ID portrait photo.`,
-        'Preserve the exact face, facial features, natural skin tone, eyes, glasses frame, hair, and expression of the person in the FIRST image with 100% likeness.',
-        'Upgrade studio quality naturally: reduce any harsh glasses glare or uneven phone shadows, balance flattering softbox front studio lighting, clean hair edges, and align posture cleanly.',
+        `Create an authentic, ultra-crisp, high-definition DSLR professional ${params.sizeLabel} studio ID portrait photo.`,
+        'CRITICAL REALISM: 100% genuine studio DSLR photography with real natural skin texture — NEVER cartoon, CGI, or illustration.',
+        'Preserve the exact face, facial features, natural skin tone, eyes, and expression of the person in the FIRST image with 100% likeness.',
+        'Upgrade studio quality naturally: reduce harsh glasses glare or uneven phone shadows, balance flattering softbox front studio lighting, and align posture cleanly.',
         `Replace their original clothing completely with the exact formal outfit shown in the SECOND image (${params.outfitDescription}) so no original collar or shirt shows underneath, seamlessly fitting the neck, collar, and shoulders naturally.`,
+        hairClause,
+        glassesClause,
         `Set a completely smooth, even studio backdrop in exact color ${params.bgHex} with high-definition photographic sharpness.`,
-      ].join(' ')
+      ]
+        .filter(Boolean)
+        .join(' ')
     : [
-        `Create a crisp, handsome, high-definition professional ${params.sizeLabel} studio ID portrait photo.`,
-        'Preserve the exact face, facial features, skin tone, eyes, hair, and expression of the person in the input image with 100% likeness.',
-        'Enhance studio lighting and cleanliness: soften harsh shadows or glasses glare, clean hair borders, and balance natural skin tones cleanly.',
-        `Replace their clothing completely with ${params.outfitDescription}, naturally fitting the neck, crisp shirt collar, and blazer shoulders with zero remnants of the old shirt.`,
+        `Create an authentic, ultra-crisp, high-definition DSLR professional ${params.sizeLabel} studio ID portrait photo.`,
+        'CRITICAL REALISM: 100% genuine studio DSLR photography — NEVER cartoon or illustration.',
+        'Preserve the exact face, facial features, skin tone, eyes, and expression of the person in the input image with 100% likeness.',
+        'Enhance studio lighting and cleanliness: soften harsh shadows or glasses glare and balance natural skin tones cleanly.',
+        params.outfitDescription
+          ? `Replace their clothing completely with ${params.outfitDescription}, naturally fitting the neck, crisp shirt collar, and blazer shoulders with zero remnants of the old shirt.`
+          : 'Keep attire clean and neatly pressed.',
+        hairClause,
+        glassesClause,
         `Set a smooth studio background in exact color ${params.bgHex} with clean soft front studio lighting.`,
-      ].join(' ');
+      ]
+        .filter(Boolean)
+        .join(' ');
 
   const candidateModels = [
     'gpt-image-2.5-sunburst',
@@ -497,6 +532,9 @@ export async function virtualTryOnOpenAi(params: {
     form.append('image[]', personBlob, 'person.png');
     if (outfitBlob) {
       form.append('image[]', outfitBlob, 'outfit.png');
+    }
+    if (hairstyleBlob) {
+      form.append('image[]', hairstyleBlob, 'hairstyle.png');
     }
     form.append('prompt', prompt);
 
@@ -572,7 +610,7 @@ export async function transcribeAudioWithOpenAi(params: {
   form.append('model', 'whisper-1');
   form.append(
     'prompt',
-    'Bilingual Khmer (អក្សរខ្មែរ) and English only. Never transcribe as Thai. សន្ទនាជាភាសាខ្មែរ និងភាសាអង់គ្លេស។'
+    'Transcribe accurately in fluent connected Khmer (អក្សរខ្មែរច្បាស់លាស់ មិនដកឃ្លាពាក្យដាច់ៗ) or clear English with proper punctuation. Never output Thai script.'
   );
 
   const res = await fetch('https://api.openai.com/v1/audio/transcriptions', {

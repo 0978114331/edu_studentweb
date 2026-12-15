@@ -2,6 +2,10 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { mapGeminiError } from '../_lib/aiPrompts';
 import { isGeminiConfigured, transcribeAudioWithGemini } from '../_lib/gemini';
 import { isOpenAiConfigured, transcribeAudioWithOpenAi } from '../_lib/openai';
+import {
+  cleanBilingualTranscript,
+  detectTranscriptLanguage,
+} from '../../src/lib/transcriptClean';
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.statusCode = status;
@@ -89,7 +93,12 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     if (geminiReady) {
       try {
         const result = await transcribeAudioWithGemini({ audioBase64, mimeType, lang });
-        sendJson(res, 200, { ...result, engine: 'gemini' });
+        const cleaned = cleanBilingualTranscript(result.text);
+        sendJson(res, 200, {
+          text: cleaned,
+          detectedLang: detectTranscriptLanguage(cleaned),
+          engine: 'gemini',
+        });
         return;
       } catch (err) {
         if (!openAiReady) throw err;
@@ -97,7 +106,12 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
 
     const result = await transcribeAudioWithOpenAi({ audioBase64, mimeType, lang });
-    sendJson(res, 200, { ...result, engine: 'openai' });
+    const cleaned = cleanBilingualTranscript(result.text);
+    sendJson(res, 200, {
+      text: cleaned,
+      detectedLang: detectTranscriptLanguage(cleaned),
+      engine: 'openai',
+    });
   } catch (err) {
     const mapped = mapGeminiError(err);
     if (!res.headersSent) {

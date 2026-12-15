@@ -1,3 +1,5 @@
+import { formatReportTimestamp } from './transcriptClean';
+
 export interface SlideDeckItem {
   slideNumber: number;
   title: string;
@@ -346,12 +348,23 @@ export async function exportPresentationPdf(title: string, markdown: string): Pr
   triggerPdfDownload(pdfBytes, `${safeName}-slides.pdf`);
 }
 
-export async function exportMarkdownAsPdf(title: string, markdown: string): Promise<void> {
+export interface MarkdownPdfExportOptions {
+  generatedAt?: string;
+  subtitle?: string;
+}
+
+export async function exportMarkdownAsPdf(
+  title: string,
+  markdown: string,
+  options?: MarkdownPdfExportOptions
+): Promise<void> {
   const widthPx = 1240;
   const heightPx = 1754; // A4 @ ~150 DPI
   const marginX = 96;
   const maxWidth = widthPx - marginX * 2;
   const bottomLimit = heightPx - 104;
+  const dateLabel = options?.generatedAt || formatReportTimestamp(new Date(), 'en');
+  const metaLine = options?.subtitle ? `${options.subtitle}  ·  ${dateLabel}` : `Date & Time: ${dateLabel}`;
 
   const makePageCanvas = (pageNum: number) => {
     const canvas = document.createElement('canvas');
@@ -370,12 +383,15 @@ export async function exportMarkdownAsPdf(title: string, markdown: string): Prom
     if (pageNum === 1) {
       ctx.fillStyle = '#0F172A';
       ctx.font = '800 34px "Noto Sans Khmer", "Plus Jakarta Sans", system-ui, sans-serif';
-      ctx.fillText(title.slice(0, 72), marginX, 82);
+      ctx.fillText(title.slice(0, 72), marginX, 74);
+      ctx.fillStyle = '#64748B';
+      ctx.font = '600 18px "Noto Sans Khmer", "Plus Jakarta Sans", system-ui, sans-serif';
+      ctx.fillText(metaLine.slice(0, 96), marginX, 106);
       ctx.strokeStyle = '#E2E8F0';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.moveTo(marginX, 104);
-      ctx.lineTo(widthPx - marginX, 104);
+      ctx.moveTo(marginX, 124);
+      ctx.lineTo(widthPx - marginX, 124);
       ctx.stroke();
     }
 
@@ -390,7 +406,7 @@ export async function exportMarkdownAsPdf(title: string, markdown: string): Prom
   let pageNum = 1;
   let { canvas, ctx } = makePageCanvas(pageNum);
   pageCanvases.push(canvas);
-  let y = 152;
+  let y = 166;
 
   const nextPage = () => {
     pageNum++;

@@ -36,6 +36,8 @@ export interface PhotoSizePreset {
   labelEn: string;
   labelKm: string;
   dimensionsCm: string;
+  physicalWidthCm: number;
+  physicalHeightCm: number;
   widthPx: number;
   heightPx: number;
   aspectRatio: number;
@@ -69,6 +71,178 @@ export interface OutfitTemplate {
   collarTopFrac: number;
   throatDropFrac: number;
   isPreCutout?: boolean;
+}
+
+export type HairstylePresetId =
+  | 'none'
+  | 'neat-side-part'
+  | 'textured-crop'
+  | 'sleek-bob'
+  | 'formal-updo'
+  | string;
+
+export interface HairstylePreset {
+  id: HairstylePresetId;
+  labelEn: string;
+  labelKm: string;
+  imageUrl?: string;
+  description: string;
+}
+
+export interface SamplePortraitPreset {
+  id: string;
+  labelEn: string;
+  labelKm: string;
+  imageUrl: string;
+}
+
+export type StudioCustomTemplateCategory = 'portrait' | 'outfit' | 'hairstyle' | 'glasses';
+
+export interface StudioCustomTemplateItem {
+  id: string;
+  category: StudioCustomTemplateCategory;
+  labelEn: string;
+  labelKm: string;
+  imageUrl: string;
+  description?: string;
+  createdAt: string;
+}
+
+export const DEFAULT_SAMPLE_PORTRAIT_URL = '/assets/photo-studio/sample-portrait-man.jpg';
+
+export const SAMPLE_PORTRAIT_PRESETS: SamplePortraitPreset[] = [
+  {
+    id: 'sample-man',
+    labelEn: 'Student Portrait (Male)',
+    labelKm: 'រូបគំរូនិស្សិត (ប្រុស)',
+    imageUrl: '/assets/photo-studio/sample-portrait-man.jpg',
+  },
+  {
+    id: 'sample-woman',
+    labelEn: 'Student Portrait (Female)',
+    labelKm: 'រូបគំរូនិស្សិត (ស្រី)',
+    imageUrl: '/assets/photo-studio/sample-portrait-woman.jpg',
+  },
+];
+
+export const HAIRSTYLE_PRESETS: HairstylePreset[] = [
+  {
+    id: 'none',
+    labelEn: 'Original Hair',
+    labelKm: 'ម៉ូតសក់ដើម',
+    description: 'Keep the subject original natural hairstyle unchanged',
+  },
+  {
+    id: 'neat-side-part',
+    labelEn: 'Neat Side Part',
+    labelKm: 'សក់វែកចំហៀងស្អាត',
+    imageUrl: '/assets/photo-studio/hair-neat-side-part.jpg',
+    description: 'Clean formal side-parted dark hair with neat tapered sides suitable for passport and ID photos',
+  },
+  {
+    id: 'textured-crop',
+    labelEn: 'Modern Textured Crop',
+    labelKm: 'សក់ខ្លីទំនើបស្អាត',
+    imageUrl: '/assets/photo-studio/hair-textured-crop.jpg',
+    description: 'Short modern textured formal crop with clean natural hairline',
+  },
+  {
+    id: 'sleek-bob',
+    labelEn: 'Sleek Straight Bob',
+    labelKm: 'សក់ខ្លីត្រង់រលោង',
+    imageUrl: '/assets/photo-studio/hair-sleek-bob.jpg',
+    description: 'Smooth shoulder-length straight dark hair neatly tucked behind ears for formal ID portraits',
+  },
+  {
+    id: 'formal-updo',
+    labelEn: 'Formal Neat Updo',
+    labelKm: 'សក់បួងផ្លូវការ',
+    imageUrl: '/assets/photo-studio/hair-formal-updo.jpg',
+    description: 'Clean low formal bun updo with smooth framing keeping both ears and forehead clearly visible',
+  },
+];
+
+export function parseCustomStudioTemplates(rawJson?: string | null): StudioCustomTemplateItem[] {
+  if (!rawJson || !rawJson.trim()) return [];
+  try {
+    const parsed = JSON.parse(rawJson);
+    if (!Array.isArray(parsed)) return [];
+    const validCategories = new Set<StudioCustomTemplateCategory>([
+      'portrait',
+      'outfit',
+      'hairstyle',
+      'glasses',
+    ]);
+    return parsed.filter((item): item is StudioCustomTemplateItem => {
+      if (!item || typeof item !== 'object') return false;
+      const obj = item as Record<string, unknown>;
+      return (
+        typeof obj.id === 'string' &&
+        validCategories.has(obj.category as StudioCustomTemplateCategory) &&
+        typeof obj.labelEn === 'string' &&
+        typeof obj.imageUrl === 'string' &&
+        obj.imageUrl.length > 0
+      );
+    });
+  } catch {
+    return [];
+  }
+}
+
+export function mergeStudioTemplates(customItems: StudioCustomTemplateItem[]): {
+  portraits: SamplePortraitPreset[];
+  outfits: OutfitTemplate[];
+  hairstyles: HairstylePreset[];
+  glasses: EyeglassesPreset[];
+} {
+  const customPortraits: SamplePortraitPreset[] = customItems
+    .filter((i) => i.category === 'portrait')
+    .map((i) => ({
+      id: i.id,
+      labelEn: i.labelEn,
+      labelKm: i.labelKm || i.labelEn,
+      imageUrl: i.imageUrl,
+    }));
+
+  const customOutfits: OutfitTemplate[] = customItems
+    .filter((i) => i.category === 'outfit')
+    .map((i) => ({
+      id: i.id,
+      labelEn: i.labelEn,
+      labelKm: i.labelKm || i.labelEn,
+      imageUrl: i.imageUrl,
+      description: i.description || i.labelEn,
+      collarTopFrac: 0,
+      throatDropFrac: 0.16,
+      isPreCutout: true,
+    }));
+
+  const customHairstyles: HairstylePreset[] = customItems
+    .filter((i) => i.category === 'hairstyle')
+    .map((i) => ({
+      id: i.id,
+      labelEn: i.labelEn,
+      labelKm: i.labelKm || i.labelEn,
+      imageUrl: i.imageUrl,
+      description: i.description || i.labelEn,
+    }));
+
+  const customGlasses: EyeglassesPreset[] = customItems
+    .filter((i) => i.category === 'glasses')
+    .map((i) => ({
+      id: i.id as EyeglassesPresetId,
+      labelEn: i.labelEn,
+      labelKm: i.labelKm || i.labelEn,
+      swatchColor: '#1e293b',
+      imageUrl: i.imageUrl,
+    }));
+
+  return {
+    portraits: [...SAMPLE_PORTRAIT_PRESETS, ...customPortraits],
+    outfits: [...PHOTO_OUTFIT_TEMPLATES, ...customOutfits],
+    hairstyles: [...HAIRSTYLE_PRESETS, ...customHairstyles],
+    glasses: [...EYEGLASSES_PRESETS, ...customGlasses],
+  };
 }
 
 export const PHOTO_OUTFIT_TEMPLATES: OutfitTemplate[] = [
@@ -160,6 +334,8 @@ export const PHOTO_SIZE_PRESETS: PhotoSizePreset[] = [
     labelEn: '4 × 6 cm (ID Standard)',
     labelKm: '4 × 6 cm (រូបថតស្តង់ដារ 4x6)',
     dimensionsCm: '4 × 6 cm',
+    physicalWidthCm: 4,
+    physicalHeightCm: 6,
     widthPx: 945,
     heightPx: 1417,
     aspectRatio: 4 / 6,
@@ -169,6 +345,8 @@ export const PHOTO_SIZE_PRESETS: PhotoSizePreset[] = [
     labelEn: '4 × 5 cm (Portrait)',
     labelKm: '4 × 5 cm (រូបថត 4×5)',
     dimensionsCm: '4 × 5 cm',
+    physicalWidthCm: 4,
+    physicalHeightCm: 5,
     widthPx: 945,
     heightPx: 1181,
     aspectRatio: 4 / 5,
@@ -178,6 +356,8 @@ export const PHOTO_SIZE_PRESETS: PhotoSizePreset[] = [
     labelEn: '3 × 4 cm (Student / Card)',
     labelKm: '3 × 4 cm (រូបកាតសិស្ស)',
     dimensionsCm: '3 × 4 cm',
+    physicalWidthCm: 3,
+    physicalHeightCm: 4,
     widthPx: 709,
     heightPx: 945,
     aspectRatio: 3 / 4,
@@ -187,6 +367,8 @@ export const PHOTO_SIZE_PRESETS: PhotoSizePreset[] = [
     labelEn: '2 × 3 cm (Compact ID)',
     labelKm: '2 × 3 cm (រូបតូច)',
     dimensionsCm: '2 × 3 cm',
+    physicalWidthCm: 2,
+    physicalHeightCm: 3,
     widthPx: 472,
     heightPx: 709,
     aspectRatio: 2 / 3,
@@ -196,6 +378,8 @@ export const PHOTO_SIZE_PRESETS: PhotoSizePreset[] = [
     labelEn: '3.5 × 4.5 cm (Passport / Visa)',
     labelKm: '3.5 × 4.5 cm (លិខិតឆ្លងដែន)',
     dimensionsCm: '3.5 × 4.5 cm',
+    physicalWidthCm: 3.5,
+    physicalHeightCm: 4.5,
     widthPx: 827,
     heightPx: 1063,
     aspectRatio: 3.5 / 4.5,
@@ -205,6 +389,8 @@ export const PHOTO_SIZE_PRESETS: PhotoSizePreset[] = [
     labelEn: '5 × 5 cm (1:1 Square)',
     labelKm: '5 × 5 cm (ការ៉េ 1:1)',
     dimensionsCm: '5 × 5 cm',
+    physicalWidthCm: 5,
+    physicalHeightCm: 5,
     widthPx: 1000,
     heightPx: 1000,
     aspectRatio: 1,
@@ -587,6 +773,8 @@ export interface PrintSheetLayout {
   positions: PrintSheetCell[];
 }
 
+export const PX_PER_CM_300DPI = 300 / 2.54;
+
 /**
  * Arranges as many copies of the target ID photo as fit cleanly on a 4R sheet (6x4 in @ 300 DPI = 1800x1200 px).
  */
@@ -596,13 +784,20 @@ export function computePrintSheetGrid(
   sheetW = 1800,
   sheetH = 1200,
   gapPx = 36,
-  marginPx = 48
+  marginPx = 48,
+  physicalWidthCm?: number,
+  physicalHeightCm?: number
 ): PrintSheetLayout {
-  // Scale down photo proportionally so a 4x5 (945x1181) fits multiple ID prints at ~300 DPI true physical size:
-  // True physical 300 DPI: 1 cm = 118.11 px => 4x5 cm = 472x590 px, 3x4 cm = 354x472 px
+  // True physical 300 DPI: 1 cm = 118.110236 px => 4x6 cm = 472x709 px, 3x4 cm = 354x472 px
   const physicalScale = photoW > 750 ? 0.5 : 0.56;
-  const cellW = Math.round(photoW * physicalScale);
-  const cellH = Math.round(photoH * physicalScale);
+  const cellW =
+    physicalWidthCm && physicalWidthCm > 0
+      ? Math.round(physicalWidthCm * PX_PER_CM_300DPI)
+      : Math.round(photoW * physicalScale);
+  const cellH =
+    physicalHeightCm && physicalHeightCm > 0
+      ? Math.round(physicalHeightCm * PX_PER_CM_300DPI)
+      : Math.round(photoH * physicalScale);
 
   const usableW = Math.max(100, sheetW - marginPx * 2);
   const usableH = Math.max(100, sheetH - marginPx * 2);
@@ -645,6 +840,65 @@ export function computePrintSheetGrid(
     cols,
     rows,
     rotated: useRotated,
+    positions,
+  };
+}
+
+/**
+ * Arranges exactly 8 copies of the chosen ID photo at true physical cm dimensions
+ * on an A4 portrait print sheet (21 x 29.7 cm @ 300 DPI = 2480 x 3508 px) so home/shop printers
+ * never stretch 4x6 photos oversized across the paper.
+ */
+export function computePrintSheet8Grid(
+  physicalWidthCm: number,
+  physicalHeightCm: number,
+  sheetW = 2480,
+  sheetH = 3508,
+  gapPx = 44,
+  marginPx = 60
+): PrintSheetLayout {
+  const cellW = Math.max(120, Math.round(physicalWidthCm * PX_PER_CM_300DPI));
+  const cellH = Math.max(120, Math.round(physicalHeightCm * PX_PER_CM_300DPI));
+  const usableW = Math.max(200, sheetW - marginPx * 2);
+  const usableH = Math.max(200, sheetH - marginPx * 2);
+
+  const candidates: Array<{ cols: number; rows: number; rotated: boolean; w: number; h: number }> = [
+    { cols: 4, rows: 2, rotated: false, w: cellW, h: cellH },
+    { cols: 2, rows: 4, rotated: false, w: cellW, h: cellH },
+    { cols: 4, rows: 2, rotated: true, w: cellH, h: cellW },
+    { cols: 2, rows: 4, rotated: true, w: cellH, h: cellW },
+  ];
+
+  const chosen =
+    candidates.find(
+      (c) =>
+        c.cols * c.w + (c.cols - 1) * gapPx <= usableW &&
+        c.rows * c.h + (c.rows - 1) * gapPx <= usableH
+    ) ?? candidates[1];
+
+  const totalGridW = chosen.cols * chosen.w + (chosen.cols - 1) * gapPx;
+  const totalGridH = chosen.rows * chosen.h + (chosen.rows - 1) * gapPx;
+  const startX = Math.max(16, Math.round((sheetW - totalGridW) / 2));
+  const startY = Math.max(marginPx, Math.round((sheetH - totalGridH) / 2));
+
+  const positions: PrintSheetCell[] = [];
+  for (let r = 0; r < chosen.rows; r += 1) {
+    for (let c = 0; c < chosen.cols; c += 1) {
+      positions.push({
+        x: startX + c * (chosen.w + gapPx),
+        y: startY + r * (chosen.h + gapPx),
+        w: chosen.w,
+        h: chosen.h,
+      });
+    }
+  }
+
+  return {
+    sheetW,
+    sheetH,
+    cols: chosen.cols,
+    rows: chosen.rows,
+    rotated: chosen.rotated,
     positions,
   };
 }
@@ -1174,137 +1428,9 @@ export function drawFrameOverlay(
 }
 
 /**
- * Generates an instant clean portrait illustration data URL so users can preview
- * 4x5 ID styling and AI/edge background cutout without needing to pick a file first.
+ * Returns the photorealistic studio sample portrait URL so users can immediately preview
+ * 4x6 ID styling, outfits, hairstyles, and glasses without cartoon drawings.
  */
 export function createDemoPortraitDataUrl(): string {
-  const canvas = document.createElement('canvas');
-  canvas.width = 760;
-  canvas.height = 950;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return '';
-
-  // Warm sunlit studio gray-tan wall so color contrast with new BG is unmistakable
-  const bg = ctx.createLinearGradient(0, 0, 760, 950);
-  bg.addColorStop(0, '#cbd5e1');
-  bg.addColorStop(1, '#94a3b8');
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, 760, 950);
-
-  // Subtle room depth band
-  ctx.fillStyle = 'rgba(255,255,255,0.18)';
-  ctx.beginPath();
-  ctx.arc(380, 340, 290, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Student shoulders & dark navy jacket
-  ctx.fillStyle = '#1e293b';
-  ctx.beginPath();
-  ctx.moveTo(275, 650);
-  ctx.quadraticCurveTo(130, 685, 60, 950);
-  ctx.lineTo(700, 950);
-  ctx.quadraticCurveTo(630, 685, 485, 650);
-  ctx.closePath();
-  ctx.fill();
-
-  // Inner white collar shirt
-  ctx.fillStyle = '#f8fafc';
-  ctx.beginPath();
-  ctx.moveTo(310, 650);
-  ctx.lineTo(380, 810);
-  ctx.lineTo(450, 650);
-  ctx.closePath();
-  ctx.fill();
-
-  // Neck
-  ctx.fillStyle = '#d9a484';
-  ctx.beginPath();
-  ctx.roundRect(334, 520, 92, 160, 32);
-  ctx.fill();
-
-  // Chin shadow
-  ctx.fillStyle = 'rgba(130, 74, 48, 0.25)';
-  ctx.beginPath();
-  ctx.ellipse(380, 560, 48, 22, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Ears
-  ctx.fillStyle = '#d9a484';
-  ctx.beginPath();
-  ctx.ellipse(254, 412, 18, 36, -0.1, 0, Math.PI * 2);
-  ctx.ellipse(506, 412, 18, 36, 0.1, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Hair back
-  ctx.fillStyle = '#1c1917';
-  ctx.beginPath();
-  ctx.ellipse(380, 330, 142, 162, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Face
-  const skinGrad = ctx.createRadialGradient(365, 385, 30, 380, 410, 175);
-  skinGrad.addColorStop(0, '#f0c4a6');
-  skinGrad.addColorStop(1, '#dba482');
-  ctx.fillStyle = skinGrad;
-  ctx.beginPath();
-  ctx.ellipse(380, 405, 122, 152, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Hair top contour
-  ctx.fillStyle = '#1c1917';
-  ctx.beginPath();
-  ctx.moveTo(255, 370);
-  ctx.quadraticCurveTo(252, 215, 382, 210);
-  ctx.quadraticCurveTo(510, 215, 505, 370);
-  ctx.quadraticCurveTo(468, 285, 382, 285);
-  ctx.quadraticCurveTo(295, 290, 255, 370);
-  ctx.closePath();
-  ctx.fill();
-
-  // Eyebrows
-  ctx.strokeStyle = '#1c1917';
-  ctx.lineWidth = 9;
-  ctx.lineCap = 'round';
-  ctx.beginPath();
-  ctx.moveTo(302, 366);
-  ctx.quadraticCurveTo(332, 355, 360, 366);
-  ctx.moveTo(400, 366);
-  ctx.quadraticCurveTo(428, 355, 458, 366);
-  ctx.stroke();
-
-  // Eyes
-  ctx.fillStyle = '#ffffff';
-  ctx.beginPath();
-  ctx.ellipse(332, 396, 20, 12, 0, 0, Math.PI * 2);
-  ctx.ellipse(428, 396, 20, 12, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.fillStyle = '#1c1917';
-  ctx.beginPath();
-  ctx.arc(332, 396, 9, 0, Math.PI * 2);
-  ctx.arc(428, 396, 9, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.fillStyle = '#ffffff';
-  ctx.beginPath();
-  ctx.arc(335, 393, 2.8, 0, Math.PI * 2);
-  ctx.arc(431, 393, 2.8, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Nose & gentle smile
-  ctx.strokeStyle = '#b47b5c';
-  ctx.lineWidth = 4;
-  ctx.beginPath();
-  ctx.moveTo(380, 405);
-  ctx.quadraticCurveTo(392, 442, 380, 454);
-  ctx.stroke();
-
-  ctx.strokeStyle = '#a35648';
-  ctx.lineWidth = 5;
-  ctx.beginPath();
-  ctx.moveTo(345, 492);
-  ctx.quadraticCurveTo(380, 514, 415, 492);
-  ctx.stroke();
-
-  return canvas.toDataURL('image/png');
+  return DEFAULT_SAMPLE_PORTRAIT_URL;
 }

@@ -33,12 +33,7 @@ export function getToolStarterPrompts(slug: string, isKm: boolean): string[] {
           'បង្កើតសំណួរស្រាវជ្រាវ ៥ ចំណុចសម្រាប់ប្រធានបទបច្ចេកវិទ្យា',
         ];
       case 'ai-voice-report':
-        return [
-          'សង្ខេបកំណត់ត្រាសំឡេងនេះជារបាយការណ៍ផ្លូវការ៖ "ថ្ងៃនេះក្រុមការងារបានពិភាក្សាអំពីគម្រោងកម្មវិធីសិក្សា EDU។ សេចក្តីសម្រេច៖ សុភាពនឹងបញ្ចប់ UI ថ្ងៃសុក្រ ហើយដារ៉ានឹងសាកល្បងប្រព័ន្ធ AI នៅថ្ងៃចន្ទ។"',
-          'ដកស្រង់សេចក្តីសម្រេច និង Action Items ពីសំឡេងបាឋកថា៖ "សប្តាហ៍ក្រោយយើងនឹងមានប្រឡងពាក់កណ្តាលឆមាសលើមេរៀនទី ១ ដល់ទី ៤។ សិស្សត្រូវដាក់កិច្ចការ PDF មុនម៉ោង ៥ ល្ងាចថ្ងៃព្រហស្បតិ៍។"',
-          'រៀបចំរបាយការណ៍សិក្សាសង្ខេបជាភាសាខ្មែរ និងអង់គ្លេសពីកំណត់ត្រាសំឡេង៖ "ការប្រជុំថ្ងៃនេះផ្តោតលើការបង្កើនល្បឿនគេហទំព័រ និងបន្ថែមមុខងារថតសំឡេងសម្រាប់សិស្ស។"',
-          'បំប្លែងសំឡេងបង្រៀនរបស់គ្រូទៅជាចំណុចមេរៀនងាយទន្ទេញ៖ "រស្មីសំយោគមានពីរដំណាក់កាលសំខាន់ៗ គឺប្រតិកម្មពន្លឺ និងវដ្តកាល់វិន ដែលបំប្លែងពន្លឺព្រះអាទិត្យទៅជាថាមពលគីមី។"',
-        ];
+        return [];
       case 'ai-quiz-generator':
       case 'ai-flashcards':
         return [
@@ -105,12 +100,7 @@ export function getToolStarterPrompts(slug: string, isKm: boolean): string[] {
         'Compare pros and cons of two study approaches in a clean summary',
       ];
     case 'ai-voice-report':
-      return [
-        'Summarize this voice note into an Executive Summary, Key Points, and Action Items: "Team standup: Sopheap will finish the mobile UI by Friday, Dara will verify AI audio transcription on Monday, and launch is scheduled for next Wednesday."',
-        'Turn this lecture recording transcript into structured study notes: "Photosynthesis occurs in chloroplasts in two main stages: light-dependent reactions in thylakoids and the Calvin cycle in the stroma."',
-        'Extract decisions, deadlines, and owners from this meeting note: "Budget approved for $1,200 cloud hosting. Marketing assets due May 15. Weekly review every Tuesday at 9 AM."',
-        'Create a bilingual Khmer & English summary report from this class announcement: "Midterm covers Chapters 1 to 4. Submit your PDF project before Thursday 5 PM."',
-      ];
+      return [];
     case 'ai-quiz-generator':
     case 'ai-flashcards':
       return [

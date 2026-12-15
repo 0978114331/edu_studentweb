@@ -167,6 +167,7 @@ function createInitialDb(): MockDatabase {
     ['invoice', 'bankInfo', 'ABA Bank / KHQR · EDU Digital Account', 'ABA Bank / KHQR · គណនី EDU Digital'],
     ['invoice', 'supportContact', 'Khouvchvea123@gmail.com · +855 97 8114 331', 'Khouvchvea123@gmail.com · +855 97 8114 331'],
     ['invoice', 'terms', 'Instant digital activation upon payment. Valid through the expiry date stated.', 'បើកដំណើរការភ្លាមៗបន្ទាប់ពីបង់ប្រាក់ និងមានសុពលភាពដល់ថ្ងៃផុតកំណត់ខាងលើ។'],
+    ['photo_studio', 'customTemplates', '[]', '[]'],
   ];
 
   const site_content: SiteContentRow[] = contentEntries.map(([section, key, value_en, value_km], idx) => ({

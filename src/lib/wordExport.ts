@@ -1,3 +1,5 @@
+import { formatReportTimestamp } from './transcriptClean';
+
 export interface WordExportOptions {
   title: string;
   contentMarkdown: string;
@@ -119,12 +121,7 @@ export function buildWordHtmlDocument(options: WordExportOptions): string {
   const safeTitle = escapeHtml(options.title || 'EDU AI Meeting Report');
   const safeSubtitle = options.subtitle ? escapeHtml(options.subtitle) : '';
   const dateText = escapeHtml(
-    options.generatedAt ||
-      new Date().toLocaleDateString('en-US', {
-        year: 'numeric',
-        month: 'short',
-        day: 'numeric',
-      })
+    options.generatedAt || formatReportTimestamp(new Date(), 'en')
   );
   const bodyHtml = markdownToWordBodyHtml(options.contentMarkdown || '');
 

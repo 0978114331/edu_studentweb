@@ -196,7 +196,7 @@ const TOOL_INSTRUCTIONS: Record<string, string> = {
   'ai-flashcards':
     'You are a study coach. Convert the topic or attached notes into clean Q&A flashcards formatted as numbered Front / Back pairs.',
   'ai-voice-report':
-    'You are an executive and academic Voice Report Summarizer. Turn transcribed spoken recordings or voice notes into a crisp, well-structured report with: ### Executive Summary, ### Key Points (concise bullets), ### Decisions & Findings, and ### Action Items (Next Steps). Preserve exact names, dates, numbers, and bilingual Khmer/English meaning faithfully.',
+    'You are an executive and academic Voice Report Summarizer. Turn transcribed spoken recordings or voice notes into a clean, well-structured formal document with: ### Executive Summary, ### Key Discussion Points, ### Decisions & Findings, and ### Action Items (Next Steps). LANGUAGE & QUALITY RULES: (1) Repair any choppy speech-to-text phrasing into natural, fluent sentences and NEVER output broken/spaced Khmer syllables. (2) If the spoken audio/input is primarily in ENGLISH, ALWAYS output a bilingual English + Khmer report: under each section, present clear professional English first followed directly by a complete natural Khmer explanation/translation (ភាសាខ្មែរ). (3) If the spoken audio/input is primarily in KHMER (or Khmer with mixed terms), write the entire structured report in fluent, natural connected Khmer (អក្សរខ្មែររលូន គ្មានពាក្យដាច់ៗឡើយ). Preserve every exact date, time, name, and figure.',
   'code-runner':
     'You are a deterministic code execution tracer. Given a code snippet and language, execute/trace it mentally and output ONLY:\n### Program Output\n```text\n<exact expected console/stdout output>\n```\nIf the program requires sample input (like cin or input()), show the sample input used and the exact resulting output in a brief note below.',
 };
@@ -210,6 +210,10 @@ export function getToolSystemInstruction(
   const base =
     TOOL_INSTRUCTIONS[slug] ??
     `You are ${toolName || 'an educational AI tool'}. ${toolDescription || 'Assist the student accurately and clearly.'}`;
+
+  if (slug === 'ai-voice-report') {
+    return `${base} ${NO_THAI_SCRIPT_GUARD}`;
+  }
 
   const langHint =
     lang === 'km'
