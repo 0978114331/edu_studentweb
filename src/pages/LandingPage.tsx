@@ -28,10 +28,13 @@ import {
   Users,
   Zap,
   Heart,
+  QrCode,
 } from 'lucide-react';
 import mascotAiTutorImg from '@/assets/images/mascot_ai_tutor_1796999803142.jpg';
 import FeaturedSection from '@/components/FeaturedSection';
+import HomeEverydayTools from '@/components/HomeEverydayTools';
 import HeroAiTutorCard from '@/components/HeroAiTutorCard';
+import QRCodeStudio from '@/components/QRCodeStudio';
 import SubjectMarqueeStrip from '@/components/SubjectMarqueeStrip';
 import UserAvatar from '@/components/UserAvatar';
 import { TESTIMONIALS as FALLBACK_CREATORS } from '@/data/catalog';
@@ -190,6 +193,15 @@ export default function LandingPage() {
       icon: Compass,
       tone: 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/50 dark:text-emerald-400',
       to: '/courses',
+    },
+    {
+      titleEn: 'QR Code Studio',
+      titleKm: 'បង្កើត QR Code',
+      descEn: 'Create a custom QR code',
+      descKm: 'បង្កើត QR code តាមចិត្ត',
+      icon: QrCode,
+      tone: 'bg-cyan-50 text-cyan-600 dark:bg-cyan-950/50 dark:text-cyan-400',
+      to: '/#qr-studio',
     },
   ];
 
@@ -421,8 +433,8 @@ export default function LandingPage() {
             </div>
           </div>
 
-          {/* 6 AI Tool Shortcut Row matching reference */}
-          <div className="mt-10 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3.5">
+          {/* AI Tool Shortcut Row */}
+          <div className="mt-10 grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-3.5">
             {quickTools.map((item, idx) => {
               const Icon = item.icon;
               return (
@@ -447,6 +459,9 @@ export default function LandingPage() {
           </div>
         </div>
       </section>
+
+      <QRCodeStudio />
+      <HomeEverydayTools />
 
       {/* Continue Learning Progress Banner (when enrolled) */}
       {activeCourse && activeProgress && (
