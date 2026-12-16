@@ -38,9 +38,7 @@ import {
 } from 'lucide-react';
 import mascotAiTutorImg from '@/assets/images/mascot_ai_tutor_1796999803142.jpg';
 import FeaturedSection from '@/components/FeaturedSection';
-import HomeEverydayTools from '@/components/HomeEverydayTools';
 import HeroAiTutorCard from '@/components/HeroAiTutorCard';
-import QRCodeStudio from '@/components/QRCodeStudio';
 import SubjectMarqueeStrip from '@/components/SubjectMarqueeStrip';
 import UserAvatar from '@/components/UserAvatar';
 import { TESTIMONIALS as FALLBACK_CREATORS } from '@/data/catalog';

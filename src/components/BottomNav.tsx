@@ -4,7 +4,6 @@ import {
   Home,
   Bot,
   BookOpen,
-  MessageSquare,
   User,
   X,
   LayoutDashboard,

@@ -1,7 +1,9 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { mapGeminiError } from '../_lib/aiPrompts';
-import { isGeminiConfigured, transcribeAudioWithGemini } from '../_lib/gemini';
-import { isOpenAiConfigured, transcribeAudioWithOpenAi } from '../_lib/openai';
+import { isAnthropicConfigured, runAnthropicPrompt } from '../_lib/anthropic';
+import { isGeminiConfigured, runToolPrompt, transcribeAudioWithGemini } from '../_lib/gemini';
+import { collaborateTranscriptRepair, type CollabEngine } from '../_lib/multiAiCollab';
+import { isOpenAiConfigured, runOpenAiPrompt, transcribeAudioWithOpenAi } from '../_lib/openai';
 import {
   cleanBilingualTranscript,
   detectTranscriptLanguage,
@@ -62,6 +64,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     const rawMime = typeof body.mimeType === 'string' ? body.mimeType : 'audio/webm';
     const mimeType = normalizeAudioMime(rawMime);
     const lang = typeof body.lang === 'string' ? body.lang : undefined;
+    const collaborative = body.collaborative !== false;
+    const mode = body.mode === 'meeting' ? 'meeting' : 'dictation';
 
     if (!audioBase64 || audioBase64.length > 16_000_000) {
       sendJson(res, 400, {
@@ -81,6 +85,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
     const geminiReady = isGeminiConfigured();
     const openAiReady = isOpenAiConfigured();
+    const anthropicReady = isAnthropicConfigured();
 
     if (!geminiReady && !openAiReady) {
       sendJson(res, 503, {
@@ -90,28 +95,99 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       return;
     }
 
-    // Prefer Gemini for Khmer & bilingual dictation accuracy when available, or OpenAI Whisper
+    let primaryText = '';
+    let primaryEngine: CollabEngine = 'gemini';
+    let secondaryText = '';
+    let secondaryEngine: CollabEngine | undefined;
+    let firstError: unknown;
+
     if (geminiReady) {
       try {
-        const result = await transcribeAudioWithGemini({ audioBase64, mimeType, lang });
-        const cleaned = cleanBilingualTranscript(result.text);
-        sendJson(res, 200, {
-          text: cleaned,
-          detectedLang: detectTranscriptLanguage(cleaned),
-          engine: 'gemini',
-        });
-        return;
+        const gRes = await transcribeAudioWithGemini({ audioBase64, mimeType, lang });
+        primaryText = cleanBilingualTranscript(gRes.text);
+        primaryEngine = 'gemini';
       } catch (err) {
-        if (!openAiReady) throw err;
+        firstError = err;
       }
     }
 
-    const result = await transcribeAudioWithOpenAi({ audioBase64, mimeType, lang });
-    const cleaned = cleanBilingualTranscript(result.text);
+    // Run OpenAI Whisper either as automatic failover OR as dual-ASR collaborator for faint/sparse meeting speech
+    const needsSecondaryAsr =
+      openAiReady &&
+      (!primaryText || (collaborative && mode === 'meeting' && primaryText.length < 180));
+
+    if (needsSecondaryAsr) {
+      try {
+        const oRes = await transcribeAudioWithOpenAi({ audioBase64, mimeType, lang });
+        const oClean = cleanBilingualTranscript(oRes.text);
+        if (!primaryText) {
+          primaryText = oClean;
+          primaryEngine = 'openai';
+        } else if (oClean) {
+          secondaryText = oClean;
+          secondaryEngine = 'openai';
+        }
+      } catch (err) {
+        if (!primaryText) {
+          throw firstError ?? err;
+        }
+      }
+    }
+
+    if (!primaryText) {
+      if (firstError) throw firstError;
+      sendJson(res, 200, {
+        text: '',
+        detectedLang: 'en',
+        engine: primaryEngine,
+        enginesUsed: [primaryEngine],
+      });
+      return;
+    }
+
+    let finalText = primaryText;
+    let enginesUsed: CollabEngine[] = [primaryEngine];
+    if (secondaryEngine) enginesUsed.push(secondaryEngine);
+
+    if (collaborative && (anthropicReady || openAiReady || geminiReady)) {
+      const repaired = await collaborateTranscriptRepair({
+        primaryTranscript: primaryText,
+        primaryEngine,
+        secondaryTranscript: secondaryText || undefined,
+        secondaryEngine,
+        lang,
+        status: { gemini: geminiReady, openai: openAiReady, anthropic: anthropicReady },
+        cleanFallback: cleanBilingualTranscript,
+        runners: {
+          anthropic: async (sys, input) => {
+            const out = await runAnthropicPrompt({ input, systemInstruction: sys, maxTokens: 3000 });
+            return { text: out.text, model: out.model };
+          },
+          openai: async (sys, input) => {
+            const text = await runOpenAiPrompt({ input, systemInstruction: sys, model: 'gpt-4o' });
+            return { text, model: 'gpt-4o' };
+          },
+          gemini: async (sys, input) => {
+            const text = await runToolPrompt({
+              slug: 'ai-voice-report',
+              name: 'Transcript Verifier',
+              description: sys,
+              input,
+              lang,
+            });
+            return { text, model: 'gemini-4-hydrogen' };
+          },
+        },
+      });
+      finalText = repaired.text;
+      enginesUsed = repaired.enginesUsed;
+    }
+
     sendJson(res, 200, {
-      text: cleaned,
-      detectedLang: detectTranscriptLanguage(cleaned),
-      engine: 'openai',
+      text: finalText,
+      detectedLang: detectTranscriptLanguage(finalText),
+      engine: primaryEngine,
+      enginesUsed,
     });
   } catch (err) {
     const mapped = mapGeminiError(err);

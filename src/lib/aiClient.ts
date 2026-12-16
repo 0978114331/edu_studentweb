@@ -23,7 +23,7 @@ export async function streamAssistantChat(params: {
   };
   signal?: AbortSignal;
   onChunk: (text: string) => void;
-  onMeta?: (meta: { engine?: string; model?: string; fallbackFrom?: string }) => void;
+  onMeta?: (meta: { engine?: string; model?: string; fallbackFrom?: string; enginesUsed?: string[] }) => void;
 }): Promise<void> {
   const response = await fetch('/api/ai/chat', {
     method: 'POST',
@@ -90,8 +90,13 @@ export async function streamAssistantChat(params: {
       if (evt.error) {
         throw new Error(evt.error);
       }
-      if (evt.engine || evt.model) {
-        params.onMeta?.({ engine: evt.engine, model: evt.model, fallbackFrom: evt.fallbackFrom });
+      if (evt.engine || evt.model || evt.enginesUsed) {
+        params.onMeta?.({
+          engine: evt.engine,
+          model: evt.model,
+          fallbackFrom: evt.fallbackFrom,
+          enginesUsed: Array.isArray(evt.enginesUsed) ? evt.enginesUsed : undefined,
+        });
       }
       if (evt.text) {
         params.onChunk(evt.text);
@@ -105,8 +110,13 @@ export async function streamAssistantChat(params: {
       if (evt.error) {
         throw new Error(evt.error);
       }
-      if (evt.engine || evt.model) {
-        params.onMeta?.({ engine: evt.engine, model: evt.model, fallbackFrom: evt.fallbackFrom });
+      if (evt.engine || evt.model || evt.enginesUsed) {
+        params.onMeta?.({
+          engine: evt.engine,
+          model: evt.model,
+          fallbackFrom: evt.fallbackFrom,
+          enginesUsed: Array.isArray(evt.enginesUsed) ? evt.enginesUsed : undefined,
+        });
       }
       if (evt.text) {
         params.onChunk(evt.text);
@@ -336,7 +346,14 @@ export async function transcribeVoiceAudio(params: {
   audioBase64: string;
   mimeType: string;
   lang?: string;
-}): Promise<{ text: string; engine: string; detectedLang?: 'en' | 'km' | 'bilingual' }> {
+  collaborative?: boolean;
+  mode?: 'dictation' | 'meeting';
+}): Promise<{
+  text: string;
+  engine: string;
+  enginesUsed?: string[];
+  detectedLang?: 'en' | 'km' | 'bilingual';
+}> {
   const response = await fetch('/api/ai/transcribe', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -354,6 +371,7 @@ export async function transcribeVoiceAudio(params: {
   const payload = (await response.json().catch(() => ({}))) as {
     text?: string;
     engine?: string;
+    enginesUsed?: string[];
     detectedLang?: 'en' | 'km' | 'bilingual';
     error?: string;
   };
@@ -365,6 +383,7 @@ export async function transcribeVoiceAudio(params: {
   return {
     text: payload.text ?? '',
     engine: payload.engine ?? 'gemini',
+    enginesUsed: Array.isArray(payload.enginesUsed) ? payload.enginesUsed : undefined,
     detectedLang: payload.detectedLang,
   };
 }

@@ -88,6 +88,7 @@ import CameraCaptureButton from '@/components/CameraCaptureButton';
 import FloatingWorkspaceBar from '@/components/FloatingWorkspaceBar';
 import ImageSaveModal from '@/components/ImageSaveModal';
 import VoiceInputButton from '@/components/VoiceInputButton';
+import VoiceReportWorkspace, { type VoiceReportOutputMode } from '@/components/VoiceReportWorkspace';
 import PaymentModal from '@/components/PaymentModal';
 
 interface ToolChatMessage {
@@ -152,6 +153,8 @@ export default function ToolDetailPage() {
   const [voiceSeconds, setVoiceSeconds] = useState(0);
   const [voiceProcessing, setVoiceProcessing] = useState(false);
   const [voiceProgressText, setVoiceProgressText] = useState<string | null>(null);
+  const [voiceOutputMode, setVoiceOutputMode] = useState<VoiceReportOutputMode>('report');
+  const [activeMicStream, setActiveMicStream] = useState<MediaStream | null>(null);
   const [floatingBarVisible, setFloatingBarVisible] = useState(true);
   const [editingMsgIdx, setEditingMsgIdx] = useState<number | null>(null);
   const [editingMsgText, setEditingMsgText] = useState('');
@@ -529,6 +532,7 @@ export default function ToolDetailPage() {
                   ...updated[lastIdx],
                   engine: meta.engine,
                   model: meta.model,
+                  enginesUsed: meta.enginesUsed,
                 };
               }
               return updated;
@@ -755,27 +759,31 @@ export default function ToolDetailPage() {
   async function transcribeAndSummarizeBlob(blob: Blob, mimeType: string) {
     setVoiceProcessing(true);
     setVoiceProgressText(
-      isKm ? 'កំពុងរៀបចំ និងបំបែកឯកសារសំឡេង...' : 'Preparing audio stream...'
+      isKm ? 'កំពុងរៀបចំ និងបង្កើនភាពច្បាស់សំឡេង...' : 'Enhancing quiet audio & preparing chunks...'
     );
     setError(null);
     try {
-      const chunks = await chunkAudioBlobForTranscription(blob, mimeType || 'audio/webm');
+      const chunks = await chunkAudioBlobForTranscription(blob, mimeType || 'audio/webm', {
+        enhanceQuietAudio: true,
+      });
       const partsText: string[] = [];
 
       for (const chunk of chunks) {
         setVoiceProgressText(
           chunks.length > 1
             ? isKm
-              ? `កំពុងបំប្លែងសំឡេង ផ្នែកទី ${chunk.part}/${chunk.total}...`
-              : `Transcribing part ${chunk.part}/${chunk.total}...`
+              ? `កំពុងបំប្លែង និងផ្ទៀងផ្ទាត់សំឡេង ផ្នែកទី ${chunk.part}/${chunk.total}...`
+              : `Transcribing & verifying part ${chunk.part}/${chunk.total}...`
             : isKm
-              ? 'កំពុងបំប្លែងសំឡេងទៅជាអក្សរ...'
-              : 'Transcribing speech to text...'
+              ? 'កំពុងបំប្លែង និងកែតម្រូវពាក្យសំឡេងប្រជុំ...'
+              : 'Transcribing & verifying meeting speech...'
         );
         const res = await transcribeVoiceAudio({
           audioBase64: chunk.base64,
           mimeType: chunk.mimeType,
           lang: isKm ? 'km-KH' : 'en-US',
+          collaborative: true,
+          mode: 'meeting',
         });
         const clean = res.text.trim();
         if (clean) {
@@ -796,15 +804,42 @@ export default function ToolDetailPage() {
       const reportTime = formatReportTimestamp(new Date(), isKm ? 'km' : 'en');
 
       setVoiceProgressText(
-        isKm ? 'កំពុងសំយោគរបាយការណ៍ប្រជុំ...' : 'Synthesizing structured meeting report...'
+        voiceOutputMode === 'transcript'
+          ? isKm
+            ? 'កំពុងរៀបចំអត្ថបទពេញ...'
+            : 'Formatting full transcript...'
+          : voiceOutputMode === 'summary'
+            ? isKm
+              ? 'កំពុងសំយោគសង្ខេបខ្លី...'
+              : 'Creating concise executive summary...'
+            : isKm
+              ? 'កំពុងសំយោគរបាយការណ៍ប្រជុំ...'
+              : 'Synthesizing structured meeting report...'
       );
 
-      const prompt =
-        detectedLang === 'en'
-          ? `Timestamp: ${reportTime}\nSpoken language detected: English. Produce a formal structured report with Title, Date & Time (${reportTime}), Executive Summary, Key Discussion Points, Decisions Made, and Action Items — presenting clear English first followed directly by a fluent, natural Khmer explanation/translation (ភាសាខ្មែររលូន មិនដាច់ពាក្យ) in every section.\n\nTranscript:\n"${transcript}"`
-          : detectedLang === 'km'
-            ? `កាលបរិច្ឆេទ និងម៉ោង: ${reportTime}\nភាសាសំឡេង៖ ភាសាខ្មែរ។ សូមសរសេររបាយការណ៍ផ្លូវការជាភាសាខ្មែររលូន និងតភ្ជាប់ពាក្យត្រឹមត្រូវ (ហាមលោតពាក្យដាច់ៗ) ដែលមាន ចំណងជើង, កាលបរិច្ឆេទ និងម៉ោង (${reportTime}), សេចក្តីសង្ខេបប្រតិបត្តិ, ចំណុចសំខាន់ៗ, សេចក្តីសម្រេច និងកិច្ចការបន្ត៖\n\n"${transcript}"`
-            : `Timestamp: ${reportTime}\nSpoken audio contains bilingual Khmer & English. Clean up any broken syllables and synthesize a clear structured report with Title, Date & Time (${reportTime}), Executive Summary, Key Points, Decisions Made, and Action Items (include both English & fluent Khmer explanations where helpful).\n\nTranscript:\n"${transcript}"`;
+      let prompt: string;
+      if (voiceOutputMode === 'transcript') {
+        prompt =
+          detectedLang === 'en'
+            ? `Timestamp: ${reportTime}\nSpoken language detected: English. Present a clean, well-punctuated full transcript restoring any faint or misheard distant words, followed by a fluent, natural Khmer translation (ភាសាខ្មែររលូន មិនដាច់ពាក្យ).\n\nTranscript:\n"${transcript}"`
+            : detectedLang === 'km'
+              ? `កាលបរិច្ឆេទ និងម៉ោង: ${reportTime}\nសូមរៀបចំអត្ថបទសំឡេងពេញលេញជាភាសាខ្មែររលូន តភ្ជាប់ពាក្យត្រឹមត្រូវ និងកែសម្រួលពាក្យដែលនិយាយពីចម្ងាយមិនច្បាស់ឱ្យមានន័យពេញលេញ៖\n\n"${transcript}"`
+              : `Timestamp: ${reportTime}\nSpoken audio is bilingual Khmer & English. Clean broken Khmer syllables or faint distant words, and present a clear paragraph-formatted bilingual transcript.\n\nTranscript:\n"${transcript}"`;
+      } else if (voiceOutputMode === 'summary') {
+        prompt =
+          detectedLang === 'en'
+            ? `Timestamp: ${reportTime}\nSpoken language detected: English. Create a concise Executive Summary with Top Key Takeaways and immediate Next Steps — presenting clear English first followed directly by fluent, natural Khmer explanations (ភាសាខ្មែររលូន មិនដាច់ពាក្យ).\n\nTranscript:\n"${transcript}"`
+            : detectedLang === 'km'
+              ? `កាលបរិច្ឆេទ និងម៉ោង: ${reportTime}\nភាសាសំឡេង៖ ភាសាខ្មែរ។ សូមសង្ខេបខ្លីៗច្បាស់លាស់ជាភាសាខ្មែររលូន រួមមាន ចំណុចស្នូល ៥ ចំណុច និងកិច្ចការបន្ទាន់បន្ទាប់៖\n\n"${transcript}"`
+              : `Timestamp: ${reportTime}\nSpoken audio contains bilingual Khmer & English. Summarize concisely into Executive Takeaways and Action Steps with clear English and fluent Khmer explanations.\n\nTranscript:\n"${transcript}"`;
+      } else {
+        prompt =
+          detectedLang === 'en'
+            ? `Timestamp: ${reportTime}\nSpoken language detected: English. Produce a formal structured report with Title, Date & Time (${reportTime}), Executive Summary, Key Discussion Points, Decisions Made, and Action Items — presenting clear English first followed directly by a fluent, natural Khmer explanation/translation (ភាសាខ្មែររលូន មិនដាច់ពាក្យ) in every section.\n\nTranscript:\n"${transcript}"`
+            : detectedLang === 'km'
+              ? `កាលបរិច្ឆេទ និងម៉ោង: ${reportTime}\nភាសាសំឡេង៖ ភាសាខ្មែរ។ សូមសរសេររបាយការណ៍ផ្លូវការជាភាសាខ្មែររលូន និងតភ្ជាប់ពាក្យត្រឹមត្រូវ (ហាមលោតពាក្យដាច់ៗ) ដែលមាន ចំណងជើង, កាលបរិច្ឆេទ និងម៉ោង (${reportTime}), សេចក្តីសង្ខេបប្រតិបត្តិ, ចំណុចសំខាន់ៗ, សេចក្តីសម្រេច និងកិច្ចការបន្ត៖\n\n"${transcript}"`
+              : `Timestamp: ${reportTime}\nSpoken audio contains bilingual Khmer & English. Clean up any broken syllables or distant misheard words and synthesize a clear structured report with Title, Date & Time (${reportTime}), Executive Summary, Key Points, Decisions Made, and Action Items (include both English & fluent Khmer explanations where helpful).\n\nTranscript:\n"${transcript}"`;
+      }
       await sendPrompt(prompt);
     } catch (err) {
       const raw = err instanceof Error ? err.message : 'Unable to transcribe voice report.';
@@ -840,8 +875,16 @@ export default function ToolDetailPage() {
 
     try {
       setError(null);
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          channelCount: 1,
+        },
+      });
       voiceStreamRef.current = stream;
+      setActiveMicStream(stream);
       const mimeType =
         ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'].find((m) =>
           MediaRecorder.isTypeSupported(m)
@@ -854,6 +897,7 @@ export default function ToolDetailPage() {
       recorder.onstop = () => {
         stream.getTracks().forEach((tr) => tr.stop());
         voiceStreamRef.current = null;
+        setActiveMicStream(null);
         if (voiceTimerRef.current) {
           window.clearInterval(voiceTimerRef.current);
           voiceTimerRef.current = null;
@@ -878,6 +922,7 @@ export default function ToolDetailPage() {
         setVoiceSeconds((s) => s + 1);
       }, 1000);
     } catch {
+      setActiveMicStream(null);
       setError(
         isKm
           ? 'មិនអាចបើកមីក្រូហ្វូនបានទេ។ សូមពិនិត្យសិទ្ធិមីក្រូហ្វូន ឬ Upload ឯកសារសំឡេង។'
@@ -914,10 +959,7 @@ export default function ToolDetailPage() {
     }
   }
 
-  async function handleAudioFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
+  async function processUploadedAudioFile(file: File) {
     if (!session?.user) {
       navigate('/login');
       return;
@@ -932,6 +974,26 @@ export default function ToolDetailPage() {
     }
     const inferredMime = inferAudioMimeType(file);
     await transcribeAndSummarizeBlob(file, inferredMime);
+  }
+
+  async function handleAudioFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await processUploadedAudioFile(file);
+  }
+
+  async function handleAudioFilesDropped(files: File[]) {
+    const audioFile =
+      files.find((f) => {
+        const lower = f.name.toLowerCase();
+        return (
+          f.type.startsWith('audio/') ||
+          /\.(mp3|wav|m4a|mp4|webm|ogg|oga|aac|flac)$/i.test(lower)
+        );
+      }) ?? files[0];
+    if (!audioFile) return;
+    await processUploadedAudioFile(audioFile);
   }
 
   if (loading) {
@@ -1070,260 +1132,62 @@ export default function ToolDetailPage() {
         onWheel={handleStreamWheel}
         className="flex-1 min-w-0 w-full overflow-y-auto overflow-x-hidden"
       >
-        <div className="w-full min-w-0 max-w-3xl mx-auto px-3.5 sm:px-4 pt-14 sm:pt-14 pb-6 sm:pb-8 space-y-5 sm:space-y-6">
+        <div
+          className={`w-full min-w-0 ${
+            isVoiceReportTool && messages.length === 0
+              ? 'max-w-5xl pt-16 sm:pt-11 pb-4 sm:pb-6'
+              : 'max-w-3xl pt-14 sm:pt-14 pb-6 sm:pb-8'
+          } mx-auto px-3.5 sm:px-4 space-y-4 sm:space-y-5`}
+        >
           {messages.length === 0 && (
-            <div className="py-1 sm:py-4">
-              <div className="flex flex-col items-center text-center mb-4 sm:mb-5">
-                <div className="grid place-items-center w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-gradient-to-br from-brand-500 to-accent-500 text-white shadow-soft mb-2.5 sm:mb-3">
-                  <Icon className="w-5 h-5 sm:w-6 sm:h-6" />
+            <div className={isVoiceReportTool ? 'py-0.5 sm:py-1' : 'py-1 sm:py-4'}>
+              <div
+                className={`flex flex-col items-center text-center ${
+                  isVoiceReportTool ? 'mb-3 sm:mb-4' : 'mb-4 sm:mb-5'
+                }`}
+              >
+                <div
+                  className={`grid place-items-center rounded-2xl bg-gradient-to-br from-brand-500 to-accent-500 text-white shadow-soft ${
+                    isVoiceReportTool
+                      ? 'w-10 h-10 mb-2'
+                      : 'w-11 h-11 sm:w-12 sm:h-12 mb-2.5 sm:mb-3'
+                  }`}
+                >
+                  <Icon className="w-5 h-5" />
                 </div>
-                <h2 className="text-xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+                <h2
+                  className={`font-extrabold tracking-tight text-slate-900 dark:text-white ${
+                    isVoiceReportTool ? 'text-xl sm:text-2xl' : 'text-xl sm:text-3xl'
+                  }`}
+                >
                   {tr.name}
                 </h2>
-                <p className="text-sm sm:text-base text-slate-500 dark:text-slate-400 mt-1 sm:mt-1.5 max-w-xl leading-relaxed">
+                <p
+                  className={`text-slate-500 dark:text-slate-400 mt-1 max-w-xl leading-relaxed ${
+                    isVoiceReportTool ? 'text-xs sm:text-sm' : 'text-sm sm:text-base sm:mt-1.5'
+                  }`}
+                >
                   {tr.description}
                 </p>
               </div>
 
               {isVoiceReportTool && (
-                <div className="space-y-3 mb-4">
-                  {/* Dark Curved-Spline Meeting Pipeline Graph */}
-                  <div
-                    data-testid="voice-pipeline-card"
-                    className="rounded-2xl border border-slate-800/90 bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 text-slate-100 p-4 shadow-soft overflow-hidden"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-sky-400">
-                        {isKm
-                          ? 'ប្រព័ន្ធបម្លែងសំឡេងប្រជុំ → របាយការណ៍ Word & PDF'
-                          : 'Meeting Voice-to-Document Pipeline'}
-                      </span>
-                      <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-300">
-                        <span
-                          className={`w-2 h-2 rounded-full ${
-                            voiceRecording
-                              ? 'bg-rose-400 animate-ping'
-                              : voiceProcessing || running
-                                ? 'bg-sky-400 animate-pulse'
-                                : 'bg-emerald-400'
-                          }`}
-                        />
-                        {voiceProgressText
-                          ? voiceProgressText
-                          : voiceRecording
-                            ? isKm
-                              ? 'កំពុងថតសំឡេងប្រជុំ...'
-                              : 'Recording meeting audio...'
-                            : voiceProcessing || running
-                              ? isKm
-                                ? 'កំពុងដំណើរការបង្កើតឯកសារ...'
-                                : 'Generating meeting document...'
-                              : isKm
-                                ? 'ត្រៀមរួចរាល់ · គាំទ្ររហូតដល់ 60 MB'
-                                : 'Ready · Supports long audio up to 60 MB'}
-                      </span>
-                    </div>
-
-                    <div className="rounded-xl bg-slate-950/85 border border-slate-800/80 p-2 sm:p-2.5">
-                      <svg
-                        viewBox="0 0 720 124"
-                        className="w-full h-auto select-none"
-                        role="img"
-                        aria-label={isKm ? 'លំហូរបម្លែងសំឡេងប្រជុំ' : 'Meeting Voice Pipeline'}
-                      >
-                        <defs>
-                          <linearGradient id="voiceSplineGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-                            <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.9" />
-                            <stop offset="50%" stopColor="#6366f1" stopOpacity="0.95" />
-                            <stop offset="100%" stopColor="#a855f7" stopOpacity="0.9" />
-                          </linearGradient>
-                          <filter id="voiceNodeGlow" x="-30%" y="-30%" width="160%" height="160%">
-                            <feGaussianBlur stdDeviation="3.5" result="blur" />
-                            <feComposite in="SourceGraphic" in2="blur" operator="over" />
-                          </filter>
-                        </defs>
-
-                        {/* Subtle technical grid */}
-                        <g stroke="rgba(148,163,184,0.08)" strokeWidth="1">
-                          <line x1="12" y1="34" x2="708" y2="34" />
-                          <line x1="12" y1="90" x2="708" y2="90" />
-                          <line x1="176" y1="10" x2="176" y2="114" />
-                          <line x1="360" y1="10" x2="360" y2="114" />
-                          <line x1="544" y1="10" x2="544" y2="114" />
-                        </g>
-
-                        {/* Curved glowing splines + animated particles */}
-                        {[
-                          {
-                            id: 'sp-1',
-                            d: 'M 155 62 C 172 26, 180 98, 197 62',
-                            active: voiceRecording || voiceProcessing || running,
-                            dur: '2.1s',
-                          },
-                          {
-                            id: 'sp-2',
-                            d: 'M 339 62 C 356 98, 364 26, 381 62',
-                            active: voiceProcessing || running,
-                            dur: '2.4s',
-                          },
-                          {
-                            id: 'sp-3',
-                            d: 'M 523 62 C 540 26, 548 98, 565 62',
-                            active: running,
-                            dur: '2.7s',
-                          },
-                        ].map((sp) => (
-                          <g key={sp.id}>
-                            <path
-                              d={sp.d}
-                              fill="none"
-                              stroke="url(#voiceSplineGrad)"
-                              strokeWidth={sp.active ? 3.2 : 2}
-                              strokeOpacity={sp.active ? 0.95 : 0.45}
-                              strokeLinecap="round"
-                            />
-                            <circle
-                              r={sp.active ? 4 : 2.8}
-                              fill="#38bdf8"
-                              opacity={sp.active ? 1 : 0.55}
-                              filter="url(#voiceNodeGlow)"
-                            >
-                              <animateMotion dur={sp.dur} repeatCount="indefinite" path={sp.d} />
-                            </circle>
-                          </g>
-                        ))}
-
-                        {/* 4 Pipeline Nodes (Zero raw AI brand names, centered neatly inside wider cards) */}
-                        {[
-                          {
-                            x: 84,
-                            title: isKm ? 'សំឡេងប្រជុំ' : 'Meeting Audio',
-                            sub: isKm ? 'ថត ឬ Upload 60MB' : 'Record / 60MB File',
-                            active: voiceRecording,
-                            accent: '#38bdf8',
-                          },
-                          {
-                            x: 268,
-                            title: isKm ? 'បំប្លែងអក្សរច្បាស់' : 'Smart Transcript',
-                            sub: isKm ? 'កាត់ផ្នែកស្វ័យប្រវត្តិ' : 'Auto Multi-Chunk',
-                            active: voiceProcessing,
-                            accent: '#818cf8',
-                          },
-                          {
-                            x: 452,
-                            title: isKm ? 'សំយោគរបាយការណ៍' : 'Report Summary',
-                            sub: isKm ? 'ចំណុចសំខាន់ & កិច្ចការ' : 'Decisions & Actions',
-                            active: running,
-                            accent: '#c084fc',
-                          },
-                          {
-                            x: 636,
-                            title: 'Word & PDF',
-                            sub: isKm ? 'ទាញយកភ្លាមៗ' : 'Instant Export',
-                            active: false,
-                            accent: '#34d399',
-                          },
-                        ].map((node) => (
-                          <g key={node.title} transform={`translate(${node.x}, 62)`}>
-                            <rect
-                              x={-71}
-                              y={-28}
-                              width={142}
-                              height={56}
-                              rx={13}
-                              fill={node.active ? '#1e293b' : '#0f172a'}
-                              stroke={node.active ? node.accent : '#334155'}
-                              strokeWidth={node.active ? 2 : 1.2}
-                              filter={node.active ? 'url(#voiceNodeGlow)' : undefined}
-                            />
-                            <circle cx={0} cy={-16} r={3} fill={node.accent} />
-                            <text
-                              x={0}
-                              y={-1}
-                              textAnchor="middle"
-                              fill="#f8fafc"
-                              fontSize="11.2"
-                              fontWeight="700"
-                            >
-                              {node.title}
-                            </text>
-                            <text
-                              x={0}
-                              y={16}
-                              textAnchor="middle"
-                              fill="#94a3b8"
-                              fontSize="9.8"
-                              fontWeight="600"
-                            >
-                              {node.sub}
-                            </text>
-                          </g>
-                        ))}
-                      </svg>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <button
-                      type="button"
-                      disabled={running || voiceProcessing}
-                      onClick={toggleVoiceReportRecording}
-                      data-testid="voice-record-btn"
-                      className={`flex items-center gap-3 rounded-2xl border p-4 text-left transition-all ${
-                        voiceRecording
-                          ? 'border-rose-500 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-200 animate-pulse'
-                          : 'border-brand-500/40 bg-brand-50/60 dark:bg-brand-950/30 text-slate-900 dark:text-white hover:border-brand-500'
-                      } disabled:opacity-50`}
-                    >
-                      <div
-                        className={`grid place-items-center w-10 h-10 rounded-xl shrink-0 ${
-                          voiceRecording ? 'bg-rose-600 text-white' : 'bg-brand-600 text-white'
-                        }`}
-                      >
-                        {voiceRecording ? <Square className="w-4 h-4 fill-current" /> : <Mic className="w-5 h-5" />}
-                      </div>
-                      <div className="min-w-0">
-                        <div className="text-sm font-bold">
-                          {voiceRecording
-                            ? isKm
-                              ? `បញ្ឈប់ និងសង្ខេប (${Math.floor(voiceSeconds / 60)}:${String(voiceSeconds % 60).padStart(2, '0')})`
-                              : `Stop & Summarize (${Math.floor(voiceSeconds / 60)}:${String(voiceSeconds % 60).padStart(2, '0')})`
-                            : isKm
-                              ? 'ថតសំឡេងរបាយការណ៍ឥឡូវនេះ'
-                              : 'Record Meeting Audio Now'}
-                        </div>
-                        <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                          {isKm ? 'និយាយខ្មែរ ឬអង់គ្លេស រួចបំប្លែងជារបាយការណ៍ស្វ័យប្រវត្តិ' : 'Speak Khmer or English to generate structured minutes'}
-                        </div>
-                      </div>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={running || voiceRecording || voiceProcessing}
-                      onClick={() => audioInputRef.current?.click()}
-                      data-testid="voice-upload-btn"
-                      className="flex items-center gap-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-4 text-left hover:border-brand-500/60 transition-all disabled:opacity-50"
-                    >
-                      <div className="grid place-items-center w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-brand-600 dark:text-brand-400 shrink-0">
-                        {voiceProcessing ? <Loader2 className="w-5 h-5 animate-spin" /> : <Upload className="w-5 h-5" />}
-                      </div>
-                      <div className="min-w-0">
-                        <div className="text-sm font-bold text-slate-900 dark:text-white">
-                          {voiceProcessing
-                            ? voiceProgressText || (isKm ? 'កំពុងបំប្លែងសំឡេង...' : 'Transcribing audio...')
-                            : isKm
-                              ? 'ផ្ទុកឯកសារសំឡេង (MP3 / WAV / M4A)'
-                              : 'Upload Meeting Audio (MP3 / WAV / M4A)'}
-                        </div>
-                        <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                          {isKm
-                            ? 'គាំទ្រសំឡេងប្រជុំវែងរហូតដល់ 60 MB + ទាញយក Word & PDF'
-                            : 'Supports long recordings up to 60 MB · Export Word & PDF'}
-                        </div>
-                      </div>
-                    </button>
-                  </div>
+                <div className="mb-2">
+                  <VoiceReportWorkspace
+                    isKm={isKm}
+                    outputMode={voiceOutputMode}
+                    onChangeOutputMode={setVoiceOutputMode}
+                    voiceRecording={voiceRecording}
+                    voiceSeconds={voiceSeconds}
+                    voiceProcessing={voiceProcessing}
+                    voiceProgressText={voiceProgressText}
+                    running={running}
+                    micStream={activeMicStream}
+                    onToggleRecord={toggleVoiceReportRecording}
+                    onSelectAudioClick={() => audioInputRef.current?.click()}
+                    onAudioFilesDropped={handleAudioFilesDropped}
+                    onRunQuickPrompt={(prompt) => void sendPrompt(prompt)}
+                  />
                 </div>
               )}
 
@@ -1582,7 +1446,7 @@ export default function ToolDetailPage() {
                             <button
                               type="button"
                               onClick={() => copyMessage(i, m.content)}
-                              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors"
+                              className="inline-flex items-center gap-1.5 rounded-lg px-3 py-2 min-h-[40px] text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors"
                             >
                               {copiedIdx === i ? (
                                 <>
@@ -1606,7 +1470,7 @@ export default function ToolDetailPage() {
                                 type="button"
                                 disabled={exportingPdfIdx === i}
                                 onClick={() => handleExportPdf(i, m.content, isPresentationTool)}
-                                className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold text-brand-600 dark:text-brand-400 bg-brand-50 dark:bg-brand-950/50 hover:bg-brand-100 dark:hover:bg-brand-900/60 transition-colors disabled:opacity-50"
+                                className="inline-flex items-center gap-1.5 rounded-lg px-3 py-2 min-h-[40px] text-xs font-semibold text-brand-600 dark:text-brand-400 bg-brand-50 dark:bg-brand-950/50 hover:bg-brand-100 dark:hover:bg-brand-900/60 transition-colors disabled:opacity-50"
                               >
                                 <Download className="w-3.5 h-3.5" />
                                 <span>
@@ -1637,7 +1501,7 @@ export default function ToolDetailPage() {
                                     tool.slug
                                   )
                                 }
-                                className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 transition-colors"
+                                className="inline-flex items-center gap-1.5 rounded-lg px-3 py-2 min-h-[40px] text-xs font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 transition-colors"
                               >
                                 <FileText className="w-3.5 h-3.5" />
                                 <span>{isKm ? 'ទាញយក Word (.doc)' : 'Download Word (.doc)'}</span>
@@ -1800,7 +1664,7 @@ export default function ToolDetailPage() {
                   type="button"
                   disabled={running || voiceProcessing}
                   onClick={toggleVoiceReportRecording}
-                  className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 min-h-[40px] text-xs font-semibold transition-colors ${
                     voiceRecording
                       ? 'bg-rose-600 text-white animate-pulse'
                       : 'bg-brand-600 text-white hover:bg-brand-700'
@@ -1827,10 +1691,10 @@ export default function ToolDetailPage() {
                   type="button"
                   disabled={running || voiceRecording || voiceProcessing}
                   onClick={() => audioInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-brand-400 disabled:opacity-50 transition-colors"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3.5 py-2 min-h-[40px] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-brand-400 disabled:opacity-50 transition-colors"
                 >
                   <Upload className="w-3.5 h-3.5" />
-                  <span>{isKm ? 'ផ្ទុកឯកសារសំឡេង (រហូតដល់ 60MB)' : 'Upload Audio (Up to 60MB)'}</span>
+                  <span>{isKm ? 'ផ្ទុកឯកសារសំឡេង (≤ 60MB)' : 'Upload Audio (≤ 60MB)'}</span>
                 </button>
               </div>
 

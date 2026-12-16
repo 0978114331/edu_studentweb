@@ -167,6 +167,8 @@ export default function AdminDashboardPage() {
   const [showUserModal, setShowUserModal] = useState(false);
   const [courseSearch, setCourseSearch] = useState('');
   const [userSearch, setUserSearch] = useState('');
+  const [toolSearch, setToolSearch] = useState('');
+  const [resourceSearch, setResourceSearch] = useState('');
   const [userCohort, setUserCohort] = useState<UserCohort>('all');
   const [sqlCopied, setSqlCopied] = useState(false);
 
@@ -611,19 +613,23 @@ export default function AdminDashboardPage() {
         </div>
 
         {/* Tabs */}
-        <div className="flex flex-wrap gap-2 mb-6 border-b border-slate-200 dark:border-slate-800 pb-3">
+        <div
+          data-testid="admin-tabs-bar"
+          className="flex items-center gap-1.5 overflow-x-auto md:flex-wrap md:overflow-visible no-scrollbar mb-6 border-b border-slate-200 dark:border-slate-800 pb-3"
+        >
           {tabs.map((tb) => (
             <button
               key={tb.key}
+              data-testid={`admin-tab-${tb.key}`}
               onClick={() => setTab(tb.key)}
-              className={`btn !rounded-lg ${
+              className={`btn !rounded-lg !px-3 !py-1.5 text-xs sm:text-sm shrink-0 whitespace-nowrap min-h-[40px] ${
                 tab === tb.key
                   ? 'bg-brand-600 text-white hover:bg-brand-700'
                   : 'btn-ghost'
               }`}
             >
-              <tb.icon className="w-4 h-4" />
-              {tb.label}
+              <tb.icon className="w-4 h-4 shrink-0" />
+              <span>{tb.label}</span>
             </button>
           ))}
         </div>
@@ -955,7 +961,7 @@ export default function AdminDashboardPage() {
                         {lang === 'km' ? 'មិនទាន់មានទិន្នន័យការប្រើប្រាស់នៅឡើយទេ។' : 'No tool usage logs recorded yet.'}
                       </div>
                     ) : (
-                      <div className="space-y-3">
+                      <div className="max-h-[280px] overflow-y-auto pr-1 space-y-2.5">
                         {(() => {
                           const maxTool = Math.max(1, ...analytics.topTools.map((tl) => tl.count));
                           return analytics.topTools.map((item, idx) => {
@@ -968,7 +974,7 @@ export default function AdminDashboardPage() {
                                 key={item.toolId}
                                 onMouseEnter={() => setHoveredToolId(item.toolId)}
                                 onMouseLeave={() => setHoveredToolId((curr) => (curr === item.toolId ? null : curr))}
-                                className={`rounded-xl p-2 -mx-2 transition ${
+                                className={`rounded-xl p-2 transition ${
                                   isHovered ? 'bg-slate-100/80 dark:bg-slate-800/70' : ''
                                 }`}
                               >
@@ -1021,7 +1027,7 @@ export default function AdminDashboardPage() {
                       </div>
                     </div>
 
-                    <div className="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+                    <div className="max-h-[240px] overflow-y-auto pr-1 space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
                       {analytics.topCategories.map((cat) => (
                         <div key={cat.category}>
                           <div className="flex justify-between text-xs mb-1">
@@ -1046,7 +1052,7 @@ export default function AdminDashboardPage() {
                       <GraduationCap className="w-4 h-4 text-brand-500" />
                       {lang === 'km' ? 'វគ្គសិក្សាដែលមានសិស្សចុះឈ្មោះច្រើនជាងគេ' : 'Top Enrolled Courses'}
                     </h3>
-                    <div className="space-y-3.5">
+                    <div className="max-h-[260px] overflow-y-auto pr-1 space-y-3.5">
                       {(() => {
                         const maxEnrolled = Math.max(1, ...analytics.topCourses.map((c) => c.enrolledCount));
                         return analytics.topCourses.map((course) => {
@@ -1112,71 +1118,147 @@ export default function AdminDashboardPage() {
             {/* Tools */}
             {tab === 'tools' && (
               <div>
-                <div className="flex items-center justify-between mb-4">
-                  <h2 className="text-xl font-bold">{t('admin.tools')}</h2>
+                <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                  <h2 className="text-xl font-bold">
+                    {t('admin.tools')} ({tools.length})
+                  </h2>
                   <button
                     onClick={() => { setEditingTool(null); setShowToolModal(true); }}
-                    className="btn-primary"
+                    className="btn-primary text-sm"
                   >
                     <Plus className="w-4 h-4" /> {t('admin.addTool')}
                   </button>
                 </div>
-                <div className="card overflow-hidden">
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-sm">
-                      <thead className="bg-slate-50 dark:bg-slate-900/50 text-left text-xs uppercase text-slate-500">
-                        <tr>
-                          <th className="p-3">{t('common.name')}</th>
-                          <th className="p-3">{t('common.category')}</th>
-                          <th className="p-3">{t('common.plan')}</th>
-                          <th className="p-3">{t('common.price')}</th>
-                          <th className="p-3">{t('common.actions')}</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {tools.map((tool) => {
-                          const Icon = getToolIcon(tool.icon);
-                          const trTool = translateTool(tool, lang);
-                          return (
-                            <tr key={tool.id} className="border-t border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900/30">
-                              <td className="p-3">
-                                <div className="flex items-center gap-2">
-                                  <div className="grid place-items-center w-8 h-8 rounded-lg bg-brand-500/10 text-brand-600 dark:text-brand-400">
+
+                <div className="relative mb-4">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    value={toolSearch}
+                    onChange={(e) => setToolSearch(e.target.value)}
+                    placeholder={
+                      lang === 'km'
+                        ? 'ស្វែងរកឧបករណ៍តាមឈ្មោះ ឬប្រភេទ...'
+                        : 'Filter AI tools by name or category...'
+                    }
+                    className="input !pl-10"
+                  />
+                </div>
+
+                {(() => {
+                  const filteredTools = tools.filter((tool) => {
+                    const q = toolSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    const trTool = translateTool(tool, lang);
+                    return (
+                      trTool.name.toLowerCase().includes(q) ||
+                      trTool.category.toLowerCase().includes(q) ||
+                      tool.slug.toLowerCase().includes(q)
+                    );
+                  });
+                  return (
+                    <div className="card overflow-hidden">
+                      <div
+                        data-testid="admin-tools-scrollbox"
+                        className="max-h-[460px] overflow-y-auto overflow-x-auto"
+                      >
+                        <table className="hidden md:table w-full text-sm">
+                          <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-900 text-left text-xs uppercase text-slate-500 border-b border-slate-200 dark:border-slate-800">
+                            <tr>
+                              <th className="p-3">{t('common.name')}</th>
+                              <th className="p-3">{t('common.category')}</th>
+                              <th className="p-3">{t('common.plan')}</th>
+                              <th className="p-3">{t('common.price')}</th>
+                              <th className="p-3">{t('common.actions')}</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {filteredTools.map((tool) => {
+                              const Icon = getToolIcon(tool.icon);
+                              const trTool = translateTool(tool, lang);
+                              return (
+                                <tr key={tool.id} className="border-t border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900/30">
+                                  <td className="p-3">
+                                    <div className="flex items-center gap-2">
+                                      <div className="grid place-items-center w-8 h-8 rounded-lg bg-brand-500/10 text-brand-600 dark:text-brand-400 shrink-0">
+                                        <Icon className="w-4 h-4" />
+                                      </div>
+                                      <span className="font-medium">{trTool.name}</span>
+                                    </div>
+                                  </td>
+                                  <td className="p-3 text-slate-500">{trTool.category}</td>
+                                  <td className="p-3">
+                                    {tool.is_pro ? <span className="badge-pro">{t('common.pro')}</span> : <span className="badge-free">{t('common.free')}</span>}
+                                  </td>
+                                  <td className="p-3 font-semibold tabular-nums">${Number(tool.price).toFixed(2)}</td>
+                                  <td className="p-3">
+                                    <div className="flex items-center gap-1">
+                                      <button
+                                        onClick={() => { setEditingTool(tool); setShowToolModal(true); }}
+                                        className="btn-ghost !p-2"
+                                        aria-label={`${t('common.edit')} ${trTool.name}`}
+                                      >
+                                        <Pencil className="w-4 h-4" />
+                                      </button>
+                                      <button
+                                        onClick={() => deleteTool(tool.id)}
+                                        className="btn-ghost !p-2 text-rose-500 hover:text-rose-600"
+                                        aria-label={`${t('common.delete')} ${trTool.name}`}
+                                      >
+                                        <Trash2 className="w-4 h-4" />
+                                      </button>
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+
+                        {/* Mobile Stacked List */}
+                        <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
+                          {filteredTools.map((tool) => {
+                            const Icon = getToolIcon(tool.icon);
+                            const trTool = translateTool(tool, lang);
+                            return (
+                              <div key={tool.id} className="p-3.5 flex items-center justify-between gap-3">
+                                <div className="flex items-center gap-3 min-w-0">
+                                  <div className="grid place-items-center w-9 h-9 rounded-xl bg-brand-500/10 text-brand-600 dark:text-brand-400 shrink-0">
                                     <Icon className="w-4 h-4" />
                                   </div>
-                                  <span className="font-medium">{trTool.name}</span>
+                                  <div className="min-w-0">
+                                    <div className="font-semibold text-sm truncate">{trTool.name}</div>
+                                    <div className="flex items-center gap-2 text-xs text-slate-500 mt-0.5">
+                                      <span className="truncate">{trTool.category}</span>
+                                      <span>·</span>
+                                      {tool.is_pro ? <span className="badge-pro">{t('common.pro')}</span> : <span className="badge-free">{t('common.free')}</span>}
+                                      <span className="tabular-nums font-semibold">${Number(tool.price).toFixed(2)}</span>
+                                    </div>
+                                  </div>
                                 </div>
-                              </td>
-                              <td className="p-3 text-slate-500">{trTool.category}</td>
-                              <td className="p-3">
-                                {tool.is_pro ? <span className="badge-pro">{t('common.pro')}</span> : <span className="badge-free">{t('common.free')}</span>}
-                              </td>
-                              <td className="p-3 font-semibold">${Number(tool.price).toFixed(2)}</td>
-                              <td className="p-3">
-                                <div className="flex items-center gap-1">
+                                <div className="flex items-center gap-1 shrink-0">
                                   <button
                                     onClick={() => { setEditingTool(tool); setShowToolModal(true); }}
-                                    className="btn-ghost !p-2"
-                                    aria-label={t('common.edit')}
+                                    className="min-w-[38px] min-h-[38px] grid place-items-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                                    aria-label={`${t('common.edit')} ${trTool.name}`}
                                   >
                                     <Pencil className="w-4 h-4" />
                                   </button>
                                   <button
                                     onClick={() => deleteTool(tool.id)}
-                                    className="btn-ghost !p-2 text-rose-500 hover:text-rose-600"
-                                    aria-label={t('common.delete')}
+                                    className="min-w-[38px] min-h-[38px] grid place-items-center rounded-xl text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                                    aria-label={`${t('common.delete')} ${trTool.name}`}
                                   >
                                     <Trash2 className="w-4 h-4" />
                                   </button>
                                 </div>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             )}
 
@@ -1192,63 +1274,133 @@ export default function AdminDashboardPage() {
             {/* Resources */}
             {tab === 'resources' && (
               <div>
-                <div className="flex items-center justify-between mb-4">
-                  <h2 className="text-xl font-bold">{t('admin.resources')}</h2>
+                <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                  <h2 className="text-xl font-bold">
+                    {t('admin.resources')} ({resources.length})
+                  </h2>
                   <button
                     onClick={() => { setEditingResource(null); setShowResourceModal(true); }}
-                    className="btn-primary"
+                    className="btn-primary text-sm"
                   >
                     <Plus className="w-4 h-4" /> {t('admin.addResource')}
                   </button>
                 </div>
-                <div className="card overflow-hidden">
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-sm">
-                      <thead className="bg-slate-50 dark:bg-slate-900/50 text-left text-xs uppercase text-slate-500">
-                        <tr>
-                          <th className="p-3">{t('common.name')}</th>
-                          <th className="p-3">{t('common.category')}</th>
-                          <th className="p-3">{t('admin.resourceType')}</th>
-                          <th className="p-3">{t('common.status')}</th>
-                          <th className="p-3">{t('common.actions')}</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {resources.map((r) => {
-                          const trRes = translateResource(r, lang);
-                          return (
-                            <tr key={r.id} className="border-t border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900/30">
-                              <td className="p-3 font-medium">{trRes.name}</td>
-                              <td className="p-3 text-slate-500">{trRes.category}</td>
-                              <td className="p-3 capitalize text-slate-500">{trRes.type}</td>
-                            <td className="p-3">
-                              {r.is_premium ? <span className="badge-pro">{t('common.premium')}</span> : <span className="badge-free">{t('common.free')}</span>}
-                            </td>
-                            <td className="p-3">
-                              <div className="flex items-center gap-1">
-                                <button
-                                  onClick={() => { setEditingResource(r); setShowResourceModal(true); }}
-                                  className="btn-ghost !p-2"
-                                  aria-label={t('common.edit')}
-                                >
-                                  <Pencil className="w-4 h-4" />
-                                </button>
-                                <button
-                                  onClick={() => deleteResource(r.id)}
-                                  className="btn-ghost !p-2 text-rose-500 hover:text-rose-600"
-                                  aria-label={t('common.delete')}
-                                >
-                                  <Trash2 className="w-4 h-4" />
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
+
+                <div className="relative mb-4">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    value={resourceSearch}
+                    onChange={(e) => setResourceSearch(e.target.value)}
+                    placeholder={
+                      lang === 'km'
+                        ? 'ស្វែងរកធនធានតាមឈ្មោះ ប្រភេទ ឬមុខវិជ្ជា...'
+                        : 'Filter resources by title, category, or type...'
+                    }
+                    className="input !pl-10"
+                  />
                 </div>
+
+                {(() => {
+                  const filteredResources = resources.filter((r) => {
+                    const q = resourceSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    const trRes = translateResource(r, lang);
+                    return (
+                      trRes.name.toLowerCase().includes(q) ||
+                      trRes.category.toLowerCase().includes(q) ||
+                      trRes.type.toLowerCase().includes(q)
+                    );
+                  });
+                  return (
+                    <div className="card overflow-hidden">
+                      <div
+                        data-testid="admin-resources-scrollbox"
+                        className="max-h-[460px] overflow-y-auto overflow-x-auto"
+                      >
+                        <table className="hidden md:table w-full text-sm">
+                          <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-900 text-left text-xs uppercase text-slate-500 border-b border-slate-200 dark:border-slate-800">
+                            <tr>
+                              <th className="p-3">{t('common.name')}</th>
+                              <th className="p-3">{t('common.category')}</th>
+                              <th className="p-3">{t('admin.resourceType')}</th>
+                              <th className="p-3">{t('common.status')}</th>
+                              <th className="p-3">{t('common.actions')}</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {filteredResources.map((r) => {
+                              const trRes = translateResource(r, lang);
+                              return (
+                                <tr key={r.id} className="border-t border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900/30">
+                                  <td className="p-3 font-medium">{trRes.name}</td>
+                                  <td className="p-3 text-slate-500">{trRes.category}</td>
+                                  <td className="p-3 capitalize text-slate-500">{trRes.type}</td>
+                                  <td className="p-3">
+                                    {r.is_premium ? <span className="badge-pro">{t('common.premium')}</span> : <span className="badge-free">{t('common.free')}</span>}
+                                  </td>
+                                  <td className="p-3">
+                                    <div className="flex items-center gap-1">
+                                      <button
+                                        onClick={() => { setEditingResource(r); setShowResourceModal(true); }}
+                                        className="btn-ghost !p-2"
+                                        aria-label={`${t('common.edit')} ${trRes.name}`}
+                                      >
+                                        <Pencil className="w-4 h-4" />
+                                      </button>
+                                      <button
+                                        onClick={() => deleteResource(r.id)}
+                                        className="btn-ghost !p-2 text-rose-500 hover:text-rose-600"
+                                        aria-label={`${t('common.delete')} ${trRes.name}`}
+                                      >
+                                        <Trash2 className="w-4 h-4" />
+                                      </button>
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+
+                        {/* Mobile Stacked List */}
+                        <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
+                          {filteredResources.map((r) => {
+                            const trRes = translateResource(r, lang);
+                            return (
+                              <div key={r.id} className="p-3.5 flex items-center justify-between gap-3">
+                                <div className="min-w-0">
+                                  <div className="font-semibold text-sm truncate">{trRes.name}</div>
+                                  <div className="flex items-center gap-2 text-xs text-slate-500 mt-0.5 flex-wrap">
+                                    <span>{trRes.category}</span>
+                                    <span>·</span>
+                                    <span className="capitalize">{trRes.type}</span>
+                                    {r.is_premium ? <span className="badge-pro">{t('common.premium')}</span> : <span className="badge-free">{t('common.free')}</span>}
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    onClick={() => { setEditingResource(r); setShowResourceModal(true); }}
+                                    className="min-w-[38px] min-h-[38px] grid place-items-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                                    aria-label={`${t('common.edit')} ${trRes.name}`}
+                                  >
+                                    <Pencil className="w-4 h-4" />
+                                  </button>
+                                  <button
+                                    onClick={() => deleteResource(r.id)}
+                                    className="min-w-[38px] min-h-[38px] grid place-items-center rounded-xl text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                                    aria-label={`${t('common.delete')} ${trRes.name}`}
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             )}
 
@@ -1292,97 +1444,151 @@ export default function AdminDashboardPage() {
                   />
                 </div>
 
-                <div className="card overflow-hidden">
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-sm">
-                      <thead className="bg-slate-50 dark:bg-slate-900/50 text-left text-xs uppercase text-slate-500">
-                        <tr>
-                          <th className="p-3">{t('common.name')}</th>
-                          <th className="p-3">{lang === 'km' ? 'គ្រូបង្រៀន' : 'Instructor'}</th>
-                          <th className="p-3">{lang === 'km' ? 'មេរៀន / Quiz' : 'Lessons / Quiz'}</th>
-                          <th className="p-3">{t('common.plan')}</th>
-                          <th className="p-3">{t('common.actions')}</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {courses
-                          .filter((course) => {
-                            const qLower = courseSearch.trim().toLowerCase();
-                            if (!qLower) return true;
-                            return (
-                              course.titleEn.toLowerCase().includes(qLower) ||
-                              course.titleKm.toLowerCase().includes(qLower) ||
-                              course.teacherName.toLowerCase().includes(qLower) ||
-                              course.subject.toLowerCase().includes(qLower)
-                            );
-                          })
-                          .map((course) => (
-                            <tr
-                              key={course.id}
-                              className="border-t border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900/30"
-                            >
-                              <td className="p-3">
-                                <div className="font-medium">
+                {(() => {
+                  const filteredCourses = courses.filter((course) => {
+                    const qLower = courseSearch.trim().toLowerCase();
+                    if (!qLower) return true;
+                    return (
+                      course.titleEn.toLowerCase().includes(qLower) ||
+                      course.titleKm.toLowerCase().includes(qLower) ||
+                      course.teacherName.toLowerCase().includes(qLower) ||
+                      course.subject.toLowerCase().includes(qLower)
+                    );
+                  });
+                  return (
+                    <div className="card overflow-hidden">
+                      <div
+                        data-testid="admin-courses-scrollbox"
+                        className="max-h-[460px] overflow-y-auto overflow-x-auto"
+                      >
+                        <table className="hidden md:table w-full text-sm">
+                          <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-900 text-left text-xs uppercase text-slate-500 border-b border-slate-200 dark:border-slate-800">
+                            <tr>
+                              <th className="p-3">{t('common.name')}</th>
+                              <th className="p-3">{lang === 'km' ? 'គ្រូបង្រៀន' : 'Instructor'}</th>
+                              <th className="p-3">{lang === 'km' ? 'មេរៀន / Quiz' : 'Lessons / Quiz'}</th>
+                              <th className="p-3">{t('common.plan')}</th>
+                              <th className="p-3">{t('common.actions')}</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {filteredCourses.map((course) => (
+                              <tr
+                                key={course.id}
+                                className="border-t border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900/30"
+                              >
+                                <td className="p-3">
+                                  <div className="font-medium">
+                                    {lang === 'km' ? course.titleKm : course.titleEn}
+                                  </div>
+                                  <div className="text-xs text-slate-400 capitalize">
+                                    {translateSubjectSlug(course.subject, lang)}
+                                    {course.gradeLevel ? ` · G${course.gradeLevel}` : ''}
+                                  </div>
+                                </td>
+                                <td className="p-3 text-slate-600 dark:text-slate-300">
+                                  {course.teacherName}
+                                </td>
+                                <td className="p-3 text-slate-500 tabular-nums">
+                                  {course.lessons.length} · {course.quiz.length}
+                                </td>
+                                <td className="p-3">
+                                  {course.isPremium ? (
+                                    <span className="badge-pro">{t('common.pro')}</span>
+                                  ) : (
+                                    <span className="badge-free">{t('common.free')}</span>
+                                  )}
+                                </td>
+                                <td className="p-3">
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingCourse(course);
+                                        setShowCourseModal(true);
+                                      }}
+                                      className="btn-ghost !p-2"
+                                      aria-label={`Edit ${course.titleEn}`}
+                                    >
+                                      <Pencil className="w-4 h-4" />
+                                    </button>
+                                    <Link
+                                      to={`/courses/${course.id}`}
+                                      className="btn-ghost !p-2"
+                                      aria-label={`Open ${course.titleEn}`}
+                                    >
+                                      <ExternalLink className="w-4 h-4" />
+                                    </Link>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (confirm(t('admin.confirmDelete'))) {
+                                          deleteCourse(course.id);
+                                        }
+                                      }}
+                                      className="btn-ghost !p-2 text-rose-500 hover:text-rose-600"
+                                      aria-label={`Delete ${course.titleEn}`}
+                                    >
+                                      <Trash2 className="w-4 h-4" />
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+
+                        {/* Mobile Stacked List */}
+                        <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
+                          {filteredCourses.map((course) => (
+                            <div key={course.id} className="p-3.5 flex items-center justify-between gap-3">
+                              <div className="min-w-0">
+                                <div className="font-semibold text-sm truncate">
                                   {lang === 'km' ? course.titleKm : course.titleEn}
                                 </div>
-                                <div className="text-xs text-slate-400 capitalize">
-                                  {translateSubjectSlug(course.subject, lang)}
-                                  {course.gradeLevel ? ` · G${course.gradeLevel}` : ''}
+                                <div className="flex items-center gap-2 text-xs text-slate-500 mt-0.5 flex-wrap">
+                                  <span>{course.teacherName}</span>
+                                  <span>·</span>
+                                  <span className="tabular-nums">{course.lessons.length}/{course.quiz.length}</span>
+                                  {course.isPremium ? (
+                                    <span className="badge-pro">{t('common.pro')}</span>
+                                  ) : (
+                                    <span className="badge-free">{t('common.free')}</span>
+                                  )}
                                 </div>
-                              </td>
-                              <td className="p-3 text-slate-600 dark:text-slate-300">
-                                {course.teacherName}
-                              </td>
-                              <td className="p-3 text-slate-500 tabular-nums">
-                                {course.lessons.length} · {course.quiz.length}
-                              </td>
-                              <td className="p-3">
-                                {course.isPremium ? (
-                                  <span className="badge-pro">{t('common.pro')}</span>
-                                ) : (
-                                  <span className="badge-free">{t('common.free')}</span>
-                                )}
-                              </td>
-                              <td className="p-3">
-                                <div className="flex items-center gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setEditingCourse(course);
-                                      setShowCourseModal(true);
-                                    }}
-                                    className="btn-ghost !p-2"
-                                    aria-label={`Edit ${course.titleEn}`}
-                                  >
-                                    <Pencil className="w-4 h-4" />
-                                  </button>
-                                  <Link
-                                    to={`/courses/${course.id}`}
-                                    className="btn-ghost !p-2"
-                                    aria-label={`Open ${course.titleEn}`}
-                                  >
-                                    <ExternalLink className="w-4 h-4" />
-                                  </Link>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      if (confirm(t('admin.confirmDelete'))) {
-                                        deleteCourse(course.id);
-                                      }
-                                    }}
-                                    className="btn-ghost !p-2 text-rose-500 hover:text-rose-600"
-                                    aria-label={`Delete ${course.titleEn}`}
-                                  >
-                                    <Trash2 className="w-4 h-4" />
-                                  </button>
-                                </div>
-                              </td>
-                            </tr>
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingCourse(course);
+                                    setShowCourseModal(true);
+                                  }}
+                                  className="min-w-[38px] min-h-[38px] grid place-items-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                                  aria-label={`Edit ${course.titleEn}`}
+                                >
+                                  <Pencil className="w-4 h-4" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (confirm(t('admin.confirmDelete'))) {
+                                      deleteCourse(course.id);
+                                    }
+                                  }}
+                                  className="min-w-[38px] min-h-[38px] grid place-items-center rounded-xl text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                                  aria-label={`Delete ${course.titleEn}`}
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </div>
+                            </div>
                           ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             )}
 
@@ -1444,149 +1650,225 @@ export default function AdminDashboardPage() {
                     className="input !pl-10"
                   />
                 </div>
-                <div className="card overflow-hidden">
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-sm">
-                      <thead className="bg-slate-50 dark:bg-slate-900/50 text-left text-xs uppercase text-slate-500">
-                        <tr>
-                          <th className="p-3">{t('common.name')}</th>
-                          <th className="p-3">{t('admin.userPlan')}</th>
-                          <th className="p-3">{lang === 'km' ? 'សុពលភាព & កម្រិតប្រចាំថ្ងៃ' : 'Expiry & Daily Cap'}</th>
-                          <th className="p-3">{t('admin.userRole')}</th>
-                          <th className="p-3">{t('common.actions')}</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {users
-                          .filter((u) => {
-                            if (userCohort !== 'all') {
-                              const info = userCohortAnalysis.perUser.get(u.id);
-                              if (!info || !info.tags.has(userCohort)) return false;
-                            }
-                            const qLower = userSearch.trim().toLowerCase();
-                            if (!qLower) return true;
-                            return (
-                              (u.full_name ?? '').toLowerCase().includes(qLower) ||
-                              u.role.toLowerCase().includes(qLower) ||
-                              u.plan.toLowerCase().includes(qLower)
-                            );
-                          })
-                          .map((u) => {
+                {(() => {
+                  const filteredUsers = users.filter((u) => {
+                    if (userCohort !== 'all') {
+                      const info = userCohortAnalysis.perUser.get(u.id);
+                      if (!info || !info.tags.has(userCohort)) return false;
+                    }
+                    const qLower = userSearch.trim().toLowerCase();
+                    if (!qLower) return true;
+                    return (
+                      (u.full_name ?? '').toLowerCase().includes(qLower) ||
+                      u.role.toLowerCase().includes(qLower) ||
+                      u.plan.toLowerCase().includes(qLower)
+                    );
+                  });
+                  return (
+                    <div className="card overflow-hidden">
+                      <div
+                        data-testid="admin-users-scrollbox"
+                        className="max-h-[460px] overflow-y-auto overflow-x-auto"
+                      >
+                        <table className="hidden md:table w-full text-sm">
+                          <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-900 text-left text-xs uppercase text-slate-500 border-b border-slate-200 dark:border-slate-800">
+                            <tr>
+                              <th className="p-3">{t('common.name')}</th>
+                              <th className="p-3">{t('admin.userPlan')}</th>
+                              <th className="p-3">{lang === 'km' ? 'សុពលភាព & កម្រិតប្រចាំថ្ងៃ' : 'Expiry & Daily Cap'}</th>
+                              <th className="p-3">{t('admin.userRole')}</th>
+                              <th className="p-3">{t('common.actions')}</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {filteredUsers.map((u) => {
+                              const userInfo = userCohortAnalysis.perUser.get(u.id);
+                              const daysLeft = computeDaysRemaining(u.pro_expires_at);
+                              const hasCap = typeof u.pro_daily_limit === 'number' && u.pro_daily_limit > 0;
+                              return (
+                                <tr key={u.id} className="border-t border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900/30">
+                                  <td className="p-3">
+                                    <div className="font-medium">{u.full_name || '—'}</div>
+                                    <div className="text-xs text-slate-400 tabular-nums">
+                                      {u.id.slice(0, 8)}... · {userInfo?.usageCount ?? 0} {lang === 'km' ? 'ដង' : 'runs'}
+                                    </div>
+                                  </td>
+                                  <td className="p-3">
+                                    {u.plan === 'pro' ? <span className="badge-pro">{t('common.pro')}</span> : <span className="badge-free">{t('common.free')}</span>}
+                                  </td>
+                                  <td className="p-3 text-xs tabular-nums">
+                                    <div className="font-semibold text-slate-700 dark:text-slate-200">
+                                      {u.plan === 'pro'
+                                        ? u.pro_expires_at
+                                          ? daysLeft !== null && daysLeft > 0
+                                            ? lang === 'km'
+                                              ? `នៅសល់ ${daysLeft} ថ្ងៃ`
+                                              : `${daysLeft}d left`
+                                            : lang === 'km'
+                                              ? 'ផុតកំណត់'
+                                              : 'Expired'
+                                          : lang === 'km'
+                                            ? 'អចិន្ត្រៃយ៍'
+                                            : 'No expiry'
+                                        : '—'}
+                                    </div>
+                                    <div className="text-slate-400">
+                                      {u.plan === 'pro'
+                                        ? hasCap
+                                          ? lang === 'km'
+                                            ? `កម្រិត៖ ${u.pro_daily_limit}/ថ្ងៃ`
+                                            : `Cap: ${u.pro_daily_limit}/day`
+                                          : lang === 'km'
+                                            ? 'ឥតដែនកំណត់'
+                                            : 'Unlimited'
+                                        : lang === 'km'
+                                          ? 'គម្រោងឥតគិតថ្លៃ'
+                                          : 'Free tier'}
+                                    </div>
+                                  </td>
+                                  <td className="p-3">
+                                    <span
+                                      className={`badge capitalize ${
+                                        u.role === 'admin'
+                                          ? 'bg-accent-100 text-accent-700 dark:bg-accent-900/40 dark:text-accent-300'
+                                          : u.role === 'teacher'
+                                            ? 'bg-brand-100 text-brand-700 dark:bg-brand-900/40 dark:text-brand-300'
+                                            : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                                      }`}
+                                    >
+                                      {translateRoleLabel(u.role, lang)}
+                                    </span>
+                                  </td>
+                                  <td className="p-3">
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <button
+                                        type="button"
+                                        data-testid={`edit-user-${u.id}`}
+                                        onClick={() => {
+                                          setEditingUser(u);
+                                          setShowUserModal(true);
+                                        }}
+                                        className="btn-ghost !p-2"
+                                        aria-label={`${t('common.edit')} ${u.full_name || u.id}`}
+                                      >
+                                        <Pencil className="w-4 h-4" />
+                                      </button>
+                                      {u.plan === 'free' ? (
+                                        <button onClick={() => updateUserPlan(u.id, 'pro')} className="btn-ghost !py-1 !px-2 text-xs whitespace-nowrap">
+                                          {t('admin.makePro')}
+                                        </button>
+                                      ) : (
+                                        <button onClick={() => updateUserPlan(u.id, 'free')} className="btn-ghost !py-1 !px-2 text-xs whitespace-nowrap">
+                                          {t('admin.makeFree')}
+                                        </button>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() => extendUserPro(u, '1m')}
+                                        className="btn-outline !py-1 !px-2 text-[11px] whitespace-nowrap"
+                                        title={lang === 'km' ? 'បន្ថែម ១ ខែ Pro' : 'Grant or extend +1 Month Pro'}
+                                      >
+                                        +1M
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => extendUserPro(u, '1y')}
+                                        className="btn-outline !py-1 !px-2 text-[11px] whitespace-nowrap"
+                                        title={lang === 'km' ? 'បន្ថែម ១ ឆ្នាំ Pro' : 'Grant or extend +1 Year Pro'}
+                                      >
+                                        +1Y
+                                      </button>
+                                      <select
+                                        aria-label={`${lang === 'km' ? 'ប្តូរតួនាទីសម្រាប់' : 'Change role for'} ${u.full_name || u.id}`}
+                                        value={u.role}
+                                        onChange={(e) => updateUserRole(u.id, e.target.value as Role)}
+                                        className="input !w-auto !py-1 !px-2 text-xs"
+                                      >
+                                        <option value="user">{translateRoleLabel('user', lang)}</option>
+                                        <option value="teacher">{translateRoleLabel('teacher', lang)}</option>
+                                        <option value="admin">{translateRoleLabel('admin', lang)}</option>
+                                      </select>
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+
+                        {/* Mobile Stacked User List */}
+                        <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
+                          {filteredUsers.map((u) => {
                             const userInfo = userCohortAnalysis.perUser.get(u.id);
                             const daysLeft = computeDaysRemaining(u.pro_expires_at);
-                            const hasCap = typeof u.pro_daily_limit === 'number' && u.pro_daily_limit > 0;
                             return (
-                              <tr key={u.id} className="border-t border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900/30">
-                                <td className="p-3">
-                                  <div className="font-medium">{u.full_name || '—'}</div>
-                                  <div className="text-xs text-slate-400 tabular-nums">
-                                    {u.id.slice(0, 8)}... · {userInfo?.usageCount ?? 0} {lang === 'km' ? 'ដង' : 'runs'}
-                                  </div>
-                                </td>
-                                <td className="p-3">
-                                  {u.plan === 'pro' ? <span className="badge-pro">{t('common.pro')}</span> : <span className="badge-free">{t('common.free')}</span>}
-                                </td>
-                                <td className="p-3 text-xs tabular-nums">
-                                  <div className="font-semibold text-slate-700 dark:text-slate-200">
-                                    {u.plan === 'pro'
-                                      ? u.pro_expires_at
+                              <div key={u.id} className="p-3.5 space-y-2.5">
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <div className="font-semibold text-sm truncate">{u.full_name || '—'}</div>
+                                    <div className="text-xs text-slate-400 tabular-nums mt-0.5">
+                                      {userInfo?.usageCount ?? 0} {lang === 'km' ? 'ដង' : 'runs'} ·{' '}
+                                      {u.plan === 'pro'
                                         ? daysLeft !== null && daysLeft > 0
-                                          ? lang === 'km'
-                                            ? `នៅសល់ ${daysLeft} ថ្ងៃ`
-                                            : `${daysLeft}d left`
+                                          ? `${daysLeft}d`
                                           : lang === 'km'
-                                            ? 'ផុតកំណត់'
-                                            : 'Expired'
-                                        : lang === 'km'
-                                          ? 'អចិន្ត្រៃយ៍'
-                                          : 'No expiry'
-                                      : '—'}
+                                            ? 'Pro'
+                                            : 'Pro'
+                                        : 'Free'}
+                                    </div>
                                   </div>
-                                  <div className="text-slate-400">
-                                    {u.plan === 'pro'
-                                      ? hasCap
-                                        ? lang === 'km'
-                                          ? `កម្រិត៖ ${u.pro_daily_limit}/ថ្ងៃ`
-                                          : `Cap: ${u.pro_daily_limit}/day`
-                                        : lang === 'km'
-                                          ? 'ឥតដែនកំណត់'
-                                          : 'Unlimited'
-                                      : lang === 'km'
-                                        ? 'គម្រោងឥតគិតថ្លៃ'
-                                        : 'Free tier'}
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    {u.plan === 'pro' ? <span className="badge-pro">{t('common.pro')}</span> : <span className="badge-free">{t('common.free')}</span>}
+                                    <span className="badge bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 capitalize">
+                                      {translateRoleLabel(u.role, lang)}
+                                    </span>
                                   </div>
-                                </td>
-                                <td className="p-3">
-                                  <span
-                                    className={`badge capitalize ${
-                                      u.role === 'admin'
-                                        ? 'bg-accent-100 text-accent-700 dark:bg-accent-900/40 dark:text-accent-300'
-                                        : u.role === 'teacher'
-                                          ? 'bg-brand-100 text-brand-700 dark:bg-brand-900/40 dark:text-brand-300'
-                                          : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
-                                    }`}
+                                </div>
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingUser(u);
+                                      setShowUserModal(true);
+                                    }}
+                                    className="btn-outline !py-1.5 !px-2.5 text-xs"
                                   >
-                                    {translateRoleLabel(u.role, lang)}
-                                  </span>
-                                </td>
-                                <td className="p-3">
-                                  <div className="flex items-center gap-1.5 flex-wrap">
-                                    <button
-                                      type="button"
-                                      data-testid={`edit-user-${u.id}`}
-                                      onClick={() => {
-                                        setEditingUser(u);
-                                        setShowUserModal(true);
-                                      }}
-                                      className="btn-ghost !p-2"
-                                      aria-label={`${t('common.edit')} ${u.full_name || u.id}`}
-                                    >
-                                      <Pencil className="w-4 h-4" />
-                                    </button>
-                                    {u.plan === 'free' ? (
-                                      <button onClick={() => updateUserPlan(u.id, 'pro')} className="btn-ghost !py-1 !px-2 text-xs whitespace-nowrap">
-                                        {t('admin.makePro')}
-                                      </button>
-                                    ) : (
-                                      <button onClick={() => updateUserPlan(u.id, 'free')} className="btn-ghost !py-1 !px-2 text-xs whitespace-nowrap">
-                                        {t('admin.makeFree')}
-                                      </button>
-                                    )}
-                                    <button
-                                      type="button"
-                                      onClick={() => extendUserPro(u, '1m')}
-                                      className="btn-outline !py-1 !px-2 text-[11px] whitespace-nowrap"
-                                      title={lang === 'km' ? 'បន្ថែម ១ ខែ Pro' : 'Grant or extend +1 Month Pro'}
-                                    >
-                                      +1M
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => extendUserPro(u, '1y')}
-                                      className="btn-outline !py-1 !px-2 text-[11px] whitespace-nowrap"
-                                      title={lang === 'km' ? 'បន្ថែម ១ ឆ្នាំ Pro' : 'Grant or extend +1 Year Pro'}
-                                    >
-                                      +1Y
-                                    </button>
-                                    <select
-                                      aria-label={`${lang === 'km' ? 'ប្តូរតួនាទីសម្រាប់' : 'Change role for'} ${u.full_name || u.id}`}
-                                      value={u.role}
-                                      onChange={(e) => updateUserRole(u.id, e.target.value as Role)}
-                                      className="input !w-auto !py-1 !px-2 text-xs"
-                                    >
-                                      <option value="user">{translateRoleLabel('user', lang)}</option>
-                                      <option value="teacher">{translateRoleLabel('teacher', lang)}</option>
-                                      <option value="admin">{translateRoleLabel('admin', lang)}</option>
-                                    </select>
-                                  </div>
-                                </td>
-                              </tr>
+                                    <Pencil className="w-3.5 h-3.5" />
+                                    {t('common.edit')}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => extendUserPro(u, '1m')}
+                                    className="btn-outline !py-1.5 !px-2.5 text-xs"
+                                  >
+                                    +1M
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => extendUserPro(u, '1y')}
+                                    className="btn-outline !py-1.5 !px-2.5 text-xs"
+                                  >
+                                    +1Y
+                                  </button>
+                                  <select
+                                    aria-label={`${lang === 'km' ? 'ប្តូរតួនាទីសម្រាប់' : 'Change role for'} ${u.full_name || u.id}`}
+                                    value={u.role}
+                                    onChange={(e) => updateUserRole(u.id, e.target.value as Role)}
+                                    className="input !w-auto !py-1.5 !px-2 text-xs"
+                                  >
+                                    <option value="user">{translateRoleLabel('user', lang)}</option>
+                                    <option value="teacher">{translateRoleLabel('teacher', lang)}</option>
+                                    <option value="admin">{translateRoleLabel('admin', lang)}</option>
+                                  </select>
+                                </div>
+                              </div>
                             );
                           })}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             )}
 
@@ -1687,7 +1969,7 @@ export default function AdminDashboardPage() {
                     <Plus className="w-4 h-4" /> {t('admin.addTestimonial')}
                   </button>
                 </div>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="max-h-[440px] overflow-y-auto pr-1 grid grid-cols-1 md:grid-cols-2 gap-4">
                   {testimonials.map((tm) => {
                     const trTm = translateCreator(tm, lang);
                     return (
@@ -1706,14 +1988,14 @@ export default function AdminDashboardPage() {
                           <button
                             onClick={() => { setEditingTestimonial(tm); setShowTestimonialModal(true); }}
                             className="btn-ghost !p-2"
-                            aria-label={t('common.edit')}
+                            aria-label={`${t('common.edit')} ${tm.name}`}
                           >
                             <Pencil className="w-4 h-4" />
                           </button>
                           <button
                             onClick={() => deleteTestimonial(tm.id)}
                             className="btn-ghost !p-2 text-rose-500 hover:text-rose-600"
-                            aria-label={t('common.delete')}
+                            aria-label={`${t('common.delete')} ${tm.name}`}
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
@@ -1745,7 +2027,7 @@ export default function AdminDashboardPage() {
                       {lang === 'km' ? 'មិនទាន់មានរបាយការណ៍សហគមន៍ទេ។' : 'No community reports pending.'}
                     </div>
                   ) : (
-                    <div className="space-y-3">
+                    <div className="max-h-[280px] overflow-y-auto pr-1 space-y-3">
                       {reports.map((rep) => (
                         <div key={rep.id} className="card p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                           <div>
@@ -1797,9 +2079,12 @@ export default function AdminDashboardPage() {
                     {lang === 'km' ? 'អត្ថបទសហគមន៍ទាំងអស់' : 'All Community Posts'} ({posts.length})
                   </h3>
                   <div className="card overflow-hidden">
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-sm">
-                        <thead className="bg-slate-50 dark:bg-slate-900/50 text-left text-xs uppercase text-slate-500">
+                    <div
+                      data-testid="admin-posts-scrollbox"
+                      className="max-h-[380px] overflow-y-auto overflow-x-auto"
+                    >
+                      <table className="hidden md:table w-full text-sm">
+                        <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-900 text-left text-xs uppercase text-slate-500 border-b border-slate-200 dark:border-slate-800">
                           <tr>
                             <th className="p-3">{t('common.name')}</th>
                             <th className="p-3">{lang === 'km' ? 'អ្នកនិពន្ធ' : 'Author'}</th>
@@ -1861,6 +2146,49 @@ export default function AdminDashboardPage() {
                           ))}
                         </tbody>
                       </table>
+
+                      {/* Mobile Stacked Posts List */}
+                      <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
+                        {posts.map((post) => (
+                          <div key={post.id} className="p-3.5 flex items-center justify-between gap-3">
+                            <div className="min-w-0">
+                              <div className="font-semibold text-sm truncate">
+                                {lang === 'km' && post.titleKm ? post.titleKm : post.title}
+                              </div>
+                              <div className="text-xs text-slate-500 mt-0.5">
+                                {post.authorName} ·{' '}
+                                {post.status === 'active'
+                                  ? lang === 'km'
+                                    ? 'សកម្ម'
+                                    : 'active'
+                                  : lang === 'km'
+                                    ? 'បានលាក់'
+                                    : 'hidden'}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPostStatus(post.id, post.status === 'active' ? 'hidden' : 'active')
+                                }
+                                className="min-w-[38px] min-h-[38px] grid place-items-center rounded-xl text-slate-600 dark:text-slate-300"
+                                aria-label={post.status === 'active' ? 'Hide post' : 'Show post'}
+                              >
+                                {post.status === 'active' ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => deletePost(post.id)}
+                                className="min-w-[38px] min-h-[38px] grid place-items-center rounded-xl text-rose-500"
+                                aria-label={`Delete post ${post.title}`}
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -1969,6 +2297,18 @@ export default function AdminDashboardPage() {
                           : lang === 'km'
                             ? 'Demo Local Mode'
                             : 'Demo Local Mode'}
+                      </span>
+                    </div>
+                    <div className="flex justify-between py-2 border-b border-slate-100 dark:border-slate-800">
+                      <span>{lang === 'km' ? 'ឈ្មោះ EDU ពេលចូល Google' : 'Google EDU Branded Login'}</span>
+                      <span className="font-semibold text-slate-700 dark:text-slate-200">
+                        {(import.meta as { env?: Record<string, string | undefined> }).env?.VITE_GOOGLE_CLIENT_ID
+                          ? lang === 'km'
+                            ? 'បើកដំណើរការផ្ទាល់ (EDU)'
+                            : 'Direct GIS Active (EDU)'
+                          : lang === 'km'
+                            ? 'កំណត់ VITE_GOOGLE_CLIENT_ID'
+                            : 'Set VITE_GOOGLE_CLIENT_ID'}
                       </span>
                     </div>
                     <div className="flex justify-between py-2">
@@ -2387,9 +2727,12 @@ function PurchaseTable({
     return <div className="p-6 text-center text-sm text-slate-500">{t('admin.purchases')}</div>;
   }
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full text-sm">
-        <thead className="bg-slate-50 dark:bg-slate-900/50 text-left text-xs uppercase text-slate-500">
+    <div
+      data-testid="admin-purchases-scrollbox"
+      className="max-h-[380px] overflow-y-auto overflow-x-auto"
+    >
+      <table className="hidden md:table w-full text-sm">
+        <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-900 text-left text-xs uppercase text-slate-500 border-b border-slate-200 dark:border-slate-800">
           <tr>
             <th className="p-3">{t('admin.purchaseItem')}</th>
             <th className="p-3">{t('admin.purchaseAmount')}</th>
@@ -2442,6 +2785,47 @@ function PurchaseTable({
           })}
         </tbody>
       </table>
+
+      {/* Mobile Compact Purchases List */}
+      <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
+        {purchases.map((p) => {
+          const matchedTool = p.item_type === 'tool' ? tools.find((tl) => tl.id === p.item_id) : undefined;
+          const cycleTag =
+            p.billing_cycle === '1y' || p.plan_months === 12
+              ? lang === 'km'
+                ? '១ ឆ្នាំ'
+                : '1 Year'
+              : p.item_type === 'plan'
+                ? lang === 'km'
+                  ? '១ ខែ'
+                  : '1 Month'
+                : '';
+          const toolName = matchedTool
+            ? translateTool(matchedTool, lang).name
+            : lang === 'km'
+              ? `ផែនការ Pro${cycleTag ? ` (${cycleTag})` : ''}`
+              : `Pro Plan${cycleTag ? ` (${cycleTag})` : ''}`;
+          return (
+            <div key={p.id} className="p-3.5 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="font-semibold text-sm truncate">{toolName}</div>
+                <div className="text-xs text-slate-500 tabular-nums mt-0.5">
+                  ${Number(p.amount).toFixed(2)} · {p.payment_method || 'card'} ·{' '}
+                  {new Date(p.created_at).toLocaleDateString()}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => onViewInvoice(p)}
+                className="btn-outline !py-1.5 !px-2.5 text-xs whitespace-nowrap shrink-0"
+              >
+                <Receipt className="w-3.5 h-3.5 text-brand-500" />
+                {lang === 'km' ? 'វិក្កយបត្រ' : 'Invoice'}
+              </button>
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -2673,6 +3057,7 @@ function ContentCMSEditor({ content, contentSection, setContentSection, saving, 
   const [newKey, setNewKey] = useState('');
   const [newEn, setNewEn] = useState('');
   const [newKm, setNewKm] = useState('');
+  const [keySearch, setKeySearch] = useState('');
   const [showAddForm, setShowAddForm] = useState(false);
 
   const knownKeys = new Set(CONTENT_SECTIONS.map((s) => s.key));
@@ -2680,7 +3065,17 @@ function ContentCMSEditor({ content, contentSection, setContentSection, saving, 
     new Set(Object.values(content).map((r) => r.section))
   ).filter((s) => !knownKeys.has(s));
 
-  const sectionRows = Object.values(content).filter((r) => r.section === contentSection);
+  const sectionRows = Object.values(content)
+    .filter((r) => r.section === contentSection)
+    .filter((r) => {
+      const q = keySearch.trim().toLowerCase();
+      if (!q) return true;
+      return (
+        r.key.toLowerCase().includes(q) ||
+        (r.value_en ?? '').toLowerCase().includes(q) ||
+        (r.value_km ?? '').toLowerCase().includes(q)
+      );
+    });
 
   async function handleAddSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -2717,7 +3112,7 @@ function ContentCMSEditor({ content, contentSection, setContentSection, saving, 
         </button>
       </div>
 
-      <div className="flex flex-wrap gap-2 mb-6">
+      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-2 mb-4">
         {[
           ...CONTENT_SECTIONS,
           ...extraSections.map((s) => ({ key: s, labelEn: s, labelKm: s })),
@@ -2725,11 +3120,23 @@ function ContentCMSEditor({ content, contentSection, setContentSection, saving, 
           <button
             key={s.key}
             onClick={() => setContentSection(s.key)}
-            className={`badge transition ${contentSection === s.key ? 'bg-brand-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-brand-100 dark:hover:bg-brand-900/40'}`}
+            className={`badge shrink-0 whitespace-nowrap transition ${contentSection === s.key ? 'bg-brand-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-brand-100 dark:hover:bg-brand-900/40'}`}
           >
             {lang === 'km' ? s.labelKm : s.labelEn}
           </button>
         ))}
+      </div>
+
+      <div className="relative mb-4">
+        <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+        <input
+          value={keySearch}
+          onChange={(e) => setKeySearch(e.target.value)}
+          placeholder={
+            lang === 'km' ? 'ស្វែងរក Key ឬអត្ថបទ...' : 'Filter content keys or text...'
+          }
+          className="input !pl-10"
+        />
       </div>
 
       {showAddForm && (
@@ -2776,7 +3183,10 @@ function ContentCMSEditor({ content, contentSection, setContentSection, saving, 
         </div>
       )}
 
-      <div className="space-y-4">
+      <div
+        data-testid="admin-cms-scrollbox"
+        className="max-h-[480px] overflow-y-auto pr-1 space-y-3"
+      >
         {sectionRows.length === 0 && (
           <div className="card p-6 text-center text-sm text-slate-500">
             {lang === 'km' ? 'មិនមានខ្លឹមសារសម្រាប់ផ្នែកនេះទេ។' : 'No content for this section.'}

@@ -6,12 +6,10 @@ import {
   mapGeminiError,
 } from '../_lib/aiPrompts';
 import { getEnginePreference, hasBinaryPdfAttachment } from '../_lib/aiRouter';
-import { isGeminiConfigured, streamChatReply } from '../_lib/gemini';
-import {
-  isOpenAiConfigured,
-  OpenAiRequestError,
-  streamOpenAiChat,
-} from '../_lib/openai';
+import { isAnthropicConfigured, runAnthropicConversation, runAnthropicPrompt } from '../_lib/anthropic';
+import { isGeminiConfigured, runToolPrompt, streamChatReply } from '../_lib/gemini';
+import { collaborateMeetingReportSynthesis, type CollabEngine } from '../_lib/multiAiCollab';
+import { isOpenAiConfigured, runOpenAiPrompt, streamOpenAiChat } from '../_lib/openai';
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.statusCode = status;
@@ -39,19 +37,6 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
   const raw = Buffer.concat(chunks).toString('utf8').trim();
   if (!raw) return {};
   return JSON.parse(raw) as Record<string, unknown>;
-}
-
-function shouldFallbackFromOpenAi(err: unknown): boolean {
-  if (err instanceof OpenAiRequestError) {
-    return (
-      err.code === 'OPENAI_API_KEY_MISSING' ||
-      err.code === 'OPENAI_BILLING_REQUIRED' ||
-      err.code === 'OPENAI_KEY_INVALID' ||
-      err.code === 'OPENAI_RATE_LIMIT' ||
-      err.status >= 500
-    );
-  }
-  return false;
 }
 
 export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -105,7 +90,9 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
     const geminiReady = isGeminiConfigured();
     const openAiReady = isOpenAiConfigured();
-    if (!geminiReady && !openAiReady) {
+    const anthropicReady = isAnthropicConfigured();
+
+    if (!geminiReady && !openAiReady && !anthropicReady) {
       const mapped = mapGeminiError(new Error('GEMINI_API_KEY_MISSING'));
       sendJson(res, mapped.status, { error: mapped.message, code: mapped.code });
       return;
@@ -128,83 +115,154 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
 
-    const tryOpenAiFirst = (preferOpenAi && openAiReady) || (!geminiReady && openAiReady && !hasPdf);
-    let openAiYielded = false;
+    const availableTextCount = [geminiReady, openAiReady && !hasPdf, anthropicReady && !hasPdf].filter(
+      Boolean
+    ).length;
 
-    try {
-      if (tryOpenAiFirst) {
-        try {
-          for await (const chunk of streamOpenAiChat({
-            messages,
+    // Collaborative multi-AI pipeline for Meeting Voice Report when 2+ engines are active
+    if (safeToolContext?.slug === 'ai-voice-report' && !hasPdf && availableTextCount >= 2 && Array.isArray(messages)) {
+      try {
+        const lastUserMsg = [...messages]
+          .reverse()
+          .find((m) => m && typeof m === 'object' && (m as { role?: unknown }).role === 'user') as
+          | { content?: unknown }
+          | undefined;
+        const userText = typeof lastUserMsg?.content === 'string' ? lastUserMsg.content : '';
+        if (userText.trim()) {
+          const collab = await collaborateMeetingReportSynthesis({
+            input: userText,
             systemInstruction,
-            model: 'gpt-4o',
-          })) {
-            if (!openAiYielded) {
-              res.write(`data: ${JSON.stringify({ engine: 'openai', model: 'gpt-4o' })}\n\n`);
-              openAiYielded = true;
-            }
-            res.write(`data: ${JSON.stringify({ text: chunk })}\n\n`);
-          }
+            preferredEngine: 'gemini',
+            status: {
+              gemini: geminiReady,
+              openai: openAiReady,
+              anthropic: anthropicReady,
+            },
+            runners: {
+              gemini: async (sys, input) => ({
+                text: await runToolPrompt({
+                  slug: 'ai-voice-report',
+                  name: safeToolContext.name,
+                  description: sys,
+                  input,
+                  lang,
+                }),
+                model: 'gemini-4-hydrogen',
+              }),
+              openai: async (sys, input) => ({
+                text: await runOpenAiPrompt({
+                  input,
+                  systemInstruction: sys,
+                  model: 'gpt-4o',
+                }),
+                model: 'gpt-4o',
+              }),
+              anthropic: async (sys, input) => {
+                const out = await runAnthropicPrompt({ input, systemInstruction: sys });
+                return { text: out.text, model: out.model };
+              },
+            },
+          });
+
+          res.write(
+            `data: ${JSON.stringify({
+              engine: collab.primaryEngine,
+              model: collab.model,
+              enginesUsed: collab.enginesUsed,
+              ...(collab.fallbackFrom ? { fallbackFrom: collab.fallbackFrom } : {}),
+            })}\n\n`
+          );
+          res.write(`data: ${JSON.stringify({ text: collab.text })}\n\n`);
           res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
           res.end();
           return;
-        } catch (openAiErr) {
-          if (openAiYielded || !geminiReady || !shouldFallbackFromOpenAi(openAiErr)) {
-            throw openAiErr;
-          }
         }
+      } catch {
+        // Fall through seamlessly to normal streaming failover loop
       }
+    }
 
-      if (!geminiReady) {
-        throw new Error('GEMINI_API_KEY_MISSING');
-      }
+    const baseOrder: CollabEngine[] = preferOpenAi
+      ? ['openai', 'gemini', 'anthropic']
+      : ['gemini', 'openai', 'anthropic'];
+    const providerOrder = baseOrder.filter((p) => {
+      if (p === 'gemini') return geminiReady;
+      if (p === 'openai') return openAiReady && !hasPdf;
+      return anthropicReady && !hasPdf;
+    });
 
-      let geminiMetaSent = false;
+    let lastErr: unknown;
+    let firstAttempted: CollabEngine | undefined;
+
+    for (const provider of providerOrder) {
+      if (!firstAttempted) firstAttempted = provider;
+      let yieldedForProvider = false;
       try {
-        for await (const chunk of streamChatReply(messages, lang, safeToolContext)) {
-          if (!geminiMetaSent) {
-            res.write(
-              `data: ${JSON.stringify({
-                engine: 'gemini',
-                model: 'gemini-4-hydrogen',
-                ...(tryOpenAiFirst ? { fallbackFrom: 'openai' } : {}),
-              })}\n\n`
-            );
-            geminiMetaSent = true;
-          }
-          res.write(`data: ${JSON.stringify({ text: chunk })}\n\n`);
-        }
-      } catch (geminiErr) {
-        if (!geminiMetaSent && openAiReady && !tryOpenAiFirst && !hasPdf) {
-          let fallbackOpenAiYielded = false;
+        if (provider === 'openai') {
           for await (const chunk of streamOpenAiChat({
             messages,
             systemInstruction,
             model: 'gpt-4o',
           })) {
-            if (!fallbackOpenAiYielded) {
+            if (!yieldedForProvider) {
               res.write(
                 `data: ${JSON.stringify({
                   engine: 'openai',
                   model: 'gpt-4o',
-                  fallbackFrom: 'gemini',
+                  enginesUsed: ['openai'],
+                  ...(firstAttempted !== 'openai' ? { fallbackFrom: firstAttempted } : {}),
                 })}\n\n`
               );
-              fallbackOpenAiYielded = true;
+              yieldedForProvider = true;
+            }
+            res.write(`data: ${JSON.stringify({ text: chunk })}\n\n`);
+          }
+        } else if (provider === 'gemini') {
+          for await (const chunk of streamChatReply(messages, lang, safeToolContext)) {
+            if (!yieldedForProvider) {
+              res.write(
+                `data: ${JSON.stringify({
+                  engine: 'gemini',
+                  model: 'gemini-4-hydrogen',
+                  enginesUsed: ['gemini'],
+                  ...(firstAttempted !== 'gemini' ? { fallbackFrom: firstAttempted } : {}),
+                })}\n\n`
+              );
+              yieldedForProvider = true;
             }
             res.write(`data: ${JSON.stringify({ text: chunk })}\n\n`);
           }
         } else {
-          throw geminiErr;
+          const claude = await runAnthropicConversation({
+            messages,
+            systemInstruction,
+          });
+          res.write(
+            `data: ${JSON.stringify({
+              engine: 'anthropic',
+              model: claude.model,
+              enginesUsed: ['anthropic'],
+              ...(firstAttempted !== 'anthropic' ? { fallbackFrom: firstAttempted } : {}),
+            })}\n\n`
+          );
+          yieldedForProvider = true;
+          res.write(`data: ${JSON.stringify({ text: claude.text })}\n\n`);
+        }
+
+        if (yieldedForProvider) {
+          res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+          res.end();
+          return;
+        }
+      } catch (err) {
+        lastErr = err;
+        if (yieldedForProvider) {
+          throw err;
         }
       }
-      res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
-      res.end();
-    } catch (err) {
-      const mapped = mapGeminiError(err);
-      res.write(`data: ${JSON.stringify({ error: mapped.message, code: mapped.code })}\n\n`);
-      res.end();
     }
+
+    throw lastErr ?? new Error('All configured AI providers failed.');
   } catch (err) {
     const mapped = mapGeminiError(err);
     if (!res.headersSent) {

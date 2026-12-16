@@ -7,8 +7,11 @@ import {
   Database,
   ExternalLink,
   ImagePlus,
+  LayoutGrid,
+  List,
   Loader2,
   Save,
+  Search,
   Trash2,
   X,
 } from 'lucide-react';
@@ -188,6 +191,9 @@ export default function StudioTemplatesManagerCard({
   const [description, setDescription] = useState('');
   const [saving, setSaving] = useState(false);
   const [filterGender, setFilterGender] = useState<'all' | StudioGender>('all');
+  const [filterCategory, setFilterCategory] = useState<'all' | StudioCustomTemplateCategory>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
   const [showSqlBox, setShowSqlBox] = useState(false);
   const [sqlCopied, setSqlCopied] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -377,8 +383,18 @@ export default function StudioTemplatesManagerCard({
   };
 
   const activePreviewUrl = uploadedPreview?.dataUrl || imageUrlInput.trim() || null;
-  const visibleItems =
-    filterGender === 'all' ? items : items.filter((item) => (item.gender ?? 'unisex') === filterGender);
+  const visibleItems = items.filter((item) => {
+    if (filterGender !== 'all' && (item.gender ?? 'unisex') !== filterGender) return false;
+    if (filterCategory !== 'all' && item.category !== filterCategory) return false;
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      item.labelEn.toLowerCase().includes(q) ||
+      item.labelKm.toLowerCase().includes(q) ||
+      (item.description ?? '').toLowerCase().includes(q) ||
+      item.category.toLowerCase().includes(q)
+    );
+  });
 
   return (
     <div data-testid="admin-photo-studio-templates" className="card p-5 sm:p-6 space-y-5">
@@ -614,69 +630,195 @@ export default function StudioTemplatesManagerCard({
         </div>
       )}
 
-      {/* Saved List with Male/Female Filter */}
+      {/* Saved Templates: Bounded Scrollable List/Table + Compact Grid Toggle */}
       <div className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
-            {isKm ? `រូបគំរូដែលបានរក្សាទុក (${visibleItems.length})` : `Saved Custom Templates (${visibleItems.length})`}
-          </span>
-          <div className="inline-flex items-center gap-1 rounded-xl bg-slate-100 dark:bg-slate-800 p-1">
-            {(['all', 'male', 'female', 'unisex'] as const).map((g) => (
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
+              {isKm ? `រូបគំរូដែលបានរក្សាទុក (${visibleItems.length})` : `Saved Custom Templates (${visibleItems.length})`}
+            </span>
+
+            {/* Category filter */}
+            <select
+              aria-label={isKm ? 'ច្រោះតាមប្រភេទ' : 'Filter by category'}
+              value={filterCategory}
+              onChange={(e) => setFilterCategory(e.target.value as 'all' | StudioCustomTemplateCategory)}
+              className="input !w-auto !py-1.5 !px-2.5 text-xs min-h-[36px]"
+            >
+              <option value="all">{isKm ? 'គ្រប់ប្រភេទ' : 'All Categories'}</option>
+              {(['outfit', 'portrait', 'hairstyle', 'glasses'] as StudioCustomTemplateCategory[]).map((cat) => (
+                <option key={cat} value={cat}>
+                  {isKm ? categoryLabels[cat].km : categoryLabels[cat].en}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative flex-1 sm:flex-initial min-w-[160px]">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={isKm ? 'ស្វែងរកឈ្មោះ...' : 'Search styles...'}
+                className="input !py-1.5 !pl-8 !pr-2.5 text-xs min-h-[36px]"
+              />
+            </div>
+
+            <div className="inline-flex items-center gap-1 rounded-xl bg-slate-100 dark:bg-slate-800 p-1">
+              {(['all', 'male', 'female', 'unisex'] as const).map((g) => (
+                <button
+                  key={g}
+                  type="button"
+                  onClick={() => setFilterGender(g)}
+                  className={`px-2 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap transition ${
+                    filterGender === g
+                      ? 'bg-white dark:bg-slate-900 text-brand-600 dark:text-brand-400 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {g === 'all'
+                    ? isKm
+                      ? 'ទាំងអស់'
+                      : 'All'
+                    : isKm
+                    ? genderLabels[g].km
+                    : genderLabels[g].en}
+                </button>
+              ))}
+            </div>
+
+            {/* List vs Grid Switch */}
+            <div className="inline-flex items-center rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5">
               <button
-                key={g}
                 type="button"
-                onClick={() => setFilterGender(g)}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition ${
-                  filterGender === g
-                    ? 'bg-white dark:bg-slate-900 text-brand-600 dark:text-brand-400 shadow-xs'
-                    : 'text-slate-600 dark:text-slate-300'
+                onClick={() => setViewMode('list')}
+                aria-label={isKm ? 'ទម្រង់តារាង' : 'List view'}
+                data-testid="studio-view-list-btn"
+                className={`p-1.5 rounded-lg transition ${
+                  viewMode === 'list'
+                    ? 'bg-brand-600 text-white'
+                    : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
-                {g === 'all'
-                  ? isKm
-                    ? 'ទាំងអស់'
-                    : 'All'
-                  : isKm
-                  ? genderLabels[g].km
-                  : genderLabels[g].en}
+                <List className="w-3.5 h-3.5" />
               </button>
-            ))}
+              <button
+                type="button"
+                onClick={() => setViewMode('grid')}
+                aria-label={isKm ? 'ទម្រង់ក្រឡាចត្រង្គ' : 'Grid view'}
+                data-testid="studio-view-grid-btn"
+                className={`p-1.5 rounded-lg transition ${
+                  viewMode === 'grid'
+                    ? 'bg-brand-600 text-white'
+                    : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
         </div>
 
         {visibleItems.length === 0 ? (
           <div className="text-xs text-slate-500 dark:text-slate-400 text-center py-5 border border-dashed border-slate-200 dark:border-slate-800 rounded-xl">
             {isKm
-              ? 'មិនទាន់មានរូបគំរូបន្ថែមទេ — ផ្ទុករូបភាពបុរស ឬនារីខាងលើ ហើយចុច "រក្សាទុក (Save)"។'
-              : 'No custom templates uploaded yet. Upload a Male/Female sample or fashion photo above and click Save.'}
+              ? 'មិនមានរូបគំរូត្រូវនឹងការស្វែងរកទេ — ផ្ទុករូបភាពបុរស ឬនារីខាងលើ ហើយចុច "រក្សាទុក (Save)"។'
+              : 'No matching templates found. Upload a Male/Female sample or fashion photo above and click Save.'}
           </div>
-        ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-3">
-            {visibleItems.map((item) => {
-              const g = item.gender ?? 'unisex';
-              return (
-                <div
-                  key={item.id}
-                  data-testid={`admin-studio-item-${item.id}`}
-                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden flex flex-col"
-                >
-                  <div className="aspect-square bg-slate-100 dark:bg-slate-800 flex items-center justify-center p-1.5 overflow-hidden relative">
+        ) : viewMode === 'list' ? (
+          <div
+            data-testid="studio-templates-scrollbox"
+            className="max-h-[380px] overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70"
+          >
+            {/* Desktop Sticky Table */}
+            <table className="hidden md:table w-full text-sm">
+              <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-900 text-left text-xs uppercase text-slate-500 border-b border-slate-200 dark:border-slate-800">
+                <tr>
+                  <th className="p-2.5 pl-3.5">{isKm ? 'រូបភាព' : 'Photo'}</th>
+                  <th className="p-2.5">{isKm ? 'ឈ្មោះម៉ូដ' : 'Style Name'}</th>
+                  <th className="p-2.5">{isKm ? 'ប្រភេទ' : 'Category'}</th>
+                  <th className="p-2.5">{isKm ? 'ភេទ' : 'Gender'}</th>
+                  <th className="p-2.5 pr-3.5 text-right">{isKm ? 'សកម្មភាព' : 'Action'}</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {visibleItems.map((item) => {
+                  const g = item.gender ?? 'unisex';
+                  return (
+                    <tr
+                      key={item.id}
+                      data-testid={`admin-studio-item-${item.id}`}
+                      className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40"
+                    >
+                      <td className="p-2 pl-3.5 w-14">
+                        <img
+                          src={item.imageUrl}
+                          alt={isKm ? item.labelKm : item.labelEn}
+                          className="w-11 h-11 rounded-lg object-cover bg-slate-100 dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700"
+                        />
+                      </td>
+                      <td className="p-2.5 min-w-0">
+                        <div className="font-semibold text-xs text-slate-900 dark:text-slate-100 truncate max-w-[260px]">
+                          {isKm ? item.labelKm : item.labelEn}
+                        </div>
+                        {item.description && (
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[260px]">
+                            {item.description}
+                          </div>
+                        )}
+                      </td>
+                      <td className="p-2.5 text-xs font-semibold text-brand-600 dark:text-brand-400 whitespace-nowrap">
+                        {isKm ? categoryLabels[item.category].km : categoryLabels[item.category].en}
+                      </td>
+                      <td className="p-2.5 text-xs font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                        {isKm ? genderLabels[g].km : genderLabels[g].en}
+                      </td>
+                      <td className="p-2.5 pr-3.5 text-right">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            persistList(
+                              items.filter((x) => x.id !== item.id),
+                              undefined,
+                              item.id
+                            )
+                          }
+                          aria-label={`Delete ${item.labelEn}`}
+                          className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>{isKm ? 'លុប' : 'Delete'}</span>
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+
+            {/* Mobile Compact Stacked List */}
+            <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
+              {visibleItems.map((item) => {
+                const g = item.gender ?? 'unisex';
+                return (
+                  <div
+                    key={item.id}
+                    data-testid={`admin-studio-item-mobile-${item.id}`}
+                    className="p-3 flex items-center gap-3"
+                  >
                     <img
                       src={item.imageUrl}
                       alt={isKm ? item.labelKm : item.labelEn}
-                      className="w-full h-full object-cover rounded-lg"
+                      className="w-12 h-12 rounded-xl object-cover bg-slate-100 dark:bg-slate-800 shrink-0"
                     />
-                    <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-slate-900/75 text-white text-[9px] font-bold uppercase">
-                      {isKm ? genderLabels[g].km : genderLabels[g].en}
-                    </span>
-                  </div>
-                  <div className="p-2 flex-1 flex flex-col justify-between gap-1.5">
-                    <div>
-                      <span className="inline-block text-[10px] font-bold uppercase tracking-wide text-brand-600 dark:text-brand-400">
-                        {isKm ? categoryLabels[item.category].km : categoryLabels[item.category].en}
-                      </span>
-                      <div className="text-xs font-semibold truncate text-slate-800 dark:text-slate-100">
+                    <div className="flex-1 min-w-0">
+                      <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
                         {isKm ? item.labelKm : item.labelEn}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                        {isKm ? categoryLabels[item.category].km : categoryLabels[item.category].en} ·{' '}
+                        {isKm ? genderLabels[g].km : genderLabels[g].en}
                       </div>
                     </div>
                     <button
@@ -689,15 +831,68 @@ export default function StudioTemplatesManagerCard({
                         )
                       }
                       aria-label={`Delete ${item.labelEn}`}
-                      className="text-[11px] font-semibold text-rose-500 hover:text-rose-600 inline-flex items-center gap-1 self-end"
+                      className="min-w-[38px] min-h-[38px] grid place-items-center rounded-xl text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 shrink-0"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      {isKm ? 'លុប' : 'Delete'}
+                      <Trash2 className="w-4 h-4" />
                     </button>
                   </div>
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
+          </div>
+        ) : (
+          <div
+            data-testid="studio-templates-scrollbox"
+            className="max-h-[380px] overflow-y-auto pr-1 rounded-xl border border-slate-200 dark:border-slate-800 p-2.5 bg-slate-50/40 dark:bg-slate-950/30"
+          >
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2.5">
+              {visibleItems.map((item) => {
+                const g = item.gender ?? 'unisex';
+                return (
+                  <div
+                    key={item.id}
+                    data-testid={`admin-studio-item-${item.id}`}
+                    className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden flex flex-col"
+                  >
+                    <div className="aspect-square bg-slate-100 dark:bg-slate-800 flex items-center justify-center p-1.5 overflow-hidden relative">
+                      <img
+                        src={item.imageUrl}
+                        alt={isKm ? item.labelKm : item.labelEn}
+                        className="w-full h-full object-cover rounded-lg"
+                      />
+                      <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-slate-900/75 text-white text-[9px] font-bold uppercase">
+                        {isKm ? genderLabels[g].km : genderLabels[g].en}
+                      </span>
+                    </div>
+                    <div className="p-2 flex-1 flex flex-col justify-between gap-1.5">
+                      <div>
+                        <span className="inline-block text-[10px] font-bold uppercase tracking-wide text-brand-600 dark:text-brand-400">
+                          {isKm ? categoryLabels[item.category].km : categoryLabels[item.category].en}
+                        </span>
+                        <div className="text-xs font-semibold truncate text-slate-800 dark:text-slate-100">
+                          {isKm ? item.labelKm : item.labelEn}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          persistList(
+                            items.filter((x) => x.id !== item.id),
+                            undefined,
+                            item.id
+                          )
+                        }
+                        aria-label={`Delete ${item.labelEn}`}
+                        className="text-[11px] font-semibold text-rose-500 hover:text-rose-600 inline-flex items-center gap-1 self-end"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        {isKm ? 'លុប' : 'Delete'}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         )}
       </div>

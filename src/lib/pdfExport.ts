@@ -1,4 +1,11 @@
 import { formatReportTimestamp } from './transcriptClean';
+import {
+  cleanMathExpression,
+  parseInlineMarkdown,
+  parseMarkdownBlocks,
+  type InlineSegment,
+} from './markdownParser';
+import { parseMathAst, splitMathLines, type MathNode } from './mathTypeset';
 
 export interface SlideDeckItem {
   slideNumber: number;
@@ -11,6 +18,19 @@ export interface JpegPdfPageInput {
   jpegBytes: Uint8Array;
   widthPx: number;
   heightPx: number;
+}
+
+const BODY_FONT_FAMILY = '"Noto Sans Khmer", "Kantumruy Pro", "Plus Jakarta Sans", system-ui, sans-serif';
+const MATH_FONT_FAMILY = '"Cambria Math", "Times New Roman", "Noto Sans Khmer", Georgia, serif';
+
+export function formatInlineForPlainLine(raw: string): string {
+  return parseInlineMarkdown(raw)
+    .map((seg) => {
+      if (seg.type === 'math') return cleanMathExpression(seg.value);
+      if (seg.type === 'link') return seg.label;
+      return seg.value;
+    })
+    .join('');
 }
 
 export function parsePresentationSlides(markdown: string): SlideDeckItem[] {
@@ -35,10 +55,9 @@ export function parsePresentationSlides(markdown: string): SlideDeckItem[] {
     );
     if (slideHeaderMatch && (trimmed.startsWith('## ') || /^#{1,3}\s+slide\s+\d+/i.test(trimmed))) {
       const explicitNum = slideHeaderMatch[1] ? Number(slideHeaderMatch[1]) : slides.length + 1;
-      const titleText = slideHeaderMatch[2]
-        .replace(/\*\*/g, '')
-        .replace(/^[-–:]\s*/, '')
-        .trim();
+      const titleText = formatInlineForPlainLine(
+        slideHeaderMatch[2].replace(/^[-–:]\s*/, '').trim()
+      );
 
       if (titleText) {
         pushCurrent();
@@ -61,18 +80,19 @@ export function parsePresentationSlides(markdown: string): SlideDeckItem[] {
 
     const notesMatch = trimmed.match(/^(?:\*\*)?(?:speaker\s+notes?|notes?)\s*[:-]\s*(?:\*\*)?(.*)$/i);
     if (notesMatch) {
-      const note = notesMatch[1].replace(/^\*\*\s*/, '').trim();
+      const note = formatInlineForPlainLine(notesMatch[1].replace(/^\*\*\s*/, '').trim());
       if (note) {
         current.speakerNotes = current.speakerNotes ? `${current.speakerNotes} ${note}` : note;
       }
       continue;
     }
 
-    const cleanBullet = trimmed
-      .replace(/^[-*•]\s+/, '')
-      .replace(/^\d+[.)]\s+/, '')
-      .replace(/\*\*/g, '')
-      .trim();
+    const cleanBullet = formatInlineForPlainLine(
+      trimmed
+        .replace(/^[-*•]\s+/, '')
+        .replace(/^\d+[.)]\s+/, '')
+        .trim()
+    );
 
     if (cleanBullet) {
       current.bullets.push(cleanBullet);
@@ -87,7 +107,7 @@ export function parsePresentationSlides(markdown: string): SlideDeckItem[] {
       title: 'Presentation',
       bullets: markdown
         .split(/\n+/)
-        .map((l) => l.trim())
+        .map((l) => formatInlineForPlainLine(l.trim()))
         .filter(Boolean)
         .slice(0, 6),
     });
@@ -106,7 +126,7 @@ export function buildPdfFromJpegPages(pages: JpegPdfPageInput[]): Uint8Array {
 
   const encoder = new TextEncoder();
   const chunks: Uint8Array[] = [];
-  const offsets: number[] = [0]; // index 0 unused (object numbers start at 1)
+  const offsets: number[] = [0];
   let totalBytes = 0;
 
   const pushBytes = (bytes: Uint8Array) => {
@@ -117,12 +137,6 @@ export function buildPdfFromJpegPages(pages: JpegPdfPageInput[]): Uint8Array {
 
   pushStr('%PDF-1.4\n%\xFF\xFF\xFF\xFF\n');
 
-  // Object 1: Catalog
-  // Object 2: Pages
-  // For each page i (0..N-1):
-  //   Page obj = 3 + i * 3
-  //   Content stream obj = 3 + i * 3 + 1
-  //   Image XObject obj = 3 + i * 3 + 2
   const pageObjIds = pages.map((_, i) => 3 + i * 3);
 
   offsets[1] = totalBytes;
@@ -141,7 +155,6 @@ export function buildPdfFromJpegPages(pages: JpegPdfPageInput[]): Uint8Array {
     const contentId = pageId + 1;
     const imageId = pageId + 2;
 
-    // 72 pt per inch, scaled cleanly to standard PDF points
     const widthPt = Math.round(page.widthPx * 0.75);
     const heightPt = Math.round(page.heightPx * 0.75);
 
@@ -204,7 +217,6 @@ function wrapCanvasText(
         lines.push(line.trim());
       }
       if (ctx.measureText(segment.trim()).width > maxWidth) {
-        // Fallback character break for very long unbroken strings
         let chunk = '';
         for (const ch of segment.trim()) {
           if (ctx.measureText(chunk + ch).width > maxWidth && chunk) {
@@ -224,6 +236,337 @@ function wrapCanvasText(
     lines.push(line.trim());
   }
   return lines;
+}
+
+/* ──────────────────────────────────────────────────────────────────────────────
+ * Canvas 2D Textbook Math Box-Model Typesetter
+ * Renders real stacked fractions, radical bars, superscripts, subscripts, and
+ * standard operators so exported PDFs look identical to formatted math solutions.
+ * ────────────────────────────────────────────────────────────────────────────── */
+interface MathBox {
+  width: number;
+  ascent: number;
+  descent: number;
+}
+
+function mathFont(sizePx: number): string {
+  return `500 ${Math.round(sizePx)}px ${MATH_FONT_FAMILY}`;
+}
+
+function measureMathNodeList(
+  ctx: CanvasRenderingContext2D,
+  nodes: MathNode[],
+  fontSize: number
+): MathBox {
+  let width = 0;
+  let ascent = Math.round(fontSize * 0.8);
+  let descent = Math.round(fontSize * 0.25);
+
+  for (const node of nodes) {
+    const box = measureMathSingleNode(ctx, node, fontSize);
+    width += box.width;
+    if (box.ascent > ascent) ascent = box.ascent;
+    if (box.descent > descent) descent = box.descent;
+  }
+
+  return { width, ascent, descent };
+}
+
+function measureMathSingleNode(
+  ctx: CanvasRenderingContext2D,
+  node: MathNode,
+  fontSize: number
+): MathBox {
+  switch (node.type) {
+    case 'text': {
+      ctx.font = mathFont(fontSize);
+      return {
+        width: ctx.measureText(node.value).width,
+        ascent: Math.round(fontSize * 0.8),
+        descent: Math.round(fontSize * 0.24),
+      };
+    }
+    case 'group':
+      return measureMathNodeList(ctx, node.children, fontSize);
+    case 'frac': {
+      const subSize = Math.max(13, fontSize * 0.8);
+      const numBox = measureMathNodeList(ctx, node.num, subSize);
+      const denBox = measureMathNodeList(ctx, node.den, subSize);
+      const numH = numBox.ascent + numBox.descent;
+      const denH = denBox.ascent + denBox.descent;
+      const midAxis = Math.round(fontSize * 0.3);
+      return {
+        width: Math.max(numBox.width, denBox.width) + 14,
+        ascent: numH + 6 + midAxis,
+        descent: Math.max(Math.round(fontSize * 0.25), denH + 6 - midAxis),
+      };
+    }
+    case 'sqrt': {
+      const bodyBox = measureMathNodeList(ctx, node.body, fontSize);
+      const idxSize = Math.max(11, fontSize * 0.62);
+      const idxBox = node.index ? measureMathNodeList(ctx, node.index, idxSize) : null;
+      const hookWidth = Math.max(14, Math.round(fontSize * 0.65)) + (idxBox ? idxBox.width + 2 : 0);
+      return {
+        width: hookWidth + bodyBox.width + 6,
+        ascent: bodyBox.ascent + 7,
+        descent: bodyBox.descent + 2,
+      };
+    }
+    case 'sup': {
+      const baseBox = measureMathNodeList(ctx, node.base, fontSize);
+      const expSize = Math.max(12, fontSize * 0.68);
+      const expBox = measureMathNodeList(ctx, node.exp, expSize);
+      const lift = Math.round(fontSize * 0.42);
+      return {
+        width: baseBox.width + expBox.width + 1,
+        ascent: Math.max(baseBox.ascent, lift + expBox.ascent),
+        descent: baseBox.descent,
+      };
+    }
+    case 'sub': {
+      const baseBox = measureMathNodeList(ctx, node.base, fontSize);
+      const subSize = Math.max(12, fontSize * 0.68);
+      const subBox = measureMathNodeList(ctx, node.sub, subSize);
+      const drop = Math.round(fontSize * 0.24);
+      return {
+        width: baseBox.width + subBox.width + 1,
+        ascent: baseBox.ascent,
+        descent: Math.max(baseBox.descent, drop + subBox.descent),
+      };
+    }
+  }
+}
+
+function drawMathNodeList(
+  ctx: CanvasRenderingContext2D,
+  nodes: MathNode[],
+  x: number,
+  baselineY: number,
+  fontSize: number,
+  color: string
+): number {
+  let cursorX = x;
+  for (const node of nodes) {
+    cursorX += drawMathSingleNode(ctx, node, cursorX, baselineY, fontSize, color);
+  }
+  return cursorX - x;
+}
+
+function drawMathSingleNode(
+  ctx: CanvasRenderingContext2D,
+  node: MathNode,
+  x: number,
+  baselineY: number,
+  fontSize: number,
+  color: string
+): number {
+  switch (node.type) {
+    case 'text': {
+      ctx.font = mathFont(fontSize);
+      ctx.fillStyle = color;
+      ctx.fillText(node.value, x, baselineY);
+      return ctx.measureText(node.value).width;
+    }
+    case 'group':
+      return drawMathNodeList(ctx, node.children, x, baselineY, fontSize, color);
+    case 'frac': {
+      const subSize = Math.max(13, fontSize * 0.8);
+      const numBox = measureMathNodeList(ctx, node.num, subSize);
+      const denBox = measureMathNodeList(ctx, node.den, subSize);
+      const boxWidth = Math.max(numBox.width, denBox.width) + 14;
+      const barY = baselineY - Math.round(fontSize * 0.3);
+
+      const numBaselineY = barY - 6 - numBox.descent;
+      const denBaselineY = barY + 6 + denBox.ascent;
+
+      drawMathNodeList(ctx, node.num, x + (boxWidth - numBox.width) / 2, numBaselineY, subSize, color);
+      drawMathNodeList(ctx, node.den, x + (boxWidth - denBox.width) / 2, denBaselineY, subSize, color);
+
+      ctx.strokeStyle = color;
+      ctx.lineWidth = Math.max(1.5, fontSize * 0.065);
+      ctx.beginPath();
+      ctx.moveTo(x + 3, barY);
+      ctx.lineTo(x + boxWidth - 3, barY);
+      ctx.stroke();
+
+      return boxWidth;
+    }
+    case 'sqrt': {
+      const bodyBox = measureMathNodeList(ctx, node.body, fontSize);
+      const idxSize = Math.max(11, fontSize * 0.62);
+      const idxBox = node.index ? measureMathNodeList(ctx, node.index, idxSize) : null;
+      const idxPad = idxBox ? idxBox.width + 2 : 0;
+      const hookBaseW = Math.max(14, Math.round(fontSize * 0.65));
+      const hookWidth = idxPad + hookBaseW;
+      const totalWidth = hookWidth + bodyBox.width + 6;
+      const topY = baselineY - bodyBox.ascent - 5;
+      const bottomY = baselineY + Math.min(bodyBox.descent, 4);
+      const midY = baselineY - Math.round(bodyBox.ascent * 0.42);
+
+      if (idxBox && node.index) {
+        drawMathNodeList(ctx, node.index, x, midY - 4, idxSize, color);
+      }
+
+      ctx.strokeStyle = color;
+      ctx.lineWidth = Math.max(1.5, fontSize * 0.068);
+      ctx.beginPath();
+      ctx.moveTo(x + idxPad + 1, midY);
+      ctx.lineTo(x + idxPad + hookBaseW * 0.4, bottomY);
+      ctx.lineTo(x + hookWidth - 2, topY);
+      ctx.lineTo(x + totalWidth - 2, topY);
+      ctx.stroke();
+
+      drawMathNodeList(ctx, node.body, x + hookWidth + 1, baselineY, fontSize, color);
+      return totalWidth;
+    }
+    case 'sup': {
+      const baseW = drawMathNodeList(ctx, node.base, x, baselineY, fontSize, color);
+      const expSize = Math.max(12, fontSize * 0.68);
+      const lift = Math.round(fontSize * 0.42);
+      const expW = drawMathNodeList(ctx, node.exp, x + baseW + 1, baselineY - lift, expSize, color);
+      return baseW + expW + 1;
+    }
+    case 'sub': {
+      const baseW = drawMathNodeList(ctx, node.base, x, baselineY, fontSize, color);
+      const subSize = Math.max(12, fontSize * 0.68);
+      const drop = Math.round(fontSize * 0.24);
+      const subW = drawMathNodeList(ctx, node.sub, x + baseW + 1, baselineY + drop, subSize, color);
+      return baseW + subW + 1;
+    }
+  }
+}
+
+type RichRun =
+  | { kind: 'text'; text: string; bold: boolean; italic: boolean; code: boolean; color: string; width: number; font: string }
+  | { kind: 'math'; nodes: MathNode[]; box: MathBox; fontSize: number; color: string };
+
+function tokenizeSegmentToRichRuns(
+  ctx: CanvasRenderingContext2D,
+  seg: InlineSegment,
+  baseSize: number,
+  defaultColor: string
+): RichRun[] {
+  if (seg.type === 'math') {
+    const nodes = parseMathAst(seg.value);
+    const box = measureMathNodeList(ctx, nodes, baseSize);
+    return [{ kind: 'math', nodes, box, fontSize: baseSize, color: '#0F172A' }];
+  }
+
+  const bold = seg.type === 'bold';
+  const italic = seg.type === 'italic';
+  const code = seg.type === 'code';
+  const color = seg.type === 'link' ? '#4338CA' : bold ? '#0F172A' : defaultColor;
+  const textVal = seg.type === 'link' ? seg.label : seg.value;
+  const font = code
+    ? `500 ${Math.round(baseSize * 0.9)}px "JetBrains Mono", monospace`
+    : `${italic ? 'italic ' : ''}${bold ? '700' : '400'} ${baseSize}px ${BODY_FONT_FAMILY}`;
+
+  ctx.font = font;
+  const parts = textVal.split(/(\s+)/).filter((p) => p.length > 0);
+  return parts.map((part) => {
+    ctx.font = font;
+    return {
+      kind: 'text',
+      text: part,
+      bold,
+      italic,
+      code,
+      color,
+      font,
+      width: ctx.measureText(part).width,
+    };
+  });
+}
+
+function layoutRichLines(
+  ctx: CanvasRenderingContext2D,
+  rawText: string,
+  maxWidth: number,
+  baseSize: number,
+  defaultColor: string
+): Array<{ runs: RichRun[]; ascent: number; descent: number }> {
+  const segments = parseInlineMarkdown(rawText);
+  const runs: RichRun[] = [];
+  for (const seg of segments) {
+    runs.push(...tokenizeSegmentToRichRuns(ctx, seg, baseSize, defaultColor));
+  }
+
+  const lines: Array<{ runs: RichRun[]; ascent: number; descent: number }> = [];
+  let current: RichRun[] = [];
+  let lineWidth = 0;
+  let lineAscent = Math.round(baseSize * 0.85);
+  let lineDescent = Math.round(baseSize * 0.35);
+
+  const flush = () => {
+    if (current.length > 0) {
+      lines.push({ runs: current, ascent: lineAscent, descent: lineDescent });
+      current = [];
+      lineWidth = 0;
+      lineAscent = Math.round(baseSize * 0.85);
+      lineDescent = Math.round(baseSize * 0.35);
+    }
+  };
+
+  for (const run of runs) {
+    const runW = run.kind === 'math' ? run.box.width : run.width;
+    const isSpace = run.kind === 'text' && /^\s+$/.test(run.text);
+
+    if (current.length === 0 && isSpace) continue;
+
+    if (lineWidth + runW > maxWidth && current.length > 0) {
+      flush();
+      if (isSpace) continue;
+    }
+
+    // Break oversized single text word cleanly
+    if (run.kind === 'text' && runW > maxWidth && !isSpace) {
+      ctx.font = run.font;
+      let chunk = '';
+      for (const ch of run.text) {
+        if (ctx.measureText(chunk + ch).width > maxWidth && chunk) {
+          current.push({ ...run, text: chunk, width: ctx.measureText(chunk).width });
+          flush();
+          chunk = ch;
+        } else {
+          chunk += ch;
+        }
+      }
+      if (chunk) {
+        current.push({ ...run, text: chunk, width: ctx.measureText(chunk).width });
+        lineWidth += ctx.measureText(chunk).width;
+      }
+      continue;
+    }
+
+    current.push(run);
+    lineWidth += runW;
+    if (run.kind === 'math') {
+      if (run.box.ascent + 2 > lineAscent) lineAscent = run.box.ascent + 2;
+      if (run.box.descent + 2 > lineDescent) lineDescent = run.box.descent + 2;
+    }
+  }
+  flush();
+
+  return lines;
+}
+
+function drawRichLine(
+  ctx: CanvasRenderingContext2D,
+  runs: RichRun[],
+  startX: number,
+  baselineY: number
+) {
+  let x = startX;
+  for (const run of runs) {
+    if (run.kind === 'math') {
+      x += drawMathNodeList(ctx, run.nodes, x, baselineY, run.fontSize, run.color);
+    } else {
+      ctx.font = run.font;
+      ctx.fillStyle = run.color;
+      ctx.fillText(run.text, x, baselineY);
+      x += run.width;
+    }
+  }
 }
 
 async function canvasToJpegBytes(canvas: HTMLCanvasElement, quality = 0.9): Promise<Uint8Array> {
@@ -264,31 +607,26 @@ export async function exportPresentationPdf(title: string, markdown: string): Pr
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Canvas 2D unavailable.');
 
-    // Slide card backdrop
     ctx.fillStyle = '#F8FAFC';
     ctx.fillRect(0, 0, widthPx, heightPx);
 
-    // Top accent bar
     const grad = ctx.createLinearGradient(0, 0, widthPx, 0);
     grad.addColorStop(0, '#4F46E5');
     grad.addColorStop(1, '#0EA5E9');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, widthPx, 16);
 
-    // Subtle decorative side accent
     ctx.fillStyle = 'rgba(79, 70, 229, 0.06)';
     ctx.beginPath();
     ctx.arc(widthPx - 120, 140, 240, 0, Math.PI * 2);
     ctx.fill();
 
-    // Slide badge
     ctx.fillStyle = '#4F46E5';
-    ctx.font = '700 22px "Noto Sans Khmer", "Plus Jakarta Sans", system-ui, sans-serif';
+    ctx.font = `700 22px ${BODY_FONT_FAMILY}`;
     ctx.fillText(`SLIDE ${idx + 1} OF ${slides.length}`, 88, 92);
 
-    // Slide Title
     ctx.fillStyle = '#0F172A';
-    ctx.font = '800 48px "Noto Sans Khmer", "Plus Jakarta Sans", system-ui, sans-serif';
+    ctx.font = `800 48px ${BODY_FONT_FAMILY}`;
     const titleLines = wrapCanvasText(ctx, slide.title, widthPx - 180).slice(0, 2);
     let y = 158;
     for (const line of titleLines) {
@@ -296,7 +634,6 @@ export async function exportPresentationPdf(title: string, markdown: string): Pr
       y += 60;
     }
 
-    // Divider line
     ctx.strokeStyle = '#CBD5E1';
     ctx.lineWidth = 2;
     ctx.beginPath();
@@ -305,12 +642,10 @@ export async function exportPresentationPdf(title: string, markdown: string): Pr
     ctx.stroke();
     y += 58;
 
-    // Bullets
-    ctx.font = '500 30px "Noto Sans Khmer", "Plus Jakarta Sans", system-ui, sans-serif';
+    ctx.font = `500 30px ${BODY_FONT_FAMILY}`;
     for (const bullet of slide.bullets.slice(0, 6)) {
       if (y > heightPx - 140) break;
       const wrapped = wrapCanvasText(ctx, bullet, widthPx - 230);
-      // Bullet dot
       ctx.fillStyle = '#4F46E5';
       ctx.beginPath();
       ctx.arc(102, y - 10, 7, 0, Math.PI * 2);
@@ -325,12 +660,11 @@ export async function exportPresentationPdf(title: string, markdown: string): Pr
       y += 14;
     }
 
-    // Speaker notes & footer
     if (slide.speakerNotes) {
       ctx.fillStyle = '#E2E8F0';
       ctx.fillRect(88, heightPx - 110, widthPx - 176, 64);
       ctx.fillStyle = '#475569';
-      ctx.font = '500 20px "Noto Sans Khmer", "Plus Jakarta Sans", system-ui, sans-serif';
+      ctx.font = `500 20px ${BODY_FONT_FAMILY}`;
       const noteLine = wrapCanvasText(ctx, `Notes: ${slide.speakerNotes}`, widthPx - 220)[0] ?? '';
       ctx.fillText(noteLine, 108, heightPx - 71);
     }
@@ -376,16 +710,15 @@ export async function exportMarkdownAsPdf(
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, widthPx, heightPx);
 
-    // Header band
     ctx.fillStyle = '#4F46E5';
     ctx.fillRect(0, 0, widthPx, 10);
 
     if (pageNum === 1) {
       ctx.fillStyle = '#0F172A';
-      ctx.font = '800 34px "Noto Sans Khmer", "Plus Jakarta Sans", system-ui, sans-serif';
+      ctx.font = `800 34px ${BODY_FONT_FAMILY}`;
       ctx.fillText(title.slice(0, 72), marginX, 74);
       ctx.fillStyle = '#64748B';
-      ctx.font = '600 18px "Noto Sans Khmer", "Plus Jakarta Sans", system-ui, sans-serif';
+      ctx.font = `600 18px ${BODY_FONT_FAMILY}`;
       ctx.fillText(metaLine.slice(0, 96), marginX, 106);
       ctx.strokeStyle = '#E2E8F0';
       ctx.lineWidth = 2;
@@ -408,55 +741,206 @@ export async function exportMarkdownAsPdf(
   pageCanvases.push(canvas);
   let y = 166;
 
-  const nextPage = () => {
-    pageNum++;
-    const created = makePageCanvas(pageNum);
-    canvas = created.canvas;
-    ctx = created.ctx;
-    pageCanvases.push(canvas);
-    y = 92;
+  const ensureSpace = (neededHeight: number) => {
+    if (y + neededHeight > bottomLimit) {
+      pageNum++;
+      const created = makePageCanvas(pageNum);
+      canvas = created.canvas;
+      ctx = created.ctx;
+      pageCanvases.push(canvas);
+      y = 92;
+    }
   };
 
-  const lines = markdown.replace(/\r\n/g, '\n').split('\n');
-  for (const rawLine of lines) {
-    const trimmed = rawLine.trim();
-    if (!trimmed) {
-      y += 14;
-      if (y > bottomLimit) nextPage();
+  const blocks = parseMarkdownBlocks(markdown);
+
+  for (const block of blocks) {
+    if (block.type === 'hr') {
+      ensureSpace(24);
+      ctx.strokeStyle = '#E2E8F0';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(marginX, y + 6);
+      ctx.lineTo(widthPx - marginX, y + 6);
+      ctx.stroke();
+      y += 22;
       continue;
     }
 
-    if (/^#{1,3}\s+/.test(trimmed)) {
-      const heading = trimmed.replace(/^#{1,3}\s+/, '').replace(/\*\*/g, '');
-      y += 10;
-      ctx.font = '700 28px "Noto Sans Khmer", "Plus Jakarta Sans", system-ui, sans-serif';
-      const wrapped = wrapCanvasText(ctx, heading, maxWidth);
-      for (const l of wrapped) {
-        if (y > bottomLimit) {
-          nextPage();
-          ctx.font = '700 28px "Noto Sans Khmer", "Plus Jakarta Sans", system-ui, sans-serif';
-        }
+    if (block.type === 'heading') {
+      const headingSize = block.level === 1 ? 30 : block.level === 2 ? 27 : 25;
+      y += 8;
+      const headingText = formatInlineForPlainLine(block.text);
+      ctx.font = `700 ${headingSize}px ${BODY_FONT_FAMILY}`;
+      const wrapped = wrapCanvasText(ctx, headingText, maxWidth);
+      for (const line of wrapped) {
+        ensureSpace(headingSize + 12);
+        ctx.font = `700 ${headingSize}px ${BODY_FONT_FAMILY}`;
         ctx.fillStyle = '#1E1B4B';
-        ctx.fillText(l, marginX, y);
-        y += 38;
+        ctx.fillText(line, marginX, y);
+        y += headingSize + 11;
       }
-      y += 6;
+      y += 4;
       continue;
     }
 
-    const cleanText = trimmed.replace(/\*\*/g, '').replace(/`/g, '');
-    ctx.font = '400 23px "Noto Sans Khmer", "Plus Jakarta Sans", system-ui, sans-serif';
-    const wrapped = wrapCanvasText(ctx, cleanText, maxWidth);
-    for (const l of wrapped) {
-      if (y > bottomLimit) {
-        nextPage();
-        ctx.font = '400 23px "Noto Sans Khmer", "Plus Jakarta Sans", system-ui, sans-serif';
+    if (block.type === 'math') {
+      const eqLines = splitMathLines(block.tex);
+      if (eqLines.length === 0) continue;
+
+      const measuredLines = eqLines.map((eq) => {
+        const ast = parseMathAst(eq);
+        let fontSize = 26;
+        let box = measureMathNodeList(ctx, ast, fontSize);
+        if (box.width > maxWidth - 56) {
+          fontSize = Math.max(17, Math.floor(fontSize * ((maxWidth - 56) / box.width)));
+          box = measureMathNodeList(ctx, ast, fontSize);
+        }
+        return { ast, box, fontSize };
+      });
+
+      const lineGap = 16;
+      const totalEqHeight =
+        measuredLines.reduce((acc, l) => acc + l.box.ascent + l.box.descent, 0) +
+        Math.max(0, measuredLines.length - 1) * lineGap;
+      const cardHeight = totalEqHeight + 36;
+
+      ensureSpace(cardHeight + 14);
+
+      ctx.fillStyle = '#F8FAFC';
+      ctx.strokeStyle = '#CBD5E1';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.roundRect(marginX, y - 8, maxWidth, cardHeight, 14);
+      ctx.fill();
+      ctx.stroke();
+
+      let eqY = y + 10;
+      for (const item of measuredLines) {
+        const baselineY = eqY + item.box.ascent;
+        const startX = marginX + Math.max(24, (maxWidth - item.box.width) / 2);
+        drawMathNodeList(ctx, item.ast, startX, baselineY, item.fontSize, '#0F172A');
+        eqY += item.box.ascent + item.box.descent + lineGap;
       }
-      ctx.fillStyle = '#1E293B';
-      ctx.fillText(l, marginX, y);
-      y += 33;
+
+      y += cardHeight + 14;
+      continue;
     }
-    y += 6;
+
+    if (block.type === 'code') {
+      const codeLines = block.code.split('\n');
+      for (const rawCodeLine of codeLines) {
+        ctx.font = '400 20px "JetBrains Mono", monospace';
+        const wrapped = rawCodeLine.trim() ? wrapCanvasText(ctx, rawCodeLine, maxWidth - 32) : [''];
+        for (const l of wrapped) {
+          ensureSpace(30);
+          ctx.fillStyle = '#F1F5F9';
+          ctx.fillRect(marginX, y - 20, maxWidth, 28);
+          ctx.fillStyle = '#1E293B';
+          ctx.font = '400 20px "JetBrains Mono", monospace';
+          ctx.fillText(l, marginX + 16, y);
+          y += 28;
+        }
+      }
+      y += 10;
+      continue;
+    }
+
+    if (block.type === 'blockquote') {
+      const richLines = layoutRichLines(ctx, block.text, maxWidth - 36, 22, '#334155');
+      const totalH = richLines.reduce((acc, l) => acc + l.ascent + l.descent + 8, 0) + 18;
+      ensureSpace(totalH + 12);
+
+      ctx.fillStyle = '#F1F5F9';
+      ctx.strokeStyle = '#CBD5E1';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.roundRect(marginX, y - 10, maxWidth, totalH, 12);
+      ctx.fill();
+      ctx.stroke();
+
+      let innerY = y + 4;
+      for (const line of richLines) {
+        const baselineY = innerY + line.ascent;
+        drawRichLine(ctx, line.runs, marginX + 18, baselineY);
+        innerY += line.ascent + line.descent + 8;
+      }
+      y += totalH + 12;
+      continue;
+    }
+
+    if (block.type === 'table') {
+      const colCount = Math.max(1, block.headers.length);
+      const colWidth = maxWidth / colCount;
+      const drawRow = (cells: string[], isHeader: boolean) => {
+        const rowH = 44;
+        ensureSpace(rowH + 4);
+        ctx.fillStyle = isHeader ? '#EEF2FF' : '#FFFFFF';
+        ctx.strokeStyle = '#CBD5E1';
+        ctx.lineWidth = 1;
+        ctx.fillRect(marginX, y - 10, maxWidth, rowH);
+        ctx.strokeRect(marginX, y - 10, maxWidth, rowH);
+
+        for (let c = 0; c < colCount; c++) {
+          const cellX = marginX + c * colWidth;
+          if (c > 0) {
+            ctx.beginPath();
+            ctx.moveTo(cellX, y - 10);
+            ctx.lineTo(cellX, y - 10 + rowH);
+            ctx.stroke();
+          }
+          const cellText = formatInlineForPlainLine(cells[c] ?? '');
+          ctx.font = `${isHeader ? '700' : '400'} 20px ${BODY_FONT_FAMILY}`;
+          ctx.fillStyle = isHeader ? '#1E1B4B' : '#1E293B';
+          const line = wrapCanvasText(ctx, cellText, colWidth - 18)[0] ?? '';
+          ctx.fillText(line, cellX + 10, y + 18);
+        }
+        y += rowH;
+      };
+      drawRow(block.headers, true);
+      for (const r of block.rows) {
+        drawRow(r, false);
+      }
+      y += 14;
+      continue;
+    }
+
+    if (block.type === 'list') {
+      block.items.forEach((item, idx) => {
+        const marker = block.ordered ? `${idx + 1}.` : '•';
+        const indent = 36;
+        const richLines = layoutRichLines(ctx, item, maxWidth - indent, 23, '#1E293B');
+        richLines.forEach((line, lineIdx) => {
+          const rowH = line.ascent + line.descent + 8;
+          ensureSpace(rowH);
+          const baselineY = y + line.ascent - 16;
+          if (lineIdx === 0) {
+            ctx.font = `700 23px ${BODY_FONT_FAMILY}`;
+            ctx.fillStyle = '#4F46E5';
+            ctx.fillText(marker, marginX + 4, baselineY);
+          }
+          drawRichLine(ctx, line.runs, marginX + indent, baselineY);
+          y += rowH;
+        });
+        y += 4;
+      });
+      y += 8;
+      continue;
+    }
+
+    // Paragraph (supports multiple lines & inline math fractions/roots seamlessly)
+    const paraLines = block.text.split('\n');
+    for (const pLine of paraLines) {
+      const richLines = layoutRichLines(ctx, pLine, maxWidth, 23, '#1E293B');
+      for (const line of richLines) {
+        const rowH = line.ascent + line.descent + 9;
+        ensureSpace(rowH);
+        const baselineY = y + line.ascent - 16;
+        drawRichLine(ctx, line.runs, marginX, baselineY);
+        y += rowH;
+      }
+    }
+    y += 8;
   }
 
   const pages: JpegPdfPageInput[] = [];

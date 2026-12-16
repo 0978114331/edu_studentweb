@@ -686,8 +686,46 @@ export function createMockSupabaseClient() {
         notifyAuth('SIGNED_IN', session);
         return { data: { provider: 'google', url: null }, error: null };
       },
-      async resetPasswordForEmail() {
-        return { data: {}, error: null };
+      async resetPasswordForEmail(email: string) {
+        const db = loadDb();
+        const normalized = email.trim().toLowerCase();
+        const exists = db.users.some((u) => u.email.toLowerCase() === normalized);
+        if (!normalized) {
+          return { data: {}, error: { message: 'Please enter a valid email address.' } };
+        }
+        return { data: { exists }, error: null };
+      },
+      async updateUser({
+        password,
+        data,
+        email,
+      }: {
+        password?: string;
+        email?: string;
+        data?: { full_name?: string };
+      }) {
+        const db = loadDb();
+        const currentSession = loadSession();
+        const targetEmail = (email || currentSession?.user?.email || '').trim().toLowerCase();
+        const user = db.users.find(
+          (u) => u.id === currentSession?.user?.id || (targetEmail && u.email.toLowerCase() === targetEmail)
+        );
+        if (!user) {
+          return { data: { user: null }, error: { message: 'Account not found.' } };
+        }
+        if (password && password.length >= 6) {
+          user.password = password;
+        }
+        const profile = db.profiles.find((p) => p.id === user.id);
+        if (profile && data?.full_name) {
+          profile.full_name = data.full_name;
+        }
+        saveDb(db);
+        const nextSession = makeSession(user, profile?.full_name);
+        if (currentSession) {
+          notifyAuth('USER_UPDATED' as AuthChangeEvent, nextSession);
+        }
+        return { data: { user: nextSession.user }, error: null };
       },
       async signOut() {
         notifyAuth('SIGNED_OUT', null);

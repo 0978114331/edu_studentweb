@@ -240,3 +240,7 @@ html {
 .edu-math-inline .katex {
   font-size: 0.98em;
 }
+
+.katex .mtext {
+  font-family: 'Kantumruy Pro', 'Plus Jakarta Sans', system-ui, sans-serif;
+}

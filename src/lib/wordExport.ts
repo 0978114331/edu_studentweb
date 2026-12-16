@@ -1,4 +1,6 @@
 import { formatReportTimestamp } from './transcriptClean';
+import { cleanMathExpression, parseInlineMarkdown, parseMarkdownBlocks } from './markdownParser';
+import { splitMathLines } from './mathTypeset';
 
 export interface WordExportOptions {
   title: string;
@@ -16,104 +18,109 @@ function escapeHtml(text: string): string {
 }
 
 function formatInlineMarkdown(raw: string): string {
-  let out = escapeHtml(raw);
-  out = out.replace(/`([^`]+)`/g, '<code style="background:#f1f5f9;padding:1px 4px;border-radius:3px;font-family:Consolas,monospace;font-size:10pt;">$1</code>');
-  out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-  out = out.replace(/\*([^*]+)\*/g, '<em>$1</em>');
-  out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '<a href="$2" style="color:#4f46e5;">$1</a>');
-  return out;
+  return parseInlineMarkdown(raw)
+    .map((seg) => {
+      switch (seg.type) {
+        case 'bold':
+          return `<strong>${escapeHtml(seg.value)}</strong>`;
+        case 'italic':
+          return `<em>${escapeHtml(seg.value)}</em>`;
+        case 'code':
+          return `<code style="background:#f1f5f9;padding:1px 4px;border-radius:3px;font-family:Consolas,monospace;font-size:10pt;">${escapeHtml(seg.value)}</code>`;
+        case 'math':
+          return `<span style="font-family:'Cambria Math','Times New Roman',serif;font-weight:500;">${escapeHtml(cleanMathExpression(seg.value))}</span>`;
+        case 'link':
+          return `<a href="${escapeHtml(seg.url)}" style="color:#4f46e5;">${escapeHtml(seg.label)}</a>`;
+        default:
+          return escapeHtml(seg.value);
+      }
+    })
+    .join('');
 }
 
 export function markdownToWordBodyHtml(markdown: string): string {
-  const lines = markdown.replace(/\r\n/g, '\n').split('\n');
+  const blocks = parseMarkdownBlocks(markdown);
   const htmlParts: string[] = [];
-  let inUl = false;
-  let inOl = false;
 
-  const closeLists = () => {
-    if (inUl) {
-      htmlParts.push('</ul>');
-      inUl = false;
-    }
-    if (inOl) {
-      htmlParts.push('</ol>');
-      inOl = false;
-    }
-  };
-
-  for (const rawLine of lines) {
-    const trimmed = rawLine.trim();
-    if (!trimmed) {
-      closeLists();
-      continue;
-    }
-
-    if (trimmed === '---' || trimmed === '***') {
-      closeLists();
+  for (const block of blocks) {
+    if (block.type === 'hr') {
       htmlParts.push('<hr style="border:none;border-top:1px solid #cbd5e1;margin:14pt 0;" />');
       continue;
     }
 
-    const h1 = trimmed.match(/^#\s+(.+)$/);
-    if (h1) {
-      closeLists();
+    if (block.type === 'heading') {
+      if (block.level === 1) {
+        htmlParts.push(
+          `<h1 style="font-size:18pt;color:#0f172a;margin:16pt 0 6pt 0;font-weight:700;">${formatInlineMarkdown(block.text)}</h1>`
+        );
+      } else if (block.level === 2) {
+        htmlParts.push(
+          `<h2 style="font-size:14pt;color:#1e293b;margin:14pt 0 6pt 0;border-bottom:1px solid #e2e8f0;padding-bottom:3pt;font-weight:700;">${formatInlineMarkdown(block.text)}</h2>`
+        );
+      } else {
+        htmlParts.push(
+          `<h3 style="font-size:12pt;color:#312e81;margin:11pt 0 4pt 0;font-weight:700;">${formatInlineMarkdown(block.text)}</h3>`
+        );
+      }
+      continue;
+    }
+
+    if (block.type === 'math') {
+      const eqLines = splitMathLines(block.tex)
+        .map((line) => escapeHtml(cleanMathExpression(line)))
+        .join('<br />');
       htmlParts.push(
-        `<h1 style="font-size:18pt;color:#0f172a;margin:16pt 0 6pt 0;font-weight:700;">${formatInlineMarkdown(h1[1])}</h1>`
+        `<div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:6pt;padding:8pt 12pt;margin:8pt 0;text-align:center;font-family:'Cambria Math','Times New Roman',serif;font-size:12pt;color:#0f172a;">${eqLines}</div>`
       );
       continue;
     }
 
-    const h2 = trimmed.match(/^##\s+(.+)$/);
-    if (h2) {
-      closeLists();
+    if (block.type === 'list') {
+      const tag = block.ordered ? 'ol' : 'ul';
+      const itemsHtml = block.items
+        .map((item) => `<li style="margin:3pt 0;line-height:1.55;">${formatInlineMarkdown(item)}</li>`)
+        .join('\n');
+      htmlParts.push(`<${tag} style="margin:4pt 0 8pt 18pt;padding:0;">\n${itemsHtml}\n</${tag}>`);
+      continue;
+    }
+
+    if (block.type === 'table') {
+      const th = block.headers
+        .map((h) => `<th style="border:1px solid #cbd5e1;background:#eef2ff;padding:5pt 8pt;text-align:left;">${formatInlineMarkdown(h)}</th>`)
+        .join('');
+      const trs = block.rows
+        .map(
+          (row) =>
+            `<tr>${row
+              .map((c) => `<td style="border:1px solid #cbd5e1;padding:5pt 8pt;">${formatInlineMarkdown(c)}</td>`)
+              .join('')}</tr>`
+        )
+        .join('');
       htmlParts.push(
-        `<h2 style="font-size:14pt;color:#1e293b;margin:14pt 0 6pt 0;border-bottom:1px solid #e2e8f0;padding-bottom:3pt;font-weight:700;">${formatInlineMarkdown(h2[1])}</h2>`
+        `<table style="width:100%;border-collapse:collapse;margin:8pt 0;font-size:10.5pt;"><thead><tr>${th}</tr></thead><tbody>${trs}</tbody></table>`
       );
       continue;
     }
 
-    const h3 = trimmed.match(/^###\s+(.+)$/);
-    if (h3) {
-      closeLists();
+    if (block.type === 'blockquote') {
       htmlParts.push(
-        `<h3 style="font-size:12pt;color:#312e81;margin:11pt 0 4pt 0;font-weight:700;">${formatInlineMarkdown(h3[1])}</h3>`
+        `<div style="background:#f1f5f9;border:1px solid #cbd5e1;padding:7pt 10pt;margin:6pt 0;color:#334155;">${formatInlineMarkdown(block.text).replace(/\n/g, '<br />')}</div>`
       );
       continue;
     }
 
-    const ulMatch = trimmed.match(/^[-*]\s+(.+)$/);
-    if (ulMatch) {
-      if (inOl) {
-        htmlParts.push('</ol>');
-        inOl = false;
-      }
-      if (!inUl) {
-        htmlParts.push('<ul style="margin:4pt 0 8pt 18pt;padding:0;">');
-        inUl = true;
-      }
-      htmlParts.push(`<li style="margin:3pt 0;line-height:1.55;">${formatInlineMarkdown(ulMatch[1])}</li>`);
+    if (block.type === 'code') {
+      htmlParts.push(
+        `<pre style="background:#f1f5f9;padding:8pt;border-radius:4pt;font-family:Consolas,monospace;font-size:9.5pt;">${escapeHtml(block.code)}</pre>`
+      );
       continue;
     }
 
-    const olMatch = trimmed.match(/^\d+[.)]\s+(.+)$/);
-    if (olMatch) {
-      if (inUl) {
-        htmlParts.push('</ul>');
-        inUl = false;
-      }
-      if (!inOl) {
-        htmlParts.push('<ol style="margin:4pt 0 8pt 18pt;padding:0;">');
-        inOl = true;
-      }
-      htmlParts.push(`<li style="margin:3pt 0;line-height:1.55;">${formatInlineMarkdown(olMatch[1])}</li>`);
-      continue;
-    }
-
-    closeLists();
-    htmlParts.push(`<p style="margin:5pt 0;line-height:1.6;color:#1e293b;">${formatInlineMarkdown(trimmed)}</p>`);
+    htmlParts.push(
+      `<p style="margin:5pt 0;line-height:1.6;color:#1e293b;">${formatInlineMarkdown(block.text).replace(/\n/g, '<br />')}</p>`
+    );
   }
 
-  closeLists();
   return htmlParts.join('\n');
 }
 

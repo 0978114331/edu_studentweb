@@ -95,8 +95,10 @@ test('Vercel /api/ai/chat handler enforces POST, validates empty payload, and de
 
   const prevGemini = process.env.GEMINI_API_KEY;
   const prevOpenAi = process.env.OPENAI_API_KEY;
+  const prevAnthropic = process.env.ANTHROPIC_API_KEY;
   delete process.env.GEMINI_API_KEY;
   delete process.env.OPENAI_API_KEY;
+  delete process.env.ANTHROPIC_API_KEY;
   try {
     const missingKeyRes = await invokeHandler(chatHandler, 'POST', {
       messages: [{ role: 'user', content: 'Hello' }],
@@ -105,6 +107,7 @@ test('Vercel /api/ai/chat handler enforces POST, validates empty payload, and de
   } finally {
     if (prevGemini !== undefined) process.env.GEMINI_API_KEY = prevGemini;
     if (prevOpenAi !== undefined) process.env.OPENAI_API_KEY = prevOpenAi;
+    if (prevAnthropic !== undefined) process.env.ANTHROPIC_API_KEY = prevAnthropic;
   }
 });
 
