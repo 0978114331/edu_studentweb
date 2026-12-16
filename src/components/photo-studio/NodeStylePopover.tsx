@@ -2,6 +2,7 @@ import {
   Check,
   ChevronDown,
   Eraser,
+  Frame,
   Glasses,
   Hand,
   ImagePlus,
@@ -9,6 +10,7 @@ import {
   Lock,
   Paintbrush,
   Palette,
+  RotateCcw,
   Scissors,
   Shirt,
   Sliders,
@@ -20,10 +22,12 @@ import {
 import {
   BACKGROUND_PRESETS,
   BODY_SHAPE_PRESETS,
+  FRAME_PRESETS,
   PHOTO_SIZE_PRESETS,
   type BodyShapeId,
   type EyeglassesPreset,
   type EyeglassesPresetId,
+  type FramePresetId,
   type HairstylePreset,
   type HairstylePresetId,
   type OutfitTemplate,
@@ -73,6 +77,8 @@ interface NodeStylePopoverProps {
   setSizeId: (s: PhotoSizeId) => void;
   bodyShapeId: BodyShapeId;
   setBodyShapeId: (b: BodyShapeId) => void;
+  frameId: FramePresetId;
+  setFrameId: (f: FramePresetId) => void;
   bgColor: string;
   setBgColor: (c: string) => void;
   spotlight: boolean;
@@ -87,12 +93,15 @@ interface NodeStylePopoverProps {
   isRemovingBg: boolean;
   onReCutBgFree: () => void;
   onRestoreOriginal: () => void;
+  onResetPosition: () => void;
   zoom: number;
   setZoom: (v: number) => void;
   brightness: number;
   setBrightness: (v: number) => void;
   contrast: number;
   setContrast: (v: number) => void;
+  saturation: number;
+  setSaturation: (v: number) => void;
 }
 
 export default function NodeStylePopover({
@@ -130,6 +139,8 @@ export default function NodeStylePopover({
   setSizeId,
   bodyShapeId,
   setBodyShapeId,
+  frameId,
+  setFrameId,
   bgColor,
   setBgColor,
   spotlight,
@@ -144,12 +155,15 @@ export default function NodeStylePopover({
   isRemovingBg,
   onReCutBgFree,
   onRestoreOriginal,
+  onResetPosition,
   zoom,
   setZoom,
   brightness,
   setBrightness,
   contrast,
   setContrast,
+  saturation,
+  setSaturation,
 }: NodeStylePopoverProps) {
   if (!activePopover) return null;
 
@@ -185,26 +199,35 @@ export default function NodeStylePopover({
 
   return (
     <div
-      data-testid={`node-popover-${activePopover}`}
-      className="mt-3 rounded-2xl border-2 border-brand-400/70 dark:border-brand-600/70 bg-white dark:bg-slate-900 shadow-xl p-3.5 sm:p-4 space-y-3.5 animate-in fade-in slide-in-from-top-2 duration-150"
+      role="dialog"
+      aria-modal="true"
+      aria-label={isKm ? meta.km : meta.en}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/65"
     >
-      <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-100 dark:border-slate-800">
-        <div className="flex items-center gap-2 min-w-0">
-          <HeaderIcon className={`w-4 h-4 shrink-0 ${meta.accent}`} />
-          <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white truncate">
-            {isKm ? meta.km : meta.en}
-          </h3>
+      <div
+        data-testid={`node-popover-${activePopover}`}
+        className="animate-edu-popover w-full max-w-2xl max-h-[86vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl p-4 sm:p-5 space-y-4"
+      >
+        <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-100 dark:border-slate-800">
+          <div className="flex items-center gap-2 min-w-0">
+            <HeaderIcon className={`w-4 h-4 shrink-0 ${meta.accent}`} />
+            <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white truncate">
+              {isKm ? meta.km : meta.en}
+            </h3>
+          </div>
+          <button
+            type="button"
+            data-testid="node-popover-close"
+            onClick={onClose}
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-brand-600 hover:bg-brand-700 text-white text-xs font-bold shadow-xs transition"
+          >
+            <X className="w-3.5 h-3.5" />
+            {isKm ? 'រួចរាល់' : 'Done'}
+          </button>
         </div>
-        <button
-          type="button"
-          data-testid="node-popover-close"
-          onClick={onClose}
-          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
-        >
-          <X className="w-3.5 h-3.5" />
-          {isKm ? 'រួចរាល់' : 'Done'}
-        </button>
-      </div>
 
       {activePopover === 'outfits' && (
         <div className="space-y-3">
@@ -648,13 +671,40 @@ export default function NodeStylePopover({
             </div>
           </div>
 
+          {/* Row B2: Frame Style */}
+          <div>
+            <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1 mb-1.5">
+              <Frame className="w-3.5 h-3.5 text-brand-500" />
+              {isKm ? 'ស៊ុមរូបថត' : 'Frame Style'}
+            </span>
+            <div className="grid grid-cols-3 gap-2">
+              {FRAME_PRESETS.map((preset) => {
+                const active = frameId === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => setFrameId(preset.id)}
+                    className={`px-2.5 py-2 rounded-xl border text-[11px] font-semibold transition ${
+                      active
+                        ? 'bg-brand-50 dark:bg-brand-950/60 border-brand-500 text-brand-700 dark:text-brand-300 ring-1 ring-brand-500/30'
+                        : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-brand-300'
+                    }`}
+                  >
+                    {isKm ? preset.labelKm : preset.labelEn}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {/* Row C: Manual Brush + Zoom & Tone Sliders */}
           <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
             {hasCutoutMask && (
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300 inline-flex items-center gap-1">
                   <Paintbrush className="w-3.5 h-3.5 text-brand-500" />
-                  {isKm ? 'ជក់កែគែមផ្ទៃលើរូបលទ្ធផល' : 'Edge Brush (on Result Canvas)'}
+                  {isKm ? 'ជក់កែគែមផ្ទៃលើប្រអប់កែរូប' : 'Edge Brush (on Stage Canvas)'}
                 </span>
                 <div className="flex flex-wrap items-center gap-1">
                   <button
@@ -667,7 +717,7 @@ export default function NodeStylePopover({
                     }`}
                   >
                     <Lock className="w-3 h-3" />
-                    {isKm ? 'ចាក់សោ' : 'Lock'}
+                    {isKm ? 'ចាក់សោ / អូស' : 'Move'}
                   </button>
                   <button
                     type="button"
@@ -780,9 +830,38 @@ export default function NodeStylePopover({
                 </label>
               )}
             </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end pt-1">
+              <label className="block text-[11px]">
+                <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-0.5">
+                  <span>{isKm ? 'ពណ៌ស្រស់ស្បែក' : 'Saturation'}</span>
+                  <span className="tabular-nums">{saturation}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={60}
+                  max={140}
+                  step={1}
+                  value={saturation}
+                  onChange={(e) => setSaturation(Number(e.target.value))}
+                  className="w-full accent-brand-500"
+                />
+              </label>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={onResetPosition}
+                  className="btn-outline !py-1.5 !px-3 text-[11px] font-bold"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  {isKm ? 'កំណត់ទីតាំងដើម' : 'Reset Position & Tone'}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 }

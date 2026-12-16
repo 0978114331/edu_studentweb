@@ -12,6 +12,7 @@ import {
   SAMPLE_PORTRAIT_PRESETS,
   BACKGROUND_PRESETS,
   STUDIO_AUTO_ENHANCE_TONE,
+  applyStageDragDelta,
   buildStudioHistoryStorageKey,
   clampDragOffset,
   computeCoverDrawRect,
@@ -28,6 +29,7 @@ import {
   removeUserStudioHistoryItem,
   resolveBodyShapePreset,
   resolveGenderSamplePortraits,
+  resolveNodeCardDefaultThumbnails,
   resolveStudioFailoverOrder,
   shouldChargeStudioAction,
 } from './photoStudio';
@@ -339,4 +341,63 @@ test('per-user studio history scopes records by account and supports prepend & d
       (globalThis as Record<string, unknown>).window = prevWindow;
     }
   }
+});
+
+test('resolveNodeCardDefaultThumbnails always returns real image URLs and prioritizes Admin custom assets', () => {
+  const defaultCatalog = mergeStudioTemplates([]);
+  const maleThumbs = resolveNodeCardDefaultThumbnails(defaultCatalog, 'male');
+  assert.ok(maleThumbs.outfitUrl.includes('men'));
+  assert.equal(maleThumbs.hairstyleUrl, '/assets/photo-studio/hair-neat-side-part.jpg');
+  assert.ok(maleThumbs.glassesUrl.startsWith('/assets/photo-studio/glasses-'));
+
+  const femaleThumbs = resolveNodeCardDefaultThumbnails(defaultCatalog, 'female');
+  assert.ok(femaleThumbs.outfitUrl.includes('women'));
+  assert.equal(femaleThumbs.hairstyleUrl, '/assets/photo-studio/hair-sleek-bob.jpg');
+
+  const adminCatalog = mergeStudioTemplates([
+    {
+      id: 'custom-outfit-female-1',
+      category: 'outfit',
+      gender: 'female',
+      labelEn: 'Admin Silk Blazer',
+      labelKm: 'អាវសូត្រ Admin',
+      imageUrl: 'https://example.com/admin-female-suit.jpg',
+      createdAt: '2026-12-16T04:00:00Z',
+    },
+    {
+      id: 'custom-glasses-1',
+      category: 'glasses',
+      gender: 'unisex',
+      labelEn: 'Admin Glasses',
+      labelKm: 'វែនតា Admin',
+      imageUrl: 'https://example.com/admin-glasses.png',
+      createdAt: '2026-12-16T04:00:00Z',
+    },
+  ]);
+  const adminFemaleThumbs = resolveNodeCardDefaultThumbnails(adminCatalog, 'female');
+  assert.equal(adminFemaleThumbs.outfitUrl, 'https://example.com/admin-female-suit.jpg');
+  assert.equal(adminFemaleThumbs.glassesUrl, 'https://example.com/admin-glasses.png');
+});
+
+test('applyStageDragDelta moves portrait, suit collar/pan, and glasses safely within clamp limits', () => {
+  const base = {
+    panX: 0,
+    panY: 0,
+    collarOffset: 0,
+    outfitPanX: 0,
+    glassesOffsetX: 0,
+    glassesOffsetY: 0,
+  };
+
+  const movedPortrait = applyStageDragDelta('portrait', 0.12, -0.8, base);
+  assert.equal(movedPortrait.panX, 0.12);
+  assert.equal(movedPortrait.panY, -0.45);
+
+  const movedOutfit = applyStageDragDelta('outfit', 0.1, -0.08, base);
+  assert.equal(movedOutfit.outfitPanX, 10);
+  assert.equal(movedOutfit.collarOffset, -8);
+
+  const movedGlasses = applyStageDragDelta('glasses', -0.5, 0.05, base);
+  assert.equal(movedGlasses.glassesOffsetX, -0.3);
+  assert.equal(movedGlasses.glassesOffsetY, 0.05);
 });

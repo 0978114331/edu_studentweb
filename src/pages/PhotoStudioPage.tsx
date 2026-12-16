@@ -2,35 +2,24 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Camera,
-  Check,
   CheckCircle2,
-  ChevronDown,
   Cpu,
   Crown,
   Download,
-  Eraser,
   Eye,
-  Frame,
-  Glasses,
   Grid,
-  Hand,
   History,
   ImagePlus,
-  Layers,
   Lock,
+  Move,
   Paintbrush,
-  Palette,
   Printer,
   RotateCcw,
-  Scissors,
-  Shirt,
-  Sliders,
   Sparkles,
-  SunMedium,
   Trash2,
-  Undo2,
-  UserCheck,
   XCircle,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useLang } from '@/context/LanguageContext';
@@ -44,11 +33,10 @@ import GenerateConfirmModal from '@/components/photo-studio/GenerateConfirmModal
 import NodeStylePopover, { type NodePopoverKind } from '@/components/photo-studio/NodeStylePopover';
 import {
   BACKGROUND_PRESETS,
-  BODY_SHAPE_PRESETS,
   DEFAULT_SAMPLE_PORTRAIT_URL,
-  FRAME_PRESETS,
   PHOTO_SIZE_PRESETS,
   STUDIO_AUTO_ENHANCE_TONE,
+  applyStageDragDelta,
   buildOutfitGarmentCanvas,
   computeCoverDrawRect,
   computeOutfitOverlayRect,
@@ -67,6 +55,7 @@ import {
   removeUserStudioHistoryItem,
   resolveBodyShapePreset,
   resolveGenderSamplePortraits,
+  resolveNodeCardDefaultThumbnails,
   shouldChargeStudioAction,
   type AttirePresetId,
   type BodyShapeId,
@@ -74,6 +63,8 @@ import {
   type FramePresetId,
   type HairstylePresetId,
   type PhotoSizeId,
+  type StageDragTarget,
+  type StageTransformSnapshot,
   type StudioCustomTemplateItem,
   type StudioGender,
   type StudioHistoryItem,
@@ -131,17 +122,23 @@ export default function PhotoStudioPage() {
   const nodeOutputCanvasRef = useRef<HTMLCanvasElement>(null);
   const beforeCanvasRef = useRef<HTMLCanvasElement>(null);
   const stageBoxRef = useRef<HTMLDivElement>(null);
-  const studioWorkspaceRef = useRef<HTMLDivElement>(null);
   const resultSectionRef = useRef<HTMLDivElement>(null);
-  const bodyShapeBoxRef = useRef<HTMLDivElement>(null);
   const hasChargedCurrentPhotoRef = useRef<boolean>(false);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const nodeDragRef = useRef<{
+    startX: number;
+    startY: number;
+    snapshot: StageTransformSnapshot;
+  } | null>(null);
+  const nodeBrushActiveRef = useRef<boolean>(false);
 
   const [activeTab, setActiveTab] = useState<StudioTabId>('outfits');
   const [activeNodePopover, setActiveNodePopover] = useState<NodePopoverKind>(null);
   const [confirmGenerateOpen, setConfirmGenerateOpen] = useState<boolean>(false);
   const [cancelledNotice, setCancelledNotice] = useState<string | null>(null);
   const [outfitGenderFilter, setOutfitGenderFilter] = useState<'all' | StudioGender>('all');
+  const [activePortraitGender, setActivePortraitGender] = useState<'male' | 'female'>('male');
+  const [nodeDragTarget, setNodeDragTarget] = useState<StageDragTarget>('portrait');
   const [compareMode, setCompareMode] = useState<boolean>(false);
   const [compareSplit, setCompareSplit] = useState<number>(50);
 
@@ -221,6 +218,12 @@ export default function PhotoStudioPage() {
     [studioCatalog.portraits]
   );
 
+  // Real photo thumbnails displayed inside Node 2 cards (synced with Admin uploads & active gender)
+  const nodeDefaultThumbs = useMemo(
+    () => resolveNodeCardDefaultThumbnails(studioCatalog, activePortraitGender),
+    [activePortraitGender, studioCatalog]
+  );
+
   const userHistoryKey = session?.user?.id || session?.user?.email || 'guest';
   const [studioHistory, setStudioHistory] = useState<StudioHistoryItem[]>(() =>
     loadUserStudioHistory(userHistoryKey)
@@ -255,7 +258,6 @@ export default function PhotoStudioPage() {
   // Studio controls (4x6 cm ID Standard + Body Shape Combo Box)
   const [sizeId, setSizeId] = useState<PhotoSizeId>('4x6');
   const [bodyShapeId, setBodyShapeId] = useState<BodyShapeId>('standard');
-  const [bodyShapeOpen, setBodyShapeOpen] = useState<boolean>(false);
   const [bgColor, setBgColor] = useState<string>('#1d4ed8');
   const [spotlight, setSpotlight] = useState<boolean>(true);
   const [frameId, setFrameId] = useState<FramePresetId>('none');
@@ -310,28 +312,20 @@ export default function PhotoStudioPage() {
     [bodyShapeId]
   );
 
-  // Close body shape combobox or active node popover on Escape
+  // Close active node popover or confirm modal on Escape
   useEffect(() => {
-    if (!bodyShapeOpen && !activeNodePopover && !confirmGenerateOpen) return;
-    const handleOutside = (e: MouseEvent) => {
-      if (bodyShapeOpen && bodyShapeBoxRef.current && !bodyShapeBoxRef.current.contains(e.target as Node)) {
-        setBodyShapeOpen(false);
-      }
-    };
+    if (!activeNodePopover && !confirmGenerateOpen) return;
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setBodyShapeOpen(false);
         setActiveNodePopover(null);
         setConfirmGenerateOpen(false);
       }
     };
-    document.addEventListener('mousedown', handleOutside);
     document.addEventListener('keydown', handleEsc);
     return () => {
-      document.removeEventListener('mousedown', handleOutside);
       document.removeEventListener('keydown', handleEsc);
     };
-  }, [bodyShapeOpen, activeNodePopover, confirmGenerateOpen]);
+  }, [activeNodePopover, confirmGenerateOpen]);
 
   // Real progress indicator tracking active studio AI jobs
   useEffect(() => {
@@ -674,6 +668,7 @@ export default function PhotoStudioPage() {
         const cleanName = file.name.replace(/\.[^.]+$/, '') || 'photo';
         setPreTryOnImg(null);
         setTryOnError(null);
+        setNodeDragTarget('portrait');
         loadImageUrl(reader.result, cleanName, {
           resetCharge: true,
           updateNodePreview: true,
@@ -692,6 +687,7 @@ export default function PhotoStudioPage() {
         setCustomOutfitUrl(reader.result);
         setSelectedTemplateId('custom');
         setAttireId('none');
+        setNodeDragTarget('outfit');
         setTryOnError(null);
       }
     };
@@ -938,13 +934,10 @@ export default function PhotoStudioPage() {
     }
   };
 
-  // Free 1-Click Background Re-Cut (no usage quota charge!)
+  // Free 1-Click Background Re-Cut (updates Node 3 stage only — never reveals Output before Generate!)
   const handleRemoveBackground = async () => {
     if (!sourceImg || isRemovingBg) return;
-    const res = await runFreeBgCutout(sourceImg);
-    if (res) {
-      setAiResultReady(true);
-    }
+    await runFreeBgCutout(sourceImg);
   };
 
   // Opens confirmation prompt first so accidental clicks never start AI or charge quota
@@ -1144,34 +1137,44 @@ export default function PhotoStudioPage() {
   );
 
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    canvas.width = activePreset.widthPx;
-    canvas.height = activePreset.heightPx;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    renderComposition(ctx, canvas.width, canvas.height, showGuides);
+    const previewScale = Math.min(1, 460 / Math.max(activePreset.widthPx, activePreset.heightPx));
+    const pw = Math.max(140, Math.round(activePreset.widthPx * previewScale));
+    const ph = Math.max(140, Math.round(activePreset.heightPx * previewScale));
 
-    const previewScale = Math.min(1, 360 / Math.max(activePreset.widthPx, activePreset.heightPx));
-    const pw = Math.max(120, Math.round(activePreset.widthPx * previewScale));
-    const ph = Math.max(120, Math.round(activePreset.heightPx * previewScale));
+    // Render live interactive composite directly in Node 3 (Bg Cutout / Manual Alignment Stage)
+    const nodeCutout = nodeCutoutCanvasRef.current;
+    if (nodeCutout) {
+      nodeCutout.width = pw;
+      nodeCutout.height = ph;
+      const nCtx = nodeCutout.getContext('2d');
+      if (nCtx) {
+        renderComposition(nCtx, pw, ph, false);
+      }
+    }
 
-    // Mirror staged composite cleanly into Node 3 (without guide lines) & Node 5
-    for (const previewCanvas of [nodeCutoutCanvasRef.current, nodeOutputCanvasRef.current]) {
-      if (!previewCanvas) continue;
-      previewCanvas.width = pw;
-      previewCanvas.height = ph;
-      const pCtx = previewCanvas.getContext('2d');
-      if (pCtx) {
-        pCtx.clearRect(0, 0, pw, ph);
-        if (previewCanvas === nodeCutoutCanvasRef.current && showGuides) {
-          renderComposition(pCtx, pw, ph, false);
-        } else {
-          pCtx.drawImage(canvas, 0, 0, pw, ph);
+    // Only render Node 5 & lower Result Canvas once Generate finishes (or saved History photo loads)
+    if (aiResultReady) {
+      const canvas = canvasRef.current;
+      if (canvas) {
+        canvas.width = activePreset.widthPx;
+        canvas.height = activePreset.heightPx;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          renderComposition(ctx, canvas.width, canvas.height, showGuides);
+        }
+      }
+
+      const nodeOut = nodeOutputCanvasRef.current;
+      if (nodeOut) {
+        nodeOut.width = pw;
+        nodeOut.height = ph;
+        const oCtx = nodeOut.getContext('2d');
+        if (oCtx) {
+          renderComposition(oCtx, pw, ph, false);
         }
       }
     }
-  }, [activePreset, renderComposition, showGuides]);
+  }, [activePreset, aiResultReady, renderComposition, showGuides]);
 
   useEffect(() => {
     if (!compareMode) return;
@@ -1196,22 +1199,25 @@ export default function PhotoStudioPage() {
     ctx.drawImage(beforeImg, rect.dx, rect.dy, rect.dw, rect.dh);
   }, [activePreset, compareMode, panX, panY, preTryOnImg, sourceImg, zoom]);
 
-  const applyBrushAtClientPoint = (clientX: number, clientY: number) => {
-    const canvas = canvasRef.current;
-    if (!canvas || !cutoutMask || !sourceImg || (toolMode !== 'erase' && toolMode !== 'restore')) {
+  const applyBrushAtCanvasClientPoint = (
+    targetCanvas: HTMLCanvasElement | null,
+    clientX: number,
+    clientY: number
+  ) => {
+    if (!targetCanvas || !cutoutMask || !sourceImg || (toolMode !== 'erase' && toolMode !== 'restore')) {
       return;
     }
-    const rect = canvas.getBoundingClientRect();
+    const rect = targetCanvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
 
-    const canvasX = ((clientX - rect.left) / rect.width) * canvas.width;
-    const canvasY = ((clientY - rect.top) / rect.height) * canvas.height;
+    const canvasX = ((clientX - rect.left) / rect.width) * targetCanvas.width;
+    const canvasY = ((clientY - rect.top) / rect.height) * targetCanvas.height;
 
     const drawRect = computeCoverDrawRect(
       cutoutMask.width,
       cutoutMask.height,
-      canvas.width,
-      canvas.height,
+      targetCanvas.width,
+      targetCanvas.height,
       zoom,
       panX,
       panY
@@ -1219,7 +1225,8 @@ export default function PhotoStudioPage() {
 
     const maskX = ((canvasX - drawRect.dx) / drawRect.dw) * cutoutMask.width;
     const maskY = ((canvasY - drawRect.dy) / drawRect.dh) * cutoutMask.height;
-    const scaledRadius = (brushRadius / rect.width) * canvas.width * (cutoutMask.width / drawRect.dw);
+    const scaledRadius =
+      (brushRadius / rect.width) * targetCanvas.width * (cutoutMask.width / drawRect.dw);
 
     applyBrushStrokeToMask(
       cutoutMask.mask,
@@ -1233,6 +1240,63 @@ export default function PhotoStudioPage() {
     setMaskVersion((v) => v + 1);
   };
 
+  // Interactive Node 3 Stage Canvas: drag portrait/suit/glasses directly, or brush edges when erase/restore active
+  const handleNodeStagePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    e.currentTarget.setPointerCapture(e.pointerId);
+    if (toolMode === 'erase' || toolMode === 'restore') {
+      nodeBrushActiveRef.current = true;
+      applyBrushAtCanvasClientPoint(nodeCutoutCanvasRef.current, e.clientX, e.clientY);
+      return;
+    }
+    nodeDragRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      snapshot: {
+        panX,
+        panY,
+        collarOffset,
+        outfitPanX,
+        glassesOffsetX,
+        glassesOffsetY,
+      },
+    };
+  };
+
+  const handleNodeStagePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (nodeBrushActiveRef.current && (toolMode === 'erase' || toolMode === 'restore')) {
+      applyBrushAtCanvasClientPoint(nodeCutoutCanvasRef.current, e.clientX, e.clientY);
+      return;
+    }
+    const drag = nodeDragRef.current;
+    const canvas = nodeCutoutCanvasRef.current;
+    if (!drag || !canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    const dxNorm = (e.clientX - drag.startX) / rect.width;
+    const dyNorm = (e.clientY - drag.startY) / rect.height;
+    const next = applyStageDragDelta(nodeDragTarget, dxNorm, dyNorm, drag.snapshot);
+
+    if (nodeDragTarget === 'outfit') {
+      setOutfitPanX(next.outfitPanX);
+      setCollarOffset(next.collarOffset);
+    } else if (nodeDragTarget === 'glasses') {
+      setGlassesOffsetX(next.glassesOffsetX);
+      setGlassesOffsetY(next.glassesOffsetY);
+    } else {
+      setPanX(next.panX);
+      setPanY(next.panY);
+    }
+  };
+
+  const handleNodeStagePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    nodeDragRef.current = null;
+    nodeBrushActiveRef.current = false;
+  };
+
   // Locked Result Image: clicks/taps/drags directly on result canvas are inert unless brush erase/restore is explicitly enabled
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (toolMode !== 'erase' && toolMode !== 'restore') {
@@ -1240,13 +1304,13 @@ export default function PhotoStudioPage() {
     }
     e.currentTarget.setPointerCapture(e.pointerId);
     brushActiveRef.current = true;
-    applyBrushAtClientPoint(e.clientX, e.clientY);
+    applyBrushAtCanvasClientPoint(canvasRef.current, e.clientX, e.clientY);
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!brushActiveRef.current) return;
     if (toolMode === 'erase' || toolMode === 'restore') {
-      applyBrushAtClientPoint(e.clientX, e.clientY);
+      applyBrushAtCanvasClientPoint(canvasRef.current, e.clientX, e.clientY);
     }
   };
 
@@ -1536,6 +1600,8 @@ export default function PhotoStudioPage() {
                       setPreTryOnImg(null);
                       setTryOnError(null);
                       setCancelledNotice(null);
+                      setActivePortraitGender(slot.gender);
+                      setNodeDragTarget('portrait');
                       loadImageUrl(sample.imageUrl, sample.id, {
                         resetCharge: true,
                         updateNodePreview: true,
@@ -1688,10 +1754,11 @@ export default function PhotoStudioPage() {
                 </svg>
               </div>
 
-              {/* Node 2: CLOTHES / HAIRSTYLE / GLASSES */}
+              {/* Node 2: CLOTHES / HAIRSTYLE / GLASSES (Real photo thumbnails synced with Admin -> animated modal popups) */}
               <div className="col-span-1 lg:col-span-2 space-y-2">
                 <button
                   type="button"
+                  data-testid="node-card-outfits"
                   onClick={() => jumpToStudioTab('outfits')}
                   className={`w-full rounded-xl border bg-white dark:bg-slate-900 p-2 text-left shadow-sm transition flex items-center gap-2.5 ${
                     activeTab === 'outfits' || selectedTemplateId
@@ -1699,18 +1766,25 @@ export default function PhotoStudioPage() {
                       : 'border-slate-200 dark:border-slate-800 hover:border-sky-300'
                   }`}
                 >
-                  <div className="w-11 h-11 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center overflow-hidden shrink-0">
-                    {selectedTemplateId === 'custom' && customOutfitUrl ? (
-                      <img src={customOutfitUrl} alt="Outfit" className="w-full h-full object-cover" />
-                    ) : selectedTemplate?.imageUrl ? (
-                      <img
-                        src={selectedTemplate.imageUrl}
-                        alt={isKm ? selectedTemplate.labelKm : selectedTemplate.labelEn}
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <Shirt className="w-5 h-5 text-slate-400" />
-                    )}
+                  <div className="w-11 h-11 rounded-lg bg-slate-100 dark:bg-slate-800 overflow-hidden shrink-0 border border-slate-200/70 dark:border-slate-700">
+                    <img
+                      data-testid="node-thumb-outfit"
+                      src={
+                        selectedTemplateId === 'custom' && customOutfitUrl
+                          ? customOutfitUrl
+                          : selectedTemplate?.imageUrl || nodeDefaultThumbs.outfitUrl
+                      }
+                      alt={
+                        selectedTemplate
+                          ? isKm
+                            ? selectedTemplate.labelKm
+                            : selectedTemplate.labelEn
+                          : isKm
+                          ? 'ឈុតអាវ'
+                          : 'Outfit Style'
+                      }
+                      className="w-full h-full object-cover object-top"
+                    />
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider text-sky-600 dark:text-sky-400">
@@ -1733,6 +1807,7 @@ export default function PhotoStudioPage() {
 
                 <button
                   type="button"
+                  data-testid="node-card-hairstyle"
                   onClick={() => jumpToStudioTab('hairstyle')}
                   className={`w-full rounded-xl border bg-white dark:bg-slate-900 p-2 text-left shadow-sm transition flex items-center gap-2.5 ${
                     activeTab === 'hairstyle' || hasHairstyleActive
@@ -1740,18 +1815,27 @@ export default function PhotoStudioPage() {
                       : 'border-slate-200 dark:border-slate-800 hover:border-rose-300'
                   }`}
                 >
-                  <div className="w-11 h-11 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center overflow-hidden shrink-0">
-                    {hairstyleId === 'custom' && customHairstyleUrl ? (
-                      <img src={customHairstyleUrl} alt="Hairstyle" className="w-full h-full object-cover" />
-                    ) : selectedHairstyle?.imageUrl && hairstyleId !== 'none' ? (
-                      <img
-                        src={selectedHairstyle.imageUrl}
-                        alt={isKm ? selectedHairstyle.labelKm : selectedHairstyle.labelEn}
-                        className="w-full h-full object-cover object-top"
-                      />
-                    ) : (
-                      <Scissors className="w-5 h-5 text-slate-400" />
-                    )}
+                  <div className="w-11 h-11 rounded-lg bg-slate-100 dark:bg-slate-800 overflow-hidden shrink-0 border border-slate-200/70 dark:border-slate-700">
+                    <img
+                      data-testid="node-thumb-hairstyle"
+                      src={
+                        hairstyleId === 'custom' && customHairstyleUrl
+                          ? customHairstyleUrl
+                          : hairstyleId !== 'none' && selectedHairstyle?.imageUrl
+                          ? selectedHairstyle.imageUrl
+                          : nodeDefaultThumbs.hairstyleUrl
+                      }
+                      alt={
+                        selectedHairstyle
+                          ? isKm
+                            ? selectedHairstyle.labelKm
+                            : selectedHairstyle.labelEn
+                          : isKm
+                          ? 'ម៉ូតសក់'
+                          : 'Hairstyle'
+                      }
+                      className="w-full h-full object-cover object-top"
+                    />
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider text-rose-600 dark:text-rose-400">
@@ -1776,6 +1860,7 @@ export default function PhotoStudioPage() {
 
                 <button
                   type="button"
+                  data-testid="node-card-glasses"
                   onClick={() => jumpToStudioTab('glasses')}
                   className={`w-full rounded-xl border bg-white dark:bg-slate-900 p-2 text-left shadow-sm transition flex items-center gap-2.5 ${
                     activeTab === 'glasses' || hasGlassesActive
@@ -1783,16 +1868,25 @@ export default function PhotoStudioPage() {
                       : 'border-slate-200 dark:border-slate-800 hover:border-amber-300'
                   }`}
                 >
-                  <div className="w-11 h-11 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center overflow-hidden shrink-0">
-                    {selectedGlassesPreset?.imageUrl && glassesId !== 'none' ? (
-                      <img
-                        src={selectedGlassesPreset.imageUrl}
-                        alt={isKm ? selectedGlassesPreset.labelKm : selectedGlassesPreset.labelEn}
-                        className="w-full h-full object-contain p-1"
-                      />
-                    ) : (
-                      <Glasses className="w-5 h-5 text-slate-400" />
-                    )}
+                  <div className="w-11 h-11 rounded-lg bg-amber-50/80 dark:bg-slate-800 flex items-center justify-center overflow-hidden shrink-0 border border-slate-200/70 dark:border-slate-700 p-1">
+                    <img
+                      data-testid="node-thumb-glasses"
+                      src={
+                        glassesId !== 'none' && selectedGlassesPreset?.imageUrl
+                          ? selectedGlassesPreset.imageUrl
+                          : nodeDefaultThumbs.glassesUrl
+                      }
+                      alt={
+                        selectedGlassesPreset
+                          ? isKm
+                            ? selectedGlassesPreset.labelKm
+                            : selectedGlassesPreset.labelEn
+                          : isKm
+                          ? 'វែនតា'
+                          : 'Eyeglasses'
+                      }
+                      className="w-full h-full object-contain"
+                    />
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider text-amber-600 dark:text-amber-400">
@@ -1887,7 +1981,7 @@ export default function PhotoStudioPage() {
                 </svg>
               </div>
 
-              {/* Node 3: INTERACTIVE STAGING & MANUAL FINE-TUNE (Live composite canvas + Re-cut & Manual Edit triggers) */}
+              {/* Node 3: INTERACTIVE DRAG-TO-ALIGN STAGE & CUTOUT FINE-TUNE */}
               <div className="col-span-2 sm:col-span-1 lg:col-span-2">
                 <div
                   data-testid="node-bg-cutout-card"
@@ -1897,26 +1991,77 @@ export default function PhotoStudioPage() {
                       : 'border-indigo-400/90'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-1 mb-1.5">
+                  <div className="flex items-center justify-between gap-1 mb-1">
                     <span className="text-[10px] font-extrabold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
                       {isKm ? 'ផ្តាច់ BACKGROUND' : 'BG CUTOUT'}
                     </span>
                     <span className="text-[10px] font-mono font-bold text-emerald-600 dark:text-emerald-400 uppercase">
-                      {cutoutPreviewUrl ? (isKm ? 'ឥតគិតថ្លៃ · រួច' : 'FREE') : bgColor}
+                      {cutoutPreviewUrl ? (isKm ? 'ឥតគិតថ្លៃ' : 'FREE') : bgColor}
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    data-testid="node-bg-manual-trigger"
-                    onClick={() =>
-                      setActiveNodePopover((prev) => (prev === 'manual' ? null : 'manual'))
-                    }
-                    className="w-full aspect-[4/3.6] lg:aspect-[4/4.2] rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 flex items-center justify-center relative bg-slate-100 dark:bg-slate-800 group"
-                  >
+
+                  {/* Interactive Drag Target Selector: Move Portrait / Suit / Glasses directly by touch or mouse */}
+                  <div className="mb-1.5 flex items-center justify-between gap-1">
+                    <div className="inline-flex items-center gap-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5">
+                      {(
+                        [
+                          { id: 'portrait', km: 'រូប', en: 'Photo' },
+                          { id: 'outfit', km: 'អាវ', en: 'Suit' },
+                          { id: 'glasses', km: 'វែនតា', en: 'Glasses' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          data-testid={`node-drag-target-${opt.id}`}
+                          onClick={() => {
+                            setToolMode('locked');
+                            setNodeDragTarget(opt.id);
+                          }}
+                          className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold transition ${
+                            nodeDragTarget === opt.id
+                              ? 'bg-indigo-600 text-white shadow-xs'
+                              : 'text-slate-600 dark:text-slate-300 hover:text-indigo-600'
+                          }`}
+                        >
+                          {isKm ? opt.km : opt.en}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="inline-flex items-center gap-0.5">
+                      <button
+                        type="button"
+                        aria-label="Zoom out"
+                        onClick={() => setZoom((z) => Math.max(0.7, Math.round((z - 0.08) * 100) / 100))}
+                        className="p-1 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-indigo-400"
+                      >
+                        <ZoomOut className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Zoom in"
+                        onClick={() => setZoom((z) => Math.min(2, Math.round((z + 0.08) * 100) / 100))}
+                        className="p-1 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-indigo-400"
+                      >
+                        <ZoomIn className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="w-full aspect-[4/3.8] lg:aspect-[4/4.3] rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 flex items-center justify-center relative bg-slate-100 dark:bg-slate-800">
                     <canvas
                       ref={nodeCutoutCanvasRef}
                       data-testid="node-bg-cutout-canvas"
-                      className="w-full h-full object-cover block"
+                      onPointerDown={handleNodeStagePointerDown}
+                      onPointerMove={handleNodeStagePointerMove}
+                      onPointerUp={handleNodeStagePointerUp}
+                      onPointerCancel={handleNodeStagePointerUp}
+                      className={`w-full h-full object-contain block touch-none select-none ${
+                        toolMode === 'locked'
+                          ? 'cursor-grab active:cursor-grabbing'
+                          : 'cursor-crosshair'
+                      }`}
                     />
                     <img
                       data-testid="node-bg-cutout-img"
@@ -1924,12 +2069,19 @@ export default function PhotoStudioPage() {
                       alt=""
                       className="hidden"
                     />
+                    <div className="pointer-events-none absolute bottom-1.5 inset-x-1.5 flex items-center justify-center">
+                      <span className="inline-flex items-center gap-1 rounded-md bg-slate-950/65 px-2 py-0.5 text-[9px] font-semibold text-white">
+                        <Move className="w-2.5 h-2.5" />
+                        {isKm ? 'អូសតម្រឹមដោយដៃ' : 'Drag to align'}
+                      </span>
+                    </div>
                     {isRemovingBg && (
-                      <div className="absolute inset-0 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center text-[10px] font-bold text-white">
+                      <div className="absolute inset-0 bg-slate-950/55 flex items-center justify-center text-[10px] font-bold text-white">
                         {isKm ? 'កំពុងកាត់ផ្ទៃ...' : 'Cutting BG...'}
                       </div>
                     )}
-                  </button>
+                  </div>
+
                   <div className="mt-1.5 grid grid-cols-2 gap-1">
                     <button
                       type="button"
@@ -1938,7 +2090,7 @@ export default function PhotoStudioPage() {
                       disabled={isRemovingBg}
                       className="px-1.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-700 dark:text-slate-200 hover:border-indigo-400 truncate"
                     >
-                      {isKm ? 'កាត់ BG ស្វ័យប្រវត្តិ' : 'Re-cut BG'}
+                      {isKm ? 'កាត់ BG ម្តងទៀត' : 'Re-cut BG'}
                     </button>
                     <button
                       type="button"
@@ -1952,7 +2104,7 @@ export default function PhotoStudioPage() {
                           : 'bg-indigo-50 dark:bg-indigo-950/50 border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300'
                       }`}
                     >
-                      {isKm ? 'កែដោយដៃ' : 'Manual Edit'}
+                      {isKm ? 'កែដោយដៃ / ពណ៌' : 'Manual Edit'}
                     </button>
                   </div>
                 </div>
@@ -2099,14 +2251,20 @@ export default function PhotoStudioPage() {
 
                 <div
                   className={`flex-1 rounded-2xl border-2 p-2.5 shadow-sm transition ${
-                    aiResultReady || cutoutMask
+                    aiResultReady
                       ? 'border-emerald-400 bg-white dark:bg-slate-900'
-                      : 'border-emerald-300/70 dark:border-emerald-800/70 bg-white/95 dark:bg-slate-900/90'
+                      : 'border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/90'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-1 mb-1.5">
-                    <span className="inline-flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
-                      {(aiResultReady || cutoutMask) && <CheckCircle2 className="w-3 h-3" />}
+                    <span
+                      className={`inline-flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider ${
+                        aiResultReady
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      {aiResultReady && <CheckCircle2 className="w-3 h-3" />}
                       {isKm ? 'លទ្ធផល 4×6' : 'OUTPUT'}
                     </span>
                     <span className="text-[10px] font-bold text-slate-500 tabular-nums">
@@ -2114,13 +2272,28 @@ export default function PhotoStudioPage() {
                     </span>
                   </div>
                   <div className="relative aspect-[3/4] max-h-[168px] lg:max-h-none mx-auto w-full max-w-[140px] lg:max-w-none rounded-xl overflow-hidden bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 flex items-center justify-center">
-                    <canvas
-                      ref={nodeOutputCanvasRef}
-                      data-testid="node-output-preview-canvas"
-                      className="w-full h-full object-contain block"
-                    />
+                    {aiResultReady ? (
+                      <canvas
+                        ref={nodeOutputCanvasRef}
+                        data-testid="node-output-preview-canvas"
+                        className="w-full h-full object-contain block"
+                      />
+                    ) : (
+                      <div
+                        data-testid="node-output-waiting"
+                        className="p-3 text-center flex flex-col items-center justify-center gap-1.5 text-slate-400 dark:text-slate-500"
+                      >
+                        <Sparkles className="w-5 h-5 text-brand-400" />
+                        <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300 leading-tight">
+                          {isKm ? 'រង់ចាំការបង្កើត' : 'Ready to Generate'}
+                        </span>
+                        <span className="text-[9.5px] leading-tight">
+                          {isKm ? 'ចុចប៊ូតុងបង្កើតដើម្បីមើលលទ្ធផល' : 'Click Generate to create photo'}
+                        </span>
+                      </div>
+                    )}
                     {isProcessingAi && (
-                      <div className="absolute inset-0 bg-slate-950/65 backdrop-blur-xs flex flex-col items-center justify-center p-2 text-center text-white">
+                      <div className="absolute inset-0 bg-slate-950/70 flex flex-col items-center justify-center p-2 text-center text-white">
                         <Sparkles className="w-5 h-5 text-sky-400 animate-spin mb-1" />
                         <span className="text-[10px] font-bold">
                           {isKm ? 'កំពុងសំយោគ HD...' : 'Synthesizing...'}
@@ -2134,74 +2307,6 @@ export default function PhotoStudioPage() {
                 </div>
               </div>
             </div>
-
-            {/* Inline Popover for Node 2 (Clothes/Hairstyle/Glasses) & Node 3 Manual Fine-Tune */}
-            <NodeStylePopover
-              activePopover={activeNodePopover}
-              isKm={isKm}
-              onClose={() => setActiveNodePopover(null)}
-              outfitGenderFilter={outfitGenderFilter}
-              setOutfitGenderFilter={setOutfitGenderFilter}
-              visibleOutfits={visibleOutfits}
-              selectedTemplateId={selectedTemplateId}
-              onSelectOriginalOutfit={() => {
-                setSelectedTemplateId(null);
-                setAttireId('none');
-                setTryOnError(null);
-              }}
-              onSelectOutfit={(id) => {
-                setSelectedTemplateId(id);
-                setAttireId('none');
-                setCollarOffset(0);
-                setOutfitScale(100);
-                setTryOnError(null);
-              }}
-              customOutfitUrl={customOutfitUrl}
-              onTriggerCustomOutfitUpload={() => outfitInputRef.current?.click()}
-              collarOffset={collarOffset}
-              setCollarOffset={setCollarOffset}
-              outfitPanX={outfitPanX}
-              setOutfitPanX={setOutfitPanX}
-              outfitScale={outfitScale}
-              setOutfitScale={setOutfitScale}
-              hairstyles={studioCatalog.hairstyles}
-              hairstyleId={hairstyleId}
-              onSelectHairstyle={(id) => setHairstyleId(id)}
-              onTriggerCustomHairUpload={() => hairstyleInputRef.current?.click()}
-              glassesList={studioCatalog.glasses}
-              glassesId={glassesId}
-              onSelectGlasses={(id) => setGlassesId(id)}
-              glassesOffsetX={glassesOffsetX}
-              setGlassesOffsetX={setGlassesOffsetX}
-              glassesOffsetY={glassesOffsetY}
-              setGlassesOffsetY={setGlassesOffsetY}
-              glassesScale={glassesScale}
-              setGlassesScale={setGlassesScale}
-              sizeId={sizeId}
-              setSizeId={setSizeId}
-              bodyShapeId={bodyShapeId}
-              setBodyShapeId={setBodyShapeId}
-              bgColor={bgColor}
-              setBgColor={setBgColor}
-              spotlight={spotlight}
-              setSpotlight={setSpotlight}
-              toolMode={toolMode}
-              setToolMode={setToolMode}
-              edgeSoftness={edgeSoftness}
-              setEdgeSoftness={setEdgeSoftness}
-              brushRadius={brushRadius}
-              setBrushRadius={setBrushRadius}
-              hasCutoutMask={Boolean(cutoutMask)}
-              isRemovingBg={isRemovingBg}
-              onReCutBgFree={() => void handleRemoveBackground()}
-              onRestoreOriginal={handleRestoreOriginal}
-              zoom={zoom}
-              setZoom={setZoom}
-              brightness={brightness}
-              setBrightness={setBrightness}
-              contrast={contrast}
-              setContrast={setContrast}
-            />
 
             {cancelledNotice && (
               <div
@@ -2284,915 +2389,31 @@ export default function PhotoStudioPage() {
           </span>
         </div>
 
-        {/* DESKTOP ONLY CUSTOMIZATION DECK (Hidden on Mobile per request — handled inside Node 2/3 Popovers) */}
-        <section
-          ref={studioWorkspaceRef}
-          data-testid="desktop-customization-deck"
-          aria-label={isKm ? 'ការកំណត់រូបថត 4×6' : 'Studio Customization Controls'}
-          className="hidden lg:block mb-6 glass rounded-3xl shadow-soft border border-slate-200/80 dark:border-slate-800 overflow-visible"
-        >
-          {/* Row 1: Size, Scrollable Body Shape Combo Box, Background Colors */}
-          <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
-            {/* Photo Size */}
-            <div className="md:col-span-3">
-              <label className="block">
-                <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1.5 mb-1.5">
-                  <Layers className="w-3.5 h-3.5 text-brand-500" />
-                  {t('photo.sizePreset')}
-                </span>
-                <select
-                  data-testid="photo-size-select"
-                  value={sizeId}
-                  onChange={(e) => setSizeId(e.target.value as PhotoSizeId)}
-                  className="w-full min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-brand-500/30"
-                >
-                  {PHOTO_SIZE_PRESETS.map((preset) => (
-                    <option key={preset.id} value={preset.id}>
-                      {isKm ? preset.labelKm : preset.labelEn}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
+        {/* HIDDEN CUSTOM FILE INPUTS FOR ANIMATED MODAL POPUPS */}
+        <input
+          ref={outfitInputRef}
+          type="file"
+          accept="image/*"
+          className="hidden"
+          onChange={(e) => {
+            handleCustomOutfitChange(e.target.files?.[0]);
+            e.target.value = '';
+          }}
+        />
+        <input
+          ref={hairstyleInputRef}
+          type="file"
+          accept="image/*"
+          className="hidden"
+          onChange={(e) => {
+            handleCustomHairstyleChange(e.target.files?.[0]);
+            e.target.value = '';
+          }}
+        />
 
-            {/* Scrollable Body Shape Combo Box */}
-            <div className="md:col-span-4 relative" ref={bodyShapeBoxRef}>
-              <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1.5 mb-1.5">
-                <UserCheck className="w-3.5 h-3.5 text-brand-500" />
-                {isKm ? 'ទម្រង់រាងកាយ & ស្មា (Combo Box)' : 'Body Shape Fit (Combo Box)'}
-              </span>
-              <button
-                type="button"
-                role="combobox"
-                aria-expanded={bodyShapeOpen}
-                aria-controls="body-shape-listbox"
-                data-testid="body-shape-combobox"
-                onClick={() => setBodyShapeOpen((v) => !v)}
-                className="w-full min-h-[42px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-left text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center justify-between gap-2 focus:outline-none focus:ring-2 focus:ring-brand-500/30 hover:border-brand-400 transition"
-              >
-                <span className="truncate">
-                  {isKm ? activeBodyShape.labelKm : activeBodyShape.labelEn}
-                </span>
-                <ChevronDown
-                  className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${
-                    bodyShapeOpen ? 'rotate-180' : ''
-                  }`}
-                />
-              </button>
-
-              {bodyShapeOpen && (
-                <div
-                  id="body-shape-listbox"
-                  role="listbox"
-                  data-testid="body-shape-listbox"
-                  aria-label={isKm ? 'ជ្រើសទម្រង់រាងកាយ' : 'Select body shape'}
-                  className="absolute left-0 right-0 z-40 mt-1.5 max-h-48 overflow-y-auto rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl p-1.5 space-y-1"
-                >
-                  {BODY_SHAPE_PRESETS.map((shape) => {
-                    const selected = shape.id === bodyShapeId;
-                    return (
-                      <button
-                        key={shape.id}
-                        type="button"
-                        role="option"
-                        aria-selected={selected}
-                        data-testid={`body-shape-option-${shape.id}`}
-                        onClick={() => {
-                          setBodyShapeId(shape.id);
-                          setBodyShapeOpen(false);
-                        }}
-                        className={`w-full text-left px-3 py-2 rounded-xl flex items-start justify-between gap-2 transition ${
-                          selected
-                            ? 'bg-brand-50 dark:bg-brand-950/60 text-brand-700 dark:text-brand-300'
-                            : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100'
-                        }`}
-                      >
-                        <div className="min-w-0">
-                          <div className="text-xs font-bold truncate">
-                            {isKm ? shape.labelKm : shape.labelEn}
-                          </div>
-                          <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
-                            {isKm ? shape.fitDescKm : shape.fitDescEn}
-                          </div>
-                        </div>
-                        {selected && <Check className="w-4 h-4 text-brand-600 shrink-0 mt-0.5" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* Background Colors + Lighting Toggle */}
-            <div className="md:col-span-5">
-              <div className="flex items-center justify-between gap-2 mb-1.5">
-                <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-                  <Palette className="w-3.5 h-3.5 text-brand-500" />
-                  {t('photo.bgColor')}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setSpotlight((v) => !v)}
-                  aria-pressed={spotlight}
-                  className={`px-2 py-0.5 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 border transition ${
-                    spotlight
-                      ? 'bg-brand-50 dark:bg-brand-950/50 border-brand-300 dark:border-brand-700 text-brand-700 dark:text-brand-300'
-                      : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400'
-                  }`}
-                >
-                  <SunMedium className="w-3 h-3" />
-                  {t('photo.studioLight')}
-                </button>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 min-h-[42px]">
-                {BACKGROUND_PRESETS.map((preset) => {
-                  const active = bgColor.toLowerCase() === preset.hex.toLowerCase();
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      onClick={() => setBgColor(preset.hex)}
-                      aria-label={isKm ? preset.nameKm : preset.nameEn}
-                      title={isKm ? preset.nameKm : preset.nameEn}
-                      className={`w-8 h-8 rounded-lg border-2 transition shrink-0 ${
-                        active
-                          ? 'border-brand-500 scale-110 ring-2 ring-brand-500/30'
-                          : 'border-slate-300/80 dark:border-slate-700 hover:scale-105'
-                      }`}
-                      style={{ backgroundColor: preset.hex }}
-                    />
-                  );
-                })}
-                <label
-                  title={isKm ? 'ជ្រើសពណ៌ផ្សេងទៀត' : 'Custom color'}
-                  className="inline-flex items-center gap-1.5 px-2.5 h-8 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer hover:border-brand-400"
-                >
-                  <input
-                    type="color"
-                    value={bgColor}
-                    onChange={(e) => setBgColor(e.target.value)}
-                    aria-label="Custom background color"
-                    className="w-4 h-4 rounded cursor-pointer border-0 bg-transparent p-0"
-                  />
-                  <span>{isKm ? 'ពណ៌' : 'Pick'}</span>
-                </label>
-              </div>
-            </div>
-          </div>
-
-          {/* Row 2: 4-Tab Style Selector Deck (Clothing, Hairstyle, Glasses, Frame & Light) */}
-          <div
-            role="tablist"
-            aria-label={isKm ? 'ការកំណត់រូបថត 4x6' : 'Photo studio style tabs'}
-            className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 border-b border-slate-100 dark:border-slate-800 p-2 bg-slate-50/70 dark:bg-slate-900/60"
-          >
-            {(
-              [
-                { id: 'outfits', label: isKm ? 'ឈុតអាវពិត' : 'Clothing & Fashion', icon: Shirt },
-                { id: 'hairstyle', label: isKm ? 'ម៉ូតសក់' : 'Hairstyle', icon: Scissors },
-                { id: 'glasses', label: isKm ? 'វែនតា' : 'Glasses', icon: Glasses },
-                { id: 'frame', label: isKm ? 'ស៊ុម & ពន្លឺ' : 'Frame & Light', icon: Sliders },
-              ] as const
-            ).map((tabItem) => {
-              const Icon = tabItem.icon;
-              const selected = activeTab === tabItem.id;
-              return (
-                <button
-                  key={tabItem.id}
-                  type="button"
-                  role="tab"
-                  data-testid={`studio-tab-${tabItem.id}`}
-                  aria-selected={selected}
-                  onClick={() => setActiveTab(tabItem.id)}
-                  className={`min-h-[42px] px-3 py-2 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition ${
-                    selected
-                      ? 'bg-brand-600 text-white shadow-sm'
-                      : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800 border border-transparent hover:border-slate-200 dark:hover:border-slate-700'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                  {tabItem.label}
-                </button>
-              );
-            })}
-          </div>
-
-          <div role="tabpanel" className="p-4 sm:p-5">
-            {activeTab === 'outfits' && (
-              <div className="space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                      {t('photo.attireStyle')}
-                    </h3>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                      {isKm
-                        ? 'ជ្រើសឈុតសម្លៀកបំពាក់ពិតៗសម្រាប់បុរស និងនារី ឬផ្ទុកឈុតផ្ទាល់ខ្លួន។'
-                        : 'Select photorealistic formal outfits for men & women, or upload your own style.'}
-                    </p>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <div className="inline-flex items-center gap-1 rounded-xl bg-slate-100 dark:bg-slate-800 p-1">
-                      {(['all', 'male', 'female'] as const).map((g) => (
-                        <button
-                          key={g}
-                          type="button"
-                          onClick={() => setOutfitGenderFilter(g)}
-                          className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition ${
-                            outfitGenderFilter === g
-                              ? 'bg-white dark:bg-slate-900 text-brand-600 dark:text-brand-400 shadow-xs'
-                              : 'text-slate-600 dark:text-slate-300'
-                          }`}
-                        >
-                          {g === 'all'
-                            ? isKm
-                              ? 'ទាំងអស់'
-                              : 'All'
-                            : g === 'male'
-                            ? isKm
-                              ? 'ប្រុស'
-                              : 'Male'
-                            : isKm
-                            ? 'ស្រី'
-                            : 'Female'}
-                        </button>
-                      ))}
-                    </div>
-
-                    <input
-                      ref={outfitInputRef}
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={(e) => {
-                        handleCustomOutfitChange(e.target.files?.[0]);
-                        e.target.value = '';
-                      }}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => outfitInputRef.current?.click()}
-                      className="btn-outline text-xs !py-1.5 !px-3 min-h-[36px]"
-                    >
-                      <ImagePlus className="w-3.5 h-3.5" />
-                      {t('photo.customOutfit')}
-                    </button>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-7 gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedTemplateId(null);
-                      setAttireId('none');
-                      setTryOnError(null);
-                    }}
-                    className={`flex flex-col items-center justify-center rounded-xl border p-2 text-center transition min-h-[112px] ${
-                      !selectedTemplateId && attireId === 'none'
-                        ? 'border-brand-500 bg-brand-50 dark:bg-brand-950/50 text-brand-700 dark:text-brand-300 ring-2 ring-brand-500/20'
-                        : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-slate-300'
-                    }`}
-                  >
-                    <Undo2 className="w-4 h-4 mb-1.5" />
-                    <span className="text-[11px] font-semibold leading-tight">
-                      {isKm ? 'អាវដើម' : 'Original'}
-                    </span>
-                  </button>
-
-                  {visibleOutfits.map((tpl) => {
-                    const selected = selectedTemplateId === tpl.id;
-                    return (
-                      <button
-                        key={tpl.id}
-                        type="button"
-                        data-testid={`outfit-card-${tpl.id}`}
-                        onClick={() => {
-                          setSelectedTemplateId(tpl.id);
-                          setAttireId('none');
-                          setCollarOffset(0);
-                          setOutfitScale(100);
-                          setTryOnError(null);
-                        }}
-                        title={isKm ? tpl.labelKm : tpl.labelEn}
-                        className={`group overflow-hidden rounded-xl border text-left transition ${
-                          selected
-                            ? 'border-brand-500 ring-2 ring-brand-500/25 bg-brand-50/40 dark:bg-brand-950/40'
-                            : 'border-slate-200 dark:border-slate-800 hover:border-brand-300'
-                        }`}
-                      >
-                        <div className="aspect-[3/3.6] w-full overflow-hidden bg-white dark:bg-slate-900">
-                          <img
-                            src={tpl.imageUrl}
-                            alt={isKm ? tpl.labelKm : tpl.labelEn}
-                            loading="lazy"
-                            className="w-full h-full object-cover object-top transition-transform duration-300 group-hover:scale-105"
-                          />
-                        </div>
-                        <div className="px-2 py-1.5 text-[10px] font-semibold truncate text-slate-700 dark:text-slate-200">
-                          {isKm ? tpl.labelKm : tpl.labelEn}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {customOutfitUrl && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedTemplateId('custom');
-                      setAttireId('none');
-                    }}
-                    className={`inline-flex items-center gap-2 px-3 py-2 rounded-xl border text-xs font-semibold transition ${
-                      selectedTemplateId === 'custom'
-                        ? 'border-brand-500 bg-brand-50 dark:bg-brand-950/50 text-brand-700 dark:text-brand-300'
-                        : 'border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
-                    }`}
-                  >
-                    <img
-                      src={customOutfitUrl}
-                      alt="Custom suit"
-                      className="w-6 h-6 rounded object-cover"
-                    />
-                    {t('photo.customOutfit')}
-                  </button>
-                )}
-
-                {selectedTemplateId !== null && (
-                  <div className="pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-3 gap-4">
-                    <label className="block text-xs">
-                      <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
-                        <span>{isKm ? 'ទីតាំងកអាវ' : 'Collar Height'}</span>
-                        <span className="tabular-nums">{collarOffset > 0 ? `+${collarOffset}` : collarOffset}%</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={-25}
-                        max={22}
-                        step={1}
-                        value={collarOffset}
-                        onChange={(e) => setCollarOffset(Number(e.target.value))}
-                        className="w-full accent-brand-500"
-                      />
-                    </label>
-
-                    <label className="block text-xs">
-                      <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
-                        <span>{isKm ? 'ឆ្វេង / ស្តាំ' : 'Left / Right'}</span>
-                        <span className="tabular-nums">{outfitPanX > 0 ? `+${outfitPanX}` : outfitPanX}%</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={-35}
-                        max={35}
-                        step={1}
-                        value={outfitPanX}
-                        onChange={(e) => setOutfitPanX(Number(e.target.value))}
-                        className="w-full accent-brand-500"
-                      />
-                    </label>
-
-                    <label className="block text-xs">
-                      <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
-                        <span>{isKm ? 'ទំហំឈុតអាវ' : 'Suit Scale'}</span>
-                        <span className="tabular-nums">{outfitScale}%</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={82}
-                        max={128}
-                        step={1}
-                        value={outfitScale}
-                        onChange={(e) => setOutfitScale(Number(e.target.value))}
-                        className="w-full accent-brand-500"
-                      />
-                    </label>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {activeTab === 'hairstyle' && (
-              <div className="space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                      {isKm ? 'ម៉ូតសក់ផ្លូវការពិត (AI Hairstyle)' : 'Photorealistic ID Hairstyles'}
-                    </h3>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                      {isKm
-                        ? 'ជ្រើសម៉ូតសក់ស្អាតផ្លូវការ រួចចុច "បង្កើតស្អាត + ប្តូរស្តាយ" ដើម្បីសំយោគលើមុខ។'
-                        : 'Select a neat formal hairstyle, then click Generate Studio & Style.'}
-                    </p>
-                  </div>
-
-                  <div>
-                    <input
-                      ref={hairstyleInputRef}
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={(e) => {
-                        handleCustomHairstyleChange(e.target.files?.[0]);
-                        e.target.value = '';
-                      }}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => hairstyleInputRef.current?.click()}
-                      className="btn-outline text-xs !py-1.5 !px-3 min-h-[36px]"
-                    >
-                      <ImagePlus className="w-3.5 h-3.5" />
-                      {isKm ? 'រូបម៉ូតសក់ផ្ទាល់ខ្លួន' : 'Custom Hair'}
-                    </button>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-6 gap-2.5">
-                  {studioCatalog.hairstyles.map((hair) => {
-                    const selected = hairstyleId === hair.id;
-                    if (hair.imageUrl) {
-                      return (
-                        <button
-                          key={hair.id}
-                          type="button"
-                          onClick={() => setHairstyleId(hair.id)}
-                          className={`group overflow-hidden rounded-xl border text-left transition ${
-                            selected
-                              ? 'border-rose-500 ring-2 ring-rose-500/25 bg-rose-50/40 dark:bg-rose-950/30'
-                              : 'border-slate-200 dark:border-slate-800 hover:border-rose-300'
-                          }`}
-                        >
-                          <div className="aspect-square w-full overflow-hidden bg-slate-100 dark:bg-slate-800">
-                            <img
-                              src={hair.imageUrl}
-                              alt={isKm ? hair.labelKm : hair.labelEn}
-                              loading="lazy"
-                              className="w-full h-full object-cover object-top group-hover:scale-105 transition-transform duration-300"
-                            />
-                          </div>
-                          <div className="px-2 py-1.5 text-[10px] font-semibold truncate text-slate-700 dark:text-slate-200">
-                            {isKm ? hair.labelKm : hair.labelEn}
-                          </div>
-                        </button>
-                      );
-                    }
-                    return (
-                      <button
-                        key={hair.id}
-                        type="button"
-                        onClick={() => setHairstyleId('none')}
-                        className={`flex flex-col items-center justify-center rounded-xl border p-2 text-center transition min-h-[104px] ${
-                          selected
-                            ? 'border-rose-500 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 ring-2 ring-rose-500/20'
-                            : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-slate-300'
-                        }`}
-                      >
-                        <Undo2 className="w-4 h-4 mb-1.5" />
-                        <span className="text-[11px] font-semibold leading-tight">
-                          {isKm ? hair.labelKm : hair.labelEn}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {activeTab === 'glasses' && (
-              <div className="space-y-4">
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                    {t('photo.eyeglasses')}
-                  </h3>
-                  {glassesId !== 'none' && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setGlassesOffsetX(0);
-                        setGlassesOffsetY(0);
-                        setGlassesScale(100);
-                      }}
-                      className="text-xs font-semibold text-brand-600 dark:text-brand-400 hover:underline"
-                    >
-                      {t('photo.resetPos')}
-                    </button>
-                  )}
-                </div>
-
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2.5">
-                  {studioCatalog.glasses.map((gl) => {
-                    const selected = glassesId === gl.id;
-                    if (gl.imageUrl) {
-                      return (
-                        <button
-                          key={gl.id}
-                          type="button"
-                          onClick={() => setGlassesId(gl.id)}
-                          className={`group flex flex-col items-stretch overflow-hidden rounded-xl border text-left transition ${
-                            selected
-                              ? 'bg-brand-50 dark:bg-brand-950/50 border-brand-500 text-brand-700 dark:text-brand-300 ring-2 ring-brand-500/20'
-                              : 'border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-brand-300'
-                          }`}
-                        >
-                          <div className="h-14 w-full bg-gradient-to-b from-amber-50/80 to-slate-100/90 dark:from-slate-800 dark:to-slate-900 flex items-center justify-center p-2">
-                            <img
-                              src={gl.imageUrl}
-                              alt={isKm ? gl.labelKm : gl.labelEn}
-                              loading="lazy"
-                              className="max-h-full max-w-full object-contain group-hover:scale-105 transition-transform duration-200"
-                            />
-                          </div>
-                          <span className="px-2.5 py-1.5 text-[11px] font-semibold truncate">
-                            {isKm ? gl.labelKm : gl.labelEn}
-                          </span>
-                        </button>
-                      );
-                    }
-                    return (
-                      <button
-                        key={gl.id}
-                        type="button"
-                        onClick={() => setGlassesId(gl.id)}
-                        className={`flex flex-col items-center justify-center gap-1.5 px-3 py-3 min-h-[76px] rounded-xl border text-center text-xs font-semibold transition ${
-                          selected
-                            ? 'bg-brand-50 dark:bg-brand-950/50 border-brand-500 text-brand-700 dark:text-brand-300 ring-2 ring-brand-500/20'
-                            : 'border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-900'
-                        }`}
-                      >
-                        <Undo2 className="w-4 h-4" />
-                        <span className="truncate">{isKm ? gl.labelKm : gl.labelEn}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {glassesId !== 'none' && (
-                  <div className="pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-3 gap-4">
-                    <label className="block text-xs">
-                      <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
-                        <span>{t('photo.glassesHeight')}</span>
-                        <span className="tabular-nums">{Math.round(glassesOffsetY * 100)}%</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={-0.3}
-                        max={0.3}
-                        step={0.01}
-                        value={glassesOffsetY}
-                        onChange={(e) => setGlassesOffsetY(Number(e.target.value))}
-                        className="w-full accent-brand-500"
-                      />
-                    </label>
-                    <label className="block text-xs">
-                      <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
-                        <span>{isKm ? 'ឆ្វេង / ស្តាំ' : 'Left / Right'}</span>
-                        <span className="tabular-nums">{Math.round(glassesOffsetX * 100)}%</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={-0.3}
-                        max={0.3}
-                        step={0.01}
-                        value={glassesOffsetX}
-                        onChange={(e) => setGlassesOffsetX(Number(e.target.value))}
-                        className="w-full accent-brand-500"
-                      />
-                    </label>
-                    <label className="block text-xs">
-                      <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
-                        <span>{t('photo.glassesSize')}</span>
-                        <span className="tabular-nums">{glassesScale}%</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={70}
-                        max={140}
-                        step={1}
-                        value={glassesScale}
-                        onChange={(e) => setGlassesScale(Number(e.target.value))}
-                        className="w-full accent-brand-500"
-                      />
-                    </label>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {activeTab === 'frame' && (
-              <div className="space-y-5">
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2 mb-3">
-                    <Frame className="w-4 h-4 text-brand-500" />
-                    {t('photo.frameStyle')}
-                  </h3>
-                  <div className="grid grid-cols-3 gap-2">
-                    {FRAME_PRESETS.map((frame) => (
-                      <button
-                        key={frame.id}
-                        type="button"
-                        onClick={() => setFrameId(frame.id)}
-                        className={`text-center px-3 py-2.5 min-h-[42px] rounded-xl border text-xs font-semibold transition ${
-                          frameId === frame.id
-                            ? 'bg-brand-50 dark:bg-brand-950/50 border-brand-500 text-brand-700 dark:text-brand-300'
-                            : 'border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-900'
-                        }`}
-                      >
-                        {isKm ? frame.labelKm : frame.labelEn}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="pt-4 border-t border-slate-100 dark:border-slate-800">
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2 mb-3">
-                    <Sliders className="w-4 h-4 text-brand-500" />
-                    {t('photo.adjustments')}
-                  </h3>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                    <label className="block text-xs">
-                      <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
-                        <span>{t('photo.zoom')}</span>
-                        <span className="tabular-nums">{Math.round(zoom * 100)}%</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={0.6}
-                        max={2.2}
-                        step={0.05}
-                        value={zoom}
-                        onChange={(e) => setZoom(Number(e.target.value))}
-                        className="w-full accent-brand-500"
-                      />
-                    </label>
-
-                    <label className="block text-xs">
-                      <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
-                        <span>{t('photo.brightness')}</span>
-                        <span className="tabular-nums">{brightness}%</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={75}
-                        max={130}
-                        step={1}
-                        value={brightness}
-                        onChange={(e) => setBrightness(Number(e.target.value))}
-                        className="w-full accent-brand-500"
-                      />
-                    </label>
-
-                    <label className="block text-xs">
-                      <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
-                        <span>{t('photo.contrast')}</span>
-                        <span className="tabular-nums">{contrast}%</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={75}
-                        max={130}
-                        step={1}
-                        value={contrast}
-                        onChange={(e) => setContrast(Number(e.target.value))}
-                        className="w-full accent-brand-500"
-                      />
-                    </label>
-
-                    <label className="block text-xs">
-                      <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
-                        <span>{t('photo.saturation')}</span>
-                        <span className="tabular-nums">{saturation}%</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={60}
-                        max={140}
-                        step={1}
-                        value={saturation}
-                        onChange={(e) => setSaturation(Number(e.target.value))}
-                        className="w-full accent-brand-500"
-                      />
-                    </label>
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-        </section>
-
-        {/* STREAMLINED LOWER WORKSPACE: Desktop shows Left Upload + Right Result; Mobile hides redundant Left Upload box and shows full-width Result + History */}
-        <div ref={resultSectionRef} className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Left Column: Hidden on Mobile (< lg), available on Desktop */}
-          <div
-            data-testid="desktop-left-upload-column"
-            className="hidden lg:block lg:col-span-5 space-y-4"
-          >
-            <div className="glass rounded-2xl shadow-soft p-4 sm:p-5 space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white">
-                    {isKm ? '១. បញ្ចូលរូបថត និងបង្កើតស្ទូឌីយោ' : '1. Upload Portrait & Generate'}
-                  </h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    {isKm
-                      ? 'Background ត្រូវបានកាត់ចេញដោយស្វ័យប្រវត្តិ (ឥតគិតថ្លៃ) មុនពេលបង្កើត។'
-                      : 'Background is removed automatically free of charge prior to AI styling.'}
-                  </p>
-                </div>
-              </div>
-
-              {/* Clean Upload Drop Card */}
-              <div
-                onClick={() => fileInputRef.current?.click()}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') fileInputRef.current?.click();
-                }}
-                className="rounded-2xl border-2 border-dashed border-slate-200 dark:border-slate-700 hover:border-brand-400 bg-slate-50/70 dark:bg-slate-900/60 p-3.5 flex items-center gap-3.5 cursor-pointer transition"
-              >
-                <div className="w-16 h-20 rounded-xl overflow-hidden bg-slate-200 dark:bg-slate-800 shrink-0 border border-slate-200 dark:border-slate-700">
-                  <img
-                    src={sourcePreviewUrl}
-                    alt={sourceName}
-                    className="w-full h-full object-cover object-top"
-                  />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
-                    {isKm ? 'ចុចដើម្បីជ្រើសរូបភាពថ្មី (PNG/JPG)' : 'Click to upload portrait (PNG/JPG)'}
-                  </div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                    {aiResultReady && !cutoutMask
-                      ? isKm
-                        ? '✓ រូបថត AI 4×6 រួចរាល់'
-                        : '✓ AI Studio 4×6 Ready'
-                      : cutoutMask
-                      ? isKm
-                        ? '✓ បានកាត់ Background រួចរាល់ (ឥតគិតថ្លៃ)'
-                        : '✓ Background cutout ready (Free)'
-                      : isKm
-                      ? 'កំពុងត្រៀមកាត់ Background...'
-                      : 'Preparing auto background cutout...'}
-                  </div>
-                </div>
-              </div>
-
-              {/* Primary Generate Action + Free BG Re-cut + Retouch */}
-              <div className="space-y-2.5">
-                <button
-                  type="button"
-                  onClick={handleOneClickStudioEnhance}
-                  disabled={!sourceImg || isProcessingAi}
-                  className="btn-primary w-full !py-3 text-sm font-bold shadow-sm disabled:opacity-60"
-                >
-                  <Sparkles className={`w-4 h-4 ${isProcessingAi ? 'animate-spin' : ''}`} />
-                  {isProcessingAi
-                    ? isKm
-                      ? 'កំពុងដំណើរការតាមបណ្តាញ...'
-                      : 'Generating Studio Photo...'
-                    : selectedTemplateId || hasHairstyleActive || hasGlassesActive
-                    ? isKm
-                      ? 'បង្កើតរូប 4×6 ស្អាត + ប្តូរស្តាយ'
-                      : 'Generate Studio Photo & Style'
-                    : isKm
-                    ? 'បង្កើតរូប 4×6 ស្អាត (១ ចុច)'
-                    : 'Generate Studio Photo'}
-                </button>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    data-testid="free-bg-cutout-btn"
-                    onClick={handleRemoveBackground}
-                    disabled={!sourceImg || isProcessingAi}
-                    className="btn-outline !py-2 text-xs font-semibold"
-                  >
-                    <Scissors className="w-3.5 h-3.5 text-brand-500" />
-                    {isRemovingBg
-                      ? isKm
-                        ? 'កំពុងកាត់...'
-                        : 'Cutting...'
-                      : isKm
-                      ? 'កាត់ BG ម្តងទៀត (ឥតគិត)'
-                      : 'Re-cut BG (Free)'}
-                  </button>
-
-                  {(cutoutMask || preTryOnImg) ? (
-                    <button
-                      type="button"
-                      onClick={handleRestoreOriginal}
-                      className="btn-outline !py-2 text-xs font-semibold"
-                    >
-                      <Undo2 className="w-3.5 h-3.5" />
-                      {t('photo.restoreBg')}
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={handleAiRetouchPortrait}
-                      disabled={!sourceImg || isProcessingAi}
-                      className="btn-outline !py-2 text-xs font-semibold"
-                    >
-                      <Sparkles className="w-3.5 h-3.5 text-indigo-500" />
-                      {t('photo.aiRetouch')}
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* Optional Free Cutout Brush Refine Controls */}
-              {cutoutMask && (
-                <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
-                      <Paintbrush className="w-3.5 h-3.5 text-brand-500" />
-                      {isKm ? 'កែគែមផ្ទៃក្រោយ (ជម្រើសបន្ថែម)' : 'Refine Cutout Edges'}
-                    </span>
-                    <div className="flex flex-wrap items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => setToolMode('locked')}
-                        className={`px-2 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 border transition ${
-                          toolMode === 'locked'
-                            ? 'bg-brand-600 text-white border-brand-600'
-                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                        }`}
-                      >
-                        <Lock className="w-3 h-3" />
-                        {isKm ? 'ចាក់សោរូប' : 'Lock'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setToolMode('erase')}
-                        className={`px-2 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 border transition ${
-                          toolMode === 'erase'
-                            ? 'bg-rose-600 text-white border-rose-600'
-                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                        }`}
-                      >
-                        <Eraser className="w-3 h-3" />
-                        {t('photo.brushErase')}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setToolMode('restore')}
-                        className={`px-2 py-1 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 border transition ${
-                          toolMode === 'restore'
-                            ? 'bg-emerald-600 text-white border-emerald-600'
-                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                        }`}
-                      >
-                        <Hand className="w-3 h-3" />
-                        {t('photo.brushRestore')}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <label className="block text-[11px]">
-                      <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
-                        <span>{t('photo.edgeSoftness')}</span>
-                        <span className="tabular-nums">{Math.round(edgeSoftness * 100)}%</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={0.05}
-                        max={0.6}
-                        step={0.02}
-                        value={edgeSoftness}
-                        onChange={(e) => setEdgeSoftness(Number(e.target.value))}
-                        className="w-full accent-brand-500"
-                      />
-                    </label>
-                    {toolMode !== 'locked' && (
-                      <label className="block text-[11px]">
-                        <div className="flex justify-between font-medium text-slate-600 dark:text-slate-300 mb-1">
-                          <span>{isKm ? 'ទំហំជក់' : 'Brush Size'}</span>
-                          <span className="tabular-nums">{brushRadius}px</span>
-                        </div>
-                        <input
-                          type="range"
-                          min={8}
-                          max={60}
-                          step={2}
-                          value={brushRadius}
-                          onChange={(e) => setBrushRadius(Number(e.target.value))}
-                          className="w-full accent-brand-500"
-                        />
-                      </label>
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Right Column (Full width on Mobile): Generated Locked Result Display + Network Progress Overlay + Export Bar */}
-          <div className="col-span-1 lg:col-span-7 space-y-4">
+        {/* STREAMLINED RESULT + PER-USER HISTORY (Result card shown ONLY once Generate starts/finishes or History loaded) */}
+        <div ref={resultSectionRef} className="max-w-4xl mx-auto space-y-5">
+          {(isProcessingAi || aiResultReady) && (
             <div className="glass rounded-2xl shadow-soft p-4 sm:p-5">
               {/* Top Stage Toolbar */}
               <div className="flex flex-wrap items-center justify-between gap-2 pb-3 mb-4 border-b border-slate-100 dark:border-slate-800">
@@ -3491,83 +2712,161 @@ export default function PhotoStudioPage() {
                 </button>
               </div>
             </div>
+          )}
 
-            {/* Per-User Studio Generation History (Free Reload & Print without re-charging AI) */}
-            <div
-              data-testid="studio-user-history"
-              className="glass rounded-2xl shadow-soft p-4 sm:p-5 border border-slate-200/80 dark:border-slate-800 space-y-3"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <History className="w-4 h-4 text-brand-500" />
-                  <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white">
-                    {isKm ? 'ប្រវត្តិរូបថតដែលបានបង្កើត' : 'Your Generated Photo History'}
-                  </h3>
-                </div>
-                <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {isKm
-                    ? 'រក្សាទុកតាមគណនី · ចុចដើម្បីទាញព្រីនឡើងវិញឥតគិតថ្លៃ'
-                    : 'Saved per account · Tap any photo to reload & print free'}
-                </span>
+          {/* Per-User Studio Generation History (Free Reload & Print without re-charging AI) */}
+          <div
+            data-testid="studio-user-history"
+            className="glass rounded-2xl shadow-soft p-4 sm:p-5 border border-slate-200/80 dark:border-slate-800 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <History className="w-4 h-4 text-brand-500" />
+                <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white">
+                  {isKm ? 'ប្រវត្តិរូបថតដែលបានបង្កើត' : 'Your Generated Photo History'}
+                </h3>
               </div>
-
-              {studioHistory.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-800 py-4 px-3 text-center text-xs text-slate-500 dark:text-slate-400">
-                  {isKm
-                    ? 'មិនទាន់មានប្រវត្តិរូបថតដែលបានបង្កើតនៅឡើយទេ — ក្រោយបង្កើតរូបរួច វានឹងរក្សាទុកដោយស្វ័យប្រវត្តិនៅទីនេះ។'
-                    : 'No generated photos saved yet — completed studio photos automatically save here for free reload & printing.'}
-                </div>
-              ) : (
-                <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2.5">
-                  {studioHistory.map((item) => (
-                    <div
-                      key={item.id}
-                      data-testid={`studio-history-item-${item.id}`}
-                      className="group relative rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSizeId(item.sizeId);
-                          setBgColor(item.bgColor);
-                          hasChargedCurrentPhotoRef.current = true;
-                          setAiResultReady(true);
-                          loadImageUrl(item.imageDataUrl, `history-${item.id}`, {
-                            updateNodePreview: false,
-                            autoRemoveBg: false,
-                          });
-                        }}
-                        className="w-full text-left block"
-                      >
-                        <div className="aspect-[3/4] w-full overflow-hidden bg-slate-100 dark:bg-slate-800">
-                          <img
-                            src={item.imageDataUrl}
-                            alt={item.label}
-                            className="w-full h-full object-cover object-top group-hover:scale-105 transition-transform duration-200"
-                          />
-                        </div>
-                        <div className="px-2 py-1 text-[10px] font-semibold truncate text-slate-700 dark:text-slate-200">
-                          {item.label}
-                        </div>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setStudioHistory(removeUserStudioHistoryItem(userHistoryKey, item.id))
-                        }
-                        aria-label={`Delete history item ${item.label}`}
-                        className="absolute top-1 right-1 p-1 rounded-lg bg-slate-900/70 text-white opacity-90 hover:bg-rose-600 transition"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                {isKm
+                  ? 'រក្សាទុកតាមគណនី · ចុចដើម្បីទាញព្រីនឡើងវិញឥតគិតថ្លៃ'
+                  : 'Saved per account · Tap any photo to reload & print free'}
+              </span>
             </div>
+
+            {studioHistory.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-800 py-4 px-3 text-center text-xs text-slate-500 dark:text-slate-400">
+                {isKm
+                  ? 'មិនទាន់មានប្រវត្តិរូបថតដែលបានបង្កើតនៅឡើយទេ — ក្រោយបង្កើតរូបរួច វានឹងរក្សាទុកដោយស្វ័យប្រវត្តិនៅទីនេះ។'
+                  : 'No generated photos saved yet — completed studio photos automatically save here for free reload & printing.'}
+              </div>
+            ) : (
+              <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2.5">
+                {studioHistory.map((item) => (
+                  <div
+                    key={item.id}
+                    data-testid={`studio-history-item-${item.id}`}
+                    className="group relative rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSizeId(item.sizeId);
+                        setBgColor(item.bgColor);
+                        hasChargedCurrentPhotoRef.current = true;
+                        setAiResultReady(true);
+                        loadImageUrl(item.imageDataUrl, `history-${item.id}`, {
+                          updateNodePreview: false,
+                          autoRemoveBg: false,
+                        });
+                      }}
+                      className="w-full text-left block"
+                    >
+                      <div className="aspect-[3/4] w-full overflow-hidden bg-slate-100 dark:bg-slate-800">
+                        <img
+                          src={item.imageDataUrl}
+                          alt={item.label}
+                          className="w-full h-full object-cover object-top group-hover:scale-105 transition-transform duration-200"
+                        />
+                      </div>
+                      <div className="px-2 py-1 text-[10px] font-semibold truncate text-slate-700 dark:text-slate-200">
+                        {item.label}
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setStudioHistory(removeUserStudioHistoryItem(userHistoryKey, item.id))
+                      }
+                      aria-label={`Delete history item ${item.label}`}
+                      className="absolute top-1 right-1 p-1 rounded-lg bg-slate-900/70 text-white opacity-90 hover:bg-rose-600 transition"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       </div>
+
+      {/* Animated Floating Modal Popover for Node 2 (Clothes/Hairstyle/Glasses) & Node 3 Manual Fine-Tune */}
+      <NodeStylePopover
+        activePopover={activeNodePopover}
+        isKm={isKm}
+        onClose={() => setActiveNodePopover(null)}
+        outfitGenderFilter={outfitGenderFilter}
+        setOutfitGenderFilter={setOutfitGenderFilter}
+        visibleOutfits={visibleOutfits}
+        selectedTemplateId={selectedTemplateId}
+        onSelectOriginalOutfit={() => {
+          setSelectedTemplateId(null);
+          setAttireId('none');
+          setNodeDragTarget('portrait');
+          setTryOnError(null);
+        }}
+        onSelectOutfit={(id) => {
+          setSelectedTemplateId(id);
+          setAttireId('none');
+          setCollarOffset(0);
+          setOutfitScale(100);
+          setNodeDragTarget('outfit');
+          setTryOnError(null);
+        }}
+        customOutfitUrl={customOutfitUrl}
+        onTriggerCustomOutfitUpload={() => outfitInputRef.current?.click()}
+        collarOffset={collarOffset}
+        setCollarOffset={setCollarOffset}
+        outfitPanX={outfitPanX}
+        setOutfitPanX={setOutfitPanX}
+        outfitScale={outfitScale}
+        setOutfitScale={setOutfitScale}
+        hairstyles={studioCatalog.hairstyles}
+        hairstyleId={hairstyleId}
+        onSelectHairstyle={(id) => setHairstyleId(id)}
+        onTriggerCustomHairUpload={() => hairstyleInputRef.current?.click()}
+        glassesList={studioCatalog.glasses}
+        glassesId={glassesId}
+        onSelectGlasses={(id) => {
+          setGlassesId(id);
+          setNodeDragTarget(id === 'none' ? 'portrait' : 'glasses');
+        }}
+        glassesOffsetX={glassesOffsetX}
+        setGlassesOffsetX={setGlassesOffsetX}
+        glassesOffsetY={glassesOffsetY}
+        setGlassesOffsetY={setGlassesOffsetY}
+        glassesScale={glassesScale}
+        setGlassesScale={setGlassesScale}
+        sizeId={sizeId}
+        setSizeId={setSizeId}
+        bodyShapeId={bodyShapeId}
+        setBodyShapeId={setBodyShapeId}
+        frameId={frameId}
+        setFrameId={setFrameId}
+        bgColor={bgColor}
+        setBgColor={setBgColor}
+        spotlight={spotlight}
+        setSpotlight={setSpotlight}
+        toolMode={toolMode}
+        setToolMode={setToolMode}
+        edgeSoftness={edgeSoftness}
+        setEdgeSoftness={setEdgeSoftness}
+        brushRadius={brushRadius}
+        setBrushRadius={setBrushRadius}
+        hasCutoutMask={Boolean(cutoutMask)}
+        isRemovingBg={isRemovingBg}
+        onReCutBgFree={() => void handleRemoveBackground()}
+        onRestoreOriginal={handleRestoreOriginal}
+        onResetPosition={resetPosition}
+        zoom={zoom}
+        setZoom={setZoom}
+        brightness={brightness}
+        setBrightness={setBrightness}
+        contrast={contrast}
+        setContrast={setContrast}
+        saturation={saturation}
+        setSaturation={setSaturation}
+      />
 
       <GenerateConfirmModal
         open={confirmGenerateOpen}

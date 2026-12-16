@@ -176,6 +176,21 @@ html {
   animation: eduNetFlow 0.55s linear infinite;
 }
 
+@keyframes eduPopoverEnter {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.animate-edu-popover {
+  animation: eduPopoverEnter 0.24s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
 .no-scrollbar {
   -ms-overflow-style: none;
   scrollbar-width: none;

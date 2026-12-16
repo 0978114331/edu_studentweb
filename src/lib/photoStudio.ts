@@ -244,6 +244,94 @@ export function resolveGenderSamplePortraits(
   ];
 }
 
+export interface NodeDefaultThumbnails {
+  outfitUrl: string;
+  hairstyleUrl: string;
+  glassesUrl: string;
+}
+
+/**
+ * Resolves real photorealistic thumbnail URLs for the Node 2 selector cards
+ * (preferring Admin custom uploads matching the active gender, then real catalog assets)
+ * so Node 2 cards never display generic placeholder line icons.
+ */
+export function resolveNodeCardDefaultThumbnails(
+  catalog: {
+    outfits: OutfitTemplate[];
+    hairstyles: HairstylePreset[];
+    glasses: EyeglassesPreset[];
+  },
+  activeGender: 'male' | 'female' = 'male'
+): NodeDefaultThumbnails {
+  const matchedOutfit =
+    catalog.outfits.find((o) => o.gender === activeGender && o.imageUrl) ??
+    catalog.outfits.find((o) => o.imageUrl) ??
+    PHOTO_OUTFIT_TEMPLATES[0];
+
+  const preferredHairId = activeGender === 'female' ? 'sleek-bob' : 'neat-side-part';
+  const matchedHair =
+    catalog.hairstyles.find((h) => Boolean(h.imageUrl) && !HAIRSTYLE_PRESETS.some((b) => b.id === h.id)) ??
+    catalog.hairstyles.find((h) => h.id === preferredHairId && Boolean(h.imageUrl)) ??
+    catalog.hairstyles.find((h) => Boolean(h.imageUrl)) ??
+    HAIRSTYLE_PRESETS[1];
+
+  const matchedGlasses =
+    catalog.glasses.find((g) => Boolean(g.imageUrl) && !EYEGLASSES_PRESETS.some((b) => b.id === g.id)) ??
+    catalog.glasses.find((g) => Boolean(g.imageUrl)) ??
+    EYEGLASSES_PRESETS[1];
+
+  return {
+    outfitUrl: matchedOutfit.imageUrl,
+    hairstyleUrl: matchedHair.imageUrl || '/assets/photo-studio/hair-neat-side-part.jpg',
+    glassesUrl: matchedGlasses.imageUrl || '/assets/photo-studio/glasses-bold-black.png',
+  };
+}
+
+export type StageDragTarget = 'portrait' | 'outfit' | 'glasses';
+
+export interface StageTransformSnapshot {
+  panX: number;
+  panY: number;
+  collarOffset: number;
+  outfitPanX: number;
+  glassesOffsetX: number;
+  glassesOffsetY: number;
+}
+
+/**
+ * Applies normalized pointer drag delta (dxNorm, dyNorm relative to stage width/height)
+ * cleanly to portrait, suit overlay, or glasses alignment with safe bounds.
+ */
+export function applyStageDragDelta(
+  target: StageDragTarget,
+  dxNorm: number,
+  dyNorm: number,
+  initial: StageTransformSnapshot
+): StageTransformSnapshot {
+  const safeDx = Number.isFinite(dxNorm) ? dxNorm : 0;
+  const safeDy = Number.isFinite(dyNorm) ? dyNorm : 0;
+
+  if (target === 'outfit') {
+    return {
+      ...initial,
+      outfitPanX: clampDragOffset(Math.round((initial.outfitPanX + safeDx * 100) * 10) / 10, -35, 35),
+      collarOffset: clampDragOffset(Math.round((initial.collarOffset + safeDy * 100) * 10) / 10, -25, 22),
+    };
+  }
+  if (target === 'glasses') {
+    return {
+      ...initial,
+      glassesOffsetX: clampDragOffset(initial.glassesOffsetX + safeDx, -0.3, 0.3),
+      glassesOffsetY: clampDragOffset(initial.glassesOffsetY + safeDy, -0.3, 0.3),
+    };
+  }
+  return {
+    ...initial,
+    panX: clampDragOffset(initial.panX + safeDx, -0.45, 0.45),
+    panY: clampDragOffset(initial.panY + safeDy, -0.45, 0.45),
+  };
+}
+
 export interface StudioHistoryItem {
   id: string;
   imageDataUrl: string;
