@@ -14,7 +14,8 @@ import { PWAConnectivityAndUpdate } from '@/components/PWAControls';
 import LandingPage from '@/pages/LandingPage';
 import CoursesPage from '@/pages/CoursesPage';
 import CourseDetailPage from '@/pages/CourseDetailPage';
-import CommunityPage from '@/pages/CommunityPage';
+import CommunityPage from './pages/Community';
+import ToolMore from '@/pages/ToolMore';
 import TeacherPortalPage from '@/pages/TeacherPortalPage';
 import ToolsPage from '@/pages/ToolsPage';
 import ToolDetailPage from '@/pages/ToolDetailPage';
@@ -58,7 +59,8 @@ function AppShell() {
           <Route path="/" element={<LandingPage />} />
           <Route path="/courses" element={<CoursesPage />} />
           <Route path="/courses/:id" element={<CourseDetailPage />} />
-          <Route path="/community" element={<CommunityPage />} />
+          <Route path="/community/" element={<CommunityPage />} />
+          <Route path="/toolmore" element={<ToolMore />} />
           <Route path="/teacher" element={<TeacherPortalPage />} />
           <Route path="/tools" element={<ToolsPage />} />
           <Route path="/tools/:slug" element={<ToolDetailPage />} />

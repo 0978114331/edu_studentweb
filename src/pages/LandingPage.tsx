@@ -29,6 +29,12 @@ import {
   Zap,
   Heart,
   QrCode,
+  PenLine,
+  Braces,
+  Layers,
+  Search as SearchIcon,
+  Palette,
+  Mic,
 } from 'lucide-react';
 import mascotAiTutorImg from '@/assets/images/mascot_ai_tutor_1796999803142.jpg';
 import FeaturedSection from '@/components/FeaturedSection';
@@ -201,7 +207,79 @@ export default function LandingPage() {
       descKm: 'បង្កើត QR code តាមចិត្ត',
       icon: QrCode,
       tone: 'bg-cyan-50 text-cyan-600 dark:bg-cyan-950/50 dark:text-cyan-400',
-      to: '/#qr-studio',
+      to: '/toolmore',
+    },
+    {
+      titleEn: 'AI Writing',
+      titleKm: 'AI Writing',
+      descEn: 'Draft essays and creative content',
+      descKm: 'Draft essays and creative content',
+      icon: PenLine,
+      tone: 'bg-rose-50 text-rose-600 dark:bg-rose-950/50 dark:text-rose-400',
+      to: '/tools/ai-writing',
+    },
+    {
+      titleEn: 'AI Coding Helper',
+      titleKm: 'AI Coding Helper',
+      descEn: 'Explain code and suggest improvements',
+      descKm: 'Explain code and suggest improvements',
+      icon: Braces,
+      tone: 'bg-sky-50 text-sky-600 dark:bg-sky-950/50 dark:text-sky-400',
+      to: '/tools/ai-coding-helper',
+    },
+    {
+      titleEn: 'AI Chat Assistant',
+      titleKm: 'AI Chat Assistant',
+      descEn: 'Get help with questions and ideas',
+      descKm: 'Get help with questions and ideas',
+      icon: MessageSquare,
+      tone: 'bg-blue-50 text-blue-600 dark:bg-blue-950/50 dark:text-blue-400',
+      to: '/tools/ai-chat',
+    },
+    {
+      titleEn: 'AI Quiz Generator',
+      titleKm: 'AI Quiz Generator',
+      descEn: 'Create quizzes from any topic',
+      descKm: 'Create quizzes from any topic',
+      icon: ListChecks,
+      tone: 'bg-orange-50 text-orange-600 dark:bg-orange-950/50 dark:text-orange-400',
+      to: '/tools/ai-quiz-generator',
+    },
+    {
+      titleEn: 'AI Flashcards',
+      titleKm: 'AI Flashcards',
+      descEn: 'Turn notes into study flashcards',
+      descKm: 'Turn notes into study flashcards',
+      icon: Layers,
+      tone: 'bg-fuchsia-50 text-fuchsia-600 dark:bg-fuchsia-950/50 dark:text-fuchsia-400',
+      to: '/tools/ai-flashcards',
+    },
+    {
+      titleEn: 'AI Research Assistant',
+      titleKm: 'AI Research Assistant',
+      descEn: 'Find and organize research sources',
+      descKm: 'Find and organize research sources',
+      icon: SearchIcon,
+      tone: 'bg-teal-50 text-teal-600 dark:bg-teal-950/50 dark:text-teal-400',
+      to: '/tools/ai-research',
+    },
+    {
+      titleEn: 'AI Image Generator',
+      titleKm: 'AI Image Generator',
+      descEn: 'Create images from text prompts',
+      descKm: 'Create images from text prompts',
+      icon: Palette,
+      tone: 'bg-violet-50 text-violet-600 dark:bg-violet-950/50 dark:text-violet-400',
+      to: '/tools/ai-image-generator',
+    },
+    {
+      titleEn: 'AI Voice Report',
+      titleKm: 'AI Voice Report',
+      descEn: 'Turn recordings into clear reports',
+      descKm: 'Turn recordings into clear reports',
+      icon: Mic,
+      tone: 'bg-lime-50 text-lime-700 dark:bg-lime-950/50 dark:text-lime-400',
+      to: '/tools/ai-voice-report',
     },
   ];
 
@@ -344,14 +422,14 @@ export default function LandingPage() {
                 {c('hero', 'badge', t('hero.slogan'))}
               </p>
               <h1
-                className={`text-3xl lg:text-4xl xl:text-[2.75rem] font-extrabold text-slate-900 dark:text-white ${
+                className={` text-3xl lg:text-4xl   xl:text-[2.75rem] font-extrabold text-slate-900 dark:text-white ${
                   isKm ? 'leading-[1.74] tracking-normal' : 'leading-[1.15] tracking-tight'
                 }`}
               >
                 {c('hero', 'title', t('hero.title'))}{' '}
-                <span className={`text-brand-600 dark:text-brand-400 ${isKm ? '' : 'inline-block'}`}>
+                <p className={`mt-7 text-brand-600 dark:text-brand-400 ${isKm ? '' : 'inline-block'}`}>
                   {c('hero', 'title.highlight', t('hero.title.highlight'))}
-                </span>
+                </p>
               </h1>
               <p className="mt-4 text-base text-slate-600 dark:text-slate-300 leading-relaxed max-w-xl">
                 {c('hero', 'subtitle', t('hero.desktopSub'))}
@@ -433,35 +511,52 @@ export default function LandingPage() {
             </div>
           </div>
 
-          {/* AI Tool Shortcut Row */}
-          <div className="mt-10 grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-3.5">
-            {quickTools.map((item, idx) => {
-              const Icon = item.icon;
-              return (
-                <Link
-                  key={item.titleEn}
-                  to={item.to}
-                  style={{ animationDelay: `${idx * 55}ms` }}
-                  className="card edu-desktop-lift animate-edu-reveal p-4 text-center flex flex-col items-center hover:border-brand-400 group"
-                >
-                  <div className={`grid place-items-center w-11 h-11 rounded-2xl ${item.tone} mb-2.5 group-hover:scale-110 group-hover:rotate-3 transition-transform duration-300`}>
-                    <Icon className="w-5 h-5" />
-                  </div>
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                    {isKm ? item.titleKm : item.titleEn}
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 line-clamp-2">
-                    {isKm ? item.descKm : item.descEn}
-                  </p>
-                </Link>
-              );
-            })}
-          </div>
         </div>
       </section>
 
-      <QRCodeStudio />
-      <HomeEverydayTools />
+      <section className="section py-8 md:py-10" aria-label={isKm ? 'ឧបករណ៍ AI' : 'AI tools'}>
+        <div className="mb-4 flex items-end justify-between gap-3">
+          <div>
+            <p className="text-xs font-bold uppercase tracking-wider text-brand-600 dark:text-brand-400">
+              {isKm ? 'ឧបករណ៍ AI' : 'AI tools'}
+            </p>
+            <h2 className="mt-1 text-xl font-extrabold sm:text-2xl">
+              {isKm ? 'ជ្រើសរើសឧបករណ៍របស់អ្នក' : 'Choose an AI tool'}
+            </h2>
+          </div>
+          <Link to="/tools" className="text-xs font-bold text-brand-600 hover:underline dark:text-brand-400">
+            {isKm ? 'មើលទាំងអស់' : 'View all'}
+          </Link>
+        </div>
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-7">
+          {quickTools.map((item, idx) => {
+            const Icon = item.icon;
+            return (
+              <Link
+                key={item.titleEn}
+                to={item.to}
+                style={{ animationDelay: `${idx * 45}ms` }}
+                className="card edu-desktop-lift animate-edu-reveal flex min-h-32 flex-col items-center p-3 text-center hover:border-brand-400 group sm:min-h-36 sm:p-4"
+              >
+                <div className={`grid h-10 w-10 place-items-center rounded-2xl ${item.tone} mb-2.5 transition-transform duration-300 group-hover:scale-110 group-hover:rotate-3 sm:h-11 sm:w-11`}>
+                  <Icon className="h-5 w-5" />
+                </div>
+                <h3 className="text-xs font-bold text-slate-900 dark:text-slate-100 sm:text-sm">
+                  {isKm ? item.titleKm : item.titleEn}
+                </h3>
+                <p className="mt-1 line-clamp-2 text-[11px] text-slate-500 dark:text-slate-400 sm:text-xs">
+                  {isKm ? item.descKm : item.descEn}
+                </p>
+              </Link>
+            );
+          })}
+        </div>
+        <div className="mt-5 flex justify-center">
+          <Link to="/toolmore" className="btn-outline !px-4 !py-2 text-xs">
+            {isKm ? 'ឧបករណ៍បន្ថែម' : 'More tools'}
+          </Link>
+        </div>
+      </section>
 
       {/* Continue Learning Progress Banner (when enrolled) */}
       {activeCourse && activeProgress && (

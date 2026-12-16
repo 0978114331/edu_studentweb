@@ -66,10 +66,10 @@ export default function BottomNav() {
       active: pathname.startsWith('/courses'),
     },
     {
-      to: '/community',
-      label: t('nav.community'),
-      icon: MessageSquare,
-      active: pathname.startsWith('/community'),
+      to: '/toolmore',
+      label: t('nav.toolMore'),
+      icon: Wrench,
+      // active: pathname.startsWith('/community'),
     },
   ];
 
@@ -268,7 +268,7 @@ export default function BottomNav() {
               <SheetLink
                 to="/assistant"
                 icon={Bot}
-                label={t('nav.aiTutor')}
+                label={t('nav.community')}
                 onSelect={() => setMenuOpen(false)}
               />
               <SheetLink

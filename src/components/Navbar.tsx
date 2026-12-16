@@ -51,8 +51,8 @@ export default function Navbar() {
     { label: t('nav.home'), to: '/' },
     { label: t('nav.courses'), to: '/courses' },
     { label: t('nav.tools'), to: '/tools' },
-    { label: t('nav.aiTutor'), to: '/assistant' },
     { label: t('nav.community'), to: '/community' },
+    { label: t('nav.toolMore'), to: '/toolmore' },
     { label: t('nav.pricing'), to: '/pricing' },
   ];
 
