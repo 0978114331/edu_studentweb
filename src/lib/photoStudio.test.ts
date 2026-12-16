@@ -3,6 +3,7 @@ import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  BODY_SHAPE_PRESETS,
   EYEGLASSES_PRESETS,
   FRAME_PRESETS,
   HAIRSTYLE_PRESETS,
@@ -20,6 +21,8 @@ import {
   createDemoPortraitDataUrl,
   mergeStudioTemplates,
   parseCustomStudioTemplates,
+  resolveBodyShapePreset,
+  resolveStudioFailoverOrder,
   shouldChargeStudioAction,
 } from './photoStudio';
 
@@ -46,6 +49,8 @@ test('photo size presets default to 4x6 and include physical cm dimensions for e
 test('photorealistic sample portraits and hairstyle presets exist on disk', () => {
   assert.ok(SAMPLE_PORTRAIT_PRESETS.length >= 2);
   assert.equal(createDemoPortraitDataUrl(), SAMPLE_PORTRAIT_PRESETS[0].imageUrl);
+  assert.ok(SAMPLE_PORTRAIT_PRESETS.some((s) => s.gender === 'male'));
+  assert.ok(SAMPLE_PORTRAIT_PRESETS.some((s) => s.gender === 'female'));
   for (const sample of SAMPLE_PORTRAIT_PRESETS) {
     const diskPath = path.join(process.cwd(), 'public', sample.imageUrl.replace(/^\//, ''));
     assert.equal(fs.existsSync(diskPath), true, `Missing sample portrait: ${diskPath}`);
@@ -60,15 +65,24 @@ test('photorealistic sample portraits and hairstyle presets exist on disk', () =
   }
 });
 
-test('formal outfit templates provide 8 transparent studio cutouts that exist on disk', () => {
-  assert.equal(PHOTO_OUTFIT_TEMPLATES.length, 8);
+test('formal outfit templates provide 6 photorealistic Male & Female fashion images on disk', () => {
+  assert.equal(PHOTO_OUTFIT_TEMPLATES.length, 6);
+  assert.ok(PHOTO_OUTFIT_TEMPLATES.some((o) => o.gender === 'male'));
+  assert.ok(PHOTO_OUTFIT_TEMPLATES.some((o) => o.gender === 'female'));
   for (const tpl of PHOTO_OUTFIT_TEMPLATES) {
-    assert.ok(tpl.imageUrl.startsWith('/assets/photo-studio/'));
-    assert.equal(tpl.isPreCutout, true);
-    assert.equal(tpl.collarTopFrac, 0);
+    assert.ok(tpl.imageUrl.startsWith('/assets/photo-studio/outfit_'));
+    assert.equal(tpl.imageUrl.endsWith('.jpg'), true);
     const diskPath = path.join(process.cwd(), 'public', tpl.imageUrl.replace(/^\//, ''));
-    assert.equal(fs.existsSync(diskPath), true, `Missing outfit asset: ${diskPath}`);
+    assert.equal(fs.existsSync(diskPath), true, `Missing photorealistic outfit asset: ${diskPath}`);
   }
+});
+
+test('body shape presets and silent 3-tier failover order are deterministic', () => {
+  assert.ok(BODY_SHAPE_PRESETS.length >= 5);
+  assert.equal(resolveBodyShapePreset('athletic').shoulderScale, 1.1);
+  assert.equal(resolveBodyShapePreset('slim').shoulderScale, 0.93);
+  assert.equal(resolveBodyShapePreset('unknown-id').id, 'standard');
+  assert.deepEqual(resolveStudioFailoverOrder(), ['openai', 'gemini', 'cloud']);
 });
 
 test('eyeglasses presets provide none plus 5 real transparent cutouts and streamlined frames', () => {
@@ -96,6 +110,7 @@ test('parseCustomStudioTemplates and mergeStudioTemplates combine Admin Supabase
       {
         id: 'c-outfit-1',
         category: 'outfit',
+        gender: 'female',
         labelEn: 'Khmer Silk Jacket',
         labelKm: 'អាវសូត្រខ្មែរ',
         imageUrl: 'https://example.com/silk.png',
@@ -103,20 +118,23 @@ test('parseCustomStudioTemplates and mergeStudioTemplates combine Admin Supabase
         createdAt: '2026-01-01T00:00:00Z',
       },
       {
-        id: 'c-hair-1',
-        category: 'hairstyle',
-        labelEn: 'Classic Waves',
-        labelKm: 'សក់រលក',
-        imageUrl: 'https://example.com/hair.jpg',
+        id: 'c-portrait-1',
+        category: 'portrait',
+        gender: 'male',
+        labelEn: 'Sample Male Graduate',
+        labelKm: 'គំរូនិស្សិតប្រុស',
+        imageUrl: 'https://example.com/male.jpg',
         createdAt: '2026-01-01T00:00:00Z',
       },
       { invalid: true },
     ])
   );
   assert.equal(items.length, 2);
+  assert.equal(items[0].gender, 'female');
+  assert.equal(items[1].gender, 'male');
   const merged = mergeStudioTemplates(items);
   assert.equal(merged.outfits.length, PHOTO_OUTFIT_TEMPLATES.length + 1);
-  assert.equal(merged.hairstyles.length, HAIRSTYLE_PRESETS.length + 1);
+  assert.equal(merged.portraits.length, SAMPLE_PORTRAIT_PRESETS.length + 1);
 });
 
 test('shouldChargeStudioAction charges at most once per portrait session and skips unlimited plans', () => {

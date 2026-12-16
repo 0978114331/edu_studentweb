@@ -3384,6 +3384,36 @@ CREATE POLICY "usage_logs_admin_select" ON usage_logs FOR SELECT TO authenticate
 DROP POLICY IF EXISTS "purchases_admin_select" ON purchases;
 CREATE POLICY "purchases_admin_select" ON purchases FOR SELECT TO authenticated USING (public.is_admin());
 
+CREATE TABLE IF NOT EXISTS edu_studio_templates (
+  id text PRIMARY KEY,
+  category text NOT NULL CHECK (category IN ('portrait', 'outfit', 'hairstyle', 'glasses')),
+  gender text NOT NULL DEFAULT 'unisex' CHECK (gender IN ('male', 'female', 'unisex')),
+  label_en text NOT NULL,
+  label_km text NOT NULL DEFAULT '',
+  image_url text NOT NULL,
+  description text DEFAULT '',
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE edu_studio_templates ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "edu_studio_templates_read" ON edu_studio_templates;
+CREATE POLICY "edu_studio_templates_read" ON edu_studio_templates FOR SELECT TO anon, authenticated USING (true);
+DROP POLICY IF EXISTS "edu_studio_templates_admin_insert" ON edu_studio_templates;
+CREATE POLICY "edu_studio_templates_admin_insert" ON edu_studio_templates FOR INSERT TO authenticated WITH CHECK (public.is_admin());
+DROP POLICY IF EXISTS "edu_studio_templates_admin_update" ON edu_studio_templates;
+CREATE POLICY "edu_studio_templates_admin_update" ON edu_studio_templates FOR UPDATE TO authenticated USING (public.is_admin()) WITH CHECK (public.is_admin());
+DROP POLICY IF EXISTS "edu_studio_templates_admin_delete" ON edu_studio_templates;
+CREATE POLICY "edu_studio_templates_admin_delete" ON edu_studio_templates FOR DELETE TO authenticated USING (public.is_admin());
+
+INSERT INTO storage.buckets (id, name, public)
+VALUES ('studio-assets', 'studio-assets', true)
+ON CONFLICT (id) DO UPDATE SET public = true;
+DROP POLICY IF EXISTS "studio_assets_public_read" ON storage.objects;
+CREATE POLICY "studio_assets_public_read" ON storage.objects FOR SELECT TO anon, authenticated USING (bucket_id = 'studio-assets');
+DROP POLICY IF EXISTS "studio_assets_admin_insert" ON storage.objects;
+CREATE POLICY "studio_assets_admin_insert" ON storage.objects FOR INSERT TO authenticated WITH CHECK (bucket_id = 'studio-assets' AND public.is_admin());
+DROP POLICY IF EXISTS "studio_assets_admin_delete" ON storage.objects;
+CREATE POLICY "studio_assets_admin_delete" ON storage.objects FOR DELETE TO authenticated USING (bucket_id = 'studio-assets' AND public.is_admin());
+
 INSERT INTO site_content (section, key, value_en, value_km) VALUES
 ('banner', 'title', 'Learn with EDU. Grow Every Day.', 'រៀនជាមួយ EDU អភិវឌ្ឍជំនាញជារៀងរាល់ថ្ងៃ'),
 ('banner', 'subtitle', 'Smart AI Learning Platform for Students & Teachers', 'វេទិកាសិក្សា AI ដ៏ឆ្លាតវៃសម្រាប់សិស្ស និងគ្រូបង្រៀន'),
