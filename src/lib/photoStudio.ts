@@ -62,10 +62,87 @@ export interface AttirePreset {
   labelKm: string;
 }
 
+export type StudioGender = 'male' | 'female' | 'unisex';
+
+export type BodyShapeId = 'standard' | 'slim' | 'athletic' | 'petite' | 'relaxed';
+
+export interface BodyShapePreset {
+  id: BodyShapeId;
+  labelEn: string;
+  labelKm: string;
+  fitDescEn: string;
+  fitDescKm: string;
+  shoulderScale: number;
+  collarAdjustPct: number;
+  promptHint: string;
+}
+
+export const BODY_SHAPE_PRESETS: BodyShapePreset[] = [
+  {
+    id: 'standard',
+    labelEn: 'Standard Balanced Fit',
+    labelKm: 'រាងស្តង់ដារសមសួន',
+    fitDescEn: 'Natural studio shoulder proportion (100%)',
+    fitDescKm: 'ទំហំស្មាស្តង់ដារធម្មជាតិ (100%)',
+    shoulderScale: 1,
+    collarAdjustPct: 0,
+    promptHint: 'standard balanced natural shoulder width and tailored formal drape',
+  },
+  {
+    id: 'slim',
+    labelEn: 'Slim Tailored Fit',
+    labelKm: 'រាងស្ដើងតូចច្រឡឹង',
+    fitDescEn: 'Narrower tapered shoulders & slim collar (93%)',
+    fitDescKm: 'ស្មារាងតូចស្រឡូន សមនឹងកអាវរាងតូច (93%)',
+    shoulderScale: 0.93,
+    collarAdjustPct: 1,
+    promptHint: 'slim tailored torso silhouette with slightly narrower fitted shoulders',
+  },
+  {
+    id: 'athletic',
+    labelEn: 'Athletic / Broad Shoulders',
+    labelKm: 'រាងធំស្មាទូលាយ',
+    fitDescEn: 'Structured wide shoulders & fuller chest (110%)',
+    fitDescKm: 'ស្មាទូលាយរឹងមាំ សមនឹងរាងធំ (110%)',
+    shoulderScale: 1.1,
+    collarAdjustPct: -1,
+    promptHint: 'athletic broad-shouldered build with structured jacket drape',
+  },
+  {
+    id: 'petite',
+    labelEn: 'Compact / Petite Frame',
+    labelKm: 'រាងតូចល្មម',
+    fitDescEn: 'Soft compact shoulder frame & higher collar (89%)',
+    fitDescKm: 'រាងតូចល្មម កអាវខ្ពស់បន្តិច (89%)',
+    shoulderScale: 0.89,
+    collarAdjustPct: 1.5,
+    promptHint: 'compact petite shoulder frame with clean proportional neckline',
+  },
+  {
+    id: 'relaxed',
+    labelEn: 'Relaxed Full Fit',
+    labelKm: 'រាងធំល្មមស្រួលពាក់',
+    fitDescEn: 'Comfortable wider cut & easy lapel drape (114%)',
+    fitDescKm: 'ឈុតរាងធំបន្តិច ស្រួលពាក់ធម្មជាតិ (114%)',
+    shoulderScale: 1.14,
+    collarAdjustPct: -1.5,
+    promptHint: 'relaxed fuller-cut formal fit with comfortable shoulder width',
+  },
+];
+
+export function resolveBodyShapePreset(id?: string | null): BodyShapePreset {
+  return BODY_SHAPE_PRESETS.find((b) => b.id === id) ?? BODY_SHAPE_PRESETS[0];
+}
+
+export function resolveStudioFailoverOrder(): readonly ['openai', 'gemini', 'cloud'] {
+  return ['openai', 'gemini', 'cloud'] as const;
+}
+
 export interface OutfitTemplate {
   id: string;
   labelEn: string;
   labelKm: string;
+  gender: StudioGender;
   imageUrl: string;
   description: string;
   collarTopFrac: number;
@@ -93,6 +170,7 @@ export interface SamplePortraitPreset {
   id: string;
   labelEn: string;
   labelKm: string;
+  gender?: StudioGender;
   imageUrl: string;
 }
 
@@ -101,11 +179,163 @@ export type StudioCustomTemplateCategory = 'portrait' | 'outfit' | 'hairstyle' |
 export interface StudioCustomTemplateItem {
   id: string;
   category: StudioCustomTemplateCategory;
+  gender?: StudioGender;
   labelEn: string;
   labelKm: string;
   imageUrl: string;
   description?: string;
   createdAt: string;
+}
+
+export const CUSTOM_STUDIO_TEMPLATES_STORAGE_KEY = 'edu_studio_custom_templates_v1';
+
+export function loadLocalCustomStudioTemplates(): StudioCustomTemplateItem[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    return parseCustomStudioTemplates(window.localStorage.getItem(CUSTOM_STUDIO_TEMPLATES_STORAGE_KEY));
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalCustomStudioTemplates(items: StudioCustomTemplateItem[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(CUSTOM_STUDIO_TEMPLATES_STORAGE_KEY, JSON.stringify(items));
+  } catch {
+    // Ignore localStorage quota issues gracefully
+  }
+}
+
+export interface GenderSampleSlot {
+  gender: 'male' | 'female';
+  preset: SamplePortraitPreset;
+  isAdminCustom: boolean;
+}
+
+/**
+ * Always returns strictly 2 portrait slots (Male & Female) for the header switcher.
+ * If Admin uploaded custom Male or Female sample portraits, the newest matching sample
+ * replaces that gender's button thumbnail rather than spawning extra duplicate buttons.
+ */
+export function resolveGenderSamplePortraits(
+  portraits: SamplePortraitPreset[]
+): [GenderSampleSlot, GenderSampleSlot] {
+  const defaultMale: SamplePortraitPreset =
+    SAMPLE_PORTRAIT_PRESETS.find((p) => p.id === 'sample-man') ?? SAMPLE_PORTRAIT_PRESETS[0];
+  const defaultFemale: SamplePortraitPreset =
+    SAMPLE_PORTRAIT_PRESETS.find((p) => p.id === 'sample-woman') ?? SAMPLE_PORTRAIT_PRESETS[1] ?? defaultMale;
+
+  const isBuiltIn = (id: string) => id === 'sample-man' || id === 'sample-woman';
+  const customMale = portraits.find((p) => !isBuiltIn(p.id) && p.gender === 'male');
+  const customFemale = portraits.find((p) => !isBuiltIn(p.id) && p.gender === 'female');
+
+  return [
+    {
+      gender: 'male',
+      preset: customMale ?? defaultMale,
+      isAdminCustom: Boolean(customMale),
+    },
+    {
+      gender: 'female',
+      preset: customFemale ?? defaultFemale,
+      isAdminCustom: Boolean(customFemale),
+    },
+  ];
+}
+
+export interface StudioHistoryItem {
+  id: string;
+  imageDataUrl: string;
+  sizeId: PhotoSizeId;
+  bgColor: string;
+  label: string;
+  createdAt: string;
+}
+
+export const STUDIO_HISTORY_STORAGE_PREFIX = 'edu_photo_studio_history_v1';
+export const MAX_STUDIO_HISTORY_ITEMS = 8;
+
+export function buildStudioHistoryStorageKey(userIdOrEmail?: string | null): string {
+  const normalized = (userIdOrEmail || 'guest').trim().toLowerCase() || 'guest';
+  return `${STUDIO_HISTORY_STORAGE_PREFIX}:${normalized}`;
+}
+
+export function parseStudioHistoryItems(raw?: string | null): StudioHistoryItem[] {
+  if (!raw || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((entry): entry is StudioHistoryItem => {
+        if (!entry || typeof entry !== 'object') return false;
+        const obj = entry as Record<string, unknown>;
+        return (
+          typeof obj.id === 'string' &&
+          typeof obj.imageDataUrl === 'string' &&
+          obj.imageDataUrl.length > 0 &&
+          typeof obj.createdAt === 'string'
+        );
+      })
+      .slice(0, MAX_STUDIO_HISTORY_ITEMS);
+  } catch {
+    return [];
+  }
+}
+
+export function loadUserStudioHistory(userIdOrEmail?: string | null): StudioHistoryItem[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const key = buildStudioHistoryStorageKey(userIdOrEmail);
+    return parseStudioHistoryItems(window.localStorage.getItem(key));
+  } catch {
+    return [];
+  }
+}
+
+export function saveUserStudioHistory(
+  userIdOrEmail: string | null | undefined,
+  items: StudioHistoryItem[]
+): void {
+  if (typeof window === 'undefined') return;
+  const key = buildStudioHistoryStorageKey(userIdOrEmail);
+  let candidate = items.slice(0, MAX_STUDIO_HISTORY_ITEMS);
+  // Gracefully trim oldest items if data URLs exceed localStorage quota
+  while (candidate.length >= 0) {
+    try {
+      if (candidate.length === 0) {
+        window.localStorage.removeItem(key);
+      } else {
+        window.localStorage.setItem(key, JSON.stringify(candidate));
+      }
+      return;
+    } catch {
+      if (candidate.length === 0) return;
+      candidate = candidate.slice(0, candidate.length - 1);
+    }
+  }
+}
+
+export function prependUserStudioHistoryItem(
+  userIdOrEmail: string | null | undefined,
+  newItem: StudioHistoryItem,
+  maxItems = MAX_STUDIO_HISTORY_ITEMS
+): StudioHistoryItem[] {
+  const existing = loadUserStudioHistory(userIdOrEmail).filter(
+    (item) => item.id !== newItem.id && item.imageDataUrl !== newItem.imageDataUrl
+  );
+  const next = [newItem, ...existing].slice(0, Math.max(1, maxItems));
+  saveUserStudioHistory(userIdOrEmail, next);
+  return next;
+}
+
+export function removeUserStudioHistoryItem(
+  userIdOrEmail: string | null | undefined,
+  itemId: string
+): StudioHistoryItem[] {
+  const next = loadUserStudioHistory(userIdOrEmail).filter((item) => item.id !== itemId);
+  saveUserStudioHistory(userIdOrEmail, next);
+  return next;
 }
 
 export const DEFAULT_SAMPLE_PORTRAIT_URL = '/assets/photo-studio/sample-portrait-man.jpg';
@@ -115,12 +345,14 @@ export const SAMPLE_PORTRAIT_PRESETS: SamplePortraitPreset[] = [
     id: 'sample-man',
     labelEn: 'Student Portrait (Male)',
     labelKm: 'រូបគំរូនិស្សិត (ប្រុស)',
+    gender: 'male',
     imageUrl: '/assets/photo-studio/sample-portrait-man.jpg',
   },
   {
     id: 'sample-woman',
     labelEn: 'Student Portrait (Female)',
     labelKm: 'រូបគំរូនិស្សិត (ស្រី)',
+    gender: 'female',
     imageUrl: '/assets/photo-studio/sample-portrait-woman.jpg',
   },
 ];
@@ -173,17 +405,23 @@ export function parseCustomStudioTemplates(rawJson?: string | null): StudioCusto
       'hairstyle',
       'glasses',
     ]);
-    return parsed.filter((item): item is StudioCustomTemplateItem => {
-      if (!item || typeof item !== 'object') return false;
-      const obj = item as Record<string, unknown>;
-      return (
-        typeof obj.id === 'string' &&
-        validCategories.has(obj.category as StudioCustomTemplateCategory) &&
-        typeof obj.labelEn === 'string' &&
-        typeof obj.imageUrl === 'string' &&
-        obj.imageUrl.length > 0
-      );
-    });
+    const validGenders = new Set<StudioGender>(['male', 'female', 'unisex']);
+    return parsed
+      .filter((item): item is StudioCustomTemplateItem => {
+        if (!item || typeof item !== 'object') return false;
+        const obj = item as Record<string, unknown>;
+        return (
+          typeof obj.id === 'string' &&
+          validCategories.has(obj.category as StudioCustomTemplateCategory) &&
+          typeof obj.labelEn === 'string' &&
+          typeof obj.imageUrl === 'string' &&
+          obj.imageUrl.length > 0
+        );
+      })
+      .map((item) => ({
+        ...item,
+        gender: validGenders.has(item.gender as StudioGender) ? item.gender : 'unisex',
+      }));
   } catch {
     return [];
   }
@@ -201,6 +439,7 @@ export function mergeStudioTemplates(customItems: StudioCustomTemplateItem[]): {
       id: i.id,
       labelEn: i.labelEn,
       labelKm: i.labelKm || i.labelEn,
+      gender: i.gender ?? 'unisex',
       imageUrl: i.imageUrl,
     }));
 
@@ -210,11 +449,12 @@ export function mergeStudioTemplates(customItems: StudioCustomTemplateItem[]): {
       id: i.id,
       labelEn: i.labelEn,
       labelKm: i.labelKm || i.labelEn,
+      gender: i.gender ?? 'unisex',
       imageUrl: i.imageUrl,
       description: i.description || i.labelEn,
-      collarTopFrac: 0,
-      throatDropFrac: 0.16,
-      isPreCutout: true,
+      collarTopFrac: 0.04,
+      throatDropFrac: 0.17,
+      isPreCutout: i.imageUrl.toLowerCase().includes('.png') || i.imageUrl.startsWith('data:image/png'),
     }));
 
   const customHairstyles: HairstylePreset[] = customItems
@@ -238,8 +478,8 @@ export function mergeStudioTemplates(customItems: StudioCustomTemplateItem[]): {
     }));
 
   return {
-    portraits: [...SAMPLE_PORTRAIT_PRESETS, ...customPortraits],
-    outfits: [...PHOTO_OUTFIT_TEMPLATES, ...customOutfits],
+    portraits: [...customPortraits, ...SAMPLE_PORTRAIT_PRESETS],
+    outfits: [...customOutfits, ...PHOTO_OUTFIT_TEMPLATES],
     hairstyles: [...HAIRSTYLE_PRESETS, ...customHairstyles],
     glasses: [...EYEGLASSES_PRESETS, ...customGlasses],
   };
@@ -247,84 +487,70 @@ export function mergeStudioTemplates(customItems: StudioCustomTemplateItem[]): {
 
 export const PHOTO_OUTFIT_TEMPLATES: OutfitTemplate[] = [
   {
-    id: 'white-lace-women',
-    labelEn: 'White Lace Blouse (Women)',
-    labelKm: 'អាវសប៉ាក់ផ្កា (នារី)',
-    imageUrl: '/assets/photo-studio/outfit-white-lace.png',
-    description: 'Elegant white embroidered floral lace high-neck blouse for women',
-    collarTopFrac: 0,
-    throatDropFrac: 0.11,
-    isPreCutout: true,
+    id: 'men-black-classic-suit',
+    labelEn: 'Men Black Suit · Black Tie',
+    labelKm: 'ឈុតខ្មៅផ្លូវការ + ក្រវ៉ាត់កខ្មៅ (ប្រុស)',
+    gender: 'male',
+    imageUrl: '/assets/photo-studio/outfit_men_black_suit_1797356497045.jpg',
+    description: 'Photorealistic classic black formal suit jacket with crisp white dress shirt and solid black silk tie',
+    collarTopFrac: 0.06,
+    throatDropFrac: 0.17,
+    isPreCutout: false,
   },
   {
-    id: 'navy-women-open-blazer',
-    labelEn: 'Navy Blazer (Women)',
-    labelKm: 'ឈុតអាវធំខៀវ កបើក (នារី)',
-    imageUrl: '/assets/photo-studio/outfit-navy-women-open.png',
-    description: 'Navy blue formal women blazer with crisp pointed white collar',
-    collarTopFrac: 0,
-    throatDropFrac: 0.21,
-    isPreCutout: true,
+    id: 'men-navy-royal-suit',
+    labelEn: 'Men Navy Suit · Blue Tie',
+    labelKm: 'ឈុតខៀវចាស់ + ក្រវ៉ាត់កខៀវ (ប្រុស)',
+    gender: 'male',
+    imageUrl: '/assets/photo-studio/outfit_men_navy_suit_1797356495762.jpg',
+    description: 'Photorealistic deep navy formal wool blazer with white collared shirt and royal blue satin tie',
+    collarTopFrac: 0.06,
+    throatDropFrac: 0.17,
+    isPreCutout: false,
   },
   {
-    id: 'black-classic-tie',
-    labelEn: 'Black Suit · Black Tie',
-    labelKm: 'ឈុតខ្មៅ + ក្រវ៉ាត់កខ្មៅ',
-    imageUrl: '/assets/photo-studio/outfit-black-classic.png',
-    description: 'Classic black formal suit with white dress shirt and solid black tie',
-    collarTopFrac: 0,
-    throatDropFrac: 0.16,
-    isPreCutout: true,
+    id: 'men-sky-shirt-tie',
+    labelEn: 'Men Sky Dress Shirt · Tie',
+    labelKm: 'អាវសាច់ក្រណាត់ខៀវ + ក្រវ៉ាត់ក (ប្រុស)',
+    gender: 'male',
+    imageUrl: '/assets/photo-studio/outfit_men_sky_shirt_1797356498486.jpg',
+    description: 'Photorealistic sky-blue formal collared dress shirt paired with slim charcoal necktie',
+    collarTopFrac: 0.06,
+    throatDropFrac: 0.17,
+    isPreCutout: false,
   },
   {
-    id: 'black-silver-tie',
-    labelEn: 'Black Suit · Silver Tie',
-    labelKm: 'ឈុតខ្មៅ + ក្រវ៉ាត់កប្រាក់',
-    imageUrl: '/assets/photo-studio/outfit-black-silver.png',
-    description: 'Sharp black formal suit with white dress shirt and silver satin tie',
-    collarTopFrac: 0,
-    throatDropFrac: 0.15,
-    isPreCutout: true,
+    id: 'women-navy-blazer',
+    labelEn: 'Women Navy Blazer · White Collar',
+    labelKm: 'ឈុតអាវធំខៀវ + កស (នារី)',
+    gender: 'female',
+    imageUrl: '/assets/photo-studio/outfit_women_navy_blazer_1797356499387.jpg',
+    description: 'Photorealistic tailored dark navy formal blazer with crisp white pointed-collar blouse for women',
+    collarTopFrac: 0.06,
+    throatDropFrac: 0.18,
+    isPreCutout: false,
   },
   {
-    id: 'navy-blue-tie',
-    labelEn: 'Navy Suit · Blue Tie',
-    labelKm: 'ឈុតខៀវចាស់ + ក្រវ៉ាត់កខៀវ',
-    imageUrl: '/assets/photo-studio/outfit-navy-blue-tie.png',
-    description: 'Deep navy formal suit with white collared shirt and royal blue necktie',
-    collarTopFrac: 0,
-    throatDropFrac: 0.16,
-    isPreCutout: true,
+    id: 'women-black-blazer',
+    labelEn: 'Women Black Blazer · White Shirt',
+    labelKm: 'ឈុតអាវធំខ្មៅ + អាវស (នារី)',
+    gender: 'female',
+    imageUrl: '/assets/photo-studio/outfit_women_black_blazer_1797356498394.jpg',
+    description: 'Photorealistic tailored black formal women blazer with crisp white silk collared shirt',
+    collarTopFrac: 0.06,
+    throatDropFrac: 0.18,
+    isPreCutout: false,
   },
   {
-    id: 'navy-plaid-tie',
-    labelEn: 'Navy Suit · Plaid Tie',
-    labelKm: 'ឈុតខៀវ + ក្រវ៉ាត់កការ៉ូ',
-    imageUrl: '/assets/photo-studio/outfit-navy-plaid-tie.png',
-    description: 'Classic navy formal blazer with white dress shirt and plaid blue tie',
-    collarTopFrac: 0,
-    throatDropFrac: 0.15,
-    isPreCutout: true,
-  },
-  {
-    id: 'black-maroon-tie',
-    labelEn: 'Black Suit · Maroon Tie',
-    labelKm: 'ឈុតខ្មៅ + ក្រវ៉ាត់កក្រហមចាស់',
-    imageUrl: '/assets/photo-studio/outfit-black-maroon-tie.png',
-    description: 'Classic black suit with white shirt and patterned maroon necktie',
-    collarTopFrac: 0,
-    throatDropFrac: 0.16,
-    isPreCutout: true,
-  },
-  {
-    id: 'sky-shirt-black-tie',
-    labelEn: 'Sky Shirt · Black Tie',
-    labelKm: 'អាវខៀវ + ក្រវ៉ាត់កខ្មៅ',
-    imageUrl: '/assets/photo-studio/outfit-sky-shirt-tie.png',
-    description: 'Light sky-blue collared dress shirt paired with slim black necktie',
-    collarTopFrac: 0,
-    throatDropFrac: 0.15,
-    isPreCutout: true,
+    id: 'women-white-blouse',
+    labelEn: 'Women Formal White Blouse',
+    labelKm: 'អាវសផ្លូវការស្អាត (នារី)',
+    gender: 'female',
+    imageUrl: '/assets/photo-studio/outfit_women_white_blouse_1797356497952.jpg',
+    description: 'Photorealistic crisp white collared formal blouse with subtle embroidery for women ID portraits',
+    collarTopFrac: 0.06,
+    throatDropFrac: 0.14,
+    isPreCutout: false,
   },
 ];
 
@@ -529,7 +755,7 @@ export function computeOutfitOverlayRect(
   const dw = dstW * 1.04 * scaleFactor;
   const dh = (dw / garmentW) * garmentH;
   const dx = (dstW - dw) / 2 + (outfitPanXPct / 100) * dstW;
-  const baseTop = dstH * 0.62;
+  const baseTop = dstH * 0.58;
   const dy = baseTop + (collarOffsetPct / 100) * dstH;
   return { dx, dy, dw, dh };
 }
@@ -650,8 +876,12 @@ export function buildOutfitGarmentCanvas(
     const bgR = (c1[0] + c2[0]) / 2;
     const bgG = (c1[1] + c2[1]) / 2;
     const bgB = (c1[2] + c2[2]) / 2;
+    const isNearWhiteStudioBg = bgR > 240 && bgG > 240 && bgB > 240;
+    const hardEraseDist = isNearWhiteStudioBg ? 24 : 46;
+    const maxBgDist = isNearWhiteStudioBg ? 42 : 68;
+    const expandDist = isNearWhiteStudioBg ? 30 : 56;
 
-    // Flood-fill outer studio backdrop (protecting center chest shirt zone from white-on-white bleed)
+    // Flood-fill outer studio backdrop (tighter threshold for bright white studio backdrops so light shirts never bleed)
     const total = srcW * cropH;
     const visited = new Uint8Array(total);
     const queue = new Int32Array(total);
@@ -685,20 +915,21 @@ export function buildOutfitGarmentCanvas(
     while (head < tail) {
       const pIdx = queue[head++];
       const dist = isBgPixel(pIdx);
-      if (dist > 68) continue;
+      if (dist > maxBgDist) continue;
 
       const px = pIdx % srcW;
       const py = Math.floor(pIdx / srcW);
 
-      // Protect center white shirt below throat opening
-      if (px > srcW * 0.35 && px < srcW * 0.65 && py > cropH * 0.16) {
+      // Protect center shirt/blouse zone below throat opening
+      if (px > srcW * 0.34 && px < srcW * 0.66 && py > cropH * 0.14) {
         continue;
       }
 
-      const alphaFactor = dist <= 48 ? 0 : Math.min(1, (dist - 48) / 20);
+      const alphaFactor =
+        dist <= hardEraseDist ? 0 : Math.min(1, (dist - hardEraseDist) / Math.max(1, maxBgDist - hardEraseDist));
       data[pIdx * 4 + 3] = Math.round(data[pIdx * 4 + 3] * alphaFactor);
 
-      if (dist <= 56) {
+      if (dist <= expandDist) {
         if (px > 0) enqueue(px - 1, py);
         if (px + 1 < srcW) enqueue(px + 1, py);
         if (py > 0) enqueue(px, py - 1);

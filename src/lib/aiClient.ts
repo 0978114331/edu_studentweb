@@ -261,14 +261,14 @@ export async function generateAiImage(params: {
   }
 
   if (!payload.imageDataUrl) {
-    throw new Error('OpenAI did not return an image.');
+    throw new Error('The image generation service did not return an image.');
   }
 
   return {
     imageDataUrl: payload.imageDataUrl,
     revisedPrompt: payload.revisedPrompt,
-    model: payload.model ?? 'gpt-image-2.5-flare',
-    engine: payload.engine ?? 'openai',
+    model: payload.model ?? 'studio-image',
+    engine: payload.engine ?? 'cloud',
   };
 }
 
@@ -279,10 +279,10 @@ export async function runVirtualTryOn(params: {
   hairstyleDataUrl?: string;
   hairstyleDescription?: string;
   glassesDescription?: string;
+  bodyShapeDescription?: string;
   bgHex: string;
   sizeLabel: string;
   mode?: 'tryon' | 'retouch';
-  preferredEngine?: 'auto' | 'gemini' | 'openai';
   signal?: AbortSignal;
 }): Promise<{ imageDataUrl: string; model: string; engine: string; fallbackFrom?: string }> {
   const response = await fetch('/api/ai/image', {
@@ -296,9 +296,9 @@ export async function runVirtualTryOn(params: {
       hairstyleDataUrl: params.hairstyleDataUrl,
       hairstyleDescription: params.hairstyleDescription,
       glassesDescription: params.glassesDescription,
+      bodyShapeDescription: params.bodyShapeDescription,
       bgHex: params.bgHex,
       sizeLabel: params.sizeLabel,
-      preferredEngine: params.preferredEngine ?? 'auto',
     }),
     signal: params.signal,
   });
@@ -326,8 +326,8 @@ export async function runVirtualTryOn(params: {
 
   return {
     imageDataUrl: payload.imageDataUrl,
-    model: payload.model ?? 'gemini-3.1-flash-lite-image',
-    engine: payload.engine ?? 'gemini',
+    model: payload.model ?? 'studio-ai',
+    engine: payload.engine ?? 'cloud',
     fallbackFrom: payload.fallbackFrom,
   };
 }
@@ -345,7 +345,10 @@ export async function transcribeVoiceAudio(params: {
 
   const contentType = response.headers.get('content-type') ?? '';
   if (!contentType.includes('application/json')) {
-    throw new Error('Voice transcription endpoint is unavailable.');
+    if (response.status === 413) {
+      throw new Error('Audio clip is too large for a single upload. Please record a shorter clip or split the audio.');
+    }
+    throw new Error(`Voice transcription endpoint returned status ${response.status}.`);
   }
 
   const payload = (await response.json().catch(() => ({}))) as {

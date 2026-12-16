@@ -382,6 +382,7 @@ export async function virtualTryOnGemini(params: {
   hairstyleDataUrl?: string;
   hairstyleDescription?: string;
   glassesDescription?: string;
+  bodyShapeDescription?: string;
   bgHex: string;
   sizeLabel: string;
   mode?: 'tryon' | 'retouch';
@@ -389,7 +390,7 @@ export async function virtualTryOnGemini(params: {
   const ai = getClient();
   const personPart = parseDataUrlParts(params.personDataUrl);
   if (!personPart) {
-    throw new Error('Invalid portrait image provided for Gemini Photo Studio.');
+    throw new Error('Invalid portrait image provided for Photo Studio.');
   }
 
   const outfitPart = params.outfitDataUrl ? parseDataUrlParts(params.outfitDataUrl) : null;
@@ -419,6 +420,10 @@ export async function virtualTryOnGemini(params: {
     'IDENTITY PRESERVATION: Keep the exact face geometry, eyes, eyebrows, nose, mouth, skin tone, and likeness of the person in Image #1 with 100% accuracy.',
     'STUDIO ENHANCEMENT: Fix phone-camera glare or uneven shadows with balanced softbox front lighting, clean posture symmetry, and sharp focus.',
   ];
+
+  if (params.bodyShapeDescription) {
+    instructions.push(`BODY FIT: Fit the torso, shoulders, and collar proportion cleanly as a ${params.bodyShapeDescription}.`);
+  }
 
   if (params.outfitDescription && params.mode !== 'retouch') {
     if (outfitRefLabel) {

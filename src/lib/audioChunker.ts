@@ -1,7 +1,7 @@
-export const MAX_RAW_UPLOAD_BYTES = Math.floor(3.2 * 1024 * 1024);
+export const MAX_RAW_UPLOAD_BYTES = Math.floor(2.9 * 1024 * 1024);
 export const MAX_VOICE_FILE_BYTES = 60 * 1024 * 1024;
 export const TARGET_VOICE_SAMPLE_RATE = 16000;
-export const MAX_CHUNK_SECONDS = 90;
+export const MAX_CHUNK_SECONDS = 60;
 
 export interface AudioChunkPayload {
   base64: string;
@@ -137,11 +137,11 @@ export async function chunkAudioBlobForTranscription(
       : undefined;
 
   if (!AudioCtx) {
-    if (blob.size <= 11 * 1024 * 1024) {
+    if (blob.size <= 3.1 * 1024 * 1024) {
       const base64 = await blobToBase64(blob);
       return [{ base64, mimeType: resolvedMime, part: 1, total: 1 }];
     }
-    throw new Error('Browser audio decoder unavailable for files larger than 10 MB.');
+    throw new Error('Browser audio decoder unavailable for files larger than 3 MB.');
   }
 
   const ctx = new AudioCtx();
@@ -186,7 +186,7 @@ export async function chunkAudioBlobForTranscription(
     }
     return payloads;
   } catch (err) {
-    if (blob.size <= 11 * 1024 * 1024) {
+    if (blob.size <= 3.1 * 1024 * 1024) {
       const base64 = await blobToBase64(blob);
       return [{ base64, mimeType: resolvedMime, part: 1, total: 1 }];
     }

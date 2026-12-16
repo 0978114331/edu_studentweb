@@ -448,6 +448,7 @@ export async function virtualTryOnOpenAi(params: {
   hairstyleDataUrl?: string;
   hairstyleDescription?: string;
   glassesDescription?: string;
+  bodyShapeDescription?: string;
   bgHex: string;
   sizeLabel: string;
   mode?: 'tryon' | 'retouch';
@@ -475,12 +476,17 @@ export async function virtualTryOnOpenAi(params: {
     ? `Fit clean, anti-reflective ${params.glassesDescription} naturally across the bridge of the nose and eyes.`
     : '';
 
+  const bodyFitClause = params.bodyShapeDescription
+    ? `Fit the shoulders, collar, and garment silhouette naturally as a ${params.bodyShapeDescription}.`
+    : '';
+
   const prompt = isRetouchOnly
     ? [
         `Transform and retouch the portrait into an authentic, ultra-crisp, balanced DSLR professional ${params.sizeLabel} studio ID photograph.`,
         'CRITICAL REALISM: 100% genuine studio DSLR photography with real skin texture — NEVER cartoon, illustration, CGI, or anime.',
         'Preserve the exact person facial identity, eyes, eyebrows, nose, mouth, glasses shape, hairstyle, and natural skin tone with 100% likeness.',
         'Fix imperfect lighting or phone selfie flaws: remove harsh reflections or screen glare on eyeglasses, gently even out shadows while keeping natural skin texture, straighten subtle head/shoulder posture symmetry, and ensure clothing looks neatly pressed.',
+        bodyFitClause,
         hairClause,
         glassesClause,
         `Replace the background completely with a smooth, even studio portrait backdrop in exact hex color ${params.bgHex} with soft three-point studio front lighting and sharp photographic focus.`,
@@ -494,6 +500,7 @@ export async function virtualTryOnOpenAi(params: {
         'Preserve the exact face, facial features, natural skin tone, eyes, and expression of the person in the FIRST image with 100% likeness.',
         'Upgrade studio quality naturally: reduce harsh glasses glare or uneven phone shadows, balance flattering softbox front studio lighting, and align posture cleanly.',
         `Replace their original clothing completely with the exact formal outfit shown in the SECOND image (${params.outfitDescription}) so no original collar or shirt shows underneath, seamlessly fitting the neck, collar, and shoulders naturally.`,
+        bodyFitClause,
         hairClause,
         glassesClause,
         `Set a completely smooth, even studio backdrop in exact color ${params.bgHex} with high-definition photographic sharpness.`,
@@ -508,6 +515,7 @@ export async function virtualTryOnOpenAi(params: {
         params.outfitDescription
           ? `Replace their clothing completely with ${params.outfitDescription}, naturally fitting the neck, crisp shirt collar, and blazer shoulders with zero remnants of the old shirt.`
           : 'Keep attire clean and neatly pressed.',
+        bodyFitClause,
         hairClause,
         glassesClause,
         `Set a smooth studio background in exact color ${params.bgHex} with clean soft front studio lighting.`,

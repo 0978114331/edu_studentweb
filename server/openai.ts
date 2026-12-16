@@ -446,40 +446,78 @@ export async function virtualTryOnOpenAi(params: {
   personDataUrl: string;
   outfitDataUrl?: string;
   outfitDescription: string;
+  hairstyleDataUrl?: string;
+  hairstyleDescription?: string;
+  glassesDescription?: string;
+  bodyShapeDescription?: string;
   bgHex: string;
   sizeLabel: string;
   mode?: 'tryon' | 'retouch';
 }): Promise<{ imageDataUrl: string; model: string }> {
   const apiKey = getOpenAiKey();
   const personBlob = decodeDataUrlToBlob(params.personDataUrl);
-  const isRetouchOnly = params.mode === 'retouch' && !params.outfitDataUrl;
+  const isRetouchOnly =
+    params.mode === 'retouch' && !params.outfitDataUrl && !params.hairstyleDataUrl;
   const outfitBlob =
     params.outfitDataUrl && params.mode !== 'retouch'
       ? decodeDataUrlToBlob(params.outfitDataUrl)
       : null;
+  const hairstyleBlob =
+    params.hairstyleDataUrl && params.mode !== 'retouch'
+      ? decodeDataUrlToBlob(params.hairstyleDataUrl)
+      : null;
+
+  const hairClause = params.hairstyleDescription
+    ? hairstyleBlob
+      ? `Also restyle the person's hair cleanly to match the neat realistic hairstyle reference (${params.hairstyleDescription}), preserving realistic hair strands and forehead proportions.`
+      : `Also neatly restyle the person's hair into: ${params.hairstyleDescription} with realistic hair texture.`
+    : 'Tidy stray hair flyaways cleanly around the edges.';
+
+  const glassesClause = params.glassesDescription
+    ? `Fit clean, anti-reflective ${params.glassesDescription} naturally across the bridge of the nose and eyes.`
+    : '';
+
+  const bodyFitClause = params.bodyShapeDescription
+    ? `Fit the shoulders, collar, and garment silhouette naturally as a ${params.bodyShapeDescription}.`
+    : '';
 
   const prompt = isRetouchOnly
     ? [
-        `Transform and retouch the portrait into a crisp, handsome, balanced professional ${params.sizeLabel} studio ID photograph.`,
+        `Transform and retouch the portrait into an authentic, ultra-crisp, balanced professional ${params.sizeLabel} studio ID photograph.`,
         'Preserve the exact person facial identity, eyes, eyebrows, nose, mouth, glasses shape, hairstyle, and natural skin tone with 100% likeness.',
         'Fix imperfect lighting or phone selfie flaws: remove harsh reflections or screen glare on eyeglasses, gently even out shadows and harsh blemishes while keeping natural skin texture, tidy stray hair flyaways cleanly around the edges, straighten subtle head/shoulder posture symmetry, and ensure clothing looks neatly pressed.',
+        bodyFitClause,
+        hairClause,
+        glassesClause,
         `Replace the background completely with a clean, smooth, even studio portrait backdrop in exact hex color ${params.bgHex} with soft three-point studio front lighting and sharp photographic focus.`,
-      ].join(' ')
+      ]
+        .filter(Boolean)
+        .join(' ')
     : outfitBlob
     ? [
         `Create a crisp, handsome, high-definition professional ${params.sizeLabel} studio ID portrait photo.`,
         'Preserve the exact face, facial features, natural skin tone, eyes, glasses frame, hair, and expression of the person in the FIRST image with 100% likeness.',
         'Upgrade studio quality naturally: reduce any harsh glasses glare or uneven phone shadows, balance flattering softbox front studio lighting, clean hair edges, and align posture cleanly.',
         `Replace their original clothing completely with the exact formal outfit shown in the SECOND image (${params.outfitDescription}) so no original collar or shirt shows underneath, seamlessly fitting the neck, collar, and shoulders naturally.`,
+        bodyFitClause,
+        hairClause,
+        glassesClause,
         `Set a completely smooth, even studio backdrop in exact color ${params.bgHex} with high-definition photographic sharpness.`,
-      ].join(' ')
+      ]
+        .filter(Boolean)
+        .join(' ')
     : [
         `Create a crisp, handsome, high-definition professional ${params.sizeLabel} studio ID portrait photo.`,
-        'Preserve the exact face, facial features, skin tone, eyes, hair, and expression of the person in the input image with 100% likeness.',
+        'Preserve the exact face, facial features, skin tone, eyes, and expression of the person in the input image with 100% likeness.',
         'Enhance studio lighting and cleanliness: soften harsh shadows or glasses glare, clean hair borders, and balance natural skin tones cleanly.',
         `Replace their clothing completely with ${params.outfitDescription}, naturally fitting the neck, crisp shirt collar, and blazer shoulders with zero remnants of the old shirt.`,
+        bodyFitClause,
+        hairClause,
+        glassesClause,
         `Set a smooth studio background in exact color ${params.bgHex} with clean soft front studio lighting.`,
-      ].join(' ');
+      ]
+        .filter(Boolean)
+        .join(' ');
 
   const candidateModels = [
     'gpt-image-2.5-sunburst',
@@ -498,6 +536,9 @@ export async function virtualTryOnOpenAi(params: {
     form.append('image[]', personBlob, 'person.png');
     if (outfitBlob) {
       form.append('image[]', outfitBlob, 'outfit.png');
+    }
+    if (hairstyleBlob) {
+      form.append('image[]', hairstyleBlob, 'hairstyle.png');
     }
     form.append('prompt', prompt);
 
