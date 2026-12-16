@@ -37,6 +37,13 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     load();
+    const handleSync = () => load();
+    window.addEventListener('focus', handleSync);
+    window.addEventListener('edu-studio-templates-updated', handleSync);
+    return () => {
+      window.removeEventListener('focus', handleSync);
+      window.removeEventListener('edu-studio-templates-updated', handleSync);
+    };
   }, []);
 
   function get(section: string, key: string, fallback?: string): string {

@@ -278,6 +278,9 @@ export default function StudioTemplatesManagerCard({
     setSaving(false);
     setItems(nextList);
     onSaved();
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('edu-studio-templates-updated'));
+    }
 
     if (cmsError) {
       setMsg({

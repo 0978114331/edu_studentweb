@@ -207,6 +207,137 @@ export function saveLocalCustomStudioTemplates(items: StudioCustomTemplateItem[]
   }
 }
 
+export interface GenderSampleSlot {
+  gender: 'male' | 'female';
+  preset: SamplePortraitPreset;
+  isAdminCustom: boolean;
+}
+
+/**
+ * Always returns strictly 2 portrait slots (Male & Female) for the header switcher.
+ * If Admin uploaded custom Male or Female sample portraits, the newest matching sample
+ * replaces that gender's button thumbnail rather than spawning extra duplicate buttons.
+ */
+export function resolveGenderSamplePortraits(
+  portraits: SamplePortraitPreset[]
+): [GenderSampleSlot, GenderSampleSlot] {
+  const defaultMale: SamplePortraitPreset =
+    SAMPLE_PORTRAIT_PRESETS.find((p) => p.id === 'sample-man') ?? SAMPLE_PORTRAIT_PRESETS[0];
+  const defaultFemale: SamplePortraitPreset =
+    SAMPLE_PORTRAIT_PRESETS.find((p) => p.id === 'sample-woman') ?? SAMPLE_PORTRAIT_PRESETS[1] ?? defaultMale;
+
+  const isBuiltIn = (id: string) => id === 'sample-man' || id === 'sample-woman';
+  const customMale = portraits.find((p) => !isBuiltIn(p.id) && p.gender === 'male');
+  const customFemale = portraits.find((p) => !isBuiltIn(p.id) && p.gender === 'female');
+
+  return [
+    {
+      gender: 'male',
+      preset: customMale ?? defaultMale,
+      isAdminCustom: Boolean(customMale),
+    },
+    {
+      gender: 'female',
+      preset: customFemale ?? defaultFemale,
+      isAdminCustom: Boolean(customFemale),
+    },
+  ];
+}
+
+export interface StudioHistoryItem {
+  id: string;
+  imageDataUrl: string;
+  sizeId: PhotoSizeId;
+  bgColor: string;
+  label: string;
+  createdAt: string;
+}
+
+export const STUDIO_HISTORY_STORAGE_PREFIX = 'edu_photo_studio_history_v1';
+export const MAX_STUDIO_HISTORY_ITEMS = 8;
+
+export function buildStudioHistoryStorageKey(userIdOrEmail?: string | null): string {
+  const normalized = (userIdOrEmail || 'guest').trim().toLowerCase() || 'guest';
+  return `${STUDIO_HISTORY_STORAGE_PREFIX}:${normalized}`;
+}
+
+export function parseStudioHistoryItems(raw?: string | null): StudioHistoryItem[] {
+  if (!raw || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((entry): entry is StudioHistoryItem => {
+        if (!entry || typeof entry !== 'object') return false;
+        const obj = entry as Record<string, unknown>;
+        return (
+          typeof obj.id === 'string' &&
+          typeof obj.imageDataUrl === 'string' &&
+          obj.imageDataUrl.length > 0 &&
+          typeof obj.createdAt === 'string'
+        );
+      })
+      .slice(0, MAX_STUDIO_HISTORY_ITEMS);
+  } catch {
+    return [];
+  }
+}
+
+export function loadUserStudioHistory(userIdOrEmail?: string | null): StudioHistoryItem[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const key = buildStudioHistoryStorageKey(userIdOrEmail);
+    return parseStudioHistoryItems(window.localStorage.getItem(key));
+  } catch {
+    return [];
+  }
+}
+
+export function saveUserStudioHistory(
+  userIdOrEmail: string | null | undefined,
+  items: StudioHistoryItem[]
+): void {
+  if (typeof window === 'undefined') return;
+  const key = buildStudioHistoryStorageKey(userIdOrEmail);
+  let candidate = items.slice(0, MAX_STUDIO_HISTORY_ITEMS);
+  // Gracefully trim oldest items if data URLs exceed localStorage quota
+  while (candidate.length >= 0) {
+    try {
+      if (candidate.length === 0) {
+        window.localStorage.removeItem(key);
+      } else {
+        window.localStorage.setItem(key, JSON.stringify(candidate));
+      }
+      return;
+    } catch {
+      if (candidate.length === 0) return;
+      candidate = candidate.slice(0, candidate.length - 1);
+    }
+  }
+}
+
+export function prependUserStudioHistoryItem(
+  userIdOrEmail: string | null | undefined,
+  newItem: StudioHistoryItem,
+  maxItems = MAX_STUDIO_HISTORY_ITEMS
+): StudioHistoryItem[] {
+  const existing = loadUserStudioHistory(userIdOrEmail).filter(
+    (item) => item.id !== newItem.id && item.imageDataUrl !== newItem.imageDataUrl
+  );
+  const next = [newItem, ...existing].slice(0, Math.max(1, maxItems));
+  saveUserStudioHistory(userIdOrEmail, next);
+  return next;
+}
+
+export function removeUserStudioHistoryItem(
+  userIdOrEmail: string | null | undefined,
+  itemId: string
+): StudioHistoryItem[] {
+  const next = loadUserStudioHistory(userIdOrEmail).filter((item) => item.id !== itemId);
+  saveUserStudioHistory(userIdOrEmail, next);
+  return next;
+}
+
 export const DEFAULT_SAMPLE_PORTRAIT_URL = '/assets/photo-studio/sample-portrait-man.jpg';
 
 export const SAMPLE_PORTRAIT_PRESETS: SamplePortraitPreset[] = [
@@ -624,7 +755,7 @@ export function computeOutfitOverlayRect(
   const dw = dstW * 1.04 * scaleFactor;
   const dh = (dw / garmentW) * garmentH;
   const dx = (dstW - dw) / 2 + (outfitPanXPct / 100) * dstW;
-  const baseTop = dstH * 0.62;
+  const baseTop = dstH * 0.58;
   const dy = baseTop + (collarOffsetPct / 100) * dstH;
   return { dx, dy, dw, dh };
 }

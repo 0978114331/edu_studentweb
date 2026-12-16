@@ -14,6 +14,7 @@ import {
   Glasses,
   Grid,
   Hand,
+  History,
   ImagePlus,
   Layers,
   Lock,
@@ -26,8 +27,10 @@ import {
   Sliders,
   Sparkles,
   SunMedium,
+  Trash2,
   Undo2,
   UserCheck,
+  XCircle,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useLang } from '@/context/LanguageContext';
@@ -37,6 +40,8 @@ import { findFallbackCatalogToolBySlug, isCatalogFallbackId } from '@/lib/toolCa
 import { downloadImageFile } from '@/lib/downloadImage';
 import { computeDpiForPhysicalSize, embedDpiInDataUrl } from '@/lib/imageDpi';
 import ImageSaveModal from '@/components/ImageSaveModal';
+import GenerateConfirmModal from '@/components/photo-studio/GenerateConfirmModal';
+import NodeStylePopover, { type NodePopoverKind } from '@/components/photo-studio/NodeStylePopover';
 import {
   BACKGROUND_PRESETS,
   BODY_SHAPE_PRESETS,
@@ -55,9 +60,13 @@ import {
   drawFrameOverlay,
   drawPortraitMaskedForSuit,
   loadLocalCustomStudioTemplates,
+  loadUserStudioHistory,
   mergeStudioTemplates,
   parseCustomStudioTemplates,
+  prependUserStudioHistoryItem,
+  removeUserStudioHistoryItem,
   resolveBodyShapePreset,
+  resolveGenderSamplePortraits,
   shouldChargeStudioAction,
   type AttirePresetId,
   type BodyShapeId,
@@ -67,6 +76,7 @@ import {
   type PhotoSizeId,
   type StudioCustomTemplateItem,
   type StudioGender,
+  type StudioHistoryItem,
 } from '@/lib/photoStudio';
 import {
   applyBrushStrokeToMask,
@@ -110,66 +120,84 @@ async function assetUrlToJpegDataUrl(url: string): Promise<string | undefined> {
 export default function PhotoStudioPage() {
   const { session, profile } = useAuth();
   const { lang, t } = useLang();
-  const { content } = useSiteContent();
+  const { content, refresh: refreshSiteContent } = useSiteContent();
   const isKm = lang === 'km';
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const outfitInputRef = useRef<HTMLInputElement>(null);
   const hairstyleInputRef = useRef<HTMLInputElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const nodeCutoutCanvasRef = useRef<HTMLCanvasElement>(null);
   const nodeOutputCanvasRef = useRef<HTMLCanvasElement>(null);
   const beforeCanvasRef = useRef<HTMLCanvasElement>(null);
   const stageBoxRef = useRef<HTMLDivElement>(null);
   const studioWorkspaceRef = useRef<HTMLDivElement>(null);
+  const resultSectionRef = useRef<HTMLDivElement>(null);
   const bodyShapeBoxRef = useRef<HTMLDivElement>(null);
   const hasChargedCurrentPhotoRef = useRef<boolean>(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   const [activeTab, setActiveTab] = useState<StudioTabId>('outfits');
+  const [activeNodePopover, setActiveNodePopover] = useState<NodePopoverKind>(null);
+  const [confirmGenerateOpen, setConfirmGenerateOpen] = useState<boolean>(false);
+  const [cancelledNotice, setCancelledNotice] = useState<string | null>(null);
   const [outfitGenderFilter, setOutfitGenderFilter] = useState<'all' | StudioGender>('all');
   const [compareMode, setCompareMode] = useState<boolean>(false);
   const [compareSplit, setCompareSplit] = useState<number>(50);
 
   const [remoteTableTemplates, setRemoteTableTemplates] = useState<StudioCustomTemplateItem[]>([]);
+  const [localTemplatesTick, setLocalTemplatesTick] = useState<number>(0);
+
+  const fetchRemoteTemplates = useCallback(async () => {
+    try {
+      const { data, error } = await supabase
+        .from('edu_studio_templates')
+        .select('id, category, gender, label_en, label_km, image_url, description, created_at')
+        .order('created_at', { ascending: false });
+      if (error || !Array.isArray(data)) return;
+      const mapped: StudioCustomTemplateItem[] = data
+        .filter((row) => typeof row.image_url === 'string' && row.image_url.trim().length > 0)
+        .map((row) => ({
+          id: String(row.id),
+          category:
+            row.category === 'portrait' ||
+            row.category === 'outfit' ||
+            row.category === 'hairstyle' ||
+            row.category === 'glasses'
+              ? row.category
+              : 'outfit',
+          gender:
+            row.gender === 'male' || row.gender === 'female' || row.gender === 'unisex'
+              ? row.gender
+              : 'unisex',
+          labelEn: String(row.label_en || 'Custom Style'),
+          labelKm: String(row.label_km || row.label_en || 'ម៉ូតផ្ទាល់ខ្លួន'),
+          imageUrl: String(row.image_url),
+          description: typeof row.description === 'string' ? row.description : '',
+          createdAt: typeof row.created_at === 'string' ? row.created_at : new Date().toISOString(),
+        }));
+      setRemoteTableTemplates(mapped);
+    } catch {
+      // Optional before SQL migration runs
+    }
+  }, []);
 
   useEffect(() => {
-    let active = true;
-    void (async () => {
-      try {
-        const { data, error } = await supabase
-          .from('edu_studio_templates')
-          .select('id, category, gender, label_en, label_km, image_url, description, created_at')
-          .order('created_at', { ascending: false });
-        if (!active || error || !Array.isArray(data)) return;
-        const mapped: StudioCustomTemplateItem[] = data
-          .filter((row) => typeof row.image_url === 'string' && row.image_url.trim().length > 0)
-          .map((row) => ({
-            id: String(row.id),
-            category:
-              row.category === 'portrait' ||
-              row.category === 'outfit' ||
-              row.category === 'hairstyle' ||
-              row.category === 'glasses'
-                ? row.category
-                : 'outfit',
-            gender:
-              row.gender === 'male' || row.gender === 'female' || row.gender === 'unisex'
-                ? row.gender
-                : 'unisex',
-            labelEn: String(row.label_en || 'Custom Style'),
-            labelKm: String(row.label_km || row.label_en || 'ម៉ូតផ្ទាល់ខ្លួន'),
-            imageUrl: String(row.image_url),
-            description: typeof row.description === 'string' ? row.description : '',
-            createdAt: typeof row.created_at === 'string' ? row.created_at : new Date().toISOString(),
-          }));
-        setRemoteTableTemplates(mapped);
-      } catch {
-        // Optional before SQL migration runs
-      }
-    })();
-    return () => {
-      active = false;
+    void fetchRemoteTemplates();
+    const handleSync = () => {
+      setLocalTemplatesTick((v) => v + 1);
+      refreshSiteContent();
+      void fetchRemoteTemplates();
     };
-  }, []);
+    window.addEventListener('edu-studio-templates-updated', handleSync);
+    window.addEventListener('storage', handleSync);
+    window.addEventListener('focus', handleSync);
+    return () => {
+      window.removeEventListener('edu-studio-templates-updated', handleSync);
+      window.removeEventListener('storage', handleSync);
+      window.removeEventListener('focus', handleSync);
+    };
+  }, [fetchRemoteTemplates, refreshSiteContent]);
 
   // Admin custom templates synced via Supabase site_content + edu_studio_templates + local fallback mirror
   const customStudioItems = useMemo(() => {
@@ -179,13 +207,27 @@ export default function PhotoStudioPage() {
     for (const item of [...remoteTableTemplates, ...cmsItems, ...localItems]) {
       merged.set(item.id, item);
     }
-    return Array.from(merged.values());
-  }, [content, remoteTableTemplates]);
+    return Array.from(merged.values()).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }, [content, remoteTableTemplates, localTemplatesTick]);
 
   const studioCatalog = useMemo(
     () => mergeStudioTemplates(customStudioItems),
     [customStudioItems]
   );
+
+  // Strictly 2 header buttons (Male / Female); Admin uploads replace thumbnail inside matching button
+  const genderSampleSlots = useMemo(
+    () => resolveGenderSamplePortraits(studioCatalog.portraits),
+    [studioCatalog.portraits]
+  );
+
+  const userHistoryKey = session?.user?.id || session?.user?.email || 'guest';
+  const [studioHistory, setStudioHistory] = useState<StudioHistoryItem[]>(() =>
+    loadUserStudioHistory(userHistoryKey)
+  );
+  useEffect(() => {
+    setStudioHistory(loadUserStudioHistory(userHistoryKey));
+  }, [userHistoryKey]);
 
   // Admin-managed Photo Studio quota state (BG removal stays 100% free)
   const [studioTool, setStudioTool] = useState<AITool | null>(() =>
@@ -261,23 +303,27 @@ export default function PhotoStudioPage() {
   const [brushRadius, setBrushRadius] = useState<number>(22);
   const brushActiveRef = useRef<boolean>(false);
 
-  const isProcessingAi = isRemovingBg || isAiBlendingOutfit || isAiRetouching;
+  const isProcessingAi = isAiBlendingOutfit || isAiRetouching;
 
   const activeBodyShape = useMemo(
     () => resolveBodyShapePreset(bodyShapeId),
     [bodyShapeId]
   );
 
-  // Close body shape combobox on outside click or Escape
+  // Close body shape combobox or active node popover on Escape
   useEffect(() => {
-    if (!bodyShapeOpen) return;
+    if (!bodyShapeOpen && !activeNodePopover && !confirmGenerateOpen) return;
     const handleOutside = (e: MouseEvent) => {
-      if (bodyShapeBoxRef.current && !bodyShapeBoxRef.current.contains(e.target as Node)) {
+      if (bodyShapeOpen && bodyShapeBoxRef.current && !bodyShapeBoxRef.current.contains(e.target as Node)) {
         setBodyShapeOpen(false);
       }
     };
     const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setBodyShapeOpen(false);
+      if (e.key === 'Escape') {
+        setBodyShapeOpen(false);
+        setActiveNodePopover(null);
+        setConfirmGenerateOpen(false);
+      }
     };
     document.addEventListener('mousedown', handleOutside);
     document.addEventListener('keydown', handleEsc);
@@ -285,7 +331,7 @@ export default function PhotoStudioPage() {
       document.removeEventListener('mousedown', handleOutside);
       document.removeEventListener('keydown', handleEsc);
     };
-  }, [bodyShapeOpen]);
+  }, [bodyShapeOpen, activeNodePopover, confirmGenerateOpen]);
 
   // Real progress indicator tracking active studio AI jobs
   useEffect(() => {
@@ -366,7 +412,7 @@ export default function PhotoStudioPage() {
       });
   }, [session?.user, studioTool?.id]);
 
-  const checkAndRecordStudioUsage = useCallback(async (): Promise<boolean> => {
+  const canStartStudioAction = useCallback((): boolean => {
     setQuotaError(null);
     if (!session?.user) {
       if (studioTool?.is_pro && freeQuotaLimit === 0) {
@@ -396,15 +442,6 @@ export default function PhotoStudioPage() {
       );
       return false;
     }
-
-    if (studioTool && !isCatalogFallbackId(studioTool.id)) {
-      await supabase.from('usage_logs').insert({
-        tool_id: studioTool.id,
-        user_id: session.user.id,
-      });
-    }
-    hasChargedCurrentPhotoRef.current = true;
-    setUsageToday((prev) => prev + 1);
     return true;
   }, [
     effectiveLimit,
@@ -414,8 +451,29 @@ export default function PhotoStudioPage() {
     quotaState.isUnlimited,
     quotaState.reachedLimit,
     session?.user,
-    studioTool,
+    studioTool?.is_pro,
   ]);
+
+  const recordStudioUsageSuccess = useCallback(async (): Promise<void> => {
+    if (!session?.user) return;
+    if (!shouldChargeStudioAction(hasChargedCurrentPhotoRef.current, quotaState.isUnlimited)) {
+      return;
+    }
+    if (studioTool && !isCatalogFallbackId(studioTool.id)) {
+      await supabase.from('usage_logs').insert({
+        tool_id: studioTool.id,
+        user_id: session.user.id,
+      });
+    }
+    hasChargedCurrentPhotoRef.current = true;
+    setUsageToday((prev) => prev + 1);
+  }, [quotaState.isUnlimited, session?.user, studioTool]);
+
+  const checkAndRecordStudioUsage = useCallback(async (): Promise<boolean> => {
+    if (!canStartStudioAction()) return false;
+    await recordStudioUsageSuccess();
+    return true;
+  }, [canStartStudioAction, recordStudioUsageSuccess]);
 
   // Free automatic segmentation helper (NEVER charges usage or blocks behind login)
   const runFreeBgCutout = useCallback(
@@ -688,6 +746,27 @@ export default function PhotoStudioPage() {
     return personCanvas.toDataURL('image/jpeg', 0.92);
   }, [bgColor, cutoutCanvas, edgeSoftness, runFreeBgCutout, sourceImg, spotlight]);
 
+  const saveResultToUserHistory = useCallback(
+    async (imageUrl: string, label: string) => {
+      try {
+        // Compress slightly for fast localStorage & account history reload without losing crisp 4x6 preview
+        const compactUrl = await assetUrlToJpegDataUrl(imageUrl);
+        const entry: StudioHistoryItem = {
+          id: `studio-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          imageDataUrl: compactUrl || imageUrl,
+          sizeId,
+          bgColor,
+          label,
+          createdAt: new Date().toISOString(),
+        };
+        setStudioHistory(prependUserStudioHistoryItem(userHistoryKey, entry));
+      } catch {
+        // Ignore history storage failures silently
+      }
+    },
+    [bgColor, sizeId, userHistoryKey]
+  );
+
   const handleAiVirtualTryOn = async () => {
     if (!sourceImg || isAiBlendingOutfit) return;
     const templateUrl =
@@ -700,15 +779,21 @@ export default function PhotoStudioPage() {
         : null;
 
     if (!templateUrl && !hairstyleUrl && glassesId === 'none' && attireId === 'none') return;
-    if (!(await checkAndRecordStudioUsage())) return;
+    if (!canStartStudioAction()) return;
 
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
     setIsAiBlendingOutfit(true);
     setTryOnError(null);
+    setCancelledNotice(null);
 
     try {
       const personDataUrl = await buildCleanCutoutPersonDataUrl();
+      if (controller.signal.aborted) return;
+
       const outfitDataUrl = templateUrl ? await assetUrlToJpegDataUrl(templateUrl) : undefined;
       const hairstyleDataUrl = hairstyleUrl ? await assetUrlToJpegDataUrl(hairstyleUrl) : undefined;
+      if (controller.signal.aborted) return;
 
       const outfitDescription =
         selectedTemplate?.description ||
@@ -738,12 +823,23 @@ export default function PhotoStudioPage() {
         bodyShapeDescription: activeBodyShape.promptHint,
         bgHex: bgColor,
         sizeLabel: activePreset.dimensionsCm,
+        signal: controller.signal,
       });
+
+      if (controller.signal.aborted) return;
+
+      // Only charge quota AFTER AI completes successfully
+      await recordStudioUsageSuccess();
+
+      const historyLabel =
+        (selectedTemplate ? (isKm ? selectedTemplate.labelKm : selectedTemplate.labelEn) : null) ||
+        activePreset.dimensionsCm;
 
       if (!preTryOnImg) {
         setPreTryOnImg(sourceImg);
       }
       setAiResultReady(true);
+      setActiveNodePopover(null);
       setSelectedTemplateId(null);
       setHairstyleId('none');
       setGlassesId('none');
@@ -755,23 +851,45 @@ export default function PhotoStudioPage() {
         updateNodePreview: false,
         autoRemoveBg: false,
       });
+      void saveResultToUserHistory(res.imageDataUrl, historyLabel);
+      resultSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     } catch (err) {
+      if (
+        controller.signal.aborted ||
+        (err instanceof Error && (err.name === 'AbortError' || err.message.toLowerCase().includes('abort')))
+      ) {
+        setCancelledNotice(
+          isKm
+            ? 'បានបោះបង់ការបង្កើតរូបភាព — មិនបានកាត់កូតា ឬលុយឡើយ។'
+            : 'Generation cancelled — zero credits charged.'
+        );
+        return;
+      }
       const msg = err instanceof Error ? err.message : 'Studio synthesis failed.';
       setTryOnError(formatFriendlyAiError(msg, isKm));
     } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
       setIsAiBlendingOutfit(false);
     }
   };
 
   const handleAiRetouchPortrait = async () => {
     if (!sourceImg || isAiRetouching) return;
-    if (!(await checkAndRecordStudioUsage())) return;
+    if (!canStartStudioAction()) return;
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
     setIsAiRetouching(true);
     setTryOnError(null);
     setBgError(null);
+    setCancelledNotice(null);
 
     try {
       const personDataUrl = await buildCleanCutoutPersonDataUrl();
+      if (controller.signal.aborted) return;
+
       const res = await runVirtualTryOn({
         mode: 'retouch',
         personDataUrl,
@@ -779,20 +897,43 @@ export default function PhotoStudioPage() {
         bodyShapeDescription: activeBodyShape.promptHint,
         bgHex: bgColor,
         sizeLabel: activePreset.dimensionsCm,
+        signal: controller.signal,
       });
+
+      if (controller.signal.aborted) return;
+
+      // Only charge quota AFTER AI completes successfully
+      await recordStudioUsageSuccess();
 
       if (!preTryOnImg) {
         setPreTryOnImg(sourceImg);
       }
       setAiResultReady(true);
+      setActiveNodePopover(null);
       loadImageUrl(res.imageDataUrl, `${sourceName}-retouch`, {
         updateNodePreview: false,
         autoRemoveBg: false,
       });
+      void saveResultToUserHistory(res.imageDataUrl, activePreset.dimensionsCm);
+      resultSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     } catch (err) {
+      if (
+        controller.signal.aborted ||
+        (err instanceof Error && (err.name === 'AbortError' || err.message.toLowerCase().includes('abort')))
+      ) {
+        setCancelledNotice(
+          isKm
+            ? 'បានបោះបង់ការបង្កើតរូបភាព — មិនបានកាត់កូតា ឬលុយឡើយ។'
+            : 'Generation cancelled — zero credits charged.'
+        );
+        return;
+      }
       const msg = err instanceof Error ? err.message : 'Studio photo retouch failed.';
       setBgError(formatFriendlyAiError(msg, isKm));
     } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
       setIsAiRetouching(false);
     }
   };
@@ -806,14 +947,34 @@ export default function PhotoStudioPage() {
     }
   };
 
-  // Unified 1-Click Studio Generate
-  const handleOneClickStudioEnhance = async () => {
+  // Opens confirmation prompt first so accidental clicks never start AI or charge quota
+  const handleOneClickStudioEnhance = () => {
+    if (!sourceImg || isProcessingAi) return;
+    setCancelledNotice(null);
+    setActiveNodePopover(null);
+    setConfirmGenerateOpen(true);
+  };
+
+  const executeConfirmedStudioGenerate = async () => {
+    setConfirmGenerateOpen(false);
     if (!sourceImg || isProcessingAi) return;
     if (selectedTemplateId !== null || hairstyleId !== 'none' || glassesId !== 'none') {
       await handleAiVirtualTryOn();
       return;
     }
     await handleAiRetouchPortrait();
+  };
+
+  const handleCancelAiGeneration = () => {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    setIsAiBlendingOutfit(false);
+    setIsAiRetouching(false);
+    setCancelledNotice(
+      isKm
+        ? 'បានបោះបង់ការបង្កើតរូបភាព — មិនបានកាត់កូតា ឬលុយឡើយ។'
+        : 'Generation cancelled — zero credits charged.'
+    );
   };
 
   const handleRestoreOriginal = () => {
@@ -991,15 +1152,23 @@ export default function PhotoStudioPage() {
     if (!ctx) return;
     renderComposition(ctx, canvas.width, canvas.height, showGuides);
 
-    const nodePreview = nodeOutputCanvasRef.current;
-    if (nodePreview) {
-      const previewScale = Math.min(1, 360 / Math.max(activePreset.widthPx, activePreset.heightPx));
-      nodePreview.width = Math.max(120, Math.round(activePreset.widthPx * previewScale));
-      nodePreview.height = Math.max(120, Math.round(activePreset.heightPx * previewScale));
-      const nCtx = nodePreview.getContext('2d');
-      if (nCtx) {
-        nCtx.clearRect(0, 0, nodePreview.width, nodePreview.height);
-        nCtx.drawImage(canvas, 0, 0, nodePreview.width, nodePreview.height);
+    const previewScale = Math.min(1, 360 / Math.max(activePreset.widthPx, activePreset.heightPx));
+    const pw = Math.max(120, Math.round(activePreset.widthPx * previewScale));
+    const ph = Math.max(120, Math.round(activePreset.heightPx * previewScale));
+
+    // Mirror staged composite cleanly into Node 3 (without guide lines) & Node 5
+    for (const previewCanvas of [nodeCutoutCanvasRef.current, nodeOutputCanvasRef.current]) {
+      if (!previewCanvas) continue;
+      previewCanvas.width = pw;
+      previewCanvas.height = ph;
+      const pCtx = previewCanvas.getContext('2d');
+      if (pCtx) {
+        pCtx.clearRect(0, 0, pw, ph);
+        if (previewCanvas === nodeCutoutCanvasRef.current && showGuides) {
+          renderComposition(pCtx, pw, ph, false);
+        } else {
+          pCtx.drawImage(canvas, 0, 0, pw, ph);
+        }
       }
     }
   }, [activePreset, renderComposition, showGuides]);
@@ -1269,9 +1438,9 @@ export default function PhotoStudioPage() {
     [activePreset]
   );
 
-  const jumpToStudioTab = (tabId: StudioTabId) => {
+  const jumpToStudioTab = (tabId: 'outfits' | 'hairstyle' | 'glasses') => {
     setActiveTab(tabId);
-    studioWorkspaceRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    setActiveNodePopover((prev) => (prev === tabId ? null : tabId));
   };
 
   const ringRadius = 28;
@@ -1342,17 +1511,31 @@ export default function PhotoStudioPage() {
               {t('photo.upload')}
             </button>
 
-            <div className="inline-flex items-center gap-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-1 overflow-x-auto max-w-full">
-              {studioCatalog.portraits.slice(0, 6).map((sample) => {
-                const active = sourceName === sample.id;
+            <div
+              data-testid="gender-sample-switcher"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-1"
+            >
+              {genderSampleSlots.map((slot) => {
+                const sample = slot.preset;
+                const active =
+                  sourcePreviewUrl === sample.imageUrl || sourceName === sample.id;
+                const shortLabel =
+                  slot.gender === 'male'
+                    ? isKm
+                      ? 'ប្រុស'
+                      : 'Male'
+                    : isKm
+                    ? 'ស្រី'
+                    : 'Female';
                 return (
                   <button
-                    key={sample.id}
+                    key={slot.gender}
                     type="button"
-                    data-testid={`sample-portrait-${sample.id}`}
+                    data-testid={`sample-portrait-${slot.gender}`}
                     onClick={() => {
                       setPreTryOnImg(null);
                       setTryOnError(null);
+                      setCancelledNotice(null);
                       loadImageUrl(sample.imageUrl, sample.id, {
                         resetCharge: true,
                         updateNodePreview: true,
@@ -1360,7 +1543,7 @@ export default function PhotoStudioPage() {
                       });
                     }}
                     title={isKm ? sample.labelKm : sample.labelEn}
-                    className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-xs font-semibold transition shrink-0 ${
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold transition shrink-0 ${
                       active
                         ? 'bg-brand-600 text-white shadow-sm'
                         : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -1368,14 +1551,10 @@ export default function PhotoStudioPage() {
                   >
                     <img
                       src={sample.imageUrl}
-                      alt={isKm ? sample.labelKm : sample.labelEn}
-                      className="w-6 h-6 rounded-md object-cover border border-white/50"
+                      alt={shortLabel}
+                      className="w-6 h-6 rounded-md object-cover object-top border border-white/50"
                     />
-                    <span className="hidden sm:inline max-w-[92px] truncate">
-                      {isKm
-                        ? sample.labelKm.replace(/រូបគំរូ.*?\(/, '').replace(')', '')
-                        : sample.labelEn.replace(/Student Portrait \(|\)/g, '')}
-                    </span>
+                    <span>{shortLabel}</span>
                   </button>
                 );
               })}
@@ -1439,11 +1618,13 @@ export default function PhotoStudioPage() {
             }}
           >
             <div className="grid grid-cols-2 lg:grid-cols-12 gap-3 lg:gap-1.5 items-center">
-              {/* Node 1: ORIGINAL PHOTO */}
+              {/* Node 1: ORIGINAL PHOTO (Clear short Upload CTA cue) */}
               <div className="col-span-1 lg:col-span-2">
                 <button
                   type="button"
+                  data-testid="node-original-upload-btn"
                   onClick={() => fileInputRef.current?.click()}
+                  title={sourceName}
                   className="w-full text-left rounded-2xl border-2 border-sky-400/90 bg-white dark:bg-slate-900 p-2.5 shadow-sm hover:shadow-md transition group"
                 >
                   <div className="flex items-center justify-between gap-1 mb-1.5">
@@ -1452,15 +1633,19 @@ export default function PhotoStudioPage() {
                     </span>
                     <ImagePlus className="w-3.5 h-3.5 text-sky-500 opacity-80 group-hover:opacity-100" />
                   </div>
-                  <div className="aspect-[3/4] w-full rounded-xl overflow-hidden bg-slate-100 dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700">
+                  <div className="aspect-[3/4] w-full rounded-xl overflow-hidden bg-slate-100 dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700 relative">
                     <img
                       src={sourcePreviewUrl}
                       alt={sourceName}
                       className="w-full h-full object-cover object-top"
                     />
                   </div>
-                  <div className="mt-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 truncate text-center">
-                    {sourceName}
+                  <div
+                    data-testid="node-original-upload-cue"
+                    className="mt-1.5 rounded-lg bg-sky-50 dark:bg-sky-950/50 border border-sky-200/80 dark:border-sky-800/70 px-2 py-1 text-[10px] sm:text-[11px] font-bold text-sky-700 dark:text-sky-300 truncate text-center flex items-center justify-center gap-1"
+                  >
+                    <ImagePlus className="w-3 h-3 shrink-0" />
+                    <span>{isKm ? 'ចុច Upload រូប' : 'Click to Upload'}</span>
                   </div>
                 </button>
               </div>
@@ -1702,13 +1887,15 @@ export default function PhotoStudioPage() {
                 </svg>
               </div>
 
-              {/* Node 3: AUTO BG CUTOUT PREVIEW (Renders transparent person cutout over bgColor, ZERO white box) */}
+              {/* Node 3: INTERACTIVE STAGING & MANUAL FINE-TUNE (Live composite canvas + Re-cut & Manual Edit triggers) */}
               <div className="col-span-2 sm:col-span-1 lg:col-span-2">
-                <button
-                  type="button"
+                <div
                   data-testid="node-bg-cutout-card"
-                  onClick={() => void handleRemoveBackground()}
-                  className="w-full text-left rounded-2xl border-2 border-indigo-400/90 bg-white dark:bg-slate-900 p-2.5 shadow-sm hover:shadow-md transition"
+                  className={`rounded-2xl border-2 bg-white dark:bg-slate-900 p-2.5 shadow-sm transition ${
+                    activeNodePopover === 'manual'
+                      ? 'border-indigo-500 ring-2 ring-indigo-500/20'
+                      : 'border-indigo-400/90'
+                  }`}
                 >
                   <div className="flex items-center justify-between gap-1 mb-1.5">
                     <span className="text-[10px] font-extrabold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
@@ -1718,37 +1905,57 @@ export default function PhotoStudioPage() {
                       {cutoutPreviewUrl ? (isKm ? 'ឥតគិតថ្លៃ · រួច' : 'FREE') : bgColor}
                     </span>
                   </div>
-                  <div
-                    className="aspect-[4/3.6] lg:aspect-[4/4.2] w-full rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 flex items-end justify-center relative"
-                    style={{
-                      background: spotlight
-                        ? `radial-gradient(circle at 50% 42%, ${bgColor}dd 0%, ${bgColor} 70%)`
-                        : bgColor,
-                    }}
+                  <button
+                    type="button"
+                    data-testid="node-bg-manual-trigger"
+                    onClick={() =>
+                      setActiveNodePopover((prev) => (prev === 'manual' ? null : 'manual'))
+                    }
+                    className="w-full aspect-[4/3.6] lg:aspect-[4/4.2] rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 flex items-center justify-center relative bg-slate-100 dark:bg-slate-800 group"
                   >
+                    <canvas
+                      ref={nodeCutoutCanvasRef}
+                      data-testid="node-bg-cutout-canvas"
+                      className="w-full h-full object-cover block"
+                    />
                     <img
                       data-testid="node-bg-cutout-img"
                       src={cutoutPreviewUrl || sourcePreviewUrl}
-                      alt="Transparent background cutout preview"
-                      className="w-full h-full object-cover object-top"
+                      alt=""
+                      className="hidden"
                     />
                     {isRemovingBg && (
                       <div className="absolute inset-0 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center text-[10px] font-bold text-white">
                         {isKm ? 'កំពុងកាត់ផ្ទៃ...' : 'Cutting BG...'}
                       </div>
                     )}
+                  </button>
+                  <div className="mt-1.5 grid grid-cols-2 gap-1">
+                    <button
+                      type="button"
+                      data-testid="node-recut-bg-btn"
+                      onClick={() => void handleRemoveBackground()}
+                      disabled={isRemovingBg}
+                      className="px-1.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-700 dark:text-slate-200 hover:border-indigo-400 truncate"
+                    >
+                      {isKm ? 'កាត់ BG ស្វ័យប្រវត្តិ' : 'Re-cut BG'}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="node-manual-adjust-btn"
+                      onClick={() =>
+                        setActiveNodePopover((prev) => (prev === 'manual' ? null : 'manual'))
+                      }
+                      className={`px-1.5 py-1 rounded-lg border text-[10px] font-bold truncate ${
+                        activeNodePopover === 'manual'
+                          ? 'bg-indigo-600 border-indigo-600 text-white'
+                          : 'bg-indigo-50 dark:bg-indigo-950/50 border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300'
+                      }`}
+                    >
+                      {isKm ? 'កែដោយដៃ' : 'Manual Edit'}
+                    </button>
                   </div>
-                  <div className="mt-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 truncate text-center">
-                    {activeBgPreset
-                      ? isKm
-                        ? activeBgPreset.nameKm
-                        : activeBgPreset.nameEn
-                      : isKm
-                      ? 'ពណ៌ផ្ទាល់ខ្លួន'
-                      : 'Custom Studio'}
-                    {spotlight ? (isKm ? ' · ពន្លឺស្អាត' : ' · Soft Light') : ''}
-                  </div>
-                </button>
+                </div>
               </div>
 
               {/* Node 4: STUDIO AI PROCESSOR (Zero provider names) */}
@@ -1854,6 +2061,18 @@ export default function PhotoStudioPage() {
                       ? 'បង្កើតស្អាត (១ ចុច)'
                       : 'Generate Studio'}
                   </button>
+
+                  {isProcessingAi && (
+                    <button
+                      type="button"
+                      data-testid="cancel-studio-ai"
+                      onClick={handleCancelAiGeneration}
+                      className="mt-2 w-full rounded-xl border border-rose-300 dark:border-rose-700 bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/60 text-xs font-bold py-2 px-3 inline-flex items-center justify-center gap-1.5 transition"
+                    >
+                      <XCircle className="w-3.5 h-3.5" />
+                      {isKm ? 'បោះបង់ (មិនកាត់លុយ)' : 'Cancel (0 Cost)'}
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -1916,6 +2135,92 @@ export default function PhotoStudioPage() {
               </div>
             </div>
 
+            {/* Inline Popover for Node 2 (Clothes/Hairstyle/Glasses) & Node 3 Manual Fine-Tune */}
+            <NodeStylePopover
+              activePopover={activeNodePopover}
+              isKm={isKm}
+              onClose={() => setActiveNodePopover(null)}
+              outfitGenderFilter={outfitGenderFilter}
+              setOutfitGenderFilter={setOutfitGenderFilter}
+              visibleOutfits={visibleOutfits}
+              selectedTemplateId={selectedTemplateId}
+              onSelectOriginalOutfit={() => {
+                setSelectedTemplateId(null);
+                setAttireId('none');
+                setTryOnError(null);
+              }}
+              onSelectOutfit={(id) => {
+                setSelectedTemplateId(id);
+                setAttireId('none');
+                setCollarOffset(0);
+                setOutfitScale(100);
+                setTryOnError(null);
+              }}
+              customOutfitUrl={customOutfitUrl}
+              onTriggerCustomOutfitUpload={() => outfitInputRef.current?.click()}
+              collarOffset={collarOffset}
+              setCollarOffset={setCollarOffset}
+              outfitPanX={outfitPanX}
+              setOutfitPanX={setOutfitPanX}
+              outfitScale={outfitScale}
+              setOutfitScale={setOutfitScale}
+              hairstyles={studioCatalog.hairstyles}
+              hairstyleId={hairstyleId}
+              onSelectHairstyle={(id) => setHairstyleId(id)}
+              onTriggerCustomHairUpload={() => hairstyleInputRef.current?.click()}
+              glassesList={studioCatalog.glasses}
+              glassesId={glassesId}
+              onSelectGlasses={(id) => setGlassesId(id)}
+              glassesOffsetX={glassesOffsetX}
+              setGlassesOffsetX={setGlassesOffsetX}
+              glassesOffsetY={glassesOffsetY}
+              setGlassesOffsetY={setGlassesOffsetY}
+              glassesScale={glassesScale}
+              setGlassesScale={setGlassesScale}
+              sizeId={sizeId}
+              setSizeId={setSizeId}
+              bodyShapeId={bodyShapeId}
+              setBodyShapeId={setBodyShapeId}
+              bgColor={bgColor}
+              setBgColor={setBgColor}
+              spotlight={spotlight}
+              setSpotlight={setSpotlight}
+              toolMode={toolMode}
+              setToolMode={setToolMode}
+              edgeSoftness={edgeSoftness}
+              setEdgeSoftness={setEdgeSoftness}
+              brushRadius={brushRadius}
+              setBrushRadius={setBrushRadius}
+              hasCutoutMask={Boolean(cutoutMask)}
+              isRemovingBg={isRemovingBg}
+              onReCutBgFree={() => void handleRemoveBackground()}
+              onRestoreOriginal={handleRestoreOriginal}
+              zoom={zoom}
+              setZoom={setZoom}
+              brightness={brightness}
+              setBrightness={setBrightness}
+              contrast={contrast}
+              setContrast={setContrast}
+            />
+
+            {cancelledNotice && (
+              <div
+                data-testid="studio-cancelled-notice"
+                className="mt-3 rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/95 dark:bg-amber-950/40 px-3.5 py-2 flex items-center justify-between gap-3"
+              >
+                <p className="text-xs font-semibold text-amber-800 dark:text-amber-200">
+                  {cancelledNotice}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setCancelledNotice(null)}
+                  className="text-xs font-bold text-amber-600 hover:text-amber-800"
+                >
+                  ×
+                </button>
+              </div>
+            )}
+
             {(bgError || tryOnError) && (
               <div className="mt-3 rounded-xl border border-rose-200 dark:border-rose-800/70 bg-rose-50/95 dark:bg-rose-950/50 px-3.5 py-2.5 flex items-start justify-between gap-3">
                 <p className="text-xs text-rose-700 dark:text-rose-300 leading-relaxed">
@@ -1936,11 +2241,55 @@ export default function PhotoStudioPage() {
           </div>
         </section>
 
-        {/* TOP CUSTOMIZATION DECK (Image 4 region): Size, Scrollable Body Shape Combo Box, BG Colors, Clothing, Hairstyle, Glasses, Frame */}
+        {/* ANIMATED VERTICAL NETWORK FLOW LINE -> RESULT WORKSPACE BELOW */}
+        <div
+          data-testid="vertical-network-connector"
+          className="flex flex-col items-center justify-center -mt-3 mb-3 pointer-events-none select-none"
+          aria-hidden="true"
+        >
+          <svg viewBox="0 0 120 44" className="w-28 h-11 overflow-visible">
+            <path
+              d="M 60 0 L 60 44"
+              fill="none"
+              stroke={isProcessingAi ? '#6366f1' : '#10b981'}
+              strokeOpacity={0.28}
+              strokeWidth="3"
+              strokeLinecap="round"
+            />
+            <path
+              d="M 60 0 L 60 44"
+              fill="none"
+              stroke={isProcessingAi ? '#38bdf8' : '#10b981'}
+              strokeWidth="2.5"
+              strokeDasharray="5 5"
+              strokeLinecap="round"
+              className={isProcessingAi ? 'animate-edu-net-flow-fast' : 'animate-edu-net-flow'}
+            />
+            <circle r={isProcessingAi ? 4.2 : 3.2} fill={isProcessingAi ? '#38bdf8' : '#10b981'}>
+              <animateMotion
+                dur={isProcessingAi ? '0.7s' : '1.6s'}
+                repeatCount="indefinite"
+                path="M 60 0 L 60 44"
+              />
+            </circle>
+          </svg>
+          <span className="px-2.5 py-0.5 -mt-1 rounded-full bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 text-[10px] font-bold text-emerald-600 dark:text-emerald-400 shadow-xs">
+            {isProcessingAi
+              ? isKm
+                ? 'កំពុងបញ្ជូនទិន្នន័យចូលលទ្ធផល...'
+                : 'Streaming Output...'
+              : isKm
+              ? 'លទ្ធផល 4×6 & ប្រវត្តិរូបថត'
+              : '4×6 Output & History'}
+          </span>
+        </div>
+
+        {/* DESKTOP ONLY CUSTOMIZATION DECK (Hidden on Mobile per request — handled inside Node 2/3 Popovers) */}
         <section
           ref={studioWorkspaceRef}
+          data-testid="desktop-customization-deck"
           aria-label={isKm ? 'ការកំណត់រូបថត 4×6' : 'Studio Customization Controls'}
-          className="mb-6 glass rounded-3xl shadow-soft border border-slate-200/80 dark:border-slate-800 overflow-visible"
+          className="hidden lg:block mb-6 glass rounded-3xl shadow-soft border border-slate-200/80 dark:border-slate-800 overflow-visible"
         >
           {/* Row 1: Size, Scrollable Body Shape Combo Box, Background Colors */}
           <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
@@ -2634,10 +2983,13 @@ export default function PhotoStudioPage() {
           </div>
         </section>
 
-        {/* STREAMLINED LOWER WORKSPACE (Image 3): Left Upload/Source + Generate vs Right Locked Result & Export */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Left Column: Portrait Upload, Quick Sample Cards, Free Cutout Refine & AI Actions */}
-          <div className="lg:col-span-5 space-y-4">
+        {/* STREAMLINED LOWER WORKSPACE: Desktop shows Left Upload + Right Result; Mobile hides redundant Left Upload box and shows full-width Result + History */}
+        <div ref={resultSectionRef} className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* Left Column: Hidden on Mobile (< lg), available on Desktop */}
+          <div
+            data-testid="desktop-left-upload-column"
+            className="hidden lg:block lg:col-span-5 space-y-4"
+          >
             <div className="glass rounded-2xl shadow-soft p-4 sm:p-5 space-y-4">
               <div className="flex items-center justify-between gap-2">
                 <div>
@@ -2674,7 +3026,11 @@ export default function PhotoStudioPage() {
                     {isKm ? 'ចុចដើម្បីជ្រើសរូបភាពថ្មី (PNG/JPG)' : 'Click to upload portrait (PNG/JPG)'}
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                    {cutoutMask
+                    {aiResultReady && !cutoutMask
+                      ? isKm
+                        ? '✓ រូបថត AI 4×6 រួចរាល់'
+                        : '✓ AI Studio 4×6 Ready'
+                      : cutoutMask
                       ? isKm
                         ? '✓ បានកាត់ Background រួចរាល់ (ឥតគិតថ្លៃ)'
                         : '✓ Background cutout ready (Free)'
@@ -2835,8 +3191,8 @@ export default function PhotoStudioPage() {
             </div>
           </div>
 
-          {/* Right Column: Generated Locked Result Display + Network Progress Overlay + Export Bar */}
-          <div className="lg:col-span-7">
+          {/* Right Column (Full width on Mobile): Generated Locked Result Display + Network Progress Overlay + Export Bar */}
+          <div className="col-span-1 lg:col-span-7 space-y-4">
             <div className="glass rounded-2xl shadow-soft p-4 sm:p-5">
               {/* Top Stage Toolbar */}
               <div className="flex flex-wrap items-center justify-between gap-2 pb-3 mb-4 border-b border-slate-100 dark:border-slate-800">
@@ -2945,7 +3301,7 @@ export default function PhotoStudioPage() {
                   {isProcessingAi && (
                     <div
                       data-testid="studio-network-overlay"
-                      className="absolute inset-0 z-20 bg-slate-950/90 backdrop-blur-md flex flex-col items-center justify-center p-4 text-white"
+                      className="absolute inset-0 z-20 bg-slate-950/90 flex flex-col items-center justify-center p-4 text-white"
                     >
                       <svg
                         viewBox="0 0 300 132"
@@ -3016,6 +3372,15 @@ export default function PhotoStudioPage() {
                           ? 'កំពុងបញ្ជូនទិន្នន័យរូបភាព ឈុត ម៉ូតសក់ និងផ្ទៃ តាមបណ្តាញ AI ស្វ័យប្រវត្តិ...'
                           : 'Transmitting portrait cutout, outfit drape, and 300 DPI print framing...'}
                       </p>
+                      <button
+                        type="button"
+                        data-testid="overlay-cancel-studio-ai"
+                        onClick={handleCancelAiGeneration}
+                        className="mt-3 px-4 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-lg transition"
+                      >
+                        <XCircle className="w-3.5 h-3.5" />
+                        {isKm ? 'បោះបង់ (មិនកាត់លុយ)' : 'Cancel Generation'}
+                      </button>
                     </div>
                   )}
                 </div>
@@ -3126,9 +3491,134 @@ export default function PhotoStudioPage() {
                 </button>
               </div>
             </div>
+
+            {/* Per-User Studio Generation History (Free Reload & Print without re-charging AI) */}
+            <div
+              data-testid="studio-user-history"
+              className="glass rounded-2xl shadow-soft p-4 sm:p-5 border border-slate-200/80 dark:border-slate-800 space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <History className="w-4 h-4 text-brand-500" />
+                  <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white">
+                    {isKm ? 'ប្រវត្តិរូបថតដែលបានបង្កើត' : 'Your Generated Photo History'}
+                  </h3>
+                </div>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {isKm
+                    ? 'រក្សាទុកតាមគណនី · ចុចដើម្បីទាញព្រីនឡើងវិញឥតគិតថ្លៃ'
+                    : 'Saved per account · Tap any photo to reload & print free'}
+                </span>
+              </div>
+
+              {studioHistory.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-800 py-4 px-3 text-center text-xs text-slate-500 dark:text-slate-400">
+                  {isKm
+                    ? 'មិនទាន់មានប្រវត្តិរូបថតដែលបានបង្កើតនៅឡើយទេ — ក្រោយបង្កើតរូបរួច វានឹងរក្សាទុកដោយស្វ័យប្រវត្តិនៅទីនេះ។'
+                    : 'No generated photos saved yet — completed studio photos automatically save here for free reload & printing.'}
+                </div>
+              ) : (
+                <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2.5">
+                  {studioHistory.map((item) => (
+                    <div
+                      key={item.id}
+                      data-testid={`studio-history-item-${item.id}`}
+                      className="group relative rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSizeId(item.sizeId);
+                          setBgColor(item.bgColor);
+                          hasChargedCurrentPhotoRef.current = true;
+                          setAiResultReady(true);
+                          loadImageUrl(item.imageDataUrl, `history-${item.id}`, {
+                            updateNodePreview: false,
+                            autoRemoveBg: false,
+                          });
+                        }}
+                        className="w-full text-left block"
+                      >
+                        <div className="aspect-[3/4] w-full overflow-hidden bg-slate-100 dark:bg-slate-800">
+                          <img
+                            src={item.imageDataUrl}
+                            alt={item.label}
+                            className="w-full h-full object-cover object-top group-hover:scale-105 transition-transform duration-200"
+                          />
+                        </div>
+                        <div className="px-2 py-1 text-[10px] font-semibold truncate text-slate-700 dark:text-slate-200">
+                          {item.label}
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setStudioHistory(removeUserStudioHistoryItem(userHistoryKey, item.id))
+                        }
+                        aria-label={`Delete history item ${item.label}`}
+                        className="absolute top-1 right-1 p-1 rounded-lg bg-slate-900/70 text-white opacity-90 hover:bg-rose-600 transition"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </div>
+
+      <GenerateConfirmModal
+        open={confirmGenerateOpen}
+        isKm={isKm}
+        portraitUrl={cutoutPreviewUrl || sourcePreviewUrl}
+        sizeLabel={activePreset.dimensionsCm}
+        bgColor={bgColor}
+        bgName={
+          activeBgPreset
+            ? isKm
+              ? activeBgPreset.nameKm
+              : activeBgPreset.nameEn
+            : bgColor
+        }
+        outfitLabel={
+          selectedTemplateId === 'custom'
+            ? t('photo.customOutfit')
+            : selectedTemplate
+            ? isKm
+              ? selectedTemplate.labelKm
+              : selectedTemplate.labelEn
+            : isKm
+            ? 'អាវដើម'
+            : 'Original'
+        }
+        hairstyleLabel={
+          hairstyleId === 'custom'
+            ? isKm
+              ? 'ម៉ូតសក់ផ្ទាល់ខ្លួន'
+              : 'Custom Hair'
+            : selectedHairstyle
+            ? isKm
+              ? selectedHairstyle.labelKm
+              : selectedHairstyle.labelEn
+            : isKm
+            ? 'ម៉ូតសក់ដើម'
+            : 'Original Hair'
+        }
+        glassesLabel={
+          selectedGlassesPreset
+            ? isKm
+              ? selectedGlassesPreset.labelKm
+              : selectedGlassesPreset.labelEn
+            : isKm
+            ? 'គ្មានវែនតា'
+            : 'No Glasses'
+        }
+        bodyShapeLabel={isKm ? activeBodyShape.labelKm : activeBodyShape.labelEn}
+        onConfirm={() => void executeConfirmedStudioGenerate()}
+        onClose={() => setConfirmGenerateOpen(false)}
+      />
 
       <ImageSaveModal
         open={Boolean(savePreviewModal)}
