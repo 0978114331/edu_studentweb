@@ -5,8 +5,11 @@ import {
   TARGET_VOICE_SAMPLE_RATE,
 } from './audioChunker';
 
-export const LIVE_CHUNK_INTERVAL_MS = 4200;
-export const LIVE_SILENCE_RMS_MIN = 0.008;
+export const LIVE_CHUNK_INTERVAL_MS = 3200;
+export const LIVE_SILENCE_RMS_MIN = 0.0018;
+export const LIVE_VAD_SPEECH_RMS = 0.0035;
+export const LIVE_VAD_SILENCE_FLUSH_MS = 600;
+export const LIVE_VAD_MIN_SPEECH_DURATION_SEC = 0.55;
 
 /**
  * Computes RMS amplitude [0..1] of a Float32 PCM buffer.
@@ -19,6 +22,55 @@ export function computeFloat32Rms(samples: Float32Array): number {
     sumSq += v * v;
   }
   return Math.sqrt(sumSq / samples.length);
+}
+
+/**
+ * Pure VAD helper deciding when a captured speech segment has paused long enough
+ * to flush immediately for responsive live mobile dictation.
+ */
+export function shouldFlushOnSilencePause(params: {
+  heardSpeech: boolean;
+  bufferedDurationSec: number;
+  silenceDurationMs: number;
+  minDurationSec?: number;
+  silenceFlushMs?: number;
+}): boolean {
+  const {
+    heardSpeech,
+    bufferedDurationSec,
+    silenceDurationMs,
+    minDurationSec = LIVE_VAD_MIN_SPEECH_DURATION_SEC,
+    silenceFlushMs = LIVE_VAD_SILENCE_FLUSH_MS,
+  } = params;
+  return heardSpeech && bufferedDurationSec >= minDurationSec && silenceDurationMs >= silenceFlushMs;
+}
+
+/**
+ * Creates or unlocks a shared AudioContext synchronously inside a user tap/click handler
+ * so iOS Safari and Android mobile WebKit do not suspend Web Audio capture after `await getUserMedia`.
+ */
+export function createUnlockedAudioContext(): AudioContext | null {
+  if (typeof window === 'undefined') return null;
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtx) return null;
+
+  try {
+    const ctx = new AudioCtx();
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
+    // 1-sample silent buffer unlocks iOS WebKit audio processing inside click gesture
+    const buf = ctx.createBuffer(1, 1, 22050);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(ctx.destination);
+    src.start(0);
+    return ctx;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -67,16 +119,22 @@ export function buildLiveWavChunkFromFrames(params: {
   return { blob, rms, durationSec };
 }
 
+export interface LivePcmCaptureHandle {
+  stop: () => Promise<Blob | null>;
+  analyser: AnalyserNode | null;
+}
+
 /**
- * Captures live mono PCM frames from an active MediaStream and periodically emits
- * compact WAV audio Blobs whenever speech was heard, working reliably across iOS Safari,
- * Android Chrome, and Desktop browsers.
+ * Captures live mono PCM frames from an active MediaStream using ONE shared AudioContext & AnalyserNode
+ * (avoiding iOS Safari's dual-AudioContext / dual-MediaStreamSource stall) and periodically or on
+ * speech pauses emits compact WAV audio Blobs whenever speech is heard.
  */
 export function startLivePcmChunkCapture(options: {
   stream: MediaStream;
+  audioContext?: AudioContext | null;
   intervalMs?: number;
   onChunkReady: (blob: Blob) => void;
-}): () => Promise<Blob | null> {
+}): LivePcmCaptureHandle {
   const intervalMs = options.intervalMs ?? LIVE_CHUNK_INTERVAL_MS;
   const AudioCtx =
     typeof window !== 'undefined'
@@ -84,28 +142,73 @@ export function startLivePcmChunkCapture(options: {
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
       : undefined;
 
-  if (!AudioCtx) {
-    return async () => null;
+  const ctx = options.audioContext ?? (AudioCtx ? new AudioCtx() : null);
+  if (!ctx) {
+    return {
+      stop: async () => null,
+      analyser: null,
+    };
   }
 
-  const ctx = new AudioCtx();
   const source = ctx.createMediaStreamSource(options.stream);
-  const processor = ctx.createScriptProcessor(4096, 1, 1);
+  const analyser = ctx.createAnalyser();
+  analyser.fftSize = 256;
+  analyser.smoothingTimeConstant = 0.65;
+
+  const processor = ctx.createScriptProcessor(2048, 1, 1);
   // Keep a silent gain sink so ScriptProcessorNode fires on all browsers without audio echo
   const silentGain = ctx.createGain();
   silentGain.gain.value = 0;
 
   let bufferedFrames: Float32Array[] = [];
+  let bufferedSamples = 0;
+  let heardSpeech = false;
+  let lastSpeechAt = 0;
   let closed = false;
+
+  const flush = (): Blob | null => {
+    const framesToFlush = bufferedFrames;
+    bufferedFrames = [];
+    bufferedSamples = 0;
+    heardSpeech = false;
+    lastSpeechAt = 0;
+    const built = buildLiveWavChunkFromFrames({
+      frames: framesToFlush,
+      sampleRate: ctx.sampleRate || 48000,
+    });
+    return built ? built.blob : null;
+  };
 
   processor.onaudioprocess = (event) => {
     if (closed) return;
     const channelData = event.inputBuffer.getChannelData(0);
-    if (channelData && channelData.length > 0) {
-      bufferedFrames.push(new Float32Array(channelData));
+    if (!channelData || channelData.length === 0) return;
+
+    const copy = new Float32Array(channelData);
+    bufferedFrames.push(copy);
+    bufferedSamples += copy.length;
+
+    const blockRms = computeFloat32Rms(copy);
+    const now = Date.now();
+    if (blockRms >= LIVE_VAD_SPEECH_RMS) {
+      heardSpeech = true;
+      lastSpeechAt = now;
+    } else if (
+      lastSpeechAt > 0 &&
+      shouldFlushOnSilencePause({
+        heardSpeech,
+        bufferedDurationSec: bufferedSamples / (ctx.sampleRate || 48000),
+        silenceDurationMs: now - lastSpeechAt,
+      })
+    ) {
+      const blob = flush();
+      if (blob) {
+        options.onChunkReady(blob);
+      }
     }
   };
 
+  source.connect(analyser);
   source.connect(processor);
   processor.connect(silentGain);
   silentGain.connect(ctx.destination);
@@ -114,31 +217,25 @@ export function startLivePcmChunkCapture(options: {
     void ctx.resume().catch(() => {});
   }
 
-  const flush = (): Blob | null => {
-    const framesToFlush = bufferedFrames;
-    bufferedFrames = [];
-    const built = buildLiveWavChunkFromFrames({
-      frames: framesToFlush,
-      sampleRate: ctx.sampleRate || 48000,
-    });
-    return built ? built.blob : null;
-  };
-
   const timer = window.setInterval(() => {
     if (closed) return;
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
     const blob = flush();
     if (blob) {
       options.onChunkReady(blob);
     }
   }, intervalMs);
 
-  return async () => {
+  const stop = async () => {
     if (closed) return null;
     closed = true;
     window.clearInterval(timer);
     const tail = flush();
     try {
       processor.disconnect();
+      analyser.disconnect();
       source.disconnect();
       silentGain.disconnect();
     } catch {
@@ -147,4 +244,6 @@ export function startLivePcmChunkCapture(options: {
     await ctx.close().catch(() => {});
     return tail;
   };
+
+  return { stop, analyser };
 }

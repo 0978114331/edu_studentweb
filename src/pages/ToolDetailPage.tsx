@@ -39,7 +39,7 @@ import {
   chunkAudioBlobForTranscription,
   MAX_VOICE_FILE_BYTES,
 } from '@/lib/audioChunker';
-import { startLivePcmChunkCapture } from '@/lib/liveAudioPcmStreamer';
+import { createUnlockedAudioContext, startLivePcmChunkCapture } from '@/lib/liveAudioPcmStreamer';
 import {
   formatFileSize,
   MAX_ATTACHMENTS,
@@ -55,7 +55,7 @@ import { downloadDocxDocument } from '@/lib/wordExport';
 import { getEffectiveDailyQuota } from '@/lib/subscriptionEngine';
 import { formatFriendlyAiError, getToolStarterPrompts } from '@/lib/toolPrompts';
 import { translateTool } from '@/lib/i18nCatalog';
-import { normalizeAudioMimeType, startLiveSpeechStream } from '@/lib/speechRecognition';
+import { isMobileSpeechDevice, normalizeAudioMimeType, startLiveSpeechStream } from '@/lib/speechRecognition';
 import { mergeAudioBlobsToWav } from '@/lib/audioStitcher';
 import {
   createVoiceSessionId,
@@ -177,6 +177,8 @@ export default function ToolDetailPage() {
   const [savedAudioName, setSavedAudioName] = useState<string | null>(null);
   const [voiceExportingPdf, setVoiceExportingPdf] = useState(false);
   const [activeMicStream, setActiveMicStream] = useState<MediaStream | null>(null);
+  const [activeMicAnalyser, setActiveMicAnalyser] = useState<AnalyserNode | null>(null);
+  const [liveChunkStreaming, setLiveChunkStreaming] = useState(false);
   const [voiceHistory, setVoiceHistory] = useState<VoiceRecordingMeta[]>([]);
   const [voiceDeleteTarget, setVoiceDeleteTarget] = useState<
     null | { kind: 'active' } | { kind: 'history'; item: VoiceRecordingMeta }
@@ -204,6 +206,7 @@ export default function ToolDetailPage() {
   const livePcmStopRef = useRef<(() => Promise<Blob | null>) | null>(null);
   const livePcmQueueRef = useRef<Blob[]>([]);
   const livePcmDrainingRef = useRef(false);
+  const livePcmErrorCountRef = useRef(0);
   const liveTranscribeAbortRef = useRef<AbortController | null>(null);
   const webSpeechBrokenRef = useRef(false);
   const lastWebSpeechResultAtRef = useRef(0);
@@ -1125,6 +1128,8 @@ export default function ToolDetailPage() {
   async function drainLivePcmQueue() {
     if (livePcmDrainingRef.current) return;
     livePcmDrainingRef.current = true;
+    setLiveChunkStreaming(true);
+    let appendedAny = false;
     try {
       while (livePcmQueueRef.current.length > 0 && !discardingRecordingRef.current) {
         const wavBlob = livePcmQueueRef.current.shift();
@@ -1142,8 +1147,18 @@ export default function ToolDetailPage() {
             mode: 'dictation',
             signal: liveTranscribeAbortRef.current?.signal,
           });
+          livePcmErrorCountRef.current = 0;
           const cleanChunk = cleanBilingualTranscript(res.text);
           if (cleanChunk && !discardingRecordingRef.current) {
+            appendedAny = true;
+            const currentText = voiceDraftRef.current.transcript;
+            const nextTranscript = currentText.trim()
+              ? `${currentText.trimEnd()} ${cleanChunk}`
+              : cleanChunk;
+            voiceDraftRef.current = {
+              ...voiceDraftRef.current,
+              transcript: nextTranscript,
+            };
             setVoiceDraft((prev) => ({
               ...prev,
               transcript: prev.transcript.trim()
@@ -1155,11 +1170,19 @@ export default function ToolDetailPage() {
           if (err instanceof Error && err.name === 'AbortError') {
             break;
           }
-          // Non-fatal during live dictation; preserve captured audio and let user keep speaking or transcribe manually
+          livePcmErrorCountRef.current += 1;
+          if (livePcmErrorCountRef.current >= 2) {
+            const raw = err instanceof Error ? err.message : 'Unable to transcribe live audio.';
+            setError(formatFriendlyAiError(raw, isKm));
+          }
         }
+      }
+      if (appendedAny && !discardingRecordingRef.current && !voiceRecorderRef.current) {
+        await persistCurrentSessionToHistory({ draft: voiceDraftRef.current });
       }
     } finally {
       livePcmDrainingRef.current = false;
+      setLiveChunkStreaming(false);
     }
   }
 
@@ -1169,6 +1192,7 @@ export default function ToolDetailPage() {
     liveStreamStopRef.current?.();
     liveStreamStopRef.current = null;
     setInterimTranscript('');
+    setActiveMicAnalyser(null);
     const stopPcm = livePcmStopRef.current;
     livePcmStopRef.current = null;
     if (stopPcm) {
@@ -1232,11 +1256,16 @@ export default function ToolDetailPage() {
       setVoiceDraft((prev) => ({ ...prev, sessionId: assignedId }));
     }
 
+    // Unlock ONE shared AudioContext synchronously on user tap BEFORE awaiting getUserMedia (required on iOS Safari)
+    const unlockedAudioCtx = createUnlockedAudioContext();
+
     try {
       setError(null);
+      const isMobileDevice = isMobileSpeechDevice();
       discardingRecordingRef.current = false;
-      webSpeechBrokenRef.current = false;
+      webSpeechBrokenRef.current = isMobileDevice;
       lastWebSpeechResultAtRef.current = 0;
+      livePcmErrorCountRef.current = 0;
       livePcmQueueRef.current = [];
       liveTranscribeAbortRef.current?.abort();
       liveTranscribeAbortRef.current = new AbortController();
@@ -1266,6 +1295,7 @@ export default function ToolDetailPage() {
         liveStreamStopRef.current?.();
         liveStreamStopRef.current = null;
         setInterimTranscript('');
+        setActiveMicAnalyser(null);
         if (livePcmStopRef.current) {
           const stopPcm = livePcmStopRef.current;
           livePcmStopRef.current = null;
@@ -1274,6 +1304,7 @@ export default function ToolDetailPage() {
 
         stream.getTracks().forEach((tr) => tr.stop());
         voiceStreamRef.current = null;
+        voiceRecorderRef.current = null;
         setActiveMicStream(null);
         if (voiceTimerRef.current) {
           window.clearInterval(voiceTimerRef.current);
@@ -1349,46 +1380,50 @@ export default function ToolDetailPage() {
       setVoiceRecording(true);
       recorder.start(250);
 
-      // 1) Native Web Speech API stream (fast on Desktop & Android Chrome)
-      liveStreamStopRef.current = startLiveSpeechStream({
-        lang: voiceDraftRef.current.voiceLang,
-        isKm,
-        onInterim: (text) => {
-          if (text.trim()) {
+      // 1) Native Web Speech API on Desktop only (on iOS/Android, concurrent SpeechRecognition conflicts with getUserMedia/MediaRecorder)
+      if (!isMobileDevice) {
+        liveStreamStopRef.current = startLiveSpeechStream({
+          lang: voiceDraftRef.current.voiceLang,
+          isKm,
+          onInterim: (text) => {
+            if (text.trim()) {
+              lastWebSpeechResultAtRef.current = Date.now();
+            }
+            setInterimTranscript(text);
+          },
+          onFinalChunk: (chunk) => {
             lastWebSpeechResultAtRef.current = Date.now();
-          }
-          setInterimTranscript(text);
-        },
-        onFinalChunk: (chunk) => {
-          lastWebSpeechResultAtRef.current = Date.now();
-          const cleanChunk = cleanBilingualTranscript(chunk);
-          if (!cleanChunk) return;
-          setVoiceDraft((prev) => ({
-            ...prev,
-            transcript: prev.transcript.trim()
-              ? `${prev.transcript.trimEnd()} ${cleanChunk}`
-              : cleanChunk,
-          }));
-        },
-        onUnsupportedOrError: (code) => {
-          if (
-            code === 'unsupported' ||
-            code === 'service-not-allowed' ||
-            code === 'language-not-supported' ||
-            code === 'not-allowed' ||
-            code === 'start-failed' ||
-            code === 'network'
-          ) {
-            webSpeechBrokenRef.current = true;
-          }
-        },
-      });
+            const cleanChunk = cleanBilingualTranscript(chunk);
+            if (!cleanChunk) return;
+            setVoiceDraft((prev) => ({
+              ...prev,
+              transcript: prev.transcript.trim()
+                ? `${prev.transcript.trimEnd()} ${cleanChunk}`
+                : cleanChunk,
+            }));
+          },
+          onUnsupportedOrError: (code) => {
+            if (
+              code === 'unsupported' ||
+              code === 'service-not-allowed' ||
+              code === 'language-not-supported' ||
+              code === 'not-allowed' ||
+              code === 'start-failed' ||
+              code === 'network'
+            ) {
+              webSpeechBrokenRef.current = true;
+            }
+          },
+        });
+      }
 
-      // 2) Cross-device Web Audio PCM live chunk fallback (guarantees live text on iOS Safari & mobile)
-      livePcmStopRef.current = startLivePcmChunkCapture({
+      // 2) Single-AudioContext Web Audio PCM live chunk streamer + shared AnalyserNode (powers mobile live dictation & button animation cleanly)
+      const pcmHandle = startLivePcmChunkCapture({
         stream,
+        audioContext: unlockedAudioCtx,
         onChunkReady: (wavBlob) => {
           const webSpeechRecent =
+            !isMobileDevice &&
             !webSpeechBrokenRef.current &&
             lastWebSpeechResultAtRef.current > 0 &&
             Date.now() - lastWebSpeechResultAtRef.current < 3500;
@@ -1397,13 +1432,19 @@ export default function ToolDetailPage() {
           void drainLivePcmQueue();
         },
       });
+      livePcmStopRef.current = pcmHandle.stop;
+      setActiveMicAnalyser(pcmHandle.analyser);
 
       voiceTimerRef.current = window.setInterval(() => {
         totalSeconds += 1;
         setVoiceSeconds((s) => s + 1);
       }, 1000);
     } catch {
+      if (unlockedAudioCtx) {
+        void unlockedAudioCtx.close().catch(() => {});
+      }
       setActiveMicStream(null);
+      setActiveMicAnalyser(null);
       setError(
         isKm
           ? 'មិនអាចបើកមីក្រូហ្វូនបានទេ។ សូមពិនិត្យសិទ្ធិមីក្រូហ្វូន ឬបង្ហោះឯកសារសំឡេង។'
@@ -1896,6 +1937,8 @@ export default function ToolDetailPage() {
                     voiceProgressText={voiceProgressText}
                     running={running}
                     micStream={activeMicStream}
+                    micAnalyser={activeMicAnalyser}
+                    liveProcessingChunk={liveChunkStreaming}
                     savedAudioUrl={savedAudioUrl}
                     savedAudioName={savedAudioName}
                     exportingPdf={voiceExportingPdf}

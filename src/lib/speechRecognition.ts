@@ -65,6 +65,25 @@ export function normalizeAudioMimeType(rawMime: string): string {
   return base;
 }
 
+export function isMobileSpeechDevice(
+  userAgent?: string,
+  maxTouchPoints?: number
+): boolean {
+  const ua =
+    userAgent ?? (typeof navigator !== 'undefined' ? navigator.userAgent : '');
+  const touchPts =
+    maxTouchPoints ?? (typeof navigator !== 'undefined' ? navigator.maxTouchPoints ?? 0 : 0);
+
+  if (/Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(ua)) {
+    return true;
+  }
+  // iPadOS Safari desktop-mode detection
+  if (touchPts > 1 && /Macintosh/i.test(ua)) {
+    return true;
+  }
+  return false;
+}
+
 export function shouldUseServerAudioFallback(): boolean {
   // Prefer server-side AI audio transcription whenever MediaRecorder is supported
   // because it accurately transcribes Khmer, English, and mixed Khmer+English speech

@@ -85,7 +85,7 @@ export function normalizeQuietAudioSamples(samples: Int16Array): Int16Array {
   }
 
   // Only boost audible faint recordings (skip pure digital silence and already-loud audio)
-  if (peak < 80 || peak >= 18000) {
+  if (peak < 40 || peak >= 18000) {
     return samples;
   }
 

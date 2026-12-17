@@ -115,7 +115,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     let firstError: unknown;
 
     if (mode === 'dictation') {
-      // Low-latency live streaming dictation (~1–3s): fast Gemini audio pass with OpenAI failover
+      // Low-latency live streaming dictation (~1–2s): fast Gemini audio pass with OpenAI failover on errors
+      let geminiSucceeded = false;
       if (geminiReady) {
         try {
           const gRes = await transcribeAudioWithGemini({
@@ -124,6 +125,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
             lang,
             fast: true,
           });
+          geminiSucceeded = true;
           primaryText = cleanBilingualTranscript(gRes.text);
           primaryEngine = 'gemini';
         } catch (err) {
@@ -131,7 +133,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         }
       }
 
-      if (!primaryText && openAiReady) {
+      if (!primaryText && openAiReady && !geminiSucceeded) {
         try {
           const oRes = await transcribeAudioWithOpenAi({ audioBase64, mimeType, lang });
           primaryText = cleanBilingualTranscript(oRes.text);
