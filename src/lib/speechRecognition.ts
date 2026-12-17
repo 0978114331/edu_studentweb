@@ -211,6 +211,130 @@ export function startSpeechDictation(options: {
   };
 }
 
+export function startLiveSpeechStream(options: {
+  lang: 'km-KH' | 'en-US' | 'bilingual';
+  isKm: boolean;
+  onInterim?: (text: string) => void;
+  onFinalChunk: (text: string) => void;
+  onStatusChange?: (listening: boolean) => void;
+  onUnsupportedOrError?: (code: string) => void;
+}): () => void {
+  const Ctor = getSpeechRecognitionCtor();
+  if (!Ctor) {
+    options.onUnsupportedOrError?.('unsupported');
+    options.onStatusChange?.(false);
+    return () => {};
+  }
+
+  let stopped = false;
+  let restartTimer: number | null = null;
+  let activeRecognition: SpeechRecognitionInstance | null = null;
+
+  const targetLang: 'km-KH' | 'en-US' =
+    options.lang === 'bilingual'
+      ? options.isKm
+        ? 'km-KH'
+        : 'en-US'
+      : options.lang;
+
+  const startSession = () => {
+    if (stopped) return;
+    const recognition = new Ctor();
+    activeRecognition = recognition;
+    recognition.lang = targetLang;
+    recognition.continuous = true;
+    recognition.interimResults = true;
+
+    let highestFinalIdx = -1;
+
+    recognition.onresult = (event) => {
+      if (stopped) return;
+      let interim = '';
+      const newFinals: string[] = [];
+
+      for (let i = Math.max(0, event.resultIndex); i < event.results.length; i += 1) {
+        const res = event.results[i];
+        const piece = res?.[0]?.transcript?.trim() ?? '';
+        if (!piece) continue;
+        if (res.isFinal) {
+          if (i > highestFinalIdx) {
+            highestFinalIdx = i;
+            newFinals.push(piece);
+          }
+        } else {
+          interim = interim ? `${interim} ${piece}` : piece;
+        }
+      }
+
+      options.onInterim?.(interim);
+      if (newFinals.length > 0) {
+        options.onInterim?.('');
+        options.onFinalChunk(newFinals.join(' '));
+      }
+    };
+
+    recognition.onerror = (event) => {
+      if (stopped) return;
+      if (event.error === 'no-speech' || event.error === 'aborted') {
+        return;
+      }
+      if (
+        event.error === 'not-allowed' ||
+        event.error === 'service-not-allowed' ||
+        event.error === 'audio-capture'
+      ) {
+        stopped = true;
+        options.onStatusChange?.(false);
+      }
+      options.onUnsupportedOrError?.(event.error);
+    };
+
+    recognition.onend = () => {
+      options.onInterim?.('');
+      if (stopped) {
+        options.onStatusChange?.(false);
+        return;
+      }
+      if (restartTimer) window.clearTimeout(restartTimer);
+      restartTimer = window.setTimeout(() => {
+        if (!stopped) startSession();
+      }, 180);
+    };
+
+    try {
+      recognition.start();
+      options.onStatusChange?.(true);
+    } catch {
+      options.onStatusChange?.(false);
+      options.onUnsupportedOrError?.('start-failed');
+    }
+  };
+
+  startSession();
+
+  return () => {
+    stopped = true;
+    if (restartTimer) {
+      window.clearTimeout(restartTimer);
+      restartTimer = null;
+    }
+    if (activeRecognition) {
+      try {
+        activeRecognition.stop();
+      } catch {
+        try {
+          activeRecognition.abort();
+        } catch {
+          // ignore
+        }
+      }
+      activeRecognition = null;
+    }
+    options.onInterim?.('');
+    options.onStatusChange?.(false);
+  };
+}
+
 export async function startAudioClipRecorder(options: {
   isKm: boolean;
   onRecorded: (audioBase64: string, mimeType: string) => void;

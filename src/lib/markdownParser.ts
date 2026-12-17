@@ -275,7 +275,7 @@ export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
 export function parseInlineMarkdown(text: string): InlineSegment[] {
   const segments: InlineSegment[] = [];
   const pattern =
-    /(\$\$[^$]+\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|(?<!\\)\$(?!\d+(?:[.,]\d+)?(?:\s|$))(?:\\.|[^$\n\\])+?(?<!\s)\$(?!\d)|`[^`\n]+`|\*\*[^*]+\*\*|\*[^*\n]+\*|\[[^\]]+\]\(https?:\/\/[^)\s]+\)|https?:\/\/[^\s<>\]"']+)/g;
+    /(\$\$[^$]+\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|(?<!\\)\$(?!\s*\d+(?:[.,]\d+)?(?:\s|$))(?:\\.|[^$\n\\])+?(?<!\\)\$(?!\d)|`[^`\n]+`|\*\*[^*]+\*\*|\*[^*\n]+\*|\[[^\]]+\]\(https?:\/\/[^)\s]+\)|https?:\/\/[^\s<>\]"']+)/g;
 
   let lastIndex = 0;
   let match: RegExpExecArray | null;

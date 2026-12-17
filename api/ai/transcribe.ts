@@ -96,40 +96,75 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
 
     let primaryText = '';
-    let primaryEngine: CollabEngine = 'gemini';
+    let primaryEngine: CollabEngine = openAiReady && mode === 'meeting' ? 'openai' : 'gemini';
     let secondaryText = '';
     let secondaryEngine: CollabEngine | undefined;
     let firstError: unknown;
 
-    if (geminiReady) {
+    if (mode === 'meeting' && openAiReady) {
       try {
-        const gRes = await transcribeAudioWithGemini({ audioBase64, mimeType, lang });
-        primaryText = cleanBilingualTranscript(gRes.text);
-        primaryEngine = 'gemini';
+        const oRes = await transcribeAudioWithOpenAi({ audioBase64, mimeType, lang });
+        primaryText = cleanBilingualTranscript(oRes.text);
+        primaryEngine = 'openai';
       } catch (err) {
         firstError = err;
       }
-    }
 
-    // Run OpenAI Whisper either as automatic failover OR as dual-ASR collaborator for faint/sparse meeting speech
-    const needsSecondaryAsr =
-      openAiReady &&
-      (!primaryText || (collaborative && mode === 'meeting' && primaryText.length < 180));
+      const needsGeminiSecondary =
+        geminiReady &&
+        (!primaryText ||
+          (collaborative &&
+            (primaryText.length < 180 ||
+              (lang?.startsWith('km') && !/[\u1780-\u17FF]/.test(primaryText)))));
 
-    if (needsSecondaryAsr) {
-      try {
-        const oRes = await transcribeAudioWithOpenAi({ audioBase64, mimeType, lang });
-        const oClean = cleanBilingualTranscript(oRes.text);
-        if (!primaryText) {
-          primaryText = oClean;
-          primaryEngine = 'openai';
-        } else if (oClean) {
-          secondaryText = oClean;
-          secondaryEngine = 'openai';
+      if (needsGeminiSecondary) {
+        try {
+          const gRes = await transcribeAudioWithGemini({ audioBase64, mimeType, lang });
+          const gClean = cleanBilingualTranscript(gRes.text);
+          if (!primaryText) {
+            primaryText = gClean;
+            primaryEngine = 'gemini';
+          } else if (gClean) {
+            secondaryText = gClean;
+            secondaryEngine = 'gemini';
+          }
+        } catch (err) {
+          if (!primaryText) {
+            throw firstError ?? err;
+          }
         }
-      } catch (err) {
-        if (!primaryText) {
-          throw firstError ?? err;
+      }
+    } else {
+      if (geminiReady) {
+        try {
+          const gRes = await transcribeAudioWithGemini({ audioBase64, mimeType, lang });
+          primaryText = cleanBilingualTranscript(gRes.text);
+          primaryEngine = 'gemini';
+        } catch (err) {
+          firstError = err;
+        }
+      }
+
+      // Run OpenAI Whisper either as automatic failover OR as dual-ASR collaborator for faint/sparse meeting speech
+      const needsSecondaryAsr =
+        openAiReady &&
+        (!primaryText || (collaborative && mode === 'meeting' && primaryText.length < 180));
+
+      if (needsSecondaryAsr) {
+        try {
+          const oRes = await transcribeAudioWithOpenAi({ audioBase64, mimeType, lang });
+          const oClean = cleanBilingualTranscript(oRes.text);
+          if (!primaryText) {
+            primaryText = oClean;
+            primaryEngine = 'openai';
+          } else if (oClean) {
+            secondaryText = oClean;
+            secondaryEngine = 'openai';
+          }
+        } catch (err) {
+          if (!primaryText) {
+            throw firstError ?? err;
+          }
         }
       }
     }

@@ -11,9 +11,7 @@ import {
   History,
   Image as ImageIcon,
   Info,
-  Loader2,
   Lock,
-  Mic,
   Pencil,
   Presentation,
   RotateCcw,
@@ -22,7 +20,6 @@ import {
   Square,
   Star,
   Trash2,
-  Upload,
   X,
   Zap,
 } from 'lucide-react';
@@ -52,11 +49,19 @@ import {
   exportPresentationPdf,
   parsePresentationSlides,
 } from '@/lib/pdfExport';
-import { downloadWordDocument } from '@/lib/wordExport';
+import { downloadDocxDocument } from '@/lib/wordExport';
 import { getEffectiveDailyQuota } from '@/lib/subscriptionEngine';
 import { formatFriendlyAiError, getToolStarterPrompts } from '@/lib/toolPrompts';
 import { translateTool } from '@/lib/i18nCatalog';
-import { normalizeAudioMimeType } from '@/lib/speechRecognition';
+import { normalizeAudioMimeType, startLiveSpeechStream } from '@/lib/speechRecognition';
+import {
+  buildVoiceDocumentMarkdown,
+  clearVoiceDraft,
+  createDefaultVoiceDraft,
+  loadVoiceDraft,
+  saveVoiceDraft,
+  type VoiceDraftState,
+} from '@/lib/voiceReportParser';
 import { findFallbackCatalogToolBySlug, isCatalogFallbackId } from '@/lib/toolCatalogSync';
 import {
   resolveFloatingVisibilityFromScroll,
@@ -88,7 +93,7 @@ import CameraCaptureButton from '@/components/CameraCaptureButton';
 import FloatingWorkspaceBar from '@/components/FloatingWorkspaceBar';
 import ImageSaveModal from '@/components/ImageSaveModal';
 import VoiceInputButton from '@/components/VoiceInputButton';
-import VoiceReportWorkspace, { type VoiceReportOutputMode } from '@/components/VoiceReportWorkspace';
+import VoiceReportWorkspace from '@/components/VoiceReportWorkspace';
 import PaymentModal from '@/components/PaymentModal';
 
 interface ToolChatMessage {
@@ -153,7 +158,14 @@ export default function ToolDetailPage() {
   const [voiceSeconds, setVoiceSeconds] = useState(0);
   const [voiceProcessing, setVoiceProcessing] = useState(false);
   const [voiceProgressText, setVoiceProgressText] = useState<string | null>(null);
-  const [voiceOutputMode, setVoiceOutputMode] = useState<VoiceReportOutputMode>('report');
+  const [voiceDraft, setVoiceDraft] = useState<VoiceDraftState>(() => createDefaultVoiceDraft(isKm));
+  const [interimTranscript, setInterimTranscript] = useState('');
+  const [liveDictationListening, setLiveDictationListening] = useState(false);
+  const [autoSaveState, setAutoSaveState] = useState<'saved' | 'saving'>('saved');
+  const [voiceDraftHydrated, setVoiceDraftHydrated] = useState(false);
+  const [savedAudioUrl, setSavedAudioUrl] = useState<string | null>(null);
+  const [savedAudioName, setSavedAudioName] = useState<string | null>(null);
+  const [voiceExportingPdf, setVoiceExportingPdf] = useState(false);
   const [activeMicStream, setActiveMicStream] = useState<MediaStream | null>(null);
   const [floatingBarVisible, setFloatingBarVisible] = useState(true);
   const [editingMsgIdx, setEditingMsgIdx] = useState<number | null>(null);
@@ -170,11 +182,17 @@ export default function ToolDetailPage() {
   const audioInputRef = useRef<HTMLInputElement>(null);
   const voiceRecorderRef = useRef<MediaRecorder | null>(null);
   const voiceStreamRef = useRef<MediaStream | null>(null);
+  const liveStreamStopRef = useRef<(() => void) | null>(null);
+  const voiceDraftRef = useRef<VoiceDraftState>(voiceDraft);
+  const savedAudioUrlRef = useRef<string | null>(null);
   const voiceTimerRef = useRef<number | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
   const lastScrollTopRef = useRef(0);
   const touchStartYRef = useRef<number | null>(null);
   const programmaticScrollUntilRef = useRef(0);
+  const skipNextVoiceSaveRef = useRef(false);
+
+  voiceDraftRef.current = voiceDraft;
 
   useEffect(() => {
     if (!slug) return;
@@ -236,6 +254,40 @@ export default function ToolDetailPage() {
       cancelled = true;
     };
   }, [session?.user?.id, slug]);
+
+  // Hydrate Auto-Saved AI Voice Assistant draft
+  useEffect(() => {
+    if (slug !== 'ai-voice-report') {
+      setVoiceDraftHydrated(false);
+      return;
+    }
+    const stored =
+      loadVoiceDraft(session?.user?.id) ??
+      (session?.user?.id ? loadVoiceDraft('guest') : null);
+    skipNextVoiceSaveRef.current = true;
+    if (stored) {
+      setVoiceDraft(stored);
+    } else {
+      setVoiceDraft(createDefaultVoiceDraft(isKm));
+    }
+    setAutoSaveState('saved');
+    setVoiceDraftHydrated(true);
+  }, [slug, session?.user?.id, isKm]);
+
+  // Auto-save Voice Assistant workspace changes continuously
+  useEffect(() => {
+    if (slug !== 'ai-voice-report' || !voiceDraftHydrated) return;
+    if (skipNextVoiceSaveRef.current) {
+      skipNextVoiceSaveRef.current = false;
+      return;
+    }
+    setAutoSaveState('saving');
+    const timer = window.setTimeout(() => {
+      saveVoiceDraft(voiceDraft, session?.user?.id);
+      setAutoSaveState('saved');
+    }, 240);
+    return () => window.clearTimeout(timer);
+  }, [slug, voiceDraft, voiceDraftHydrated, session?.user?.id]);
 
   // Auto-save finished messages & generated visuals to user's persistent account memory
   useEffect(() => {
@@ -389,12 +441,17 @@ export default function ToolDetailPage() {
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
+      liveStreamStopRef.current?.();
       if (voiceTimerRef.current) window.clearInterval(voiceTimerRef.current);
       if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
       if (voiceRecorderRef.current && voiceRecorderRef.current.state !== 'inactive') {
         voiceRecorderRef.current.stop();
       }
       voiceStreamRef.current?.getTracks().forEach((tr) => tr.stop());
+      if (savedAudioUrlRef.current) {
+        URL.revokeObjectURL(savedAudioUrlRef.current);
+        savedAudioUrlRef.current = null;
+      }
     };
   }, []);
 
@@ -417,15 +474,15 @@ export default function ToolDetailPage() {
     promptText: string,
     overrideAttachments?: ChatAttachment[],
     baseMessages?: ToolChatMessage[]
-  ) {
-    if (!tool || running) return;
+  ): Promise<string | null> {
+    if (!tool || running) return null;
     const content = promptText.trim();
     const attached = overrideAttachments ?? attachments;
-    if (!content && attached.length === 0) return;
+    if (!content && attached.length === 0) return null;
 
     if (!session?.user) {
       navigate('/login');
-      return;
+      return null;
     }
 
     const quota = getEffectiveDailyQuota({
@@ -443,7 +500,7 @@ export default function ToolDetailPage() {
             ? 'អ្នកបានប្រើប្រាស់អស់ដែនកំណត់ប្រចាំថ្ងៃហើយ។ សូមអាប់គ្រេតទៅ Pro ដើម្បីប្រើមិនកំណត់។'
             : 'You have reached your daily free limit for this tool. Upgrade to Pro for unlimited usage.'
       );
-      return;
+      return null;
     }
 
     const prior = baseMessages ?? messages;
@@ -466,6 +523,7 @@ export default function ToolDetailPage() {
     const controller = new AbortController();
     abortRef.current = controller;
     let receivedAnyText = false;
+    let accumulatedReply = '';
 
     const apiPayload: AiChatMessage[] = nextHistory.map((m) => ({
       role: m.role,
@@ -492,13 +550,14 @@ export default function ToolDetailPage() {
         });
 
         receivedAnyText = true;
+        accumulatedReply = generated.revisedPrompt || content;
         setMessages((prev) => {
           const updated = [...prev];
           const lastIdx = updated.length - 1;
           if (lastIdx >= 0 && updated[lastIdx].role === 'assistant') {
             updated[lastIdx] = {
               ...updated[lastIdx],
-              content: generated.revisedPrompt || content,
+              content: accumulatedReply,
               imageUrl: generated.imageDataUrl,
               engine: generated.engine,
               model: generated.model,
@@ -514,6 +573,9 @@ export default function ToolDetailPage() {
         }
         setUsageToday((u) => u + 1);
       } else {
+        if (tool.slug === 'ai-voice-report') {
+          setVoiceDraft((prev) => ({ ...prev, reportMarkdown: '' }));
+        }
         await streamAssistantChat({
           messages: apiPayload,
           lang,
@@ -540,6 +602,13 @@ export default function ToolDetailPage() {
           },
           onChunk: (chunk) => {
             receivedAnyText = true;
+            accumulatedReply += chunk;
+            if (tool.slug === 'ai-voice-report') {
+              setVoiceDraft((prev) => ({
+                ...prev,
+                reportMarkdown: accumulatedReply,
+              }));
+            }
             setMessages((prev) => {
               const updated = [...prev];
               const lastIdx = updated.length - 1;
@@ -562,6 +631,7 @@ export default function ToolDetailPage() {
               : 'The AI returned an empty response. Please try again.'
           );
           setLastFailedTurn({ prompt: content, attachments: attached });
+          return null;
         } else {
           if (!isCatalogFallbackId(tool.id)) {
             await supabase
@@ -569,8 +639,10 @@ export default function ToolDetailPage() {
               .insert({ tool_id: tool.id, user_id: session.user.id });
           }
           setUsageToday((u) => u + 1);
+          return accumulatedReply;
         }
       }
+      return accumulatedReply || null;
     } catch (err) {
       if ((err as Error)?.name === 'AbortError') {
         if (!receivedAnyText) {
@@ -584,6 +656,7 @@ export default function ToolDetailPage() {
         setError(formatFriendlyAiError(raw, isKm));
         setLastFailedTurn({ prompt: content, attachments: attached });
       }
+      return null;
     } finally {
       abortRef.current = null;
       setRunning(false);
@@ -756,12 +829,94 @@ export default function ToolDetailPage() {
     }
   }
 
-  async function transcribeAndSummarizeBlob(blob: Blob, mimeType: string) {
+  function saveRecordedAudioLocally(blob: Blob, mimeType: string, filename: string, durationSec?: number) {
+    if (savedAudioUrlRef.current) {
+      URL.revokeObjectURL(savedAudioUrlRef.current);
+      savedAudioUrlRef.current = null;
+    }
+    const url = URL.createObjectURL(blob);
+    savedAudioUrlRef.current = url;
+    setSavedAudioUrl(url);
+    setSavedAudioName(filename);
+    setVoiceDraft((prev) => ({
+      ...prev,
+      audioMimeType: mimeType,
+      audioSizeBytes: blob.size,
+      audioDurationSeconds: typeof durationSec === 'number' ? durationSec : prev.audioDurationSeconds,
+    }));
+  }
+
+  async function summarizeTranscriptToReport(transcriptText: string, reportTime?: string) {
+    const clean = cleanBilingualTranscript(transcriptText);
+    if (!clean) return;
+    const activeDraft = voiceDraftRef.current;
+    const mode = activeDraft.outputMode;
+    const stamp = reportTime || formatReportTimestamp(new Date(), isKm ? 'km' : 'en');
+    const detectedLang = detectTranscriptLanguage(clean);
+
+    setVoiceDraft((prev) => ({ ...prev, timestampLabel: stamp }));
+
+    setVoiceProgressText(
+      mode === 'transcript'
+        ? isKm
+          ? 'កំពុងរៀបចំអត្ថបទពេញ...'
+          : 'Formatting full transcript...'
+        : mode === 'summary'
+          ? isKm
+            ? 'កំពុងសំយោគសង្ខេបខ្លីដោយ OpenAI...'
+            : 'Creating concise summary via OpenAI...'
+          : isKm
+            ? 'កំពុងបង្កើតរបាយការណ៍ប្រជុំ AI...'
+            : 'Generating structured AI Meeting Report...'
+    );
+
+    let prompt: string;
+    if (mode === 'transcript') {
+      prompt =
+        detectedLang === 'en'
+          ? `Timestamp: ${stamp}\nSpoken language detected: English. Present a clean, well-punctuated full transcript restoring any faint words, followed by a fluent Khmer translation, plus ### Key Discussion Points, ### Important Decisions, ### Meeting Results, and ### Action Items and Tasks.\n\nTranscript:\n"${clean}"`
+          : detectedLang === 'km'
+            ? `កាលបរិច្ឆេទ និងម៉ោង: ${stamp}\nសូមរៀបចំអត្ថបទសំឡេងពេញលេញជាភាសាខ្មែររលូន និងរៀបចំផ្នែក ### ចំណុចពិភាក្សាសំខាន់ៗ, ### សេចក្តីសម្រេចសំខាន់ៗ, ### លទ្ធផលនៃកិច្ចប្រជុំ, និង ### កិច្ចការបន្ត និងភារកិច្ច៖\n\n"${clean}"`
+            : `Timestamp: ${stamp}\nBilingual Khmer & English audio. Clean broken Khmer syllables and produce both full clean transcript and structured ### Key Discussion Points, ### Important Decisions, ### Meeting Results, and ### Action Items and Tasks.\n\nTranscript:\n"${clean}"`;
+    } else if (mode === 'summary') {
+      prompt =
+        detectedLang === 'en'
+          ? `Timestamp: ${stamp}\nCreate a concise Executive Summary plus structured bullets under: ### Key Discussion Points, ### Important Decisions, ### Meeting Results, and ### Action Items and Tasks (English + fluent Khmer).\n\nTranscript:\n"${clean}"`
+          : detectedLang === 'km'
+            ? `កាលបរិច្ឆេទ និងម៉ោង: ${stamp}\nភាសាសំឡេង៖ ខ្មែរ។ សូមសង្ខេបជាភាសាខ្មែររលូនក្រោមចំណងជើង៖ ### សេចក្តីសង្ខេបប្រតិបត្តិ, ### ចំណុចពិភាក្សាសំខាន់ៗ, ### សេចក្តីសម្រេចសំខាន់ៗ, ### លទ្ធផលនៃកិច្ចប្រជុំ, និង ### កិច្ចការបន្ត និងភារកិច្ច៖\n\n"${clean}"`
+            : `Timestamp: ${stamp}\nBilingual Khmer & English summary. Output ### Executive Summary, ### Key Discussion Points, ### Important Decisions, ### Meeting Results, and ### Action Items and Tasks.\n\nTranscript:\n"${clean}"`;
+    } else {
+      prompt =
+        detectedLang === 'en'
+          ? `Timestamp: ${stamp}\nDocument Title: ${activeDraft.docTitle}\n${
+              activeDraft.participants ? `Participants: ${activeDraft.participants}\n` : ''
+            }Produce a formal A4 meeting report with these exact sections: ### Executive Summary, ### Key Discussion Points, ### Important Decisions, ### Meeting Results, and ### Action Items and Tasks. Present clear professional English first followed by fluent natural Khmer explanations.\n\nTranscript:\n"${clean}"`
+          : detectedLang === 'km'
+            ? `កាលបរិច្ឆេទ និងម៉ោង: ${stamp}\nចំណងជើង: ${activeDraft.docTitle}\n${
+                activeDraft.participants ? `អ្នកចូលរួម: ${activeDraft.participants}\n` : ''
+              }ភាសាសំឡេង៖ ភាសាខ្មែរ។ សូមសរសេររបាយការណ៍ផ្លូវការជាភាសាខ្មែររលូន តភ្ជាប់ពាក្យត្រឹមត្រូវ ដោយបែងចែកផ្នែក៖ ### សេចក្តីសង្ខេបប្រតិបត្តិ, ### ចំណុចពិភាក្សាសំខាន់ៗ, ### សេចក្តីសម្រេចសំខាន់ៗ, ### លទ្ធផលនៃកិច្ចប្រជុំ, និង ### កិច្ចការបន្ត និងភារកិច្ច៖\n\n"${clean}"`
+            : `Timestamp: ${stamp}\nDocument Title: ${activeDraft.docTitle}\nBilingual Khmer & English transcript. Synthesize a complete formal meeting report with exact sections: ### Executive Summary, ### Key Discussion Points, ### Important Decisions, ### Meeting Results, and ### Action Items and Tasks.\n\nTranscript:\n"${clean}"`;
+    }
+
+    await sendPrompt(prompt);
+  }
+
+  async function transcribeAndSummarizeBlob(
+    blob: Blob,
+    mimeType: string,
+    liveFallbackTranscript = ''
+  ) {
     setVoiceProcessing(true);
     setVoiceProgressText(
-      isKm ? 'កំពុងរៀបចំ និងបង្កើនភាពច្បាស់សំឡេង...' : 'Enhancing quiet audio & preparing chunks...'
+      isKm
+        ? 'កំពុងបង្កើនភាពច្បាស់សំឡេង និងផ្ញើទៅ OpenAI Whisper...'
+        : 'Enhancing audio & transcribing with OpenAI...'
     );
     setError(null);
+    const activeLang = voiceDraftRef.current.voiceLang;
+    const transcribeLang =
+      activeLang === 'bilingual' ? (isKm ? 'km-KH' : 'en-US') : activeLang;
+
     try {
       const chunks = await chunkAudioBlobForTranscription(blob, mimeType || 'audio/webm', {
         enhanceQuietAudio: true,
@@ -772,16 +927,16 @@ export default function ToolDetailPage() {
         setVoiceProgressText(
           chunks.length > 1
             ? isKm
-              ? `កំពុងបំប្លែង និងផ្ទៀងផ្ទាត់សំឡេង ផ្នែកទី ${chunk.part}/${chunk.total}...`
-              : `Transcribing & verifying part ${chunk.part}/${chunk.total}...`
+              ? `កំពុងបំប្លែងសំឡេង ផ្នែកទី ${chunk.part}/${chunk.total} (OpenAI + Gemini)...`
+              : `Transcribing part ${chunk.part}/${chunk.total} (OpenAI + Gemini)...`
             : isKm
-              ? 'កំពុងបំប្លែង និងកែតម្រូវពាក្យសំឡេងប្រជុំ...'
+              ? 'កំពុងបំប្លែង និងផ្ទៀងផ្ទាត់ពាក្យសំឡេងប្រជុំ...'
               : 'Transcribing & verifying meeting speech...'
         );
         const res = await transcribeVoiceAudio({
           audioBase64: chunk.base64,
           mimeType: chunk.mimeType,
-          lang: isKm ? 'km-KH' : 'en-US',
+          lang: transcribeLang,
           collaborative: true,
           mode: 'meeting',
         });
@@ -791,8 +946,11 @@ export default function ToolDetailPage() {
         }
       }
 
-      const transcript = cleanBilingualTranscript(partsText.join('\n\n'));
-      if (!transcript) {
+      const serverTranscript = cleanBilingualTranscript(partsText.join('\n\n'));
+      const liveClean = cleanBilingualTranscript(liveFallbackTranscript);
+      const finalTranscript = serverTranscript || liveClean;
+
+      if (!finalTranscript) {
         throw new Error(
           isKm
             ? 'មិនអាចចាប់យកសំឡេងបានទេ។ សូមព្យាយាមថតឱ្យច្បាស់ជាងមុន។'
@@ -800,50 +958,28 @@ export default function ToolDetailPage() {
         );
       }
 
-      const detectedLang = detectTranscriptLanguage(transcript);
       const reportTime = formatReportTimestamp(new Date(), isKm ? 'km' : 'en');
+      setVoiceDraft((prev) => ({
+        ...prev,
+        transcript: finalTranscript,
+        timestampLabel: reportTime,
+      }));
 
-      setVoiceProgressText(
-        voiceOutputMode === 'transcript'
-          ? isKm
-            ? 'កំពុងរៀបចំអត្ថបទពេញ...'
-            : 'Formatting full transcript...'
-          : voiceOutputMode === 'summary'
-            ? isKm
-              ? 'កំពុងសំយោគសង្ខេបខ្លី...'
-              : 'Creating concise executive summary...'
-            : isKm
-              ? 'កំពុងសំយោគរបាយការណ៍ប្រជុំ...'
-              : 'Synthesizing structured meeting report...'
-      );
-
-      let prompt: string;
-      if (voiceOutputMode === 'transcript') {
-        prompt =
-          detectedLang === 'en'
-            ? `Timestamp: ${reportTime}\nSpoken language detected: English. Present a clean, well-punctuated full transcript restoring any faint or misheard distant words, followed by a fluent, natural Khmer translation (ភាសាខ្មែររលូន មិនដាច់ពាក្យ).\n\nTranscript:\n"${transcript}"`
-            : detectedLang === 'km'
-              ? `កាលបរិច្ឆេទ និងម៉ោង: ${reportTime}\nសូមរៀបចំអត្ថបទសំឡេងពេញលេញជាភាសាខ្មែររលូន តភ្ជាប់ពាក្យត្រឹមត្រូវ និងកែសម្រួលពាក្យដែលនិយាយពីចម្ងាយមិនច្បាស់ឱ្យមានន័យពេញលេញ៖\n\n"${transcript}"`
-              : `Timestamp: ${reportTime}\nSpoken audio is bilingual Khmer & English. Clean broken Khmer syllables or faint distant words, and present a clear paragraph-formatted bilingual transcript.\n\nTranscript:\n"${transcript}"`;
-      } else if (voiceOutputMode === 'summary') {
-        prompt =
-          detectedLang === 'en'
-            ? `Timestamp: ${reportTime}\nSpoken language detected: English. Create a concise Executive Summary with Top Key Takeaways and immediate Next Steps — presenting clear English first followed directly by fluent, natural Khmer explanations (ភាសាខ្មែររលូន មិនដាច់ពាក្យ).\n\nTranscript:\n"${transcript}"`
-            : detectedLang === 'km'
-              ? `កាលបរិច្ឆេទ និងម៉ោង: ${reportTime}\nភាសាសំឡេង៖ ភាសាខ្មែរ។ សូមសង្ខេបខ្លីៗច្បាស់លាស់ជាភាសាខ្មែររលូន រួមមាន ចំណុចស្នូល ៥ ចំណុច និងកិច្ចការបន្ទាន់បន្ទាប់៖\n\n"${transcript}"`
-              : `Timestamp: ${reportTime}\nSpoken audio contains bilingual Khmer & English. Summarize concisely into Executive Takeaways and Action Steps with clear English and fluent Khmer explanations.\n\nTranscript:\n"${transcript}"`;
-      } else {
-        prompt =
-          detectedLang === 'en'
-            ? `Timestamp: ${reportTime}\nSpoken language detected: English. Produce a formal structured report with Title, Date & Time (${reportTime}), Executive Summary, Key Discussion Points, Decisions Made, and Action Items — presenting clear English first followed directly by a fluent, natural Khmer explanation/translation (ភាសាខ្មែររលូន មិនដាច់ពាក្យ) in every section.\n\nTranscript:\n"${transcript}"`
-            : detectedLang === 'km'
-              ? `កាលបរិច្ឆេទ និងម៉ោង: ${reportTime}\nភាសាសំឡេង៖ ភាសាខ្មែរ។ សូមសរសេររបាយការណ៍ផ្លូវការជាភាសាខ្មែររលូន និងតភ្ជាប់ពាក្យត្រឹមត្រូវ (ហាមលោតពាក្យដាច់ៗ) ដែលមាន ចំណងជើង, កាលបរិច្ឆេទ និងម៉ោង (${reportTime}), សេចក្តីសង្ខេបប្រតិបត្តិ, ចំណុចសំខាន់ៗ, សេចក្តីសម្រេច និងកិច្ចការបន្ត៖\n\n"${transcript}"`
-              : `Timestamp: ${reportTime}\nSpoken audio contains bilingual Khmer & English. Clean up any broken syllables or distant misheard words and synthesize a clear structured report with Title, Date & Time (${reportTime}), Executive Summary, Key Points, Decisions Made, and Action Items (include both English & fluent Khmer explanations where helpful).\n\nTranscript:\n"${transcript}"`;
-      }
-      await sendPrompt(prompt);
+      await summarizeTranscriptToReport(finalTranscript, reportTime);
     } catch (err) {
-      const raw = err instanceof Error ? err.message : 'Unable to transcribe voice report.';
-      setError(formatFriendlyAiError(raw, isKm));
+      const liveClean = cleanBilingualTranscript(liveFallbackTranscript);
+      if (liveClean) {
+        const reportTime = formatReportTimestamp(new Date(), isKm ? 'km' : 'en');
+        setVoiceDraft((prev) => ({
+          ...prev,
+          transcript: liveClean,
+          timestampLabel: reportTime,
+        }));
+        await summarizeTranscriptToReport(liveClean, reportTime);
+      } else {
+        const raw = err instanceof Error ? err.message : 'Unable to transcribe voice report.';
+        setError(formatFriendlyAiError(raw, isKm));
+      }
     } finally {
       setVoiceProcessing(false);
       setVoiceProgressText(null);
@@ -856,6 +992,10 @@ export default function ToolDetailPage() {
       return;
     }
     if (voiceRecording) {
+      liveStreamStopRef.current?.();
+      liveStreamStopRef.current = null;
+      setInterimTranscript('');
+      setLiveDictationListening(false);
       if (voiceTimerRef.current) {
         window.clearInterval(voiceTimerRef.current);
         voiceTimerRef.current = null;
@@ -864,7 +1004,11 @@ export default function ToolDetailPage() {
       setVoiceRecording(false);
       return;
     }
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === 'undefined'
+    ) {
       setError(
         isKm
           ? 'ឧបករណ៍របស់អ្នកមិនគាំទ្រការថតសំឡេងទេ។ សូមសាកល្បង Upload ឯកសារសំឡេងជំនួស។'
@@ -891,10 +1035,17 @@ export default function ToolDetailPage() {
         ) ?? '';
       const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
       const chunks: BlobPart[] = [];
+      let recordedSeconds = 0;
+
       recorder.ondataavailable = (ev) => {
         if (ev.data.size > 0) chunks.push(ev.data);
       };
       recorder.onstop = () => {
+        liveStreamStopRef.current?.();
+        liveStreamStopRef.current = null;
+        setInterimTranscript('');
+        setLiveDictationListening(false);
+
         stream.getTracks().forEach((tr) => tr.stop());
         voiceStreamRef.current = null;
         setActiveMicStream(null);
@@ -903,8 +1054,11 @@ export default function ToolDetailPage() {
           voiceTimerRef.current = null;
         }
         const finalType = normalizeAudioMimeType(recorder.mimeType || mimeType || 'audio/webm');
+        const ext = finalType.includes('mp4') ? 'm4a' : finalType.includes('ogg') ? 'ogg' : 'webm';
         const blob = new Blob(chunks, { type: finalType });
-        if (blob.size < 400) {
+        const liveCaptured = voiceDraftRef.current.transcript;
+
+        if (blob.size < 400 && !liveCaptured.trim()) {
           setError(
             isKm
               ? 'ការថតសំឡេងខ្លីពេក ឬមិនឮសំឡេងទេ។ សូមនិយាយឱ្យបានច្បាស់យ៉ាងតិច ១-២ វិនាទី រួចចុចបញ្ឈប់។'
@@ -912,13 +1066,43 @@ export default function ToolDetailPage() {
           );
           return;
         }
-        void transcribeAndSummarizeBlob(blob, finalType);
+
+        // Immediately save original recorded audio + duration
+        saveRecordedAudioLocally(blob, finalType, `meeting-recording.${ext}`, recordedSeconds);
+
+        if (blob.size >= 400) {
+          void transcribeAndSummarizeBlob(blob, finalType, liveCaptured);
+        } else if (liveCaptured.trim()) {
+          void summarizeTranscriptToReport(liveCaptured);
+        }
       };
+
       voiceRecorderRef.current = recorder;
       setVoiceSeconds(0);
+      setInterimTranscript('');
       setVoiceRecording(true);
       recorder.start(250);
+
+      // Start concurrent Real-Time Live Transcription into A4 Document
+      liveStreamStopRef.current = startLiveSpeechStream({
+        lang: voiceDraftRef.current.voiceLang,
+        isKm,
+        onInterim: (text) => setInterimTranscript(text),
+        onFinalChunk: (chunk) => {
+          const cleanChunk = cleanBilingualTranscript(chunk);
+          if (!cleanChunk) return;
+          setVoiceDraft((prev) => ({
+            ...prev,
+            transcript: prev.transcript.trim()
+              ? `${prev.transcript.trimEnd()} ${cleanChunk}`
+              : cleanChunk,
+          }));
+        },
+        onStatusChange: (listening) => setLiveDictationListening(listening),
+      });
+
       voiceTimerRef.current = window.setInterval(() => {
+        recordedSeconds += 1;
         setVoiceSeconds((s) => s + 1);
       }, 1000);
     } catch {
@@ -973,6 +1157,7 @@ export default function ToolDetailPage() {
       return;
     }
     const inferredMime = inferAudioMimeType(file);
+    saveRecordedAudioLocally(file, inferredMime, file.name);
     await transcribeAndSummarizeBlob(file, inferredMime);
   }
 
@@ -994,6 +1179,63 @@ export default function ToolDetailPage() {
       }) ?? files[0];
     if (!audioFile) return;
     await processUploadedAudioFile(audioFile);
+  }
+
+  function handleVoiceExportDocx() {
+    const md = buildVoiceDocumentMarkdown({
+      title: voiceDraft.docTitle,
+      timestampLabel: voiceDraft.timestampLabel,
+      participants: voiceDraft.participants,
+      transcript: voiceDraft.transcript,
+      reportMarkdown: voiceDraft.reportMarkdown,
+      isKm,
+    });
+    downloadDocxDocument(
+      {
+        title: voiceDraft.docTitle || tr.name,
+        subtitle: tr.category,
+        contentMarkdown: md,
+        generatedAt: voiceDraft.timestampLabel || formatReportTimestamp(new Date(), isKm ? 'km' : 'en'),
+      },
+      voiceDraft.docTitle || tool?.slug
+    );
+  }
+
+  async function handleVoiceExportPdf() {
+    if (voiceExportingPdf) return;
+    setVoiceExportingPdf(true);
+    try {
+      const md = buildVoiceDocumentMarkdown({
+        title: voiceDraft.docTitle,
+        timestampLabel: voiceDraft.timestampLabel,
+        participants: voiceDraft.participants,
+        transcript: voiceDraft.transcript,
+        reportMarkdown: voiceDraft.reportMarkdown,
+        isKm,
+      });
+      await exportMarkdownAsPdf(voiceDraft.docTitle || tr.name, md, {
+        generatedAt: voiceDraft.timestampLabel || formatReportTimestamp(new Date(), isKm ? 'km' : 'en'),
+        subtitle: tr.category,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to export PDF.');
+    } finally {
+      setVoiceExportingPdf(false);
+    }
+  }
+
+  function handleClearVoiceDraft() {
+    if (savedAudioUrlRef.current) {
+      URL.revokeObjectURL(savedAudioUrlRef.current);
+      savedAudioUrlRef.current = null;
+    }
+    setSavedAudioUrl(null);
+    setSavedAudioName(null);
+    setInterimTranscript('');
+    setVoiceSeconds(0);
+    setVoiceDraft(createDefaultVoiceDraft(isKm));
+    clearVoiceDraft(session?.user?.id);
+    clearConversation();
   }
 
   if (loading) {
@@ -1134,59 +1376,75 @@ export default function ToolDetailPage() {
       >
         <div
           className={`w-full min-w-0 ${
-            isVoiceReportTool && messages.length === 0
-              ? 'max-w-5xl pt-16 sm:pt-11 pb-4 sm:pb-6'
+            isVoiceReportTool
+              ? 'max-w-7xl pt-12 sm:pt-10 pb-4 sm:pb-6'
               : 'max-w-3xl pt-14 sm:pt-14 pb-6 sm:pb-8'
-          } mx-auto px-3.5 sm:px-4 space-y-4 sm:space-y-5`}
+          } mx-auto px-3.5 sm:px-5 space-y-3 sm:space-y-4`}
         >
-          {messages.length === 0 && (
-            <div className={isVoiceReportTool ? 'py-0.5 sm:py-1' : 'py-1 sm:py-4'}>
+          {(messages.length === 0 || isVoiceReportTool) && (
+            <div className={isVoiceReportTool ? 'py-0' : 'py-1 sm:py-4'}>
               <div
-                className={`flex flex-col items-center text-center ${
-                  isVoiceReportTool ? 'mb-3 sm:mb-4' : 'mb-4 sm:mb-5'
-                }`}
+                className={
+                  isVoiceReportTool
+                    ? 'flex flex-col sm:flex-row items-center justify-center text-center sm:text-left gap-2.5 sm:gap-3 mb-2.5 sm:mb-3'
+                    : 'flex flex-col items-center text-center mb-4 sm:mb-5'
+                }
               >
                 <div
-                  className={`grid place-items-center rounded-2xl bg-gradient-to-br from-brand-500 to-accent-500 text-white shadow-soft ${
+                  className={`grid place-items-center rounded-2xl bg-gradient-to-br from-brand-500 to-accent-500 text-white shadow-soft shrink-0 ${
                     isVoiceReportTool
-                      ? 'w-10 h-10 mb-2'
+                      ? 'w-9 h-9'
                       : 'w-11 h-11 sm:w-12 sm:h-12 mb-2.5 sm:mb-3'
                   }`}
                 >
                   <Icon className="w-5 h-5" />
                 </div>
-                <h2
-                  className={`font-extrabold tracking-tight text-slate-900 dark:text-white ${
-                    isVoiceReportTool ? 'text-xl sm:text-2xl' : 'text-xl sm:text-3xl'
-                  }`}
-                >
-                  {tr.name}
-                </h2>
-                <p
-                  className={`text-slate-500 dark:text-slate-400 mt-1 max-w-xl leading-relaxed ${
-                    isVoiceReportTool ? 'text-xs sm:text-sm' : 'text-sm sm:text-base sm:mt-1.5'
-                  }`}
-                >
-                  {tr.description}
-                </p>
+                <div>
+                  <h2
+                    className={`font-extrabold tracking-tight text-slate-900 dark:text-white ${
+                      isVoiceReportTool ? 'text-lg sm:text-xl leading-tight' : 'text-xl sm:text-3xl'
+                    }`}
+                  >
+                    {tr.name}
+                  </h2>
+                  <p
+                    className={`text-slate-500 dark:text-slate-400 leading-relaxed ${
+                      isVoiceReportTool
+                        ? 'text-xs mt-0.5 max-w-xl'
+                        : 'text-sm sm:text-base mt-1 sm:mt-1.5 max-w-2xl'
+                    }`}
+                  >
+                    {tr.description}
+                  </p>
+                </div>
               </div>
 
               {isVoiceReportTool && (
                 <div className="mb-2">
                   <VoiceReportWorkspace
                     isKm={isKm}
-                    outputMode={voiceOutputMode}
-                    onChangeOutputMode={setVoiceOutputMode}
+                    draft={voiceDraft}
+                    onUpdateDraft={(patch) => setVoiceDraft((prev) => ({ ...prev, ...patch }))}
+                    interimTranscript={interimTranscript}
+                    liveDictationListening={liveDictationListening}
+                    autoSaveState={autoSaveState}
                     voiceRecording={voiceRecording}
                     voiceSeconds={voiceSeconds}
                     voiceProcessing={voiceProcessing}
                     voiceProgressText={voiceProgressText}
                     running={running}
                     micStream={activeMicStream}
+                    savedAudioUrl={savedAudioUrl}
+                    savedAudioName={savedAudioName}
+                    exportingPdf={voiceExportingPdf}
                     onToggleRecord={toggleVoiceReportRecording}
                     onSelectAudioClick={() => audioInputRef.current?.click()}
                     onAudioFilesDropped={handleAudioFilesDropped}
                     onRunQuickPrompt={(prompt) => void sendPrompt(prompt)}
+                    onAnalyzeTranscript={() => void summarizeTranscriptToReport(voiceDraft.transcript)}
+                    onExportDocx={handleVoiceExportDocx}
+                    onExportPdf={() => void handleVoiceExportPdf()}
+                    onClearDraft={handleClearVoiceDraft}
                   />
                 </div>
               )}
@@ -1208,6 +1466,14 @@ export default function ToolDetailPage() {
                   ))}
                 </div>
               )}
+            </div>
+          )}
+
+          {isVoiceReportTool && messages.length > 0 && (
+            <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                {isKm ? 'ប្រវត្តិសន្ទនា និងការកែលម្អបន្ថែម' : 'Follow-up & Revision Thread'}
+              </p>
             </div>
           )}
 
@@ -1491,7 +1757,7 @@ export default function ToolDetailPage() {
                                 type="button"
                                 data-testid="download-word-btn"
                                 onClick={() =>
-                                  downloadWordDocument(
+                                  downloadDocxDocument(
                                     {
                                       title: tr.name,
                                       subtitle: tr.category,
@@ -1504,7 +1770,7 @@ export default function ToolDetailPage() {
                                 className="inline-flex items-center gap-1.5 rounded-lg px-3 py-2 min-h-[40px] text-xs font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 transition-colors"
                               >
                                 <FileText className="w-3.5 h-3.5" />
-                                <span>{isKm ? 'ទាញយក Word (.doc)' : 'Download Word (.doc)'}</span>
+                                <span>{isKm ? 'ទាញយក Word (.docx)' : 'Download Word (.docx)'}</span>
                               </button>
                             </>
                           )}
@@ -1554,16 +1820,24 @@ export default function ToolDetailPage() {
       </div>
 
       {/* Floating Gemini-Style Bottom Composer */}
-      <div className="shrink-0 bg-slate-50/95 dark:bg-slate-950/95 pt-2 pb-3 sm:pb-4 px-3.5 sm:px-4">
+      <div
+        className={`shrink-0 bg-slate-50/95 dark:bg-slate-950/95 px-3.5 sm:px-4 ${
+          isVoiceReportTool ? 'pt-1.5 pb-2 sm:pb-2.5' : 'pt-2 pb-3 sm:pb-4'
+        }`}
+      >
         <div className="max-w-3xl mx-auto">
           {!session && (
-            <div className="mb-2.5 flex items-center justify-between gap-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 px-4 py-2.5 text-xs sm:text-sm">
+            <div
+              className={`flex items-center justify-between gap-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 text-xs ${
+                isVoiceReportTool ? 'mb-1.5 px-3 py-1.5' : 'mb-2.5 px-4 py-2.5 sm:text-sm'
+              }`}
+            >
               <span className="text-slate-600 dark:text-slate-300">
                 {isKm
                   ? 'សូមចូលគណនីដើម្បីប្រើប្រាស់ និងរក្សាទុកចំនួនដងប្រចាំថ្ងៃរបស់អ្នក។'
                   : 'Sign in to run this AI tool and track your daily usage.'}
               </span>
-              <Link to="/login" className="btn-primary !py-1.5 !px-3.5 text-xs whitespace-nowrap shrink-0">
+              <Link to="/login" className="btn-primary !py-1 !px-3 text-xs whitespace-nowrap shrink-0">
                 {t('nav.signin')}
               </Link>
             </div>
@@ -1657,62 +1931,16 @@ export default function ToolDetailPage() {
             />
           )}
 
-          {isVoiceReportTool && (messages.length > 0 || voiceProcessing || voiceRecording) && (
-            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-brand-200/80 dark:border-brand-800/60 bg-white/95 dark:bg-slate-900/95 px-3.5 py-2.5">
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  disabled={running || voiceProcessing}
-                  onClick={toggleVoiceReportRecording}
-                  className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 min-h-[40px] text-xs font-semibold transition-colors ${
-                    voiceRecording
-                      ? 'bg-rose-600 text-white animate-pulse'
-                      : 'bg-brand-600 text-white hover:bg-brand-700'
-                  } disabled:opacity-50`}
-                >
-                  {voiceRecording ? (
-                    <>
-                      <Square className="w-3.5 h-3.5 fill-current" />
-                      <span>
-                        {isKm
-                          ? `បញ្ឈប់ និងសង្ខេប (${Math.floor(voiceSeconds / 60)}:${String(voiceSeconds % 60).padStart(2, '0')})`
-                          : `Stop & Summarize (${Math.floor(voiceSeconds / 60)}:${String(voiceSeconds % 60).padStart(2, '0')})`}
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      <Mic className="w-3.5 h-3.5" />
-                      <span>{isKm ? 'ថតសំឡេងរបាយការណ៍' : 'Record Voice Report'}</span>
-                    </>
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  disabled={running || voiceRecording || voiceProcessing}
-                  onClick={() => audioInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3.5 py-2 min-h-[40px] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-brand-400 disabled:opacity-50 transition-colors"
-                >
-                  <Upload className="w-3.5 h-3.5" />
-                  <span>{isKm ? 'ផ្ទុកឯកសារសំឡេង (≤ 60MB)' : 'Upload Audio (≤ 60MB)'}</span>
-                </button>
-              </div>
-
-              {voiceProcessing && (
-                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-brand-600 dark:text-brand-400">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>{voiceProgressText || (isKm ? 'កំពុងបំប្លែងសំឡេង...' : 'Transcribing audio...')}</span>
-                </span>
-              )}
-            </div>
-          )}
-
           <form
             onSubmit={(e) => {
               e.preventDefault();
               sendPrompt(input);
             }}
-            className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-glass px-3.5 pt-3 pb-2.5 transition-shadow focus-within:ring-2 focus-within:ring-brand-500/40"
+            className={`border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-glass transition-shadow focus-within:ring-2 focus-within:ring-brand-500/40 ${
+              isVoiceReportTool
+                ? 'rounded-2xl px-3 pt-2 pb-1.5'
+                : 'rounded-3xl px-3.5 pt-3 pb-2.5'
+            }`}
           >
             <AttachmentPreviewList
               attachments={attachments}
@@ -1741,11 +1969,17 @@ export default function ToolDetailPage() {
                   ? isKm
                     ? 'ពិពណ៌នារូបភាព ឬឡូហ្គោដែលអ្នកចង់បង្កើត (OpenAI Image)...'
                     : 'Describe the image or logo you want OpenAI to generate...'
-                  : isKm
-                    ? 'សួរ និយាយជាសំឡេង ឬភ្ជាប់រូបភាព/ឯកសារនៅទីនេះ...'
-                    : 'Ask anything, use voice input, or drop an image / PDF...'
+                  : isVoiceReportTool
+                    ? isKm
+                      ? 'សួរ AI បន្ថែម ឬសុំកែសម្រួលរបាយការណ៍នៅទីនេះ...'
+                      : 'Ask AI to refine, translate, or expand this meeting report...'
+                    : isKm
+                      ? 'សួរ និយាយជាសំឡេង ឬភ្ជាប់រូបភាព/ឯកសារនៅទីនេះ...'
+                      : 'Ask anything, use voice input, or drop an image / PDF...'
               }
-              className="w-full resize-none bg-transparent px-1.5 py-1 text-sm sm:text-[15px] text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none min-h-[2.25rem] max-h-40 leading-relaxed"
+              className={`w-full resize-none bg-transparent px-1.5 text-sm sm:text-[15px] text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none max-h-40 leading-relaxed ${
+                isVoiceReportTool ? 'py-0.5 min-h-[1.75rem]' : 'py-1 min-h-[2.25rem]'
+              }`}
             />
 
             <div className="flex items-center justify-between gap-2 pt-1.5 mt-1 border-t border-slate-100 dark:border-slate-800/80">

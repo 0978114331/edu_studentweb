@@ -263,7 +263,15 @@ export function parseMathAst(raw: string): MathNode[] {
     // Superscript ^ and subscript _
     if ((ch === '^' || ch === '_') && nodes.length > 0) {
       const prevNode = nodes.pop()!;
-      const base = prevNode.type === 'group' ? prevNode.children : [prevNode];
+      let base: MathNode[];
+      if (prevNode.type === 'text' && prevNode.value.length > 1) {
+        const lastChar = prevNode.value.slice(-1);
+        const prefix = prevNode.value.slice(0, -1);
+        nodes.push({ type: 'text', value: prefix });
+        base = [{ type: 'text', value: lastChar }];
+      } else {
+        base = prevNode.type === 'group' ? prevNode.children : [prevNode];
+      }
       const atom = readAtom(src, i + 1);
       const parsedArg = parseMathAst(atom.raw);
       if (ch === '^') {
@@ -350,11 +358,11 @@ function astToPlainText(nodes: MathNode[]): string {
       }
     }
   }
-  return out.replace(/[ \t]+/g, ' ').trim();
+  return out.replace(/[ \t]+/g, ' ');
 }
 
 export function formatReadableMathText(raw: string): string {
   const lines = splitMathLines(raw);
   if (lines.length === 0) return '';
-  return lines.map((line) => astToPlainText(parseMathAst(line))).join('\n');
+  return lines.map((line) => astToPlainText(parseMathAst(line)).trim()).join('\n');
 }

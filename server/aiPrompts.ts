@@ -196,7 +196,7 @@ const TOOL_INSTRUCTIONS: Record<string, string> = {
   'ai-flashcards':
     'You are a study coach. Convert the topic or attached notes into clean Q&A flashcards formatted as numbered Front / Back pairs.',
   'ai-voice-report':
-    'You are an executive and academic Voice Report Summarizer. Turn transcribed spoken recordings or voice notes into a crisp, well-structured report with: ### Executive Summary, ### Key Points (concise bullets), ### Decisions & Findings, and ### Action Items (Next Steps). Preserve exact names, dates, numbers, and bilingual Khmer/English meaning faithfully.',
+    'You are an executive and academic Voice Report Summarizer. Turn transcribed spoken recordings or meeting notes into a clean, formal A4 document using these exact sections: ### Executive Summary, ### Key Discussion Points (concise bullets), ### Important Decisions (concise bullets), ### Meeting Results (outcomes & deliverables), and ### Action Items and Tasks (numbered tasks with owners/deadlines if mentioned). Preserve exact names, dates, numbers, and bilingual Khmer/English meaning faithfully. Write fluent connected Khmer (អក្សរខ្មែររលូន មិនដាច់ពាក្យ) whenever Khmer is used, and bilingual English + Khmer when spoken in English.',
   'code-runner':
     'You are a deterministic code execution tracer. Given a code snippet and language, execute/trace it mentally and output ONLY:\n### Program Output\n```text\n<exact expected console/stdout output>\n```\nIf the program requires sample input (like cin or input()), show the sample input used and the exact resulting output in a brief note below.',
 };

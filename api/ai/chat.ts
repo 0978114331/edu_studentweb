@@ -132,7 +132,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           const collab = await collaborateMeetingReportSynthesis({
             input: userText,
             systemInstruction,
-            preferredEngine: 'gemini',
+            preferredEngine: preferOpenAi ? 'openai' : 'gemini',
             status: {
               gemini: geminiReady,
               openai: openAiReady,

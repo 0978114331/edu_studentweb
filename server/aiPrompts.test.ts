@@ -75,7 +75,7 @@ test('getAssistantSystemInstruction includes language and step-by-step math form
 
   const mathPrompt = getToolSystemInstruction('ai-math-solver');
   assert.match(mathPrompt, /\$\$/);
-  assert.match(mathPrompt, /NEVER wrap math/i);
+  assert.match(mathPrompt, /STRICTLY NEVER use programming syntax/i);
 });
 
 test('mapGeminiError maps missing key, invalid key, quota, and generic errors cleanly', () => {
