@@ -13,6 +13,7 @@ export interface StructuredVoiceReport {
 }
 
 export interface VoiceDraftState {
+  sessionId?: string;
   docTitle: string;
   participants: string;
   timestampLabel: string;
@@ -63,6 +64,7 @@ export function loadVoiceDraft(userId?: string): VoiceDraftState | null {
         ? parsed.outputMode
         : 'report';
     return {
+      sessionId: typeof parsed.sessionId === 'string' ? parsed.sessionId : undefined,
       docTitle: typeof parsed.docTitle === 'string' && parsed.docTitle.trim()
         ? parsed.docTitle
         : 'Meeting Minutes & AI Report',

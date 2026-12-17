@@ -1,26 +1,38 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   CheckCircle2,
   ClipboardList,
+  Clock,
   Copy,
   Download,
   FileAudio,
+  FileEdit,
   FileText,
+  History,
   Lightbulb,
   Loader2,
   Mic,
-  RotateCcw,
+  Plus,
   Sparkles,
   Square,
   Target,
+  Trash2,
   Upload,
   Users,
+  X,
 } from 'lucide-react';
 import {
   parseStructuredVoiceReport,
   type VoiceDraftState,
 } from '@/lib/voiceReportParser';
+import {
+  computeVoiceWaveformLevels,
+  createQuietWaveformLevels,
+  DEFAULT_WAVEFORM_BAR_COUNT,
+} from '@/lib/voiceWaveform';
+import type { VoiceRecordingMeta } from '@/lib/voiceHistoryStore';
 import FormattedMessage from './FormattedMessage';
 
 export type VoiceReportOutputMode = 'report' | 'summary' | 'transcript';
@@ -41,20 +53,24 @@ interface VoiceReportWorkspaceProps {
   savedAudioUrl: string | null;
   savedAudioName: string | null;
   exportingPdf: boolean;
-  onToggleRecord: () => void;
+  historyItems: VoiceRecordingMeta[];
+  activeSessionId?: string;
+  hasRecordedAudio: boolean;
+  statusBanner: { type: 'success' | 'info'; message: string } | null;
+  onDismissStatusBanner: () => void;
+  onStartNewRecording: () => void;
+  onContinueRecording: () => void;
+  onStopRecording: () => void;
+  onRequestDiscardCurrent: () => void;
   onSelectAudioClick: () => void;
   onAudioFilesDropped: (files: File[]) => void;
-  onRunQuickPrompt: (prompt: string) => void;
-  onAnalyzeTranscript: () => void;
+  onGenerateSummary: () => void;
+  onTranscribeAudioOnly: () => void;
+  onSelectHistoryItem: (id: string) => void;
+  onRequestDeleteHistoryItem: (item: VoiceRecordingMeta) => void;
   onExportDocx: () => void;
   onExportPdf: () => void;
-  onClearDraft: () => void;
 }
-
-const BAR_COUNT = 24;
-const IDLE_BARS = [
-  16, 22, 34, 24, 42, 30, 52, 38, 62, 46, 56, 40, 64, 44, 50, 32, 44, 28, 36, 24, 30, 22, 18, 14,
-];
 
 function formatHms(totalSeconds: number): string {
   const safe = Math.max(0, Math.floor(totalSeconds));
@@ -62,6 +78,21 @@ function formatHms(totalSeconds: number): string {
   const mins = Math.floor((safe % 3600) / 60);
   const secs = safe % 60;
   return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function formatHistoryDate(iso: string, fallback: string, isKm: boolean): string {
+  if (iso) {
+    const dt = new Date(iso);
+    if (!Number.isNaN(dt.getTime())) {
+      return dt.toLocaleString(isKm ? 'km-KH' : 'en-US', {
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    }
+  }
+  return fallback;
 }
 
 export default function VoiceReportWorkspace({
@@ -80,27 +111,43 @@ export default function VoiceReportWorkspace({
   savedAudioUrl,
   savedAudioName,
   exportingPdf,
-  onToggleRecord,
+  historyItems,
+  activeSessionId,
+  hasRecordedAudio,
+  statusBanner,
+  onDismissStatusBanner,
+  onStartNewRecording,
+  onContinueRecording,
+  onStopRecording,
+  onRequestDiscardCurrent,
   onSelectAudioClick,
   onAudioFilesDropped,
-  onRunQuickPrompt,
-  onAnalyzeTranscript,
+  onGenerateSummary,
+  onTranscribeAudioOnly,
+  onSelectHistoryItem,
+  onRequestDeleteHistoryItem,
   onExportDocx,
   onExportPdf,
-  onClearDraft,
 }: VoiceReportWorkspaceProps) {
   const [dropActive, setDropActive] = useState(false);
-  const [levels, setLevels] = useState<number[]>(IDLE_BARS);
+  const [levels, setLevels] = useState<number[]>(() =>
+    createQuietWaveformLevels(DEFAULT_WAVEFORM_BAR_COUNT)
+  );
+  const [speechActive, setSpeechActive] = useState(false);
   const [copiedTranscript, setCopiedTranscript] = useState(false);
   const [copiedReport, setCopiedReport] = useState(false);
-  const [reportViewMode, setReportViewMode] = useState<'structured' | 'full'>('structured');
+  const [reportViewMode, setReportViewMode] = useState<'structured' | 'edit' | 'full'>('structured');
   const animFrameRef = useRef<number | null>(null);
+  const levelsRef = useRef<number[]>(createQuietWaveformLevels(DEFAULT_WAVEFORM_BAR_COUNT));
   const liveTranscriptBoxRef = useRef<HTMLDivElement>(null);
 
-  // Real-time Web Audio waveform visualizer
+  // Real-time RMS Volume + Voice-Activity Waveform Visualizer
   useEffect(() => {
     if (!voiceRecording || !micStream) {
-      setLevels(IDLE_BARS);
+      const quiet = createQuietWaveformLevels(DEFAULT_WAVEFORM_BAR_COUNT);
+      levelsRef.current = quiet;
+      setLevels(quiet);
+      setSpeechActive(false);
       if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
       animFrameRef.current = null;
       return;
@@ -115,21 +162,25 @@ export default function VoiceReportWorkspace({
 
     const ctx = new AudioCtx();
     const analyser = ctx.createAnalyser();
-    analyser.fftSize = 64;
-    analyser.smoothingTimeConstant = 0.72;
+    analyser.fftSize = 256;
+    analyser.smoothingTimeConstant = 0.65;
     const source = ctx.createMediaStreamSource(micStream);
     source.connect(analyser);
-    const data = new Uint8Array(analyser.frequencyBinCount);
+    const timeDomain = new Uint8Array(analyser.fftSize);
+    const freqBins = new Uint8Array(analyser.frequencyBinCount);
 
     const tick = () => {
-      analyser.getByteFrequencyData(data);
-      const next: number[] = [];
-      for (let i = 0; i < BAR_COUNT; i += 1) {
-        const binIdx = Math.min(data.length - 1, Math.floor((i / BAR_COUNT) * (data.length * 0.72)));
-        const norm = data[binIdx] / 255;
-        next.push(Math.max(14, Math.min(96, Math.round(14 + norm * 82))));
-      }
-      setLevels(next);
+      analyser.getByteTimeDomainData(timeDomain);
+      analyser.getByteFrequencyData(freqBins);
+      const frame = computeVoiceWaveformLevels({
+        timeDomainBytes: timeDomain,
+        frequencyBytes: freqBins,
+        prevLevels: levelsRef.current,
+        barCount: DEFAULT_WAVEFORM_BAR_COUNT,
+      });
+      levelsRef.current = frame.levels;
+      setLevels(frame.levels);
+      setSpeechActive(frame.isSpeechActive);
       animFrameRef.current = requestAnimationFrame(tick);
     };
     tick();
@@ -167,16 +218,6 @@ export default function VoiceReportWorkspace({
     return combined.split(/\s+/).filter(Boolean).length;
   }, [draft.transcript, interimTranscript]);
 
-  const modeOptions: Array<{
-    id: VoiceReportOutputMode;
-    labelKm: string;
-    labelEn: string;
-  }> = [
-    { id: 'report', labelKm: 'របាយការណ៍ប្រជុំ', labelEn: 'Meeting Report' },
-    { id: 'summary', labelKm: 'សង្ខេបខ្លី', labelEn: 'Quick Summary' },
-    { id: 'transcript', labelKm: 'អត្ថបទពេញ', labelEn: 'Transcript Only' },
-  ];
-
   const langOptions: Array<{
     id: VoiceDraftState['voiceLang'];
     label: string;
@@ -186,20 +227,11 @@ export default function VoiceReportWorkspace({
     { id: 'bilingual', label: 'KH+EN' },
   ];
 
-  const starters = isKm
-    ? [
-        'សង្ខេបកិច្ចប្រជុំប្រចាំសប្តាហ៍ និងកំណត់កិច្ចការបន្តសម្រាប់ក្រុមការងារ',
-        'រៀបចំរបាយការណ៍ផ្លូវការជាភាសាខ្មែររលូន និងសេចក្តីសម្រេចសំខាន់ៗ',
-      ]
-    : [
-        'Summarize weekly team meeting with key decisions & action items',
-        'Turn rough meeting notes into an executive bilingual report',
-      ];
-
-  const hasAnyDocumentContent =
-    Boolean(draft.transcript.trim()) ||
-    Boolean(draft.reportMarkdown.trim()) ||
-    Boolean(savedAudioUrl);
+  const hasTranscript = draft.transcript.trim().length > 0;
+  const hasReport = draft.reportMarkdown.trim().length > 0;
+  const hasAnySessionContent = hasTranscript || hasReport || Boolean(savedAudioUrl) || hasRecordedAudio;
+  const canContinueSession = !voiceRecording && hasAnySessionContent;
+  const showReportSection = hasReport || voiceProcessing || running;
 
   async function handleCopyText(text: string, which: 'transcript' | 'report') {
     if (!text.trim()) return;
@@ -213,24 +245,50 @@ export default function VoiceReportWorkspace({
         window.setTimeout(() => setCopiedReport(false), 1600);
       }
     } catch {
-      // ignore clipboard error
+      // ignore clipboard errors
     }
   }
 
   return (
-    <div
-      data-testid="voice-report-workspace"
-      className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 items-start"
-    >
-      {/* LEFT PANEL: Live Capture Controls, Network Mic Stage & Audio Upload */}
-      <div className="lg:col-span-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm p-3.5 sm:p-4 flex flex-col gap-3">
-        {/* Top Row: Live Status Badge + Language Switcher */}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="inline-flex items-center gap-2">
+    <div data-testid="voice-report-workspace" className="space-y-5 sm:space-y-6">
+      {/* Success / Info Notification Toast */}
+      {statusBanner && (
+        <div
+          role="status"
+          data-testid="voice-status-banner"
+          className="flex items-center justify-between gap-3 rounded-2xl border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/95 dark:bg-emerald-950/60 px-4 py-3 text-xs sm:text-sm font-semibold text-emerald-800 dark:text-emerald-200 shadow-sm"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span>{statusBanner.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={onDismissStatusBanner}
+            aria-label={isKm ? 'បិទសារជូនដំណឹង' : 'Dismiss notification'}
+            className="grid place-items-center w-7 h-7 rounded-lg text-emerald-700/80 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* TOP STUDIO BAND: Recording Controls (Left) + Persistent Recording History (Right) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 items-stretch">
+        {/* Recording Studio Card */}
+        <section
+          aria-label={isKm ? 'បន្ទប់ថតសំឡេង' : 'Recording Studio'}
+          className="lg:col-span-7 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm p-4 sm:p-5 flex flex-col justify-between gap-4"
+        >
+          {/* Top Bar: Live Status + Speech Language */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span
-              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-bold ${
+              data-testid="voice-live-status"
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold ${
                 voiceRecording
-                  ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-300 border border-rose-200 dark:border-rose-800/70'
+                  ? speechActive
+                    ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-300 border border-rose-200 dark:border-rose-800/70'
+                    : 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/70'
                   : voiceProcessing || running
                     ? 'bg-brand-50 dark:bg-brand-950/60 text-brand-600 dark:text-brand-300 border border-brand-200 dark:border-brand-800/70'
                     : 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800/60'
@@ -239,7 +297,9 @@ export default function VoiceReportWorkspace({
               <span
                 className={`w-2 h-2 rounded-full ${
                   voiceRecording
-                    ? 'bg-rose-500 animate-ping motion-reduce:animate-none'
+                    ? speechActive
+                      ? 'bg-rose-500 animate-ping motion-reduce:animate-none'
+                      : 'bg-amber-500'
                     : voiceProcessing || running
                       ? 'bg-brand-500 animate-pulse'
                       : 'bg-emerald-500'
@@ -247,355 +307,482 @@ export default function VoiceReportWorkspace({
               />
               <span>
                 {voiceRecording
-                  ? liveDictationListening
+                  ? speechActive
                     ? isKm
-                      ? 'កំពុងស្តាប់ និងបំប្លែងអក្សរផ្ទាល់'
-                      : 'Live Transcription'
-                    : isKm
-                      ? 'កំពុងថតសំឡេង...'
-                      : 'Listening...'
+                      ? 'កំពុងថត · សំឡេងសកម្ម'
+                      : 'Recording · Voice Active'
+                    : liveDictationListening
+                      ? isKm
+                        ? 'កំពុងស្តាប់ · ស្ងាត់បណ្តោះអាសន្ន'
+                        : 'Listening · Quiet'
+                      : isKm
+                        ? 'កំពុងថតសំឡេង...'
+                        : 'Recording...'
                   : voiceProcessing || running
                     ? isKm
                       ? 'AI កំពុងវិភាគ...'
-                      : 'AI Analyzing...'
-                    : isKm
-                      ? 'ត្រៀមរួចរាល់'
-                      : 'Ready'}
+                      : 'AI Processing...'
+                    : hasAnySessionContent
+                      ? isKm
+                        ? 'បានផ្អាក / រក្សាទុកក្នុងប្រវត្តិ'
+                        : 'Paused · Saved to History'
+                      : isKm
+                        ? 'ត្រៀមរួចរាល់'
+                        : 'Ready'}
               </span>
             </span>
-          </div>
 
-          <div
-            role="group"
-            aria-label={isKm ? 'ភាសាសំឡេង' : 'Speech language'}
-            className="inline-flex items-center rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-0.5"
-          >
-            {langOptions.map((opt) => {
-              const active = draft.voiceLang === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  disabled={voiceRecording}
-                  onClick={() => onUpdateDraft({ voiceLang: opt.id })}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
-                    active
-                      ? 'bg-white dark:bg-slate-800 text-brand-600 dark:text-brand-400 shadow-xs'
-                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                  } disabled:opacity-60`}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Network Animation Microphone Stage */}
-        <div className="relative overflow-hidden rounded-2xl border border-indigo-100 dark:border-indigo-900/50 bg-gradient-to-br from-indigo-50/90 via-sky-50/60 to-violet-50/90 dark:from-slate-950 dark:via-indigo-950/35 dark:to-slate-900 px-3.5 py-3.5 flex flex-col items-center text-center gap-2.5">
-          {/* Glowing Mic + SVG Constellation Network Halo */}
-          <div className="relative z-10 w-full h-24 flex items-center justify-center">
-            <svg
-              aria-hidden="true"
-              viewBox="0 0 280 96"
-              className={`pointer-events-none absolute inset-0 w-full h-full transition-opacity duration-500 ${
-                voiceRecording ? 'opacity-95' : 'opacity-65'
-              }`}
-            >
-              <g
-                stroke="currentColor"
-                strokeWidth="1.15"
-                className={
-                  voiceRecording
-                    ? 'text-brand-500/45 dark:text-sky-400/40'
-                    : 'text-indigo-400/35 dark:text-indigo-400/25'
-                }
-              >
-                <line x1="28" y1="24" x2="82" y2="38" />
-                <line x1="82" y1="38" x2="140" y2="48" />
-                <line x1="198" y1="38" x2="140" y2="48" />
-                <line x1="252" y1="24" x2="198" y2="38" />
-                <line x1="34" y1="74" x2="88" y2="62" />
-                <line x1="88" y1="62" x2="140" y2="48" />
-                <line x1="192" y1="62" x2="140" y2="48" />
-                <line x1="246" y1="74" x2="192" y2="62" />
-                <line x1="82" y1="38" x2="88" y2="62" />
-                <line x1="198" y1="38" x2="192" y2="62" />
-              </g>
-              {[
-                { cx: 28, cy: 24, r: 2.8 },
-                { cx: 82, cy: 38, r: 3.5 },
-                { cx: 198, cy: 38, r: 3.5 },
-                { cx: 252, cy: 24, r: 2.8 },
-                { cx: 34, cy: 74, r: 2.8 },
-                { cx: 88, cy: 62, r: 3.2 },
-                { cx: 192, cy: 62, r: 3.2 },
-                { cx: 246, cy: 74, r: 2.8 },
-              ].map((node, idx) => (
-                <circle
-                  key={idx}
-                  cx={node.cx}
-                  cy={node.cy}
-                  r={node.r}
-                  className={`${
-                    voiceRecording
-                      ? 'fill-brand-500/75 dark:fill-sky-400/80 animate-pulse motion-reduce:animate-none'
-                      : 'fill-indigo-400/55 dark:fill-indigo-300/45'
-                  }`}
-                  style={voiceRecording ? { animationDelay: `${idx * 130}ms` } : undefined}
-                />
-              ))}
-            </svg>
-
-            {voiceRecording && (
-              <>
-                <span className="absolute w-24 h-24 rounded-full bg-rose-500/20 animate-ping motion-reduce:animate-none" />
-                <span className="absolute w-20 h-20 rounded-full border-2 border-rose-400/45 animate-pulse motion-reduce:animate-none" />
-              </>
-            )}
-            <button
-              type="button"
-              disabled={busy}
-              onClick={onToggleRecord}
-              aria-label={
-                voiceRecording
-                  ? isKm
-                    ? 'បញ្ឈប់ការថតសំឡេង'
-                    : 'Stop Recording'
-                  : isKm
-                    ? 'ចាប់ផ្តើមថតសំឡេង'
-                    : 'Start Recording'
-              }
-              className={`relative z-10 grid place-items-center w-16 h-16 rounded-full shadow-lg transition-transform active:scale-95 disabled:opacity-50 ${
-                voiceRecording
-                  ? 'bg-gradient-to-br from-rose-500 to-rose-600 text-white ring-4 ring-rose-500/25'
-                  : voiceProcessing || running
-                    ? 'bg-gradient-to-br from-brand-500 to-accent-500 text-white ring-4 ring-brand-500/20'
-                    : 'bg-gradient-to-br from-sky-500 via-brand-600 to-indigo-600 text-white ring-4 ring-brand-500/15 hover:scale-105'
-              }`}
-            >
-              {voiceProcessing || running ? (
-                <Loader2 className="w-7 h-7 animate-spin" />
-              ) : voiceRecording ? (
-                <Square className="w-6 h-6 fill-current" />
-              ) : (
-                <Mic className="w-7 h-7" />
-              )}
-            </button>
-          </div>
-
-          {/* Timer */}
-          <div className="relative z-10 space-y-0.5">
             <div
-              data-testid="voice-timer"
-              className="text-2xl sm:text-[26px] font-extrabold font-mono tabular-nums tracking-tight text-slate-900 dark:text-white"
+              role="group"
+              aria-label={isKm ? 'ភាសាសំឡេង' : 'Speech language'}
+              className="inline-flex items-center rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-0.5"
             >
-              {formatHms(voiceSeconds)}
-            </div>
-            <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
-              {voiceProcessing
-                ? voiceProgressText ||
-                  (isKm ? 'កំពុងសំយោគរបាយការណ៍ AI...' : 'Synthesizing AI meeting report...')
-                : voiceRecording
-                  ? isKm
-                    ? 'និយាយឥឡូវនេះ — អត្ថបទនឹងបង្ហាញលើក្រដាស A4 ភ្លាមៗ'
-                    : 'Speak clearly — text streams live into your A4 document'
-                  : isKm
-                    ? 'ចុចប៊ូតុងខាងក្រោមដើម្បីថតសំឡេង ឬបង្ហោះឯកសារ'
-                    : 'Click below to start recording or upload audio'}
-            </p>
-          </div>
-
-          {/* Real-time Audio Waveform Bars */}
-          <div
-            aria-hidden="true"
-            className="relative z-10 w-full max-w-xs h-8 flex items-center justify-center gap-1"
-          >
-            {levels.map((pct, idx) => (
-              <span
-                key={idx}
-                className={`w-1.5 rounded-full transition-all duration-100 ${
-                  voiceRecording
-                    ? 'bg-gradient-to-t from-rose-500 to-brand-500'
-                    : voiceProcessing || running
-                      ? 'bg-brand-500/80 animate-pulse motion-reduce:animate-none'
-                      : 'bg-indigo-300/80 dark:bg-indigo-700/80'
-                }`}
-                style={{ height: `${Math.max(4, Math.round((pct / 100) * 30))}px` }}
-              />
-            ))}
-          </div>
-
-          {/* Primary Buttons: Start/Stop & Upload */}
-          <div className="relative z-10 w-full grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={onToggleRecord}
-              data-testid="voice-record-btn"
-              className={`min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold transition whitespace-nowrap disabled:opacity-50 ${
-                voiceRecording
-                  ? 'bg-rose-600 hover:bg-rose-700 text-white shadow-sm'
-                  : 'bg-brand-600 hover:bg-brand-700 text-white shadow-sm'
-              }`}
-            >
-              {voiceRecording ? (
-                <>
-                  <Square className="w-4 h-4 fill-current" />
-                  <span>{isKm ? 'បញ្ឈប់ & វិភាគ AI' : 'Stop Recording'}</span>
-                </>
-              ) : (
-                <>
-                  <Mic className="w-4 h-4" />
-                  <span>{isKm ? 'ចាប់ផ្តើមថតសំឡេង' : 'Start Recording'}</span>
-                </>
-              )}
-            </button>
-
-            <button
-              type="button"
-              disabled={busy || voiceRecording}
-              onClick={onSelectAudioClick}
-              data-testid="voice-upload-btn"
-              className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-slate-900 px-4 py-2.5 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:border-brand-500/70 transition whitespace-nowrap disabled:opacity-50"
-            >
-              <Upload className="w-4 h-4 text-brand-600 dark:text-brand-400" />
-              <span>{isKm ? 'បញ្ចូលឯកសារសំឡេង' : 'Upload Audio'}</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Drag & Drop Audio Dropzone */}
-        <div
-          onDragOver={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            setDropActive(true);
-          }}
-          onDragLeave={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            setDropActive(false);
-          }}
-          onDrop={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            setDropActive(false);
-            const dropped = Array.from(e.dataTransfer.files ?? []);
-            if (dropped.length > 0) onAudioFilesDropped(dropped);
-          }}
-          onClick={() => {
-            if (!busy && !voiceRecording) onSelectAudioClick();
-          }}
-          className={`rounded-xl border border-dashed px-3.5 py-2.5 flex items-center justify-between gap-2.5 cursor-pointer transition ${
-            dropActive
-              ? 'border-brand-500 bg-brand-50/70 dark:bg-brand-950/30'
-              : 'border-slate-300 dark:border-slate-700 hover:border-brand-400'
-          }`}
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            <FileAudio className="w-4 h-4 text-brand-600 dark:text-brand-400 shrink-0" />
-            <span className="text-xs text-slate-600 dark:text-slate-300 truncate">
-              {isKm
-                ? 'អូសទម្លាក់ឯកសារ (MP3, WAV, M4A, WEBM)'
-                : 'Drag & drop audio (MP3, WAV, M4A, WEBM)'}
-            </span>
-          </div>
-          <span className="text-[11px] font-semibold tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
-            ≤ 60 MB
-          </span>
-        </div>
-
-        {/* Saved Original Recorded/Uploaded Audio Player */}
-        {savedAudioUrl && (
-          <div
-            data-testid="saved-audio-player"
-            className="rounded-xl border border-emerald-200/80 dark:border-emerald-800/60 bg-emerald-50/50 dark:bg-emerald-950/25 p-3 space-y-2"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                <span className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
-                  {isKm ? 'សំឡេងដើមត្រូវបានរក្សាទុក' : 'Original Audio Saved'}
-                </span>
-              </div>
-              <a
-                href={savedAudioUrl}
-                download={savedAudioName || 'meeting-recording.webm'}
-                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100/70 dark:hover:bg-emerald-900/40 shrink-0"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>{isKm ? 'ទាញយក' : 'Save Audio'}</span>
-              </a>
-            </div>
-            <audio controls src={savedAudioUrl} className="w-full h-9" />
-          </div>
-        )}
-
-        {/* Output Format Switch + Quick Starters */}
-        <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
-          <div className="space-y-1.5">
-            <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              {isKm ? 'ទម្រង់របាយការណ៍' : 'Report Mode'}
-            </span>
-            <div
-              role="tablist"
-              aria-label={isKm ? 'ទម្រង់លទ្ធផល' : 'Output format'}
-              className="w-full grid grid-cols-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-0.5"
-            >
-              {modeOptions.map((opt) => {
-                const active = draft.outputMode === opt.id;
+              {langOptions.map((opt) => {
+                const active = draft.voiceLang === opt.id;
                 return (
                   <button
                     key={opt.id}
                     type="button"
-                    role="tab"
-                    aria-selected={active}
-                    data-testid={`voice-mode-${opt.id}`}
-                    onClick={() => onUpdateDraft({ outputMode: opt.id })}
-                    className={`px-2 py-1.5 rounded-lg text-[11px] font-semibold text-center whitespace-nowrap transition ${
+                    disabled={voiceRecording}
+                    onClick={() => onUpdateDraft({ voiceLang: opt.id })}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-bold transition ${
                       active
                         ? 'bg-white dark:bg-slate-800 text-brand-600 dark:text-brand-400 shadow-xs'
                         : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                    }`}
+                    } disabled:opacity-60`}
                   >
-                    {isKm ? opt.labelKm : opt.labelEn}
+                    {opt.label}
                   </button>
                 );
               })}
             </div>
           </div>
 
-          <div className="space-y-1.5">
-            {starters.map((prompt) => (
-              <button
-                key={prompt}
-                type="button"
-                disabled={busy || voiceRecording}
-                onClick={() => onRunQuickPrompt(prompt)}
-                className="w-full min-h-[40px] text-left rounded-xl border border-slate-200/90 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 hover:border-brand-500/60 hover:bg-brand-50/40 dark:hover:bg-brand-950/25 px-3 py-2 text-xs text-slate-700 dark:text-slate-200 transition flex items-start gap-2 disabled:opacity-50"
+          {/* Voice-Reactive Network Stage & Timer */}
+          <div className="relative overflow-hidden rounded-2xl border border-indigo-100/90 dark:border-indigo-900/50 bg-gradient-to-br from-indigo-50/80 via-sky-50/50 to-slate-50 dark:from-slate-950 dark:via-indigo-950/30 dark:to-slate-900 px-4 py-4 flex flex-col items-center text-center gap-3">
+            <div className="relative w-full h-24 flex items-center justify-center">
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 320 96"
+                className={`pointer-events-none absolute inset-0 w-full h-full transition-opacity duration-300 ${
+                  voiceRecording && speechActive
+                    ? 'opacity-100'
+                    : voiceRecording
+                      ? 'opacity-60'
+                      : 'opacity-45'
+                }`}
               >
-                <Sparkles className="w-3.5 h-3.5 text-brand-500 shrink-0 mt-0.5" />
-                <span className="leading-snug">{prompt}</span>
+                <g
+                  stroke="currentColor"
+                  strokeWidth="1.15"
+                  className={
+                    voiceRecording && speechActive
+                      ? 'text-brand-500/50 dark:text-sky-400/45'
+                      : 'text-indigo-400/35 dark:text-indigo-400/20'
+                  }
+                >
+                  <line x1="26" y1="22" x2="90" y2="36" />
+                  <line x1="90" y1="36" x2="160" y2="48" />
+                  <line x1="230" y1="36" x2="160" y2="48" />
+                  <line x1="294" y1="22" x2="230" y2="36" />
+                  <line x1="34" y1="74" x2="96" y2="62" />
+                  <line x1="96" y1="62" x2="160" y2="48" />
+                  <line x1="224" y1="62" x2="160" y2="48" />
+                  <line x1="286" y1="74" x2="224" y2="62" />
+                </g>
+                {[
+                  { cx: 26, cy: 22, r: 2.8 },
+                  { cx: 90, cy: 36, r: 3.4 },
+                  { cx: 230, cy: 36, r: 3.4 },
+                  { cx: 294, cy: 22, r: 2.8 },
+                  { cx: 34, cy: 74, r: 2.8 },
+                  { cx: 96, cy: 62, r: 3.2 },
+                  { cx: 224, cy: 62, r: 3.2 },
+                  { cx: 286, cy: 74, r: 2.8 },
+                ].map((node, idx) => (
+                  <circle
+                    key={idx}
+                    cx={node.cx}
+                    cy={node.cy}
+                    r={node.r}
+                    className={
+                      voiceRecording && speechActive
+                        ? 'fill-brand-500/80 dark:fill-sky-400/80 animate-pulse motion-reduce:animate-none'
+                        : 'fill-indigo-400/50 dark:fill-indigo-300/35'
+                    }
+                  />
+                ))}
+              </svg>
+
+              {voiceRecording && speechActive && (
+                <>
+                  <span className="absolute w-24 h-24 rounded-full bg-rose-500/20 animate-ping motion-reduce:animate-none" />
+                  <span className="absolute w-20 h-20 rounded-full border-2 border-rose-400/45" />
+                </>
+              )}
+              <button
+                type="button"
+                disabled={busy}
+                onClick={
+                  voiceRecording
+                    ? onStopRecording
+                    : canContinueSession
+                      ? onContinueRecording
+                      : onStartNewRecording
+                }
+                aria-label={
+                  voiceRecording
+                    ? isKm
+                      ? 'បញ្ឈប់ការថត'
+                      : 'Stop Recording'
+                    : canContinueSession
+                      ? isKm
+                        ? 'បន្តថតសំឡេង'
+                        : 'Continue Recording'
+                      : isKm
+                        ? 'ចាប់ផ្តើមថតសំឡេងថ្មី'
+                        : 'New Recording'
+                }
+                className={`relative z-10 grid place-items-center w-16 h-16 rounded-full shadow-lg transition-transform active:scale-95 disabled:opacity-50 ${
+                  voiceRecording
+                    ? 'bg-gradient-to-br from-rose-500 to-rose-600 text-white ring-4 ring-rose-500/25'
+                    : voiceProcessing || running
+                      ? 'bg-gradient-to-br from-brand-500 to-accent-500 text-white ring-4 ring-brand-500/20'
+                      : 'bg-gradient-to-br from-sky-500 via-brand-600 to-indigo-600 text-white ring-4 ring-brand-500/15 hover:scale-105'
+                }`}
+              >
+                {voiceProcessing || running ? (
+                  <Loader2 className="w-7 h-7 animate-spin" />
+                ) : voiceRecording ? (
+                  <Square className="w-6 h-6 fill-current" />
+                ) : (
+                  <Mic className="w-7 h-7" />
+                )}
               </button>
-            ))}
+            </div>
+
+            <div className="space-y-0.5">
+              <div
+                data-testid="voice-timer"
+                className="text-2xl sm:text-3xl font-extrabold font-mono tabular-nums tracking-tight text-slate-900 dark:text-white"
+              >
+                {formatHms(voiceSeconds)}
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                {voiceProcessing
+                  ? voiceProgressText ||
+                    (isKm ? 'កំពុងដំណើរការ AI...' : 'Processing with AI...')
+                  : voiceRecording
+                    ? speechActive
+                      ? isKm
+                        ? 'កំពុងចាប់សំឡេង និងសរសេរចូលឯកសារខាងក្រោមផ្ទាល់'
+                        : 'Voice detected — transcribing live into the document below'
+                      : isKm
+                        ? 'សំឡេងស្ងាត់ — ពេលអ្នកនិយាយបន្ត រលកសំឡេងនឹងដំណើរការឡើងវិញ'
+                        : 'Quiet — waveform stays calm until you speak again'
+                    : canContinueSession
+                      ? isKm
+                        ? 'ចុច "បន្តថតសំឡេង" ដើម្បីថតបន្ថែមក្នុងឯកសារដដែល ឬចុច "ថតថ្មី"'
+                        : 'Press Continue Recording to append to this session, or start a New Recording'
+                      : isKm
+                        ? 'ចុច "ថតថ្មី" ដើម្បីចាប់ផ្តើម ឬបង្ហោះឯកសារសំឡេង'
+                        : 'Click New Recording to start, or upload an existing audio file'}
+              </p>
+            </div>
+
+            {/* Voice-Activity Volume-Driven Waveform */}
+            <div
+              aria-hidden="true"
+              data-testid="voice-waveform"
+              data-speech-active={voiceRecording && speechActive ? 'true' : 'false'}
+              className="w-full max-w-sm h-9 flex items-center justify-center gap-1"
+            >
+              {levels.map((pct, idx) => (
+                <span
+                  key={idx}
+                  className={`w-1.5 rounded-full transition-all duration-75 ${
+                    voiceRecording && speechActive
+                      ? 'bg-gradient-to-t from-rose-500 to-brand-500'
+                      : voiceRecording
+                        ? 'bg-slate-300 dark:bg-slate-700'
+                        : 'bg-slate-200 dark:bg-slate-800'
+                  }`}
+                  style={{ height: `${Math.max(4, Math.round((pct / 100) * 34))}px` }}
+                />
+              ))}
+            </div>
           </div>
-        </div>
+
+          {/* Recording Management Action Buttons */}
+          <div className="flex flex-wrap items-center gap-2.5">
+            {voiceRecording ? (
+              <>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={onStopRecording}
+                  data-testid="voice-stop-btn"
+                  className="flex-1 min-w-[140px] min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white px-4 py-2.5 text-sm font-bold shadow-sm transition whitespace-nowrap"
+                >
+                  <Square className="w-4 h-4 fill-current" />
+                  <span>{isKm ? 'បញ្ឈប់ការថត (Stop)' : 'Stop'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={onRequestDiscardCurrent}
+                  data-testid="voice-discard-btn"
+                  className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-rose-200 dark:border-rose-900/70 bg-rose-50/70 dark:bg-rose-950/30 hover:bg-rose-100 dark:hover:bg-rose-900/50 text-rose-700 dark:text-rose-300 px-4 py-2.5 text-sm font-semibold transition whitespace-nowrap"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>{isKm ? 'បោះបង់' : 'Delete / Discard'}</span>
+                </button>
+              </>
+            ) : (
+              <>
+                {canContinueSession && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={onContinueRecording}
+                    data-testid="voice-continue-btn"
+                    className="flex-1 min-w-[165px] min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-brand-600 hover:bg-brand-700 text-white px-4 py-2.5 text-sm font-bold shadow-sm transition whitespace-nowrap disabled:opacity-50"
+                  >
+                    <Mic className="w-4 h-4 shrink-0" />
+                    <span>{isKm ? 'បន្តថតសំឡេង' : 'Continue Recording'}</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={onStartNewRecording}
+                  data-testid="voice-new-btn"
+                  className={`${
+                    canContinueSession
+                      ? 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 hover:border-brand-500'
+                      : 'flex-1 min-w-[155px] bg-brand-600 hover:bg-brand-700 text-white shadow-sm'
+                  } min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold transition whitespace-nowrap disabled:opacity-50`}
+                >
+                  {canContinueSession ? <Plus className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                  <span>{isKm ? 'ថតថ្មី (New Recording)' : 'New Recording'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={onSelectAudioClick}
+                  data-testid="voice-upload-btn"
+                  className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2.5 text-sm font-semibold text-slate-700 dark:text-slate-200 hover:border-brand-500/70 transition whitespace-nowrap disabled:opacity-50"
+                >
+                  <Upload className="w-4 h-4 text-brand-600 dark:text-brand-400" />
+                  <span>{isKm ? 'បង្ហោះសំឡេង' : 'Upload Audio'}</span>
+                </button>
+
+                {hasAnySessionContent && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={onRequestDiscardCurrent}
+                    data-testid="voice-discard-btn"
+                    className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/30 hover:bg-rose-100 dark:hover:bg-rose-900/40 text-rose-700 dark:text-rose-300 px-3.5 py-2.5 text-sm font-semibold transition whitespace-nowrap disabled:opacity-50"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    <span>{isKm ? 'លុប / បោះបង់' : 'Delete / Discard'}</span>
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+
+          {/* Compact Dropzone OR Original Recorded Audio Player */}
+          {savedAudioUrl ? (
+            <div
+              data-testid="saved-audio-player"
+              className="rounded-xl border border-emerald-200/80 dark:border-emerald-800/60 bg-emerald-50/50 dark:bg-emerald-950/25 p-3 space-y-2"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
+                    {isKm ? 'សំឡេងដើមត្រូវបានរក្សាទុក' : 'Original Audio Preserved'}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  {!voiceRecording && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={onTranscribeAudioOnly}
+                      data-testid="voice-transcribe-audio-btn"
+                      className="inline-flex items-center gap-1 rounded-lg bg-white dark:bg-slate-800 border border-emerald-200 dark:border-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100/70 transition disabled:opacity-50"
+                    >
+                      <Sparkles className="w-3 h-3" />
+                      <span>{isKm ? 'បំប្លែងសំឡេងជាអក្សរ' : 'Transcribe Audio'}</span>
+                    </button>
+                  )}
+                  <a
+                    href={savedAudioUrl}
+                    download={savedAudioName || 'meeting-recording.wav'}
+                    className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100/70 dark:hover:bg-emerald-900/40 shrink-0"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>{isKm ? 'ទាញយកសំឡេង' : 'Save Audio'}</span>
+                  </a>
+                </div>
+              </div>
+              <audio controls src={savedAudioUrl} className="w-full h-9" />
+            </div>
+          ) : (
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setDropActive(true);
+              }}
+              onDragLeave={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setDropActive(false);
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setDropActive(false);
+                const dropped = Array.from(e.dataTransfer.files ?? []);
+                if (dropped.length > 0) onAudioFilesDropped(dropped);
+              }}
+              onClick={() => {
+                if (!busy && !voiceRecording) onSelectAudioClick();
+              }}
+              className={`rounded-xl border border-dashed px-3.5 py-2.5 flex items-center justify-between gap-2.5 cursor-pointer transition ${
+                dropActive
+                  ? 'border-brand-500 bg-brand-50/70 dark:bg-brand-950/30'
+                  : 'border-slate-300 dark:border-slate-700 hover:border-brand-400'
+              }`}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <FileAudio className="w-4 h-4 text-brand-600 dark:text-brand-400 shrink-0" />
+                <span className="text-xs text-slate-600 dark:text-slate-300 truncate">
+                  {isKm
+                    ? 'អូសទម្លាក់ឯកសារសំឡេង (MP3, WAV, M4A, WEBM)'
+                    : 'Drag & drop audio file (MP3, WAV, M4A, WEBM)'}
+                </span>
+              </div>
+              <span className="text-[11px] font-semibold tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
+                ≤ 60 MB
+              </span>
+            </div>
+          )}
+        </section>
+
+        {/* Persistent Recording History Panel */}
+        <section
+          aria-label={isKm ? 'ប្រវត្តិការថតសំឡេង' : 'Recording History'}
+          data-testid="voice-recording-history"
+          className="lg:col-span-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm p-4 sm:p-5 flex flex-col gap-3 min-h-[280px]"
+        >
+          <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+            <div className="flex items-center gap-2 min-w-0">
+              <History className="w-4 h-4 text-brand-600 dark:text-brand-400 shrink-0" />
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                {isKm ? 'ប្រវត្តិការថតសំឡេង' : 'Recording History'}
+              </h3>
+            </div>
+            <span className="rounded-full bg-slate-100 dark:bg-slate-800 px-2.5 py-0.5 text-[11px] font-bold tabular-nums text-slate-600 dark:text-slate-300">
+              {historyItems.length}
+            </span>
+          </div>
+
+          {historyItems.length === 0 ? (
+            <div className="flex-1 flex flex-col items-center justify-center text-center px-4 py-8 gap-2 text-slate-400 dark:text-slate-500">
+              <Clock className="w-7 h-7 opacity-60" />
+              <p className="text-xs sm:text-sm font-medium text-slate-500 dark:text-slate-400">
+                {isKm
+                  ? 'រាល់ការថតសំឡេងដែលបានបញ្ឈប់ នឹងត្រូវរក្សាទុកជាអចិន្ត្រៃយ៍នៅទីនេះ។'
+                  : 'Every stopped recording is permanently saved here with its audio, transcript, and report.'}
+              </p>
+            </div>
+          ) : (
+            <ul className="flex-1 space-y-2 max-h-[300px] overflow-y-auto pr-1">
+              {historyItems.map((item) => {
+                const isActive = item.id === activeSessionId;
+                return (
+                  <li
+                    key={item.id}
+                    className={`rounded-xl border transition p-2.5 flex items-start justify-between gap-2 ${
+                      isActive
+                        ? 'border-brand-500/70 bg-brand-50/50 dark:bg-brand-950/30'
+                        : 'border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 hover:border-brand-400/60'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      disabled={voiceRecording || busy}
+                      onClick={() => onSelectHistoryItem(item.id)}
+                      data-testid={`history-item-${item.id}`}
+                      className="flex-1 min-w-0 text-left space-y-1 disabled:opacity-60"
+                    >
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                          {item.docTitle || (isKm ? 'គ្មានចំណងជើង' : 'Untitled Recording')}
+                        </span>
+                        {item.hasAudio && (
+                          <span className="shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-100/80 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">
+                            {formatHms(item.audioDurationSeconds)}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-1">
+                        {item.transcript.trim() ||
+                          (isKm ? 'ឯកសារសំឡេងត្រូវបានរក្សាទុក' : 'Saved audio recording')}
+                      </p>
+                      <div className="flex items-center gap-2 text-[10px] text-slate-400 tabular-nums">
+                        <span>{formatHistoryDate(item.updatedAt, item.timestampLabel, isKm)}</span>
+                        {item.reportMarkdown.trim() && (
+                          <span className="text-indigo-600 dark:text-indigo-400 font-semibold">
+                            · {isKm ? 'មានរបាយការណ៍ AI' : 'Summary ready'}
+                          </span>
+                        )}
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={voiceRecording || busy}
+                      onClick={() => onRequestDeleteHistoryItem(item)}
+                      aria-label={
+                        isKm ? `លុប ${item.docTitle}` : `Delete ${item.docTitle}`
+                      }
+                      data-testid={`delete-history-${item.id}`}
+                      className="grid place-items-center w-8 h-8 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition shrink-0 disabled:opacity-40"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
       </div>
 
-      {/* RIGHT PANEL: Microsoft Word-Style A4 Document Preview & AI Meeting Report */}
-      <div className="lg:col-span-7 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-100/90 dark:bg-slate-900/95 shadow-sm overflow-hidden flex flex-col">
-        {/* Document Chrome Header Bar */}
-        <div className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-3.5 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <div className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+      {/* LOWER STAGE: Larger, Wider Microsoft Word-Style Live Transcription & Report Document */}
+      <section
+        aria-label={isKm ? 'ឯកសារអត្ថបទផ្ទាល់ A4' : 'Live Speech Document'}
+        className="w-full rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-100/90 dark:bg-slate-900/95 shadow-sm overflow-hidden flex flex-col"
+      >
+        {/* Document Action Bar */}
+        <div className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+            <div className="inline-flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
               <FileText className="w-4 h-4 text-brand-600 dark:text-brand-400 shrink-0" />
-              <span>{isKm ? 'អត្ថបទផ្ទាល់ (ទម្រង់ A4)' : 'Live Text (A4 Document)'}</span>
+              <span>{isKm ? 'ឯកសារអត្ថបទផ្ទាល់ (ទម្រង់ A4)' : 'Live Text (A4 Document)'}</span>
             </div>
 
             <span
               data-testid="voice-autosave-badge"
-              className="inline-flex items-center gap-1 rounded-full bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200/80 dark:border-emerald-800/60 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300"
+              className="inline-flex items-center gap-1 rounded-full bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200/80 dark:border-emerald-800/60 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300"
             >
               <CheckCircle2 className="w-3 h-3" />
               <span>
@@ -603,88 +790,79 @@ export default function VoiceReportWorkspace({
                   ? isKm
                     ? 'កំពុងរក្សាទុក...'
                     : 'Saving...'
-                  : isKm
-                    ? 'Auto Save'
-                    : 'Auto Save'}
+                  : 'Auto Save'}
               </span>
             </span>
 
-            <span className="text-[11px] text-slate-400 tabular-nums hidden sm:inline">
+            <span className="text-xs text-slate-400 tabular-nums">
               {wordCount} {isKm ? 'ពាក្យ' : 'words'}
             </span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            {draft.transcript.trim().length > 0 && !voiceRecording && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={onAnalyzeTranscript}
-                data-testid="voice-analyze-btn"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-brand-200 dark:border-brand-800 bg-brand-50 dark:bg-brand-950/50 px-2.5 py-1.5 min-h-[36px] text-xs font-semibold text-brand-700 dark:text-brand-300 hover:bg-brand-100 dark:hover:bg-brand-900/60 disabled:opacity-50 transition"
-              >
-                {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-                <span>
-                  {draft.reportMarkdown.trim()
-                    ? isKm
-                      ? 'វិភាគឡើងវិញ'
-                      : 'Re-analyze'
-                    : isKm
-                      ? 'បង្កើតរបាយការណ៍ AI'
-                      : 'Generate AI Report'}
-                </span>
-              </button>
-            )}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={busy || voiceRecording || (!hasTranscript && !savedAudioUrl)}
+              onClick={onGenerateSummary}
+              data-testid="voice-generate-summary-btn"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-brand-600 hover:bg-brand-700 text-white px-3.5 py-2 min-h-[40px] text-xs font-bold shadow-xs disabled:opacity-45 transition"
+            >
+              {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileEdit className="w-3.5 h-3.5" />}
+              <span>
+                {isKm ? 'កែឯកសារ / បង្កើតសង្ខេប AI' : 'Edit Document / Generate Summary'}
+              </span>
+            </button>
 
             <button
               type="button"
-              disabled={!hasAnyDocumentContent}
+              disabled={!hasAnySessionContent}
               onClick={onExportDocx}
               data-testid="voice-export-docx-btn"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white px-2.5 py-1.5 min-h-[36px] text-xs font-semibold disabled:opacity-45 transition"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-2 min-h-[40px] text-xs font-semibold disabled:opacity-45 transition"
             >
               <FileText className="w-3.5 h-3.5" />
-              <span>{isKm ? 'Word (.docx)' : 'Word (.docx)'}</span>
+              <span>Word (.docx)</span>
             </button>
 
             <button
               type="button"
-              disabled={!hasAnyDocumentContent || exportingPdf}
+              disabled={!hasAnySessionContent || exportingPdf}
               onClick={onExportPdf}
               data-testid="voice-export-pdf-btn"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:opacity-90 px-2.5 py-1.5 min-h-[36px] text-xs font-semibold disabled:opacity-45 transition"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:opacity-90 px-3 py-2 min-h-[40px] text-xs font-semibold disabled:opacity-45 transition"
             >
               {exportingPdf ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-              <span>{isKm ? 'PDF (.pdf)' : 'PDF (.pdf)'}</span>
+              <span>PDF (.pdf)</span>
             </button>
 
-            {hasAnyDocumentContent && !voiceRecording && !busy && (
+            {hasAnySessionContent && !voiceRecording && !busy && (
               <button
                 type="button"
-                onClick={onClearDraft}
-                aria-label={isKm ? 'សម្អាតឯកសារ' : 'Clear document'}
-                title={isKm ? 'សម្អាតឯកសារ' : 'Clear document'}
-                className="grid place-items-center w-9 h-9 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-rose-600 hover:border-rose-300 transition"
+                onClick={onRequestDiscardCurrent}
+                aria-label={isKm ? 'លុបឯកសារនេះ' : 'Delete this document'}
+                title={isKm ? 'លុបឯកសារនេះ' : 'Delete this document'}
+                data-testid="voice-doc-delete-btn"
+                className="grid place-items-center w-10 h-10 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-rose-600 hover:border-rose-300 transition"
               >
-                <RotateCcw className="w-3.5 h-3.5" />
+                <Trash2 className="w-4 h-4" />
               </button>
             )}
           </div>
         </div>
 
-        {/* Word-Style White A4 Paper Sheet */}
-        <div className="p-3 sm:p-4">
+        {/* Wide & Spacious A4 Paper Canvas */}
+        <div className="p-3.5 sm:p-6">
           <article
             data-testid="a4-document-preview"
-            className="mx-auto w-full bg-white text-slate-900 rounded-xl border border-slate-200/90 shadow-md p-4 sm:p-6 space-y-4 min-h-[340px]"
+            className="mx-auto w-full max-w-5xl bg-white text-slate-900 rounded-xl border border-slate-200/90 shadow-md p-5 sm:p-9 space-y-6"
           >
-            {/* A4 Document Header */}
-            <header className="border-b-2 border-indigo-600 pb-3.5 space-y-2">
+            {/* A4 Header */}
+            <header className="border-b-2 border-indigo-600 pb-4 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[10px] font-extrabold uppercase tracking-widest text-indigo-600">
+                <span className="text-[11px] font-extrabold uppercase tracking-widest text-indigo-600">
                   EDU AI VOICE ASSISTANT · A4 DOCUMENT
                 </span>
-                <span className="text-[11px] font-medium text-slate-500 tabular-nums">
+                <span className="text-xs font-medium text-slate-500 tabular-nums">
                   {draft.timestampLabel}
                 </span>
               </div>
@@ -695,12 +873,12 @@ export default function VoiceReportWorkspace({
                 onChange={(e) => onUpdateDraft({ docTitle: e.target.value })}
                 aria-label={isKm ? 'ចំណងជើងឯកសារ' : 'Document Title'}
                 placeholder={isKm ? 'ចំណងជើងកំណត់ហេតុប្រជុំ...' : 'Meeting Minutes Title...'}
-                className="w-full text-lg sm:text-xl font-extrabold text-slate-900 bg-transparent border-0 border-b border-transparent focus:border-indigo-300 focus:outline-none py-0.5 leading-snug"
+                className="w-full text-xl sm:text-2xl font-extrabold text-slate-900 bg-transparent border-0 border-b border-transparent focus:border-indigo-300 focus:outline-none py-1 leading-snug"
               />
 
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-600 pt-0.5">
-                <label className="inline-flex items-center gap-1.5 flex-1 min-w-[200px]">
-                  <Users className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs sm:text-sm text-slate-600 pt-0.5">
+                <label className="inline-flex items-center gap-2 flex-1 min-w-[220px]">
+                  <Users className="w-4 h-4 text-slate-400 shrink-0" />
                   <span className="font-semibold text-slate-500 shrink-0">
                     {isKm ? 'អ្នកចូលរួម៖' : 'Participants:'}
                   </span>
@@ -709,30 +887,30 @@ export default function VoiceReportWorkspace({
                     value={draft.participants}
                     onChange={(e) => onUpdateDraft({ participants: e.target.value })}
                     placeholder={isKm ? 'បញ្ចូលឈ្មោះអ្នកចូលរួម...' : 'Add participants...'}
-                    className="w-full bg-transparent text-slate-800 placeholder-slate-400 border-b border-dashed border-slate-200 focus:border-indigo-400 focus:outline-none py-0.5 text-xs"
+                    className="w-full bg-transparent text-slate-800 placeholder-slate-400 border-b border-dashed border-slate-200 focus:border-indigo-400 focus:outline-none py-0.5 text-xs sm:text-sm"
                   />
                 </label>
                 {draft.audioDurationSeconds > 0 && (
-                  <span className="text-[11px] font-medium text-slate-500 tabular-nums">
+                  <span className="text-xs font-medium text-slate-500 tabular-nums">
                     {isKm ? 'រយៈពេលសំឡេង៖' : 'Audio:'} {formatHms(draft.audioDurationSeconds)}
                   </span>
                 )}
               </div>
             </header>
 
-            {/* Part 1: Real-Time Live Transcript inside A4 Document */}
-            <section aria-label={isKm ? 'អត្ថបទសំឡេងផ្ទាល់' : 'Live Transcript'} className="space-y-2">
+            {/* Larger, Wider Editable Live Transcript */}
+            <section aria-label={isKm ? 'អត្ថបទសំឡេងផ្ទាល់' : 'Live Transcript'} className="space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                  {isKm ? '១. អត្ថបទសំឡេងផ្ទាល់ (Live Transcript)' : '1. Live Speech Transcript'}
+                  {isKm ? '១. អត្ថបទសំឡេងផ្ទាល់ (អាចកែសម្រួលដោយផ្ទាល់)' : '1. Live Speech Transcript (Editable)'}
                 </h4>
-                {draft.transcript.trim().length > 0 && (
+                {hasTranscript && (
                   <button
                     type="button"
                     onClick={() => void handleCopyText(draft.transcript, 'transcript')}
-                    className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold text-slate-500 hover:text-indigo-600 hover:bg-slate-100 transition"
+                    className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold text-slate-500 hover:text-indigo-600 hover:bg-slate-100 transition"
                   >
-                    {copiedTranscript ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                    {copiedTranscript ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
                     <span>{copiedTranscript ? (isKm ? 'បានចម្លង' : 'Copied') : isKm ? 'ចម្លង' : 'Copy'}</span>
                   </button>
                 )}
@@ -742,7 +920,7 @@ export default function VoiceReportWorkspace({
                 <div
                   ref={liveTranscriptBoxRef}
                   data-testid="live-transcript-stream"
-                  className="min-h-[96px] max-h-52 overflow-y-auto rounded-lg border border-indigo-200/80 bg-indigo-50/25 p-3 text-sm leading-relaxed text-slate-800 whitespace-pre-wrap"
+                  className="min-h-[300px] sm:min-h-[360px] max-h-[520px] overflow-y-auto rounded-xl border border-indigo-200/80 bg-indigo-50/25 p-4 sm:p-5 text-[15px] leading-relaxed text-slate-800 whitespace-pre-wrap"
                 >
                   {draft.transcript || interimTranscript ? (
                     <>
@@ -762,60 +940,72 @@ export default function VoiceReportWorkspace({
                     <span className="text-slate-400 italic">
                       {isKm
                         ? 'កំពុងស្តាប់... សូមនិយាយជាភាសាខ្មែរ ឬអង់គ្លេស អក្សរនឹងលេចឡើងភ្លាមៗនៅទីនេះ។'
-                        : 'Listening... speak in Khmer or English and words will appear here immediately.'}
+                        : 'Listening... speak in Khmer or English and words will stream here immediately.'}
                     </span>
                   )}
                 </div>
               ) : (
                 <textarea
-                  rows={4}
+                  rows={12}
                   value={draft.transcript}
                   onChange={(e) => onUpdateDraft({ transcript: e.target.value })}
                   aria-label={isKm ? 'ខ្លឹមសារអត្ថបទសំឡេង' : 'Speech transcript text'}
                   placeholder={
                     isKm
-                      ? 'ចុច "ចាប់ផ្តើមថតសំឡេង" ដើម្បីបំប្លែងការនិយាយទៅជាអក្សរផ្ទាល់ ឬវាយបញ្ចូលកំណត់ត្រាប្រជុំនៅទីនេះ...'
-                      : 'Click "Start Recording" for real-time speech-to-text, upload an audio file, or type/paste meeting notes here...'
+                      ? 'ចុច "ថតថ្មី" ដើម្បីបំប្លែងការនិយាយទៅជាអក្សរផ្ទាល់ ឬវាយ/កែសម្រួលកំណត់ត្រាប្រជុំនៅទីនេះ... បន្ទាប់មកចុច "កែឯកសារ / បង្កើតសង្ខេប AI" នៅពេលអ្នករួចរាល់។'
+                      : 'Click "New Recording" for real-time speech-to-text, or write and edit your full transcript here... Click "Edit Document / Generate Summary" whenever you are ready.'
                   }
-                  className="w-full min-h-[96px] rounded-lg border border-slate-200 bg-slate-50/60 focus:bg-white p-3 text-sm leading-relaxed text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 resize-y"
+                  className="w-full min-h-[300px] sm:min-h-[360px] rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white p-4 sm:p-5 text-[15px] leading-relaxed text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 resize-y"
                 />
               )}
             </section>
 
-            {/* Part 2: Separate AI Meeting Report Section */}
-            <section
-              data-testid="voice-meeting-report-section"
-              aria-label={isKm ? 'របាយការណ៍ប្រជុំដោយ AI' : 'AI Meeting Report'}
-              className="pt-4 border-t border-slate-200 space-y-3.5"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <span className="inline-flex items-center gap-1 rounded-md bg-indigo-50 px-2 py-0.5 text-[11px] font-bold text-indigo-700">
-                    <Sparkles className="w-3 h-3" />
-                    <span>{isKm ? '២. របាយការណ៍ប្រជុំ AI' : '2. AI Meeting Report'}</span>
+            {/* Part 2: AI Meeting Report (ONLY shown when generated or processing — no empty 4-box placeholders!) */}
+            {showReportSection && (
+              <section
+                data-testid="voice-meeting-report-section"
+                aria-label={isKm ? 'របាយការណ៍ប្រជុំដោយ AI' : 'AI Meeting Report'}
+                className="pt-5 border-t border-slate-200 space-y-4"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 rounded-md bg-indigo-50 px-2.5 py-1 text-xs font-bold text-indigo-700">
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>{isKm ? '២. របាយការណ៍ និងសង្ខេប AI' : '2. AI Summary & Report'}</span>
                   </span>
-                </div>
 
-                {draft.reportMarkdown.trim().length > 0 && (
-                  <div className="flex items-center gap-1.5">
-                    {hasStructuredSections && (
-                      <div className="inline-flex rounded-lg border border-slate-200 p-0.5 text-[11px]">
+                  {hasReport && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="inline-flex rounded-lg border border-slate-200 p-0.5 text-xs">
+                        {hasStructuredSections && (
+                          <button
+                            type="button"
+                            onClick={() => setReportViewMode('structured')}
+                            className={`px-2.5 py-1 rounded-md font-semibold transition ${
+                              reportViewMode === 'structured'
+                                ? 'bg-indigo-600 text-white'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            {isKm ? 'ទម្រង់សង្ខេប' : 'Structured'}
+                          </button>
+                        )}
                         <button
                           type="button"
-                          onClick={() => setReportViewMode('structured')}
-                          className={`px-2 py-0.5 rounded-md font-semibold transition ${
-                            reportViewMode === 'structured'
+                          onClick={() => setReportViewMode('edit')}
+                          data-testid="voice-edit-report-btn"
+                          className={`px-2.5 py-1 rounded-md font-semibold transition ${
+                            reportViewMode === 'edit'
                               ? 'bg-indigo-600 text-white'
                               : 'text-slate-600 hover:text-slate-900'
                           }`}
                         >
-                          {isKm ? 'ទម្រង់សង្ខេប' : 'Structured'}
+                          {isKm ? 'កែរបាយការណ៍' : 'Edit Report'}
                         </button>
                         <button
                           type="button"
                           onClick={() => setReportViewMode('full')}
-                          className={`px-2 py-0.5 rounded-md font-semibold transition ${
-                            reportViewMode === 'full'
+                          className={`px-2.5 py-1 rounded-md font-semibold transition ${
+                            reportViewMode === 'full' || (!hasStructuredSections && reportViewMode === 'structured')
                               ? 'bg-indigo-600 text-white'
                               : 'text-slate-600 hover:text-slate-900'
                           }`}
@@ -823,114 +1013,163 @@ export default function VoiceReportWorkspace({
                           {isKm ? 'អត្ថបទពេញ' : 'Full View'}
                         </button>
                       </div>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => void handleCopyText(draft.reportMarkdown, 'report')}
-                      className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold text-slate-500 hover:text-indigo-600 hover:bg-slate-100 transition"
-                    >
-                      {copiedReport ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-                      <span>{copiedReport ? (isKm ? 'បានចម្លង' : 'Copied') : isKm ? 'ចម្លង' : 'Copy'}</span>
-                    </button>
+
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyText(draft.reportMarkdown, 'report')}
+                        className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold text-slate-500 hover:text-indigo-600 hover:bg-slate-100 transition"
+                      >
+                        {copiedReport ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                        <span>{copiedReport ? (isKm ? 'បានចម្លង' : 'Copied') : isKm ? 'ចម្លង' : 'Copy'}</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {(voiceProcessing || running) && (
+                  <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 px-4 py-3 flex items-center gap-2.5 text-xs sm:text-sm font-semibold text-indigo-800">
+                    <Loader2 className="w-4 h-4 animate-spin shrink-0 text-indigo-600" />
+                    <span>
+                      {voiceProgressText ||
+                        (isKm
+                          ? 'កំពុងបង្កើតសេចក្តីសង្ខេប និងរបាយការណ៍ប្រជុំដោយ AI...'
+                          : 'Generating AI meeting summary and report...')}
+                    </span>
                   </div>
                 )}
-              </div>
 
-              {(voiceProcessing || running) && (
-                <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 px-3.5 py-2.5 flex items-center gap-2.5 text-xs font-semibold text-indigo-800">
-                  <Loader2 className="w-4 h-4 animate-spin shrink-0 text-indigo-600" />
-                  <span>
-                    {voiceProgressText ||
-                      (isKm
-                        ? 'AI កំពុងវិភាគសំឡេង និងសង្ខេបចំណុចសំខាន់ សេចក្តីសម្រេច លទ្ធផល និងភារកិច្ច...'
-                        : 'AI is analyzing the meeting to extract key points, decisions, results, and action items...')}
-                  </span>
-                </div>
-              )}
+                {hasReport && (
+                  reportViewMode === 'edit' ? (
+                    <textarea
+                      rows={10}
+                      value={draft.reportMarkdown}
+                      onChange={(e) => onUpdateDraft({ reportMarkdown: e.target.value })}
+                      aria-label={isKm ? 'កែប្រែរបាយការណ៍ AI' : 'Edit AI Report'}
+                      className="w-full min-h-[240px] rounded-xl border border-indigo-200 bg-slate-50 focus:bg-white p-4 text-sm leading-relaxed text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 resize-y"
+                    />
+                  ) : reportViewMode === 'structured' && hasStructuredSections ? (
+                    <div className="space-y-4">
+                      {structuredReport.executiveSummary && (
+                        <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-4 space-y-1.5">
+                          <h5 className="text-xs font-bold text-slate-700 uppercase tracking-wide">
+                            {isKm ? 'សេចក្តីសង្ខេបប្រតិបត្តិ' : 'Executive Summary'}
+                          </h5>
+                          <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-line">
+                            {structuredReport.executiveSummary}
+                          </p>
+                        </div>
+                      )}
 
-              {draft.reportMarkdown.trim().length > 0 ? (
-                reportViewMode === 'structured' && hasStructuredSections ? (
-                  <div className="space-y-3.5">
-                    {structuredReport.executiveSummary && (
-                      <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 space-y-1">
-                        <h5 className="text-xs font-bold text-slate-700 uppercase tracking-wide">
-                          {isKm ? 'សេចក្តីសង្ខេបប្រតិបត្តិ' : 'Executive Summary'}
-                        </h5>
-                        <p className="text-xs sm:text-[13px] text-slate-700 leading-relaxed whitespace-pre-line">
-                          {structuredReport.executiveSummary}
-                        </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                        <ReportSectionCard
+                          icon={<Lightbulb className="w-4 h-4 text-amber-600" />}
+                          title={isKm ? 'ចំណុចពិភាក្សាសំខាន់ៗ' : 'Key Discussion Points'}
+                          items={structuredReport.keyDiscussionPoints}
+                          emptyText={isKm ? 'មិនទាន់មានទិន្នន័យ' : 'None noted'}
+                          accent="amber"
+                        />
+                        <ReportSectionCard
+                          icon={<CheckCircle2 className="w-4 h-4 text-emerald-600" />}
+                          title={isKm ? 'សេចក្តីសម្រេចសំខាន់ៗ' : 'Important Decisions'}
+                          items={structuredReport.importantDecisions}
+                          emptyText={isKm ? 'មិនទាន់មានទិន្នន័យ' : 'None noted'}
+                          accent="emerald"
+                        />
+                        <ReportSectionCard
+                          icon={<Target className="w-4 h-4 text-indigo-600" />}
+                          title={isKm ? 'លទ្ធផលនៃកិច្ចប្រជុំ' : 'Meeting Results'}
+                          items={structuredReport.meetingResults}
+                          emptyText={isKm ? 'មិនទាន់មានទិន្នន័យ' : 'None noted'}
+                          accent="indigo"
+                        />
+                        <ReportSectionCard
+                          icon={<ClipboardList className="w-4 h-4 text-sky-600" />}
+                          title={isKm ? 'កិច្ចការបន្ត និងភារកិច្ច' : 'Action Items and Tasks'}
+                          items={structuredReport.actionItems}
+                          emptyText={isKm ? 'មិនទាន់មានទិន្នន័យ' : 'None noted'}
+                          accent="sky"
+                          ordered
+                        />
                       </div>
-                    )}
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <ReportSectionCard
-                        icon={<Lightbulb className="w-3.5 h-3.5 text-amber-600" />}
-                        title={isKm ? 'ចំណុចពិភាក្សាសំខាន់ៗ' : 'Key Discussion Points'}
-                        items={structuredReport.keyDiscussionPoints}
-                        emptyText={isKm ? 'មិនទាន់មានទិន្នន័យ' : 'None noted'}
-                        accent="amber"
-                      />
-                      <ReportSectionCard
-                        icon={<CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />}
-                        title={isKm ? 'សេចក្តីសម្រេចសំខាន់ៗ' : 'Important Decisions'}
-                        items={structuredReport.importantDecisions}
-                        emptyText={isKm ? 'មិនទាន់មានទិន្នន័យ' : 'None noted'}
-                        accent="emerald"
-                      />
-                      <ReportSectionCard
-                        icon={<Target className="w-3.5 h-3.5 text-indigo-600" />}
-                        title={isKm ? 'លទ្ធផលនៃកិច្ចប្រជុំ' : 'Meeting Results'}
-                        items={structuredReport.meetingResults}
-                        emptyText={isKm ? 'មិនទាន់មានទិន្នន័យ' : 'None noted'}
-                        accent="indigo"
-                      />
-                      <ReportSectionCard
-                        icon={<ClipboardList className="w-3.5 h-3.5 text-sky-600" />}
-                        title={isKm ? 'កិច្ចការបន្ត និងភារកិច្ច' : 'Action Items and Tasks'}
-                        items={structuredReport.actionItems}
-                        emptyText={isKm ? 'មិនទាន់មានទិន្នន័យ' : 'None noted'}
-                        accent="sky"
-                        ordered
-                      />
                     </div>
-                  </div>
-                ) : (
-                  <div className="prose-sm text-slate-800 [&_*]:!text-slate-800 [&_h1]:!text-slate-900 [&_h2]:!text-slate-900 [&_h3]:!text-indigo-900">
-                    <FormattedMessage content={draft.reportMarkdown} />
-                  </div>
-                )
-              ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-                  {[
-                    {
-                      icon: <Lightbulb className="w-3.5 h-3.5 text-amber-500" />,
-                      label: isKm ? 'ចំណុចពិភាក្សាសំខាន់ៗ' : 'Key Discussion Points',
-                    },
-                    {
-                      icon: <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />,
-                      label: isKm ? 'សេចក្តីសម្រេចសំខាន់ៗ' : 'Important Decisions',
-                    },
-                    {
-                      icon: <Target className="w-3.5 h-3.5 text-indigo-500" />,
-                      label: isKm ? 'លទ្ធផលនៃកិច្ចប្រជុំ' : 'Meeting Results',
-                    },
-                    {
-                      icon: <ClipboardList className="w-3.5 h-3.5 text-sky-500" />,
-                      label: isKm ? 'កិច្ចការបន្ត និងភារកិច្ច' : 'Action Items & Tasks',
-                    },
-                  ].map((box) => (
-                    <div
-                      key={box.label}
-                      className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 px-3 py-2.5 flex items-center gap-2 text-slate-500"
-                    >
-                      {box.icon}
-                      <span className="font-medium">{box.label}</span>
+                  ) : (
+                    <div className="prose-sm text-slate-800 [&_*]:!text-slate-800 [&_h1]:!text-slate-900 [&_h2]:!text-slate-900 [&_h3]:!text-indigo-900">
+                      <FormattedMessage content={draft.reportMarkdown} />
                     </div>
-                  ))}
-                </div>
-              )}
-            </section>
+                  )
+                )}
+              </section>
+            )}
           </article>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+export function VoiceDeleteConfirmModal({
+  open,
+  isKm,
+  targetTitle,
+  onCancel,
+  onConfirm,
+}: {
+  open: boolean;
+  isKm: boolean;
+  targetTitle: string;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  if (!open) return null;
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4"
+      onClick={onCancel}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="voice-delete-dialog-title"
+        data-testid="voice-delete-confirm-dialog"
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-sm rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xl space-y-4"
+      >
+        <div className="flex items-start gap-3">
+          <div className="grid place-items-center w-10 h-10 rounded-full bg-rose-100 dark:bg-rose-950/70 text-rose-600 dark:text-rose-400 shrink-0">
+            <AlertTriangle className="w-5 h-5" />
+          </div>
+          <div className="space-y-1 min-w-0">
+            <h3
+              id="voice-delete-dialog-title"
+              className="text-base font-bold text-slate-900 dark:text-white"
+            >
+              {isKm ? 'បញ្ជាក់ការលុបការថតសំឡេង?' : 'Delete Recording & Document?'}
+            </h3>
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+              {isKm
+                ? `តើអ្នកពិតជាចង់លុប "${targetTitle}" ឬទេ? សំឡេង និងអត្ថបទដែលបានរក្សាទុកនឹងត្រូវដកចេញ។`
+                : `Are you sure you want to delete "${targetTitle}"? This audio recording and document will be permanently removed.`}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-end gap-2 pt-1">
+          <button
+            type="button"
+            onClick={onCancel}
+            data-testid="voice-delete-cancel-btn"
+            className="min-h-[40px] rounded-xl border border-slate-200 dark:border-slate-700 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+          >
+            {isKm ? 'បោះបង់' : 'Cancel'}
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            data-testid="voice-delete-confirm-btn"
+            className="min-h-[40px] rounded-xl bg-rose-600 hover:bg-rose-700 text-white px-4 py-2 text-xs font-bold shadow-xs transition"
+          >
+            {isKm ? 'យល់ព្រម លុបចោល' : 'Delete'}
+          </button>
         </div>
       </div>
     </div>
@@ -982,7 +1221,7 @@ function ReportSectionCard({
           </ul>
         )
       ) : (
-        <p className="text-[11px] text-slate-400 italic">{emptyText}</p>
+        <p className="text-xs text-slate-400 italic">{emptyText}</p>
       )}
     </div>
   );
