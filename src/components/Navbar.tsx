@@ -99,7 +99,7 @@ export default function Navbar() {
             className="w-9 h-9 md:w-10 md:h-10 object-contain shrink-0"
           />
           <span className="bg-gradient-to-r from-brand-600 to-accent-600 bg-clip-text text-transparent tracking-tight">
-            EDUCATION TEAM
+            EDUCATION
           </span>
         </Link>
 
