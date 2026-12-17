@@ -609,29 +609,44 @@ export async function transcribeAudioWithOpenAi(params: {
 
   const bytes = Buffer.from(params.audioBase64, 'base64');
   const blob = new Blob([bytes], { type: safeMime });
-  const form = new FormData();
-  form.append('file', blob, `voice.${ext}`);
-  form.append('model', 'whisper-1');
-  form.append(
-    'prompt',
-    'Bilingual Khmer (អក្សរខ្មែរ) and English only. Never transcribe as Thai. សន្ទនាជាភាសាខ្មែរ និងភាសាអង់គ្លេស។'
-  );
+  const candidateModels = ['gpt-4o-transcribe', 'gpt-4o-mini-transcribe', 'whisper-1'] as const;
+  const promptHint =
+    'Focus on the loudest foreground primary speaker only; ignore faint background noise. Bilingual Khmer (អក្សរខ្មែរ) and English only. Never transcribe as Thai. សន្ទនាជាភាសាខ្មែរ និងភាសាអង់គ្លេស។';
 
-  const res = await fetch('https://api.openai.com/v1/audio/transcriptions', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: form,
-    signal: AbortSignal.timeout(8500),
-  });
+  let lastErr: unknown;
+  for (const model of candidateModels) {
+    const form = new FormData();
+    form.append('file', blob, `voice.${ext}`);
+    form.append('model', model);
+    form.append('prompt', promptHint);
 
-  if (!res.ok) {
+    const res = await fetch('https://api.openai.com/v1/audio/transcriptions', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: form,
+      signal: AbortSignal.timeout(8500),
+    });
+
+    if (res.ok) {
+      const json = (await res.json()) as { text?: string };
+      const text = json.text?.trim() ?? '';
+      return { text, model };
+    }
+
     const errText = await res.text().catch(() => '');
-    throw parseOpenAiErrorPayload(res.status, errText);
+    const parsedErr = parseOpenAiErrorPayload(res.status, errText);
+    lastErr = parsedErr;
+    if (
+      parsedErr.code === 'OPENAI_MODEL_NOT_FOUND' ||
+      parsedErr.code === 'OPENAI_ORG_VERIFICATION_REQUIRED' ||
+      res.status === 400
+    ) {
+      continue;
+    }
+    throw parsedErr;
   }
 
-  const json = (await res.json()) as { text?: string };
-  const text = json.text?.trim() ?? '';
-  return { text, model: 'whisper-1' };
+  throw lastErr ?? new OpenAiRequestError('OpenAI audio transcription failed.', 502, 'OPENAI_AUDIO_FAILED');
 }

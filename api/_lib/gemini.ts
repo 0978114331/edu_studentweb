@@ -290,7 +290,7 @@ export async function transcribeAudioWithGemini(params: {
   const ai = getClient();
   const safeMime = normalizeAudioMimeType(params.mimeType);
   const hint =
-    'Listen carefully and transcribe the spoken audio accurately into clean, natural sentences. The speaker may speak Khmer, English, or switch between Khmer and English. CRITICAL RULES: (1) Write Khmer words cleanly in native Khmer script (អក្សរខ្មែរ) as connected whole words — NEVER insert spaces between Khmer syllables or characters inside a word. (2) Write English cleanly with normal spacing and punctuation. (3) NEVER output Thai script (ภาษาไทย). (4) If the clip contains only silence or non-speech background noise, return empty text. Return ONLY the cleaned verbatim transcript text with no explanation or quotes.';
+    'Listen carefully and transcribe ONLY the clearest, loudest foreground primary speaker accurately into clean, natural sentences; ignore faint distant background voices and room noise. The speaker may speak Khmer, English, or switch between Khmer and English. CRITICAL RULES: (1) Write Khmer words cleanly in native Khmer script (អក្សរខ្មែរ) as connected whole words — NEVER insert spaces between Khmer syllables or characters inside a word. (2) Write English cleanly with normal spacing and punctuation. (3) NEVER output Thai script (ภาษาไทย). (4) If the clip contains only silence or faint background noise, return empty text. Return ONLY the cleaned verbatim transcript text with no explanation or quotes.';
 
   const candidates = params.fast
     ? (['gemini-3.5-flash-lite'] as const)

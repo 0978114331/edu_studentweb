@@ -4,12 +4,17 @@ import {
   normalizeQuietAudioSamples,
   TARGET_VOICE_SAMPLE_RATE,
 } from './audioChunker';
+import {
+  downsampleFloat32ToInt16Pcm16k,
+  int16ArrayToBase64,
+  PrimarySpeakerFocusProcessor,
+} from './audioFocusDsp';
 
-export const LIVE_CHUNK_INTERVAL_MS = 3200;
+export const LIVE_CHUNK_INTERVAL_MS = 2800;
 export const LIVE_SILENCE_RMS_MIN = 0.0018;
-export const LIVE_VAD_SPEECH_RMS = 0.0035;
-export const LIVE_VAD_SILENCE_FLUSH_MS = 600;
-export const LIVE_VAD_MIN_SPEECH_DURATION_SEC = 0.55;
+export const LIVE_VAD_SPEECH_RMS = 0.0032;
+export const LIVE_VAD_SILENCE_FLUSH_MS = 550;
+export const LIVE_VAD_MIN_SPEECH_DURATION_SEC = 0.5;
 
 /**
  * Computes RMS amplitude [0..1] of a Float32 PCM buffer.
@@ -26,7 +31,7 @@ export function computeFloat32Rms(samples: Float32Array): number {
 
 /**
  * Pure VAD helper deciding when a captured speech segment has paused long enough
- * to flush immediately for responsive live mobile dictation.
+ * to flush immediately for responsive live dictation.
  */
 export function shouldFlushOnSilencePause(params: {
   heardSpeech: boolean;
@@ -126,14 +131,17 @@ export interface LivePcmCaptureHandle {
 
 /**
  * Captures live mono PCM frames from an active MediaStream using ONE shared AudioContext & AnalyserNode
- * (avoiding iOS Safari's dual-AudioContext / dual-MediaStreamSource stall) and periodically or on
- * speech pauses emits compact WAV audio Blobs whenever speech is heard.
+ * (avoiding iOS Safari's dual-AudioContext / dual-MediaStreamSource stall), applies primary-speaker
+ * noise-focus DSP, streams 16kHz PCM frames in real time for WebSocket live transcription,
+ * and falls back cleanly to VAD WAV chunks whenever WebSocket streaming is unavailable.
  */
 export function startLivePcmChunkCapture(options: {
   stream: MediaStream;
   audioContext?: AudioContext | null;
   intervalMs?: number;
   onChunkReady: (blob: Blob) => void;
+  onPcm16kFrame?: (base64Pcm16k: string, info: { rms: number; isPrimarySpeech: boolean }) => void;
+  shouldSkipWavChunks?: () => boolean;
 }): LivePcmCaptureHandle {
   const intervalMs = options.intervalMs ?? LIVE_CHUNK_INTERVAL_MS;
   const AudioCtx =
@@ -150,6 +158,8 @@ export function startLivePcmChunkCapture(options: {
     };
   }
 
+  const sourceRate = ctx.sampleRate || 48000;
+  const focusProcessor = new PrimarySpeakerFocusProcessor(sourceRate, 95);
   const source = ctx.createMediaStreamSource(options.stream);
   const analyser = ctx.createAnalyser();
   analyser.fftSize = 256;
@@ -166,15 +176,22 @@ export function startLivePcmChunkCapture(options: {
   let lastSpeechAt = 0;
   let closed = false;
 
-  const flush = (): Blob | null => {
-    const framesToFlush = bufferedFrames;
+  const clearBuffers = () => {
     bufferedFrames = [];
     bufferedSamples = 0;
     heardSpeech = false;
     lastSpeechAt = 0;
+  };
+
+  const flush = (): Blob | null => {
+    const framesToFlush = bufferedFrames;
+    clearBuffers();
+    if (options.shouldSkipWavChunks?.()) {
+      return null;
+    }
     const built = buildLiveWavChunkFromFrames({
       frames: framesToFlush,
-      sampleRate: ctx.sampleRate || 48000,
+      sampleRate: sourceRate,
     });
     return built ? built.blob : null;
   };
@@ -184,20 +201,38 @@ export function startLivePcmChunkCapture(options: {
     const channelData = event.inputBuffer.getChannelData(0);
     if (!channelData || channelData.length === 0) return;
 
-    const copy = new Float32Array(channelData);
-    bufferedFrames.push(copy);
-    bufferedSamples += copy.length;
+    const focused = focusProcessor.processFrame(channelData);
 
-    const blockRms = computeFloat32Rms(copy);
+    if (options.onPcm16kFrame) {
+      const pcm16 = downsampleFloat32ToInt16Pcm16k(focused.samples, sourceRate, TARGET_VOICE_SAMPLE_RATE);
+      const b64 = int16ArrayToBase64(pcm16);
+      if (b64) {
+        options.onPcm16kFrame(b64, {
+          rms: focused.outputRms,
+          isPrimarySpeech: focused.isPrimarySpeech,
+        });
+      }
+    }
+
+    if (options.shouldSkipWavChunks?.()) {
+      if (bufferedFrames.length > 0) {
+        clearBuffers();
+      }
+      return;
+    }
+
+    bufferedFrames.push(focused.samples);
+    bufferedSamples += focused.samples.length;
+
     const now = Date.now();
-    if (blockRms >= LIVE_VAD_SPEECH_RMS) {
+    if (focused.isPrimarySpeech && focused.outputRms >= LIVE_VAD_SPEECH_RMS) {
       heardSpeech = true;
       lastSpeechAt = now;
     } else if (
       lastSpeechAt > 0 &&
       shouldFlushOnSilencePause({
         heardSpeech,
-        bufferedDurationSec: bufferedSamples / (ctx.sampleRate || 48000),
+        bufferedDurationSec: bufferedSamples / sourceRate,
         silenceDurationMs: now - lastSpeechAt,
       })
     ) {

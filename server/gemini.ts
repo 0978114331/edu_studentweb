@@ -1,5 +1,10 @@
 import process from 'node:process';
-import { GoogleGenAI, type GenerateContentResponse } from '@google/genai';
+import {
+  GoogleGenAI,
+  Modality,
+  type GenerateContentResponse,
+  type LiveServerMessage,
+} from '@google/genai';
 import {
   buildChatContents,
   buildGeminiParts,
@@ -71,6 +76,61 @@ function getClient(): GoogleGenAI {
       headers: {
         'User-Agent': 'aistudio-build',
       },
+    },
+  });
+}
+
+let cachedLiveAi: { key: string; client: GoogleGenAI } | null = null;
+
+// Live API (BidiGenerateContent) requires v1beta; @google/genai 3.x defaults to v1.
+function getLiveClient(): GoogleGenAI {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) {
+    throw new Error('GEMINI_API_KEY_MISSING');
+  }
+  if (!cachedLiveAi || cachedLiveAi.key !== apiKey) {
+    cachedLiveAi = {
+      key: apiKey,
+      client: new GoogleGenAI({
+        apiKey,
+        apiVersion: 'v1beta',
+        httpOptions: {
+          headers: {
+            'User-Agent': 'aistudio-build',
+          },
+        },
+      }),
+    };
+  }
+  return cachedLiveAi.client;
+}
+
+export async function createLiveTranscribeSession(params: {
+  languageCodes?: string[];
+  onOpen?: () => void;
+  onMessage: (message: LiveServerMessage) => void;
+  onError?: (err: unknown) => void;
+  onClose?: (event?: { code?: number; reason?: string }) => void;
+}) {
+  const liveAi = getLiveClient();
+  const codes =
+    Array.isArray(params.languageCodes) && params.languageCodes.length > 0
+      ? params.languageCodes
+      : ['km-KH', 'en-US'];
+
+  return liveAi.live.connect({
+    model: 'gemini-3.5-transcribe-live',
+    config: {
+      responseModalities: [Modality.TEXT],
+      inputAudioTranscription: {
+        languageCodes: codes,
+      },
+    },
+    callbacks: {
+      onopen: params.onOpen,
+      onmessage: params.onMessage,
+      onerror: params.onError,
+      onclose: params.onClose,
     },
   });
 }
@@ -292,7 +352,7 @@ export async function transcribeAudioWithGemini(params: {
   const ai = getClient();
   const safeMime = normalizeAudioMimeType(params.mimeType);
   const hint =
-    'Listen carefully and transcribe the spoken audio verbatim. The speaker may speak Khmer, English, or switch between Khmer and English in the same sentence. Write Khmer words accurately in native Khmer script (អក្សរខ្មែរ) and English words in English. NEVER output Thai script (ภาษาไทย) or misread Khmer speech as Thai. Preserve technical terms, numbers, and mixed phrases naturally without translating or romanizing. If the clip contains only silence or non-speech background noise, return empty text. Return ONLY the exact spoken words with no explanation or quotes.';
+    'Listen carefully and transcribe ONLY the clearest, loudest foreground primary speaker verbatim; ignore faint distant background voices and room noise. The speaker may speak Khmer, English, or switch between Khmer and English in the same sentence. Write Khmer words accurately in connected native Khmer script (អក្សរខ្មែរ) and English words in English. NEVER output Thai script (ภาษาไทย) or misread Khmer speech as Thai. Preserve technical terms, numbers, and mixed phrases naturally without translating or romanizing. If the clip contains only silence or faint non-speech noise, return empty text. Return ONLY the exact spoken words with no explanation or quotes.';
 
   const candidates = params.fast
     ? (['gemini-3.5-flash-lite'] as const)

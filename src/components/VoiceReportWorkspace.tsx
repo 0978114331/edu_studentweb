@@ -18,7 +18,6 @@ import {
   Square,
   Target,
   Trash2,
-  Upload,
   Users,
   X,
 } from 'lucide-react';
@@ -570,17 +569,6 @@ export default function VoiceReportWorkspace({
                   <span>{isKm ? 'ថតថ្មី' : 'New Recording'}</span>
                 </button>
 
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={onSelectAudioClick}
-                  data-testid="voice-upload-btn"
-                  className="min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-brand-500/70 transition whitespace-nowrap disabled:opacity-50"
-                >
-                  <Upload className="w-3.5 h-3.5 text-brand-600 dark:text-brand-400 shrink-0" />
-                  <span>{isKm ? 'បង្ហោះសំឡេង' : 'Upload Audio'}</span>
-                </button>
-
                 {hasAnySessionContent && (
                   <button
                     type="button"
@@ -697,7 +685,10 @@ export default function VoiceReportWorkspace({
               <audio controls src={savedAudioUrl} className="w-full h-9" />
             </div>
           ) : (
-            <div
+            <button
+              type="button"
+              data-testid="voice-upload-dropzone"
+              disabled={busy || voiceRecording}
               onDragOver={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
@@ -718,24 +709,24 @@ export default function VoiceReportWorkspace({
               onClick={() => {
                 if (!busy && !voiceRecording) onSelectAudioClick();
               }}
-              className={`rounded-xl border border-dashed px-3 py-2 flex items-center justify-between gap-2 cursor-pointer transition ${
+              className={`w-full text-left rounded-xl border border-dashed px-3 py-2.5 flex items-center justify-between gap-2 cursor-pointer transition disabled:opacity-50 ${
                 dropActive
                   ? 'border-brand-500 bg-brand-50/70 dark:bg-brand-950/30'
-                  : 'border-slate-300 dark:border-slate-700 hover:border-brand-400'
+                  : 'border-slate-300 dark:border-slate-700 hover:border-brand-400 bg-slate-50/60 dark:bg-slate-950/40'
               }`}
             >
               <div className="flex items-center gap-2 min-w-0">
                 <FileAudio className="w-4 h-4 text-brand-600 dark:text-brand-400 shrink-0" />
-                <span className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
+                <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300 truncate">
                   {isKm
-                    ? 'អូសទម្លាក់ឯកសារសំឡេង (MP3, WAV, M4A)'
-                    : 'Drop audio file (MP3, WAV, M4A)'}
+                    ? 'បង្ហោះ ឬអូសទម្លាក់ឯកសារសំឡេង (MP3, WAV, M4A)'
+                    : 'Upload or drop audio file (MP3, WAV, M4A)'}
                 </span>
               </div>
               <span className="text-[11px] font-semibold tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
                 ≤ 60 MB
               </span>
-            </div>
+            </button>
           )}
         </section>
 

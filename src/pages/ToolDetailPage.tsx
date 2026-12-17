@@ -39,6 +39,8 @@ import {
   chunkAudioBlobForTranscription,
   MAX_VOICE_FILE_BYTES,
 } from '@/lib/audioChunker';
+import { appendLiveTranscriptSegment } from '@/lib/audioFocusDsp';
+import { appendLiveTranscriptSegment } from '@/lib/audioFocusDsp';
 import { createUnlockedAudioContext, startLivePcmChunkCapture } from '@/lib/liveAudioPcmStreamer';
 import {
   formatFileSize,
@@ -72,6 +74,7 @@ import {
   loadVoiceDraft,
   saveVoiceDraft,
   type VoiceDraftState,
+  type VoiceLanguageMode,
 } from '@/lib/voiceReportParser';
 import { findFallbackCatalogToolBySlug, isCatalogFallbackId } from '@/lib/toolCatalogSync';
 import {
@@ -208,6 +211,12 @@ export default function ToolDetailPage() {
   const livePcmDrainingRef = useRef(false);
   const livePcmErrorCountRef = useRef(0);
   const liveTranscribeAbortRef = useRef<AbortController | null>(null);
+  const liveWsRef = useRef<WebSocket | null>(null);
+  const liveWsReadyRef = useRef(false);
+  const liveWsPingRef = useRef<number | null>(null);
+  const liveWsCloseTimerRef = useRef<number | null>(null);
+  const liveWsHandshakeTimerRef = useRef<number | null>(null);
+  const interimTranscriptRef = useRef('');
   const webSpeechBrokenRef = useRef(false);
   const lastWebSpeechResultAtRef = useRef(0);
   const voiceDraftRef = useRef<VoiceDraftState>(voiceDraft);
@@ -225,6 +234,7 @@ export default function ToolDetailPage() {
 
   voiceDraftRef.current = voiceDraft;
   voiceHistoryRef.current = voiceHistory;
+  interimTranscriptRef.current = interimTranscript;
 
   useEffect(() => {
     if (!slug) return;
@@ -533,6 +543,7 @@ export default function ToolDetailPage() {
       liveStreamStopRef.current?.();
       void livePcmStopRef.current?.();
       liveTranscribeAbortRef.current?.abort();
+      closeLiveTranscribeWsImmediate();
       if (voiceTimerRef.current) window.clearInterval(voiceTimerRef.current);
       if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
       if (statusBannerTimerRef.current) window.clearTimeout(statusBannerTimerRef.current);
@@ -1186,25 +1197,191 @@ export default function ToolDetailPage() {
     }
   }
 
+  function closeLiveTranscribeWsImmediate() {
+    if (liveWsCloseTimerRef.current) {
+      window.clearTimeout(liveWsCloseTimerRef.current);
+      liveWsCloseTimerRef.current = null;
+    }
+    if (liveWsHandshakeTimerRef.current) {
+      window.clearTimeout(liveWsHandshakeTimerRef.current);
+      liveWsHandshakeTimerRef.current = null;
+    }
+    if (liveWsPingRef.current) {
+      window.clearInterval(liveWsPingRef.current);
+      liveWsPingRef.current = null;
+    }
+    liveWsReadyRef.current = false;
+    const ws = liveWsRef.current;
+    liveWsRef.current = null;
+    if (ws) {
+      try {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'stop' }));
+        }
+        ws.close(1000, 'Session ended');
+      } catch {
+        // Ignore WS close errors
+      }
+    }
+  }
+
+  function connectLiveTranscribeWs(voiceLang: VoiceLanguageMode, onFallbackActivated: () => void) {
+    closeLiveTranscribeWsImmediate();
+    if (typeof window === 'undefined' || typeof WebSocket === 'undefined') {
+      onFallbackActivated();
+      return;
+    }
+
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${proto}//${window.location.host}/api/ai/live-transcribe?lang=${encodeURIComponent(voiceLang)}`;
+
+    let fallbackTriggered = false;
+    const triggerFallback = () => {
+      if (fallbackTriggered || discardingRecordingRef.current) return;
+      fallbackTriggered = true;
+      liveWsReadyRef.current = false;
+      onFallbackActivated();
+    };
+
+    try {
+      const ws = new WebSocket(wsUrl);
+      liveWsRef.current = ws;
+
+      liveWsHandshakeTimerRef.current = window.setTimeout(() => {
+        if (!liveWsReadyRef.current && liveWsRef.current === ws) {
+          triggerFallback();
+        }
+      }, 1900);
+
+      ws.onopen = () => {
+        liveWsPingRef.current = window.setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'ping' }));
+          }
+        }, 15_000);
+      };
+
+      ws.onmessage = (event) => {
+        if (discardingRecordingRef.current) return;
+        try {
+          const msg = JSON.parse(String(event.data)) as {
+            type?: string;
+            text?: string;
+            finished?: boolean;
+          };
+          if (msg.type === 'ready') {
+            if (liveWsHandshakeTimerRef.current) {
+              window.clearTimeout(liveWsHandshakeTimerRef.current);
+              liveWsHandshakeTimerRef.current = null;
+            }
+            liveWsReadyRef.current = true;
+            // Cancel desktop Web Speech if live WS came online so both never duplicate words
+            if (liveStreamStopRef.current) {
+              liveStreamStopRef.current();
+              liveStreamStopRef.current = null;
+            }
+            return;
+          }
+          if (msg.type === 'interim' && typeof msg.text === 'string') {
+            setInterimTranscript(msg.text);
+            return;
+          }
+          if (msg.type === 'final' && typeof msg.text === 'string') {
+            const nextTranscript = appendLiveTranscriptSegment(
+              voiceDraftRef.current.transcript,
+              msg.text,
+              { isDelta: true }
+            );
+            voiceDraftRef.current = {
+              ...voiceDraftRef.current,
+              transcript: nextTranscript,
+            };
+            setVoiceDraft((prev) => ({
+              ...prev,
+              transcript: appendLiveTranscriptSegment(prev.transcript, msg.text, { isDelta: true }),
+            }));
+            setInterimTranscript('');
+            return;
+          }
+          if (msg.type === 'error') {
+            triggerFallback();
+          }
+        } catch {
+          // Ignore malformed WS message
+        }
+      };
+
+      ws.onerror = () => {
+        triggerFallback();
+      };
+
+      ws.onclose = () => {
+        if (liveWsRef.current === ws) {
+          liveWsRef.current = null;
+        }
+        if (liveWsPingRef.current) {
+          window.clearInterval(liveWsPingRef.current);
+          liveWsPingRef.current = null;
+        }
+        liveWsReadyRef.current = false;
+        if (voiceRecorderRef.current && !discardingRecordingRef.current) {
+          triggerFallback();
+        }
+      };
+    } catch {
+      triggerFallback();
+    }
+  }
+
   function stopVoiceRecording() {
     if (!voiceRecording) return;
     discardingRecordingRef.current = false;
     liveStreamStopRef.current?.();
     liveStreamStopRef.current = null;
+    const trailingInterim = interimTranscriptRef.current.trim();
     setInterimTranscript('');
     setActiveMicAnalyser(null);
     const stopPcm = livePcmStopRef.current;
     livePcmStopRef.current = null;
+    const wsWasActive = liveWsReadyRef.current;
+
     if (stopPcm) {
       void stopPcm().then((tailBlob) => {
-        const shouldUsePcmFallback =
-          webSpeechBrokenRef.current || Date.now() - lastWebSpeechResultAtRef.current > 3500;
-        if (tailBlob && shouldUsePcmFallback) {
-          livePcmQueueRef.current.push(tailBlob);
-          void drainLivePcmQueue();
+        if (!wsWasActive && tailBlob) {
+          const shouldUsePcmFallback =
+            webSpeechBrokenRef.current || Date.now() - lastWebSpeechResultAtRef.current > 3500;
+          if (shouldUsePcmFallback) {
+            livePcmQueueRef.current.push(tailBlob);
+            void drainLivePcmQueue();
+          }
         }
       });
     }
+
+    // Give Gemini Live WS a brief 450ms grace window for the last spoken phrase to commit cleanly
+    if (liveWsRef.current) {
+      if (liveWsCloseTimerRef.current) {
+        window.clearTimeout(liveWsCloseTimerRef.current);
+      }
+      liveWsCloseTimerRef.current = window.setTimeout(() => {
+        if (
+          trailingInterim &&
+          !discardingRecordingRef.current &&
+          !voiceDraftRef.current.transcript.trimEnd().endsWith(trailingInterim)
+        ) {
+          const merged = appendLiveTranscriptSegment(voiceDraftRef.current.transcript, trailingInterim, {
+            isDelta: false,
+          });
+          voiceDraftRef.current = { ...voiceDraftRef.current, transcript: merged };
+          setVoiceDraft((prev) => ({
+            ...prev,
+            transcript: appendLiveTranscriptSegment(prev.transcript, trailingInterim, { isDelta: false }),
+          }));
+        }
+        closeLiveTranscribeWsImmediate();
+      }, 450);
+    }
+
     if (voiceTimerRef.current) {
       window.clearInterval(voiceTimerRef.current);
       voiceTimerRef.current = null;
@@ -1380,48 +1557,62 @@ export default function ToolDetailPage() {
       setVoiceRecording(true);
       recorder.start(250);
 
-      // 1) Native Web Speech API on Desktop only (on iOS/Android, concurrent SpeechRecognition conflicts with getUserMedia/MediaRecorder)
-      if (!isMobileDevice) {
-        liveStreamStopRef.current = startLiveSpeechStream({
-          lang: voiceDraftRef.current.voiceLang,
-          isKm,
-          onInterim: (text) => {
-            if (text.trim()) {
+      // 1) Primary Real-Time Engine across ALL phones & ALL computers: Gemini 3.5 Transcribe Live WebSocket
+      const activateFallbackLive = () => {
+        if (discardingRecordingRef.current || !voiceRecorderRef.current) return;
+        if (!isMobileDevice && !liveStreamStopRef.current && !webSpeechBrokenRef.current) {
+          liveStreamStopRef.current = startLiveSpeechStream({
+            lang: voiceDraftRef.current.voiceLang,
+            isKm,
+            onInterim: (text) => {
+              if (text.trim()) {
+                lastWebSpeechResultAtRef.current = Date.now();
+              }
+              setInterimTranscript(text);
+            },
+            onFinalChunk: (chunk) => {
               lastWebSpeechResultAtRef.current = Date.now();
-            }
-            setInterimTranscript(text);
-          },
-          onFinalChunk: (chunk) => {
-            lastWebSpeechResultAtRef.current = Date.now();
-            const cleanChunk = cleanBilingualTranscript(chunk);
-            if (!cleanChunk) return;
-            setVoiceDraft((prev) => ({
-              ...prev,
-              transcript: prev.transcript.trim()
-                ? `${prev.transcript.trimEnd()} ${cleanChunk}`
-                : cleanChunk,
-            }));
-          },
-          onUnsupportedOrError: (code) => {
-            if (
-              code === 'unsupported' ||
-              code === 'service-not-allowed' ||
-              code === 'language-not-supported' ||
-              code === 'not-allowed' ||
-              code === 'start-failed' ||
-              code === 'network'
-            ) {
-              webSpeechBrokenRef.current = true;
-            }
-          },
-        });
-      }
+              const cleanChunk = cleanBilingualTranscript(chunk);
+              if (!cleanChunk) return;
+              setVoiceDraft((prev) => ({
+                ...prev,
+                transcript: prev.transcript.trim()
+                  ? `${prev.transcript.trimEnd()} ${cleanChunk}`
+                  : cleanChunk,
+              }));
+            },
+            onUnsupportedOrError: (code) => {
+              if (
+                code === 'unsupported' ||
+                code === 'service-not-allowed' ||
+                code === 'language-not-supported' ||
+                code === 'not-allowed' ||
+                code === 'start-failed' ||
+                code === 'network'
+              ) {
+                webSpeechBrokenRef.current = true;
+              }
+            },
+          });
+        }
+      };
 
-      // 2) Single-AudioContext Web Audio PCM live chunk streamer + shared AnalyserNode (powers mobile live dictation & button animation cleanly)
+      connectLiveTranscribeWs(voiceDraftRef.current.voiceLang, activateFallbackLive);
+
+      // 2) Single-AudioContext DSP PCM Streamer: feeds primary-speaker audio into Live WebSocket
+      //    and automatically provides fast HTTP VAD WAV chunking whenever WS is unavailable.
       const pcmHandle = startLivePcmChunkCapture({
         stream,
         audioContext: unlockedAudioCtx,
+        onPcm16kFrame: (b64Pcm16k) => {
+          const ws = liveWsRef.current;
+          if (ws && ws.readyState === WebSocket.OPEN && !discardingRecordingRef.current) {
+            ws.send(JSON.stringify({ audio: b64Pcm16k }));
+          }
+        },
+        shouldSkipWavChunks: () => liveWsReadyRef.current,
         onChunkReady: (wavBlob) => {
+          if (liveWsReadyRef.current) return;
           const webSpeechRecent =
             !isMobileDevice &&
             !webSpeechBrokenRef.current &&
@@ -1610,6 +1801,7 @@ export default function ToolDetailPage() {
     if (target.kind === 'active') {
       livePcmQueueRef.current = [];
       liveTranscribeAbortRef.current?.abort();
+      closeLiveTranscribeWsImmediate();
       if (voiceRecording) {
         discardingRecordingRef.current = true;
         liveStreamStopRef.current?.();
