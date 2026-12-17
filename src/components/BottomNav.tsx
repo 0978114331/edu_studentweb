@@ -21,6 +21,7 @@ import {
   Camera,
   GraduationCap,
   FolderOpen,
+  Sparkles,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useTheme } from '@/context/ThemeContext';
@@ -54,10 +55,10 @@ export default function BottomNav() {
   const tabs = [
     { to: '/', label: t('nav.home'), icon: Home, active: pathname === '/' },
     {
-      to: '/tools',
-      label: t('nav.tools'),
-      icon: Wrench,
-      active: pathname === '/tools',
+      to: '/toolai',
+      label: t('nav.toolAI'),
+      icon: Sparkles,
+      active: pathname === '/toolai',
     },
     {
       to: '/courses',

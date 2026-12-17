@@ -12,7 +12,7 @@ type Dict = Record<string, string>;
 
 const en: Dict = {
   'nav.home': 'Home',
-  'nav.tools': 'AI Tools',
+  'nav.toolAI': 'AI',
   'nav.photoStudio': '4x6 AI Photo Studio',
   'nav.resources': 'Resources',
   'nav.assistant': 'Assistant',
@@ -432,7 +432,7 @@ const en: Dict = {
 
 const km: Dict = {
   'nav.home': 'ទំព័រដើម',
-  'nav.tools': 'ឧបករណ៍ AI',
+  'nav.toolAI': 'អេអាយ',
   'nav.photoStudio': 'រូបថត 4x6 AI',
   'nav.resources': 'ធនធាន',
   'nav.assistant': 'AI Tutor',

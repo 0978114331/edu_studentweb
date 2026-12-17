@@ -62,7 +62,7 @@ function AppShell() {
           <Route path="/community/" element={<CommunityPage />} />
           <Route path="/toolmore" element={<ToolMore />} />
           <Route path="/teacher" element={<TeacherPortalPage />} />
-          <Route path="/tools" element={<ToolsPage />} />
+          <Route path="/toolai" element={<ToolsPage />} />
           <Route path="/tools/:slug" element={<ToolDetailPage />} />
           <Route path="/resources" element={<ResourcesPage />} />
           <Route path="/resources/:id" element={<ResourceDetailPage />} />
