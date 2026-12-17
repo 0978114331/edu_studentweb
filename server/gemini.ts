@@ -14,11 +14,23 @@ import {
 
 const MODEL_CANDIDATES = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-2.5-flash'] as const;
 const TRANSCRIBE_MODEL_CANDIDATES = [
-  'gemini-3.5-transcribe',
+  'gemini-2.5-flash',
   'gemini-4-hydrogen',
   'gemini-3.5-flash-lite',
-  'gemini-2.5-flash',
+  'gemini-3.5-transcribe',
 ] as const;
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    promise.finally(() => {
+      if (timer) clearTimeout(timer);
+    }),
+    new Promise<T>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+    }),
+  ]);
+}
 
 function isAuthOrConfigError(err: unknown): boolean {
   const msg = (err instanceof Error ? err.message : String(err ?? '')).toUpperCase();
@@ -267,29 +279,39 @@ export async function transcribeAudioWithGemini(params: {
   audioBase64: string;
   mimeType: string;
   lang?: string;
+  fast?: boolean;
 }): Promise<{ text: string; model: string }> {
   const ai = getClient();
   const safeMime = normalizeAudioMimeType(params.mimeType);
   const hint =
     'Listen carefully and transcribe the spoken audio verbatim. The speaker may speak Khmer, English, or switch between Khmer and English in the same sentence. Write Khmer words accurately in native Khmer script (អក្សរខ្មែរ) and English words in English. NEVER output Thai script (ภาษาไทย) or misread Khmer speech as Thai. Preserve technical terms, numbers, and mixed phrases naturally without translating or romanizing. Return ONLY the exact transcribed text with no explanation or quotes.';
 
+  const candidates = params.fast
+    ? (['gemini-2.5-flash', 'gemini-4-hydrogen'] as const)
+    : TRANSCRIBE_MODEL_CANDIDATES;
+  const perAttemptMs = params.fast ? 6500 : 8500;
+
   let lastError: unknown;
-  for (const candidateModel of TRANSCRIBE_MODEL_CANDIDATES) {
+  for (const candidateModel of candidates) {
     try {
-      const response = await ai.models.generateContent({
-        model: candidateModel,
-        contents: {
-          parts: [
-            {
-              inlineData: {
-                mimeType: safeMime,
-                data: params.audioBase64,
+      const response = await withTimeout(
+        ai.models.generateContent({
+          model: candidateModel,
+          contents: {
+            parts: [
+              {
+                inlineData: {
+                  mimeType: safeMime,
+                  data: params.audioBase64,
+                },
               },
-            },
-            { text: hint },
-          ],
-        },
-      });
+              { text: hint },
+            ],
+          },
+        }),
+        perAttemptMs,
+        `Gemini transcribe (${candidateModel})`
+      );
       const text = extractResponseText(response).trim();
       if (text) {
         return { text, model: candidateModel };
@@ -304,7 +326,7 @@ export async function transcribeAudioWithGemini(params: {
   }
 
   if (lastError instanceof Error && lastError.message === 'No speech detected in the audio.') {
-    return { text: '', model: TRANSCRIBE_MODEL_CANDIDATES[0] };
+    return { text: '', model: candidates[0] };
   }
   throw lastError ?? new Error('Audio transcription failed.');
 }

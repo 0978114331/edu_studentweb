@@ -348,42 +348,81 @@ export async function transcribeVoiceAudio(params: {
   lang?: string;
   collaborative?: boolean;
   mode?: 'dictation' | 'meeting';
+  signal?: AbortSignal;
 }): Promise<{
   text: string;
   engine: string;
   enginesUsed?: string[];
   detectedLang?: 'en' | 'km' | 'bilingual';
 }> {
-  const response = await fetch('/api/ai/transcribe', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(params),
-  });
+  const { signal: externalSignal, ...requestBody } = params;
+  const maxAttempts = 2;
 
-  const contentType = response.headers.get('content-type') ?? '';
-  if (!contentType.includes('application/json')) {
-    if (response.status === 413) {
-      throw new Error('Audio clip is too large for a single upload. Please record a shorter clip or split the audio.');
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const controller = new AbortController();
+    const timeoutId = globalThis.setTimeout(() => controller.abort(), 22_000);
+    const onExternalAbort = () => controller.abort();
+    externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+
+    try {
+      const response = await fetch('/api/ai/transcribe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(requestBody),
+        signal: controller.signal,
+      });
+
+      if (
+        attempt < maxAttempts &&
+        (response.status === 502 || response.status === 503 || response.status === 504)
+      ) {
+        await new Promise((r) => setTimeout(r, 400));
+        continue;
+      }
+
+      const contentType = response.headers.get('content-type') ?? '';
+      if (!contentType.includes('application/json')) {
+        if (response.status === 413) {
+          throw new Error('Audio clip is too large for a single upload. Please record a shorter clip or split the audio.');
+        }
+        throw new Error(`Voice transcription endpoint returned status ${response.status}.`);
+      }
+
+      const payload = (await response.json().catch(() => ({}))) as {
+        text?: string;
+        engine?: string;
+        enginesUsed?: string[];
+        detectedLang?: 'en' | 'km' | 'bilingual';
+        error?: string;
+      };
+
+      if (!response.ok) {
+        throw new Error(payload.error || `Voice transcription failed (${response.status})`);
+      }
+
+      return {
+        text: payload.text ?? '',
+        engine: payload.engine ?? 'gemini',
+        enginesUsed: Array.isArray(payload.enginesUsed) ? payload.enginesUsed : undefined,
+        detectedLang: payload.detectedLang,
+      };
+    } catch (err) {
+      if (externalSignal?.aborted) {
+        throw err;
+      }
+      if (attempt < maxAttempts && err instanceof Error && err.name === 'AbortError') {
+        await new Promise((r) => setTimeout(r, 400));
+        continue;
+      }
+      if (err instanceof Error && err.name === 'AbortError') {
+        throw new Error('Voice transcription timed out. Please try a shorter audio clip.');
+      }
+      throw err;
+    } finally {
+      globalThis.clearTimeout(timeoutId);
+      externalSignal?.removeEventListener('abort', onExternalAbort);
     }
-    throw new Error(`Voice transcription endpoint returned status ${response.status}.`);
   }
 
-  const payload = (await response.json().catch(() => ({}))) as {
-    text?: string;
-    engine?: string;
-    enginesUsed?: string[];
-    detectedLang?: 'en' | 'km' | 'bilingual';
-    error?: string;
-  };
-
-  if (!response.ok) {
-    throw new Error(payload.error || `Voice transcription failed (${response.status})`);
-  }
-
-  return {
-    text: payload.text ?? '',
-    engine: payload.engine ?? 'gemini',
-    enginesUsed: Array.isArray(payload.enginesUsed) ? payload.enginesUsed : undefined,
-    detectedLang: payload.detectedLang,
-  };
+  throw new Error('Voice transcription failed.');
 }

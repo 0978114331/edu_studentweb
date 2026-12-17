@@ -1,7 +1,7 @@
 export const MAX_RAW_UPLOAD_BYTES = Math.floor(2.9 * 1024 * 1024);
 export const MAX_VOICE_FILE_BYTES = 60 * 1024 * 1024;
 export const TARGET_VOICE_SAMPLE_RATE = 16000;
-export const MAX_CHUNK_SECONDS = 60;
+export const MAX_CHUNK_SECONDS = 25;
 
 export interface AudioChunkPayload {
   base64: string;

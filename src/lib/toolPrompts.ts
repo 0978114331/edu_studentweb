@@ -197,6 +197,16 @@ export function formatFriendlyAiError(rawMessage: string, isKm: boolean): string
   }
 
   if (
+    upper.includes('504') ||
+    upper.includes('TIMED OUT') ||
+    upper.includes('GATEWAY TIMEOUT')
+  ) {
+    return isKm
+      ? 'ការភ្ជាប់បម្លែងសំឡេងចំណាយពេលយូរពេក (Timeout)។ សូមសាកល្បងនិយាយខ្លីៗ ឬចុច «បំប្លែងសំឡេងជាអក្សរ» ម្តងទៀត។'
+      : 'Voice transcription timed out over the network. Please try a shorter clip or click Transcribe Audio again.';
+  }
+
+  if (
     upper.includes('HIGH DEMAND') ||
     upper.includes('TEMPORARILY BUSY') ||
     upper.includes('SERVICE_UNAVAILABLE') ||

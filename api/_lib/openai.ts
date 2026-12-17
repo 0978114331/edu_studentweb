@@ -627,6 +627,7 @@ export async function transcribeAudioWithOpenAi(params: {
       Authorization: `Bearer ${apiKey}`,
     },
     body: form,
+    signal: AbortSignal.timeout(8500),
   });
 
   if (!res.ok) {
