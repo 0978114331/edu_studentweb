@@ -108,7 +108,6 @@ export default function QRCodeStudio() {
   ];
 
   return (
-    <section id="qr-studio" className="section py-10 scroll-mt-20">
       <div className="relative overflow-hidden rounded-3xl border border-brand-100 dark:border-brand-900/60 bg-gradient-to-br from-brand-50 via-white to-indigo-50 dark:from-brand-950/40 dark:via-slate-900 dark:to-indigo-950/30 p-5 sm:p-8 lg:p-10">
         <div
           aria-hidden="true"
@@ -131,7 +130,7 @@ export default function QRCodeStudio() {
           </div>
 
           <div className="grid lg:grid-cols-[1fr_320px] gap-5 lg:gap-7 items-stretch">
-            <div className="rounded-2xl border border-slate-200/80 dark:border-slate-700 bg-white/90 dark:bg-slate-900/90 p-4 sm:p-6 shadow-sm">
+            <div className="rounded-2xl bg-white/90 dark:bg-slate-900/90 p-4 sm:p-6 shadow-sm">
               <div className="flex flex-wrap gap-2 mb-5" role="tablist" aria-label={isKm ? 'ប្រភេទ QR code' : 'QR code type'}>
                 {modes.map(({ key, label, icon: Icon }) => (
                   <button
@@ -297,7 +296,7 @@ export default function QRCodeStudio() {
               </div>
             </div>
 
-            <div className="flex flex-col items-center justify-center rounded-2xl border border-slate-200/80 dark:border-slate-700 bg-white/90 dark:bg-slate-900/90 p-5 sm:p-6 shadow-sm">
+            <div className="flex flex-col items-center justify-center rounded-2xl  bg-white/90 dark:bg-slate-900/90 p-5 sm:p-6 shadow-sm">
               <div className="flex items-center gap-2 self-start text-sm font-semibold">
                 <QrCode className="h-4 w-4 text-brand-600 dark:text-brand-400" />
                 {isKm ? 'មើលជាមុន' : 'Live preview'}
@@ -341,6 +340,5 @@ export default function QRCodeStudio() {
           </div>
         </div>
       </div>
-    </section>
   );
 }

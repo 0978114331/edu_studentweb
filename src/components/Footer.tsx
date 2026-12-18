@@ -21,7 +21,7 @@ export default function Footer() {
       links: [
         { label: t('nav.home'), to: '/' },
         { label: t('nav.courses'), to: '/courses' },
-        { label: t('nav.tools'), to: '/tools' },
+        { label: t('nav.toolAI'), to: '/toolai' },
         { label: t('nav.resources'), to: '/resources' },
       ],
     },
