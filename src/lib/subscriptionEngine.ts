@@ -106,7 +106,7 @@ export interface EffectiveQuotaResult {
   isAdminCappedPro: boolean;
 }
 
-function normalizePositiveCap(value: unknown): number | null {
+function normalizeQuotaCap(value: number | null | undefined): number | null {
   if (typeof value !== 'number' || !Number.isFinite(value)) return null;
   const floored = Math.floor(value);
   return floored > 0 ? floored : null;
@@ -115,22 +115,21 @@ function normalizePositiveCap(value: unknown): number | null {
 export function getEffectiveDailyQuota(params: {
   profile: Pick<Profile, 'plan' | 'role' | 'pro_expires_at' | 'pro_daily_limit'> | null | undefined;
   toolLimitFree?: number | null;
-  defaultFreeDailyLimit?: number | null;
-  adminToolDailyLimit?: number | null;
-  userDailyLimit?: number | null;
+  adminDefaultLimit?: number | null;
+  adminToolLimit?: number | null;
+  adminUserLimit?: number | null;
   usedToday: number;
   now?: Date;
 }): EffectiveQuotaResult {
   const {
     profile,
     toolLimitFree,
-    defaultFreeDailyLimit,
-    adminToolDailyLimit,
-    userDailyLimit,
+    adminDefaultLimit,
+    adminToolLimit,
+    adminUserLimit,
     usedToday,
     now = new Date(),
   } = params;
-  const safeUsedToday = Math.max(0, Math.floor(Number.isFinite(usedToday) ? usedToday : 0));
   const proActive = isProActive(profile, now);
 
   if (profile?.role === 'admin') {
@@ -145,18 +144,19 @@ export function getEffectiveDailyQuota(params: {
     };
   }
 
-  const customUserCap =
-    normalizePositiveCap(userDailyLimit) ?? normalizePositiveCap(profile?.pro_daily_limit);
+  const normalizedUserCap = normalizeQuotaCap(adminUserLimit);
 
   if (proActive) {
-    if (customUserCap !== null) {
+    const customCap = normalizeQuotaCap(profile?.pro_daily_limit) ?? normalizedUserCap;
+
+    if (customCap !== null) {
       return {
         effectivePlan: 'pro',
         isUnlimited: false,
         hasConfiguredLimit: true,
-        limit: customUserCap,
-        remaining: Math.max(0, customUserCap - safeUsedToday),
-        reachedLimit: safeUsedToday >= customUserCap,
+        limit: customCap,
+        remaining: Math.max(0, customCap - usedToday),
+        reachedLimit: usedToday >= customCap,
         isAdminCappedPro: true,
       };
     }
@@ -172,13 +172,13 @@ export function getEffectiveDailyQuota(params: {
     };
   }
 
-  const configuredFreeLimit =
-    customUserCap ??
-    normalizePositiveCap(adminToolDailyLimit) ??
-    normalizePositiveCap(defaultFreeDailyLimit) ??
-    normalizePositiveCap(toolLimitFree);
+  const configuredLimit =
+    normalizedUserCap ??
+    normalizeQuotaCap(adminToolLimit) ??
+    normalizeQuotaCap(adminDefaultLimit) ??
+    normalizeQuotaCap(toolLimitFree);
 
-  if (configuredFreeLimit === null) {
+  if (configuredLimit === null) {
     return {
       effectivePlan: 'free',
       isUnlimited: false,
@@ -194,9 +194,9 @@ export function getEffectiveDailyQuota(params: {
     effectivePlan: 'free',
     isUnlimited: false,
     hasConfiguredLimit: true,
-    limit: configuredFreeLimit,
-    remaining: Math.max(0, configuredFreeLimit - safeUsedToday),
-    reachedLimit: safeUsedToday >= configuredFreeLimit,
+    limit: configuredLimit,
+    remaining: Math.max(0, configuredLimit - usedToday),
+    reachedLimit: usedToday >= configuredLimit,
     isAdminCappedPro: false,
   };
 }

@@ -531,7 +531,7 @@ function sanitizeExportSlug(filenameBase: string | undefined, fallbackTitle: str
 
 export function downloadDocxDocument(options: WordExportOptions, filenameBase?: string): void {
   const bytes = buildDocxPackageBytes(options);
-  const blob = new Blob([bytes], {
+  const blob = new Blob([new Uint8Array(bytes).buffer], {
     type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   });
   const url = URL.createObjectURL(blob);

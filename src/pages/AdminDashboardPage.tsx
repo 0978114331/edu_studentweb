@@ -62,23 +62,12 @@ import AdminAiNetworkGraph from '@/components/AdminAiNetworkGraph';
 import InvoiceModal from '@/components/InvoiceModal';
 import StudioTemplatesManagerCard from '@/components/StudioTemplatesManagerCard';
 import { resolveInvoiceConfig } from '@/lib/invoiceModel';
+import { findMissingCatalogTools } from '@/lib/toolCatalogSync';
 import {
-  findMissingCatalogTools,
-  isCatalogFallbackId,
-  mergeToolsWithCatalog,
-} from '@/lib/toolCatalogSync';
-import {
-  ADMIN_SETTINGS_SITE_CONTENT_KEY,
-  ADMIN_SETTINGS_SITE_CONTENT_SECTION,
-  DEFAULT_ADMIN_PLATFORM_SETTINGS,
-  applyToolToggle,
   normalizeAdminToolSettings,
-  normalizePositiveLimit,
   parseAdminSettingsFromJson,
-  serializeAdminSettings,
   type AdminPlatformSettings,
 } from '@/lib/toolPermissions';
-import { dispatchToolSettingsUpdated } from '@/lib/useToolPermissions';
 import { useAuth } from '@/context/AuthContext';
 import { useLang } from '@/context/LanguageContext';
 import { useSiteContent } from '@/context/SiteContentContext';
@@ -201,40 +190,52 @@ export default function AdminDashboardPage() {
   const [contentSaving, setContentSaving] = useState(false);
   const [contentMsg, setContentMsg] = useState<string | null>(null);
   const [contentSection, setContentSection] = useState<string>('hero');
-  const [platformSettings, setPlatformSettings] = useState<AdminPlatformSettings>(() => ({
-    ...DEFAULT_ADMIN_PLATFORM_SETTINGS,
-  }));
-  const [settingsSaving, setSettingsSaving] = useState(false);
-  const [settingsStatusMsg, setSettingsStatusMsg] = useState<{
-    type: 'success' | 'error';
-    text: string;
-  } | null>(null);
-  const [defaultLimitMode, setDefaultLimitMode] = useState<'none' | 'limited'>('none');
-  const [defaultLimitInput, setDefaultLimitInput] = useState<string>('10');
+  const [toolSettings, setToolSettings] = useState<AdminPlatformSettings>(() =>
+    parseAdminSettingsFromJson(content['admin.tool_settings']?.value_en)
+  );
+  const [defaultLimitInput, setDefaultLimitInput] = useState<string>('');
+  const [toolSettingsSaving, setToolSettingsSaving] = useState(false);
+  const [toolSettingsNotice, setToolSettingsNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    const parsed = parseAdminSettingsFromJson(content['admin.tool_settings']?.value_en);
+    setToolSettings(parsed);
+    setDefaultLimitInput(parsed.defaultDailyLimit ? String(parsed.defaultDailyLimit) : '');
+  }, [content]);
+
+  async function saveToolSettings(nextRaw: AdminPlatformSettings) {
+    const normalized = normalizeAdminToolSettings({
+      ...nextRaw,
+      updatedAt: new Date().toISOString(),
+    });
+    setToolSettings(normalized);
+    setToolSettingsSaving(true);
+    const serialized = JSON.stringify(normalized);
+    const { error } = await supabase.from('site_content').upsert(
+      {
+        section: 'admin',
+        key: 'tool_settings',
+        value_en: serialized,
+        value_km: serialized,
+        updated_at: normalized.updatedAt,
+      },
+      { onConflict: 'section,key' }
+    );
+    setToolSettingsSaving(false);
+    if (error) {
+      setToolSettingsNotice(`Error: ${error.message}`);
+    } else {
+      refreshContent();
+      setToolSettingsNotice(lang === 'km' ? 'បានរក្សាទុកការកំណត់ឧបករណ៍' : 'Tool settings saved');
+    }
+    setTimeout(() => setToolSettingsNotice(null), 2500);
+  }
   const [healthStatus, setHealthStatus] = useState<{
     aiConfigured: boolean;
     geminiConfigured: boolean;
     openAiConfigured: boolean;
     anthropicConfigured: boolean;
   } | null>(null);
-
-  useEffect(() => {
-    const raw =
-      content[`${ADMIN_SETTINGS_SITE_CONTENT_SECTION}.${ADMIN_SETTINGS_SITE_CONTENT_KEY}`]?.value_en ||
-      content[`${ADMIN_SETTINGS_SITE_CONTENT_SECTION}.${ADMIN_SETTINGS_SITE_CONTENT_KEY}`]?.value_km;
-    if (!raw) return;
-    const parsed = parseAdminSettingsFromJson(raw);
-    setPlatformSettings((prev) => {
-      const prevTs = prev.updatedAt ? Date.parse(prev.updatedAt) : 0;
-      const nextTs = parsed.updatedAt ? Date.parse(parsed.updatedAt) : 0;
-      const chosen = nextTs >= prevTs ? parsed : prev;
-      setDefaultLimitMode(chosen.defaultDailyLimit !== null ? 'limited' : 'none');
-      if (chosen.defaultDailyLimit !== null) {
-        setDefaultLimitInput(String(chosen.defaultDailyLimit));
-      }
-      return chosen;
-    });
-  }, [content]);
 
   useEffect(() => {
     if (!codeVerified) return;
@@ -253,31 +254,7 @@ export default function AdminDashboardPage() {
       .catch(() => {
         setHealthStatus(null);
       });
-
-    if (session?.access_token && profile?.role === 'admin') {
-      fetch('/api/admin/tool-settings', {
-        headers: { Authorization: `Bearer ${session.access_token}` },
-      })
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data) => {
-          if (!data || typeof data !== 'object') return;
-          const normalized = normalizeAdminToolSettings(data);
-          setPlatformSettings((prev) => {
-            const prevTs = prev.updatedAt ? Date.parse(prev.updatedAt) : 0;
-            const nextTs = normalized.updatedAt ? Date.parse(normalized.updatedAt) : 0;
-            const chosen = nextTs >= prevTs ? normalized : prev;
-            setDefaultLimitMode(chosen.defaultDailyLimit !== null ? 'limited' : 'none');
-            if (chosen.defaultDailyLimit !== null) {
-              setDefaultLimitInput(String(chosen.defaultDailyLimit));
-            }
-            return chosen;
-          });
-        })
-        .catch(() => {
-          // Ignore optional backend fetch errors if running without Express backend
-        });
-    }
-  }, [codeVerified, session?.access_token, profile?.role]);
+  }, [codeVerified]);
 
   useEffect(() => {
     if (!session?.user || profile?.role !== 'admin') return;
@@ -530,126 +507,6 @@ export default function AdminDashboardPage() {
     } catch {
       // ignore if site_content isn't synced
     }
-  }
-
-  async function saveAdminToolSettings(
-    nextSettings: AdminPlatformSettings,
-    successText?: string
-  ): Promise<boolean> {
-    const normalized = normalizeAdminToolSettings({
-      ...nextSettings,
-      updatedAt: new Date().toISOString(),
-    });
-    setPlatformSettings(normalized);
-    setDefaultLimitMode(normalized.defaultDailyLimit !== null ? 'limited' : 'none');
-    if (normalized.defaultDailyLimit !== null) {
-      setDefaultLimitInput(String(normalized.defaultDailyLimit));
-    }
-    setSettingsSaving(true);
-    setSettingsStatusMsg(null);
-
-    let apiOk = true;
-    let apiErrorMsg: string | null = null;
-    try {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      const token =
-        session?.access_token || (await supabase.auth.getSession()).data.session?.access_token;
-      if (token) {
-        headers.Authorization = `Bearer ${token}`;
-      }
-      const res = await fetch('/api/admin/tool-settings', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(normalized),
-      });
-      if (!res.ok) {
-        apiOk = false;
-        const errPayload = (await res.json().catch(() => ({}))) as { error?: string };
-        apiErrorMsg = errPayload.error || `HTTP ${res.status}`;
-      }
-    } catch {
-      // Backend optional on static deployments; site_content sync remains active
-    }
-
-    try {
-      const json = serializeAdminSettings(normalized);
-      await supabase.from('site_content').upsert(
-        {
-          section: ADMIN_SETTINGS_SITE_CONTENT_SECTION,
-          key: ADMIN_SETTINGS_SITE_CONTENT_KEY,
-          value_en: json,
-          value_km: json,
-          updated_at: normalized.updatedAt,
-        },
-        { onConflict: 'section,key' }
-      );
-      refreshContent();
-    } catch {
-      // Ignore optional client-side CMS mirror failure
-    }
-
-    dispatchToolSettingsUpdated();
-    setSettingsSaving(false);
-
-    if (!apiOk && apiErrorMsg) {
-      setSettingsStatusMsg({
-        type: 'error',
-        text: apiErrorMsg,
-      });
-      return false;
-    }
-
-    setSettingsStatusMsg({
-      type: 'success',
-      text:
-        successText ??
-        (lang === 'km' ? 'បានរក្សាទុកការកំណត់ដោយជោគជ័យ!' : 'Settings saved and applied live.'),
-    });
-    window.setTimeout(() => setSettingsStatusMsg(null), 3500);
-    return true;
-  }
-
-  async function toggleToolAvailability(slug: string, nextEnabled: boolean) {
-    const next = applyToolToggle(platformSettings, slug, nextEnabled);
-    await saveAdminToolSettings(
-      next,
-      nextEnabled
-        ? lang === 'km'
-          ? 'បានបើកដំណើរការឧបករណ៍វិញហើយ។'
-          : 'Tool enabled for users.'
-        : lang === 'km'
-          ? 'បានបិទឧបករណ៍នេះជាបណ្តោះអាសន្នហើយ។'
-          : 'Tool disabled across desktop, mobile, and API.'
-    );
-  }
-
-  async function handleSaveDefaultDailyLimit(e: React.FormEvent) {
-    e.preventDefault();
-    const nextLimit =
-      defaultLimitMode === 'none' ? null : normalizePositiveLimit(Number(defaultLimitInput));
-    if (defaultLimitMode === 'limited' && nextLimit === null) {
-      setSettingsStatusMsg({
-        type: 'error',
-        text:
-          lang === 'km'
-            ? 'សូមបញ្ចូលចំនួនប្រើប្រាស់ប្រចាំថ្ងៃឱ្យធំជាង 0។'
-            : 'Enter a valid daily limit greater than 0.',
-      });
-      return;
-    }
-    await saveAdminToolSettings(
-      {
-        ...platformSettings,
-        defaultDailyLimit: nextLimit,
-      },
-      nextLimit === null
-        ? lang === 'km'
-          ? 'បានលុបដែនកំណត់លំនាំដើមប្រចាំថ្ងៃហើយ (មិនបង្ហាញ 5/5 ទេ)។'
-          : 'Default daily limit cleared for new and free users.'
-        : lang === 'km'
-          ? `បានកំណត់ដែនកំណត់លំនាំដើម ${nextLimit}/ថ្ងៃ។`
-          : `Default daily usage limit set to ${nextLimit}/day.`
-    );
   }
 
   const tabs: { key: Tab; label: string; icon: typeof Shield }[] = [
@@ -1306,12 +1163,84 @@ export default function AdminDashboardPage() {
             {/* Tools */}
             {tab === 'tools' && (
               <div>
+                <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                  <h2 className="text-xl font-bold">
+                    {t('admin.tools')} ({tools.length})
+                  </h2>
+                  <button
+                    onClick={() => { setEditingTool(null); setShowToolModal(true); }}
+                    className="btn-primary text-sm"
+                  >
+                    <Plus className="w-4 h-4" /> {t('admin.addTool')}
+                  </button>
+                </div>
+
+                <div className="card p-4 mb-4 flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                      {lang === 'km'
+                        ? 'ការកំណត់ដែនកំណត់ប្រើប្រាស់ប្រចាំថ្ងៃ (សម្រាប់គណនី Free)'
+                        : 'Default Daily Usage Limit (Free Accounts)'}
+                    </div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      {lang === 'km'
+                        ? 'ទុកឱ្យទទេដើម្បីមិនកំណត់ និងមិនបង្ហាញ "5/5 ថ្ងៃនេះ" ដោយស្វ័យប្រវត្តិសម្រាប់អ្នកប្រើថ្មី។'
+                        : 'Leave blank for no automatic limit (hides "5/5 left today" for new users unless configured).'}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <input
+                      type="number"
+                      min={1}
+                      data-testid="admin-default-daily-limit-input"
+                      value={defaultLimitInput}
+                      onChange={(e) => setDefaultLimitInput(e.target.value)}
+                      placeholder={lang === 'km' ? 'មិនកំណត់' : 'No limit'}
+                      className="input !w-28 !py-1.5 text-xs tabular-nums"
+                    />
+                    <button
+                      type="button"
+                      disabled={toolSettingsSaving}
+                      data-testid="admin-save-default-limit-btn"
+                      onClick={() => {
+                        const parsed = Number(defaultLimitInput);
+                        const cleanLimit =
+                          defaultLimitInput.trim() && Number.isFinite(parsed) && parsed > 0
+                            ? Math.floor(parsed)
+                            : null;
+                        void saveToolSettings({
+                          ...toolSettings,
+                          defaultDailyLimit: cleanLimit,
+                        });
+                      }}
+                      className="btn-primary !py-1.5 !px-3 text-xs whitespace-nowrap"
+                    >
+                      {lang === 'km' ? 'រក្សាទុក' : 'Save'}
+                    </button>
+                  </div>
+                </div>
+                {toolSettingsNotice && (
+                  <div className="mb-3 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                    {toolSettingsNotice}
+                  </div>
+                )}
+
+                <div className="relative mb-4">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    value={toolSearch}
+                    onChange={(e) => setToolSearch(e.target.value)}
+                    placeholder={
+                      lang === 'km'
+                        ? 'ស្វែងរកឧបករណ៍តាមឈ្មោះ ឬប្រភេទ...'
+                        : 'Filter AI tools by name or category...'
+                    }
+                    className="input !pl-10"
+                  />
+                </div>
+
                 {(() => {
-                  const adminTools = mergeToolsWithCatalog(tools);
-                  const disabledCount = adminTools.filter((tl) =>
-                    platformSettings.disabledTools.includes(tl.slug)
-                  ).length;
-                  const filteredTools = adminTools.filter((tool) => {
+                  const filteredTools = tools.filter((tool) => {
                     const q = toolSearch.trim().toLowerCase();
                     if (!q) return true;
                     const trTool = translateTool(tool, lang);
@@ -1321,320 +1250,166 @@ export default function AdminDashboardPage() {
                       tool.slug.toLowerCase().includes(q)
                     );
                   });
-
                   return (
-                    <>
-                      <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-                        <div>
-                          <h2 className="text-xl font-bold">
-                            {t('admin.tools')} ({adminTools.length})
-                          </h2>
-                          {disabledCount > 0 && (
-                            <p className="text-xs text-amber-600 dark:text-amber-400 mt-0.5">
-                              {lang === 'km'
-                                ? `មានឧបករណ៍ចំនួន ${disabledCount} កំពុងត្រូវបានបិទសម្រាប់អ្នកប្រើប្រាស់`
-                                : `${disabledCount} tool${disabledCount === 1 ? '' : 's'} currently disabled for normal users`}
-                            </p>
-                          )}
-                        </div>
-                        <button
-                          onClick={() => {
-                            setEditingTool(null);
-                            setShowToolModal(true);
-                          }}
-                          className="btn-primary text-sm"
-                        >
-                          <Plus className="w-4 h-4" /> {t('admin.addTool')}
-                        </button>
-                      </div>
-
-                      {settingsStatusMsg && (
-                        <div
-                          role="status"
-                          className={`mb-4 rounded-xl px-4 py-2.5 text-xs font-semibold border ${
-                            settingsStatusMsg.type === 'error'
-                              ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
-                              : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
-                          }`}
-                        >
-                          {settingsStatusMsg.text}
-                        </div>
-                      )}
-
-                      <div className="relative mb-4">
-                        <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                        <input
-                          value={toolSearch}
-                          onChange={(e) => setToolSearch(e.target.value)}
-                          placeholder={
-                            lang === 'km'
-                              ? 'ស្វែងរកឧបករណ៍តាមឈ្មោះ ឬប្រភេទ...'
-                              : 'Filter AI tools by name or category...'
-                          }
-                          className="input !pl-10"
-                        />
-                      </div>
-
-                      <div className="card overflow-hidden">
-                        <div
-                          data-testid="admin-tools-scrollbox"
-                          className="max-h-[460px] overflow-y-auto overflow-x-auto"
-                        >
-                          <table className="hidden md:table w-full text-sm">
-                            <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-900 text-left text-xs uppercase text-slate-500 border-b border-slate-200 dark:border-slate-800">
-                              <tr>
-                                <th className="p-3">{t('common.name')}</th>
-                                <th className="p-3">{t('common.category')}</th>
-                                <th className="p-3">{t('common.plan')}</th>
-                                <th className="p-3">{lang === 'km' ? 'ដែនកំណត់ប្រចាំថ្ងៃ' : 'Daily Limit'}</th>
-                                <th className="p-3">{lang === 'km' ? 'បើក / បិទ' : 'Availability'}</th>
-                                <th className="p-3">{t('common.actions')}</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {filteredTools.map((tool) => {
-                                const Icon = getToolIcon(tool.icon);
-                                const trTool = translateTool(tool, lang);
-                                const isEnabled = !platformSettings.disabledTools.includes(tool.slug);
-                                const configuredLimit =
-                                  platformSettings.toolDailyLimits[tool.slug] ?? null;
-                                return (
-                                  <tr
-                                    key={tool.id}
-                                    className="border-t border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900/30"
-                                  >
-                                    <td className="p-3">
-                                      <div className="flex items-center gap-2">
-                                        <div
-                                          className={`grid place-items-center w-8 h-8 rounded-lg shrink-0 ${
-                                            isEnabled
-                                              ? 'bg-brand-500/10 text-brand-600 dark:text-brand-400'
-                                              : 'bg-slate-100 dark:bg-slate-800 text-slate-400'
-                                          }`}
-                                        >
-                                          <Icon className="w-4 h-4" />
-                                        </div>
-                                        <div>
-                                          <span
-                                            className={`font-medium ${
-                                              isEnabled ? '' : 'line-through text-slate-400'
-                                            }`}
-                                          >
-                                            {trTool.name}
-                                          </span>
-                                          <div className="text-[11px] font-mono text-slate-400">
-                                            {tool.slug}
-                                          </div>
-                                        </div>
-                                      </div>
-                                    </td>
-                                    <td className="p-3 text-slate-500">{trTool.category}</td>
-                                    <td className="p-3">
-                                      {tool.is_pro ? (
-                                        <span className="badge-pro">{t('common.pro')}</span>
-                                      ) : (
-                                        <span className="badge-free">{t('common.free')}</span>
-                                      )}
-                                    </td>
-                                    <td className="p-3 text-xs tabular-nums text-slate-500">
-                                      {configuredLimit !== null ? (
-                                        <span className="font-semibold text-slate-800 dark:text-slate-200">
-                                          {configuredLimit}/day
-                                        </span>
-                                      ) : (
-                                        <span className="text-slate-400">
-                                          {lang === 'km' ? 'តាមលំនាំដើម' : 'Unconfigured'}
-                                        </span>
-                                      )}
-                                    </td>
-                                    <td className="p-3">
-                                      <div className="inline-flex items-center gap-2">
-                                        <button
-                                          type="button"
-                                          role="switch"
-                                          aria-checked={isEnabled}
-                                          data-testid={`admin-tool-toggle-${tool.slug}`}
-                                          disabled={settingsSaving}
-                                          onClick={() => void toggleToolAvailability(tool.slug, !isEnabled)}
-                                          aria-label={
-                                            isEnabled
-                                              ? `Disable ${trTool.name}`
-                                              : `Enable ${trTool.name}`
-                                          }
-                                          className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus:outline-none focus:ring-2 focus:ring-brand-500/40 disabled:opacity-50 ${
-                                            isEnabled
-                                              ? 'bg-emerald-500'
-                                              : 'bg-slate-300 dark:bg-slate-700'
-                                          }`}
-                                        >
-                                          <span
-                                            className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition ${
-                                              isEnabled ? 'translate-x-5' : 'translate-x-0.5'
-                                            }`}
-                                          />
-                                        </button>
-                                        <span
-                                          className={`text-xs font-semibold ${
-                                            isEnabled
-                                              ? 'text-emerald-600 dark:text-emerald-400'
-                                              : 'text-rose-600 dark:text-rose-400'
-                                          }`}
-                                        >
-                                          {isEnabled
-                                            ? lang === 'km'
-                                              ? 'បើក'
-                                              : 'Enabled'
-                                            : lang === 'km'
-                                              ? 'បិទ'
-                                              : 'Disabled'}
-                                        </span>
-                                      </div>
-                                    </td>
-                                    <td className="p-3">
-                                      <div className="flex items-center gap-1">
-                                        <button
-                                          onClick={() => {
-                                            setEditingTool(tool);
-                                            setShowToolModal(true);
-                                          }}
-                                          className="btn-ghost !p-2"
-                                          aria-label={`${t('common.edit')} ${trTool.name}`}
-                                        >
-                                          <Pencil className="w-4 h-4" />
-                                        </button>
-                                        {!isCatalogFallbackId(tool.id) && (
-                                          <button
-                                            onClick={() => deleteTool(tool.id)}
-                                            className="btn-ghost !p-2 text-rose-500 hover:text-rose-600"
-                                            aria-label={`${t('common.delete')} ${trTool.name}`}
-                                          >
-                                            <Trash2 className="w-4 h-4" />
-                                          </button>
-                                        )}
-                                      </div>
-                                    </td>
-                                  </tr>
-                                );
-                              })}
-                            </tbody>
-                          </table>
-
-                          {/* Mobile Stacked List */}
-                          <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
+                    <div className="card overflow-hidden">
+                      <div
+                        data-testid="admin-tools-scrollbox"
+                        className="max-h-[460px] overflow-y-auto overflow-x-auto"
+                      >
+                        <table className="hidden md:table w-full text-sm">
+                          <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-900 text-left text-xs uppercase text-slate-500 border-b border-slate-200 dark:border-slate-800">
+                            <tr>
+                              <th className="p-3">{t('common.name')}</th>
+                              <th className="p-3">{t('common.category')}</th>
+                              <th className="p-3">{t('common.plan')}</th>
+                              <th className="p-3">{lang === 'km' ? 'ស្ថានភាព / កម្រិតថ្ងៃ' : 'Access / Daily Cap'}</th>
+                              <th className="p-3">{t('common.price')}</th>
+                              <th className="p-3">{t('common.actions')}</th>
+                            </tr>
+                          </thead>
+                          <tbody>
                             {filteredTools.map((tool) => {
                               const Icon = getToolIcon(tool.icon);
                               const trTool = translateTool(tool, lang);
-                              const isEnabled = !platformSettings.disabledTools.includes(tool.slug);
-                              const configuredLimit =
-                                platformSettings.toolDailyLimits[tool.slug] ?? null;
+                              const isDisabled = toolSettings.disabledTools.includes(tool.slug);
+                              const toolCap = toolSettings.toolDailyLimits[tool.slug] ?? null;
                               return (
-                                <div key={tool.id} className="p-3.5 space-y-2.5">
-                                  <div className="flex items-center justify-between gap-3">
-                                    <div className="flex items-center gap-3 min-w-0">
-                                      <div
-                                        className={`grid place-items-center w-9 h-9 rounded-xl shrink-0 ${
-                                          isEnabled
-                                            ? 'bg-brand-500/10 text-brand-600 dark:text-brand-400'
-                                            : 'bg-slate-100 dark:bg-slate-800 text-slate-400'
-                                        }`}
-                                      >
+                                <tr key={tool.id} className="border-t border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900/30">
+                                  <td className="p-3">
+                                    <div className="flex items-center gap-2">
+                                      <div className="grid place-items-center w-8 h-8 rounded-lg bg-brand-500/10 text-brand-600 dark:text-brand-400 shrink-0">
                                         <Icon className="w-4 h-4" />
                                       </div>
-                                      <div className="min-w-0">
-                                        <div
-                                          className={`font-semibold text-sm truncate ${
-                                            isEnabled ? '' : 'line-through text-slate-400'
-                                          }`}
-                                        >
-                                          {trTool.name}
-                                        </div>
-                                        <div className="flex items-center gap-2 text-xs text-slate-500 mt-0.5 flex-wrap">
-                                          <span className="truncate">{trTool.category}</span>
-                                          <span>·</span>
-                                          {tool.is_pro ? (
-                                            <span className="badge-pro">{t('common.pro')}</span>
-                                          ) : (
-                                            <span className="badge-free">{t('common.free')}</span>
-                                          )}
-                                          {configuredLimit !== null && (
-                                            <span className="tabular-nums font-semibold">
-                                              {configuredLimit}/d
-                                            </span>
-                                          )}
-                                        </div>
-                                      </div>
+                                      <span className="font-medium">{trTool.name}</span>
                                     </div>
-                                    <div className="flex items-center gap-1 shrink-0">
+                                  </td>
+                                  <td className="p-3 text-slate-500">{trTool.category}</td>
+                                  <td className="p-3">
+                                    {tool.is_pro ? <span className="badge-pro">{t('common.pro')}</span> : <span className="badge-free">{t('common.free')}</span>}
+                                  </td>
+                                  <td className="p-3">
+                                    <div className="flex items-center gap-2">
                                       <button
+                                        type="button"
+                                        data-testid={`admin-toggle-tool-${tool.slug}`}
                                         onClick={() => {
-                                          setEditingTool(tool);
-                                          setShowToolModal(true);
+                                          const nextDisabled = isDisabled
+                                            ? toolSettings.disabledTools.filter((s) => s !== tool.slug)
+                                            : [...toolSettings.disabledTools, tool.slug];
+                                          void saveToolSettings({
+                                            ...toolSettings,
+                                            disabledTools: nextDisabled,
+                                          });
                                         }}
-                                        className="min-w-[38px] min-h-[38px] grid place-items-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                                        className={`px-2.5 py-1 rounded-full text-[11px] font-bold transition whitespace-nowrap ${
+                                          isDisabled
+                                            ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                                            : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                        }`}
+                                      >
+                                        {isDisabled
+                                          ? lang === 'km'
+                                            ? 'បានបិទ'
+                                            : 'Disabled'
+                                          : lang === 'km'
+                                            ? 'បើកដំណើរការ'
+                                            : 'Enabled'}
+                                      </button>
+                                      <input
+                                        type="number"
+                                        min={1}
+                                        key={`${tool.slug}-${toolCap ?? 'none'}`}
+                                        defaultValue={toolCap ?? ''}
+                                        placeholder={lang === 'km' ? 'គ្មានកម្រិត' : 'Auto'}
+                                        onBlur={(e) => {
+                                          const raw = e.target.value.trim();
+                                          const parsed = Number(raw);
+                                          const nextVal = raw && Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : null;
+                                          if (nextVal === toolCap) return;
+                                          const nextLimits = { ...toolSettings.toolDailyLimits };
+                                          if (nextVal === null) {
+                                            delete nextLimits[tool.slug];
+                                          } else {
+                                            nextLimits[tool.slug] = nextVal;
+                                          }
+                                          void saveToolSettings({
+                                            ...toolSettings,
+                                            toolDailyLimits: nextLimits,
+                                          });
+                                        }}
+                                        aria-label={`${trTool.name} daily limit`}
+                                        className="input !w-20 !py-1 !px-2 text-xs tabular-nums"
+                                      />
+                                    </div>
+                                  </td>
+                                  <td className="p-3 font-semibold tabular-nums">${Number(tool.price).toFixed(2)}</td>
+                                  <td className="p-3">
+                                    <div className="flex items-center gap-1">
+                                      <button
+                                        onClick={() => { setEditingTool(tool); setShowToolModal(true); }}
+                                        className="btn-ghost !p-2"
                                         aria-label={`${t('common.edit')} ${trTool.name}`}
                                       >
                                         <Pencil className="w-4 h-4" />
                                       </button>
-                                      {!isCatalogFallbackId(tool.id) && (
-                                        <button
-                                          onClick={() => deleteTool(tool.id)}
-                                          className="min-w-[38px] min-h-[38px] grid place-items-center rounded-xl text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                                          aria-label={`${t('common.delete')} ${trTool.name}`}
-                                        >
-                                          <Trash2 className="w-4 h-4" />
-                                        </button>
-                                      )}
+                                      <button
+                                        onClick={() => deleteTool(tool.id)}
+                                        className="btn-ghost !p-2 text-rose-500 hover:text-rose-600"
+                                        aria-label={`${t('common.delete')} ${trTool.name}`}
+                                      >
+                                        <Trash2 className="w-4 h-4" />
+                                      </button>
                                     </div>
-                                  </div>
-
-                                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-slate-800/70">
-                                    <span
-                                      className={`text-xs font-semibold ${
-                                        isEnabled
-                                          ? 'text-emerald-600 dark:text-emerald-400'
-                                          : 'text-rose-600 dark:text-rose-400'
-                                      }`}
-                                    >
-                                      {isEnabled
-                                        ? lang === 'km'
-                                          ? 'ស្ថានភាព៖ បើកដំណើរការ'
-                                          : 'Status: Enabled'
-                                        : lang === 'km'
-                                          ? 'ស្ថានភាព៖ បានបិទ'
-                                          : 'Status: Disabled'}
-                                    </span>
-                                    <button
-                                      type="button"
-                                      role="switch"
-                                      aria-checked={isEnabled}
-                                      data-testid={`admin-tool-toggle-mobile-${tool.slug}`}
-                                      disabled={settingsSaving}
-                                      onClick={() => void toggleToolAvailability(tool.slug, !isEnabled)}
-                                      aria-label={
-                                        isEnabled
-                                          ? `Disable ${trTool.name}`
-                                          : `Enable ${trTool.name}`
-                                      }
-                                      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus:outline-none focus:ring-2 focus:ring-brand-500/40 disabled:opacity-50 ${
-                                        isEnabled
-                                          ? 'bg-emerald-500'
-                                          : 'bg-slate-300 dark:bg-slate-700'
-                                      }`}
-                                    >
-                                      <span
-                                        className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition ${
-                                          isEnabled ? 'translate-x-5' : 'translate-x-0.5'
-                                        }`}
-                                      />
-                                    </button>
-                                  </div>
-                                </div>
+                                  </td>
+                                </tr>
                               );
                             })}
-                          </div>
+                          </tbody>
+                        </table>
+
+                        {/* Mobile Stacked List */}
+                        <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
+                          {filteredTools.map((tool) => {
+                            const Icon = getToolIcon(tool.icon);
+                            const trTool = translateTool(tool, lang);
+                            return (
+                              <div key={tool.id} className="p-3.5 flex items-center justify-between gap-3">
+                                <div className="flex items-center gap-3 min-w-0">
+                                  <div className="grid place-items-center w-9 h-9 rounded-xl bg-brand-500/10 text-brand-600 dark:text-brand-400 shrink-0">
+                                    <Icon className="w-4 h-4" />
+                                  </div>
+                                  <div className="min-w-0">
+                                    <div className="font-semibold text-sm truncate">{trTool.name}</div>
+                                    <div className="flex items-center gap-2 text-xs text-slate-500 mt-0.5">
+                                      <span className="truncate">{trTool.category}</span>
+                                      <span>·</span>
+                                      {tool.is_pro ? <span className="badge-pro">{t('common.pro')}</span> : <span className="badge-free">{t('common.free')}</span>}
+                                      <span className="tabular-nums font-semibold">${Number(tool.price).toFixed(2)}</span>
+                                    </div>
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    onClick={() => { setEditingTool(tool); setShowToolModal(true); }}
+                                    className="min-w-[38px] min-h-[38px] grid place-items-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                                    aria-label={`${t('common.edit')} ${trTool.name}`}
+                                  >
+                                    <Pencil className="w-4 h-4" />
+                                  </button>
+                                  <button
+                                    onClick={() => deleteTool(tool.id)}
+                                    className="min-w-[38px] min-h-[38px] grid place-items-center rounded-xl text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                                    aria-label={`${t('common.delete')} ${trTool.name}`}
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
                         </div>
                       </div>
-                    </>
+                    </div>
                   );
                 })()}
               </div>
@@ -1979,94 +1754,6 @@ export default function AdminDashboardPage() {
                   </h2>
                 </div>
 
-                {/* Default Daily Usage Limit Control Card (Free & New Users) */}
-                <form
-                  onSubmit={(e) => void handleSaveDefaultDailyLimit(e)}
-                  data-testid="default-daily-limit-card"
-                  className="card p-4 sm:p-5 mb-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
-                >
-                  <div>
-                    <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                      {lang === 'km'
-                        ? 'ដែនកំណត់ប្រើប្រាស់ប្រចាំថ្ងៃលំនាំដើម (អ្នកប្រើថ្មី និង Free)'
-                        : 'Default Daily Usage Limit (New & Free Users)'}
-                    </div>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                      {lang === 'km'
-                        ? 'លំនាំដើមមិនបង្ហាញកម្រិត "5/5 ថ្ងៃនេះ" ដោយស្វ័យប្រវត្តិទេ លុះត្រាតែអ្នកកំណត់ចំនួននៅទីនេះ។'
-                        : 'New and free users will not see a daily quota badge unless you configure an explicit limit here.'}
-                    </p>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <div className="inline-flex rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 p-1">
-                      <button
-                        type="button"
-                        data-testid="default-limit-mode-none"
-                        onClick={() => setDefaultLimitMode('none')}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
-                          defaultLimitMode === 'none'
-                            ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
-                            : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
-                        }`}
-                      >
-                        {lang === 'km' ? 'គ្មានកំណត់លំនាំដើម' : 'No fixed limit'}
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="default-limit-mode-limited"
-                        onClick={() => setDefaultLimitMode('limited')}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
-                          defaultLimitMode === 'limited'
-                            ? 'bg-brand-600 text-white shadow-xs'
-                            : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
-                        }`}
-                      >
-                        {lang === 'km' ? 'កំណត់ចំនួន/ថ្ងៃ' : 'Daily limit'}
-                      </button>
-                    </div>
-
-                    {defaultLimitMode === 'limited' && (
-                      <input
-                        type="number"
-                        min={1}
-                        data-testid="default-daily-limit-input"
-                        value={defaultLimitInput}
-                        onChange={(e) => setDefaultLimitInput(e.target.value)}
-                        aria-label={lang === 'km' ? 'ចំនួនប្រើប្រាស់ប្រចាំថ្ងៃ' : 'Default daily usage limit'}
-                        className="input !w-24 !py-1.5 !px-3 text-sm tabular-nums"
-                      />
-                    )}
-
-                    <button
-                      type="submit"
-                      data-testid="save-default-daily-limit-btn"
-                      disabled={settingsSaving}
-                      className="btn-primary !py-2 !px-3.5 text-xs whitespace-nowrap"
-                    >
-                      {settingsSaving ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Save className="w-3.5 h-3.5" />
-                      )}
-                      {t('common.save')}
-                    </button>
-                  </div>
-                </form>
-
-                {settingsStatusMsg && (
-                  <div
-                    role="status"
-                    className={`mb-4 rounded-xl px-4 py-2.5 text-xs font-semibold border ${
-                      settingsStatusMsg.type === 'error'
-                        ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
-                        : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
-                    }`}
-                  >
-                    {settingsStatusMsg.text}
-                  </div>
-                )}
-
                 {/* User Cohort Filter Tabs */}
                 <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-3 mb-3">
                   {(
@@ -2150,11 +1837,7 @@ export default function AdminDashboardPage() {
                             {filteredUsers.map((u) => {
                               const userInfo = userCohortAnalysis.perUser.get(u.id);
                               const daysLeft = computeDaysRemaining(u.pro_expires_at);
-                              const userCustomCap =
-                                platformSettings.userDailyLimits[u.id] ??
-                                (typeof u.pro_daily_limit === 'number' && u.pro_daily_limit > 0
-                                  ? u.pro_daily_limit
-                                  : null);
+                              const hasCap = typeof u.pro_daily_limit === 'number' && u.pro_daily_limit > 0;
                               return (
                                 <tr key={u.id} className="border-t border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900/30">
                                   <td className="p-3">
@@ -2183,21 +1866,17 @@ export default function AdminDashboardPage() {
                                         : '—'}
                                     </div>
                                     <div className="text-slate-400">
-                                      {userCustomCap !== null
-                                        ? lang === 'km'
-                                          ? `កម្រិត៖ ${userCustomCap}/ថ្ងៃ`
-                                          : `Cap: ${userCustomCap}/day`
-                                        : u.plan === 'pro'
+                                      {u.plan === 'pro'
+                                        ? hasCap
                                           ? lang === 'km'
+                                            ? `កម្រិត៖ ${u.pro_daily_limit}/ថ្ងៃ`
+                                            : `Cap: ${u.pro_daily_limit}/day`
+                                          : lang === 'km'
                                             ? 'ឥតដែនកំណត់'
                                             : 'Unlimited'
-                                          : platformSettings.defaultDailyLimit !== null
-                                            ? lang === 'km'
-                                              ? `លំនាំដើម ${platformSettings.defaultDailyLimit}/ថ្ងៃ`
-                                              : `Default: ${platformSettings.defaultDailyLimit}/day`
-                                            : lang === 'km'
-                                              ? 'គ្មានកំណត់ប្រចាំថ្ងៃ'
-                                              : 'No fixed limit'}
+                                        : lang === 'km'
+                                          ? 'គម្រោងឥតគិតថ្លៃ'
+                                          : 'Free tier'}
                                     </div>
                                   </td>
                                   <td className="p-3">
@@ -2275,11 +1954,6 @@ export default function AdminDashboardPage() {
                           {filteredUsers.map((u) => {
                             const userInfo = userCohortAnalysis.perUser.get(u.id);
                             const daysLeft = computeDaysRemaining(u.pro_expires_at);
-                            const userCustomCap =
-                              platformSettings.userDailyLimits[u.id] ??
-                              (typeof u.pro_daily_limit === 'number' && u.pro_daily_limit > 0
-                                ? u.pro_daily_limit
-                                : null);
                             return (
                               <div key={u.id} className="p-3.5 space-y-2.5">
                                 <div className="flex items-start justify-between gap-2">
@@ -2290,13 +1964,10 @@ export default function AdminDashboardPage() {
                                       {u.plan === 'pro'
                                         ? daysLeft !== null && daysLeft > 0
                                           ? `${daysLeft}d`
-                                          : 'Pro'
+                                          : lang === 'km'
+                                            ? 'Pro'
+                                            : 'Pro'
                                         : 'Free'}
-                                      {userCustomCap !== null
-                                        ? ` · ${userCustomCap}/d`
-                                        : platformSettings.defaultDailyLimit !== null && u.plan === 'free'
-                                          ? ` · Default ${platformSettings.defaultDailyLimit}/d`
-                                          : ''}
                                     </div>
                                   </div>
                                   <div className="flex items-center gap-1.5 shrink-0">
@@ -2309,7 +1980,6 @@ export default function AdminDashboardPage() {
                                 <div className="flex items-center gap-1.5 flex-wrap">
                                   <button
                                     type="button"
-                                    data-testid={`edit-user-mobile-${u.id}`}
                                     onClick={() => {
                                       setEditingUser(u);
                                       setShowUserModal(true);
@@ -2887,31 +2557,13 @@ export default function AdminDashboardPage() {
       {showToolModal && (
         <ToolModal
           tool={editingTool}
-          configuredDailyLimit={
-            editingTool ? (platformSettings.toolDailyLimits[editingTool.slug] ?? null) : null
-          }
           onClose={() => setShowToolModal(false)}
-          onSave={async (saved, nextToolDailyLimit) => {
+          onSave={(saved) => {
             if (editingTool) {
-              setTools((prev) => {
-                const exists = prev.some((t) => t.id === saved.id);
-                return exists
-                  ? prev.map((t) => (t.id === saved.id ? saved : t))
-                  : [saved, ...prev.filter((t) => t.slug !== saved.slug)];
-              });
+              setTools((prev) => prev.map((t) => (t.id === saved.id ? saved : t)));
             } else {
               setTools((prev) => [saved, ...prev]);
             }
-            const nextToolLimits = { ...platformSettings.toolDailyLimits };
-            if (nextToolDailyLimit !== null) {
-              nextToolLimits[saved.slug] = nextToolDailyLimit;
-            } else {
-              delete nextToolLimits[saved.slug];
-            }
-            await saveAdminToolSettings({
-              ...platformSettings,
-              toolDailyLimits: nextToolLimits,
-            });
             setShowToolModal(false);
           }}
         />
@@ -2972,25 +2624,9 @@ export default function AdminDashboardPage() {
       {showUserModal && editingUser && (
         <EditUserModal
           user={editingUser}
-          configuredDailyLimit={
-            platformSettings.userDailyLimits[editingUser.id] ??
-            (typeof editingUser.pro_daily_limit === 'number' && editingUser.pro_daily_limit > 0
-              ? editingUser.pro_daily_limit
-              : null)
-          }
           onClose={() => setShowUserModal(false)}
-          onSave={async (saved, nextUserDailyLimit) => {
+          onSave={(saved) => {
             setUsers((prev) => prev.map((u) => (u.id === saved.id ? saved : u)));
-            const nextUserLimits = { ...platformSettings.userDailyLimits };
-            if (nextUserDailyLimit !== null) {
-              nextUserLimits[saved.id] = nextUserDailyLimit;
-            } else {
-              delete nextUserLimits[saved.id];
-            }
-            await saveAdminToolSettings({
-              ...platformSettings,
-              userDailyLimits: nextUserLimits,
-            });
             setShowUserModal(false);
           }}
         />
@@ -3347,17 +2983,7 @@ function PurchaseTable({
   );
 }
 
-function ToolModal({
-  tool,
-  configuredDailyLimit,
-  onClose,
-  onSave,
-}: {
-  tool: AITool | null;
-  configuredDailyLimit: number | null;
-  onClose: () => void;
-  onSave: (t: AITool, nextDailyLimit: number | null) => void | Promise<void>;
-}) {
+function ToolModal({ tool, onClose, onSave }: { tool: AITool | null; onClose: () => void; onSave: (t: AITool) => void }) {
   const { t, lang } = useLang();
   const [form, setForm] = useState({
     name: tool?.name ?? '',
@@ -3366,7 +2992,7 @@ function ToolModal({
     icon: tool?.icon ?? 'MessageSquare',
     category: tool?.category ?? 'Writing',
     is_pro: tool?.is_pro ?? false,
-    daily_limit_text: configuredDailyLimit !== null ? String(configuredDailyLimit) : '',
+    usage_limit_free: tool?.usage_limit_free ?? 5,
     price: tool?.price ?? 0,
     rating: tool?.rating ?? 0,
     reviews_count: tool?.reviews_count ?? 0,
@@ -3378,24 +3004,20 @@ function ToolModal({
     e.preventDefault();
     setSaving(true);
     setError(null);
-    const parsedDailyLimit = normalizePositiveLimit(
-      form.daily_limit_text.trim() === '' ? null : Number(form.daily_limit_text)
-    );
-    const resolvedSlug = form.slug.trim() || form.name.toLowerCase().replace(/\s+/g, '-');
     const payload = {
       name: form.name,
-      slug: resolvedSlug,
+      slug: form.slug || form.name.toLowerCase().replace(/\s+/g, '-'),
       description: form.description,
       icon: form.icon,
       category: form.category,
       is_pro: form.is_pro,
-      usage_limit_free: parsedDailyLimit ?? 0,
+      usage_limit_free: Number(form.usage_limit_free),
       price: Number(form.price),
       rating: Number(form.rating),
       reviews_count: Number(form.reviews_count),
     };
     let result;
-    if (tool && !isCatalogFallbackId(tool.id)) {
+    if (tool) {
       result = await supabase.from('ai_tools').update(payload).eq('id', tool.id).select().maybeSingle();
     } else {
       result = await supabase.from('ai_tools').insert(payload).select().maybeSingle();
@@ -3405,15 +3027,7 @@ function ToolModal({
       setError(result.error.message);
       return;
     }
-    const savedTool: AITool =
-      (result.data as AITool | null) ?? {
-        ...(tool ?? {
-          id: `local-${resolvedSlug}`,
-          created_at: new Date().toISOString(),
-        }),
-        ...payload,
-      };
-    await onSave(savedTool, parsedDailyLimit);
+    onSave(result.data as AITool);
   }
 
   return (
@@ -3445,15 +3059,8 @@ function ToolModal({
           </Field>
         </div>
         <div className="grid grid-cols-3 gap-3">
-          <Field label={lang === 'km' ? 'ដែនកំណត់ប្រចាំថ្ងៃ (ទំនេរ=គ្មាន)' : 'Daily Limit (optional)'}>
-            <input
-              type="number"
-              min="0"
-              placeholder={lang === 'km' ? 'គ្មានកំណត់' : 'None'}
-              value={form.daily_limit_text}
-              onChange={(e) => setForm({ ...form, daily_limit_text: e.target.value })}
-              className="input"
-            />
+          <Field label={t('admin.toolUsageLimit')}>
+            <input type="number" value={form.usage_limit_free} onChange={(e) => setForm({ ...form, usage_limit_free: Number(e.target.value) })} className="input" />
           </Field>
           <Field label={t('admin.toolPrice')}>
             <input type="number" step="0.01" value={form.price} onChange={(e) => setForm({ ...form, price: Number(e.target.value) })} className="input" />
@@ -4090,14 +3697,12 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 
 function EditUserModal({
   user,
-  configuredDailyLimit,
   onClose,
   onSave,
 }: {
   user: Profile;
-  configuredDailyLimit: number | null;
   onClose: () => void;
-  onSave: (u: Profile, nextUserDailyLimit: number | null) => void | Promise<void>;
+  onSave: (u: Profile) => void;
 }) {
   const { t, lang } = useLang();
   const [fullName, setFullName] = useState(user.full_name ?? '');
@@ -4107,11 +3712,9 @@ function EditUserModal({
     user.pro_expires_at ? user.pro_expires_at.slice(0, 10) : ''
   );
   const [dailyLimit, setDailyLimit] = useState(
-    configuredDailyLimit !== null
-      ? String(configuredDailyLimit)
-      : typeof user.pro_daily_limit === 'number' && user.pro_daily_limit > 0
-        ? String(user.pro_daily_limit)
-        : ''
+    typeof user.pro_daily_limit === 'number' && user.pro_daily_limit > 0
+      ? String(user.pro_daily_limit)
+      : ''
   );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -4134,7 +3737,7 @@ function EditUserModal({
       plan,
       role,
       pro_expires_at: parsedExpiry,
-      pro_daily_limit: parsedLimit,
+      pro_daily_limit: plan === 'pro' ? parsedLimit : null,
     };
 
     let { data, error: err } = await supabase
@@ -4160,12 +3763,11 @@ function EditUserModal({
       setError(err.message);
       return;
     }
-    await onSave(
+    onSave(
       (data as Profile) ?? {
         ...user,
         ...fullPayload,
-      },
-      parsedLimit
+      }
     );
   }
 
@@ -4203,29 +3805,8 @@ function EditUserModal({
             </select>
           </Field>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-          <Field
-            label={
-              plan === 'pro'
-                ? lang === 'km'
-                  ? 'កម្រិតប្រើប្រាស់ប្រចាំថ្ងៃ Pro (ទំនេរ=ឥតកំណត់)'
-                  : 'Daily Usage Limit (empty = Unlimited)'
-                : lang === 'km'
-                  ? 'កម្រិតប្រើប្រាស់ប្រចាំថ្ងៃ (ទំនេរ=តាមលំនាំដើម)'
-                  : 'Daily Usage Limit (empty = Default)'
-            }
-          >
-            <input
-              type="number"
-              min="0"
-              data-testid="edit-user-daily-cap"
-              value={dailyLimit}
-              onChange={(e) => setDailyLimit(e.target.value)}
-              placeholder={lang === 'km' ? 'ឧ. 10 ឬ 30' : 'e.g. 10 or 30'}
-              className="input"
-            />
-          </Field>
-          {plan === 'pro' && (
+        {plan === 'pro' && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
             <Field label={lang === 'km' ? 'ថ្ងៃផុតកំណត់ Pro (ទំនេរ = គ្មាន)' : 'Pro Expiry Date (optional)'}>
               <input
                 type="date"
@@ -4235,8 +3816,19 @@ function EditUserModal({
                 className="input"
               />
             </Field>
-          )}
-        </div>
+            <Field label={lang === 'km' ? 'កម្រិតប្រើប្រាស់ប្រចាំថ្ងៃ (ទំនេរ = ឥតដែនកំណត់)' : 'Daily Pro Cap (empty = Unlimited)'}>
+              <input
+                type="number"
+                min="0"
+                data-testid="edit-user-daily-cap"
+                value={dailyLimit}
+                onChange={(e) => setDailyLimit(e.target.value)}
+                placeholder={lang === 'km' ? 'ឧ. 30 (ទំនេរ=ឥតកំណត់)' : 'e.g. 30 (empty=unlimited)'}
+                className="input"
+              />
+            </Field>
+          </div>
+        )}
         {error && <div className="text-sm text-rose-600 bg-rose-50 dark:bg-rose-950/40 rounded-lg p-2">{error}</div>}
         <div className="flex gap-2 pt-2">
           <button type="button" onClick={onClose} className="btn-outline flex-1">

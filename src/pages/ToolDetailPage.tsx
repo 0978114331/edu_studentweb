@@ -41,7 +41,6 @@ import {
 } from '@/lib/audioChunker';
 import { appendLiveTranscriptSegment } from '@/lib/audioFocusDsp';
 import { createUnlockedAudioContext, startLivePcmChunkCapture } from '@/lib/liveAudioPcmStreamer';
-import { useToolPermissions } from '@/lib/useToolPermissions';
 import {
   formatFileSize,
   MAX_ATTACHMENTS,
@@ -55,6 +54,7 @@ import {
 } from '@/lib/pdfExport';
 import { downloadDocxDocument } from '@/lib/wordExport';
 import { getEffectiveDailyQuota } from '@/lib/subscriptionEngine';
+import { useToolPermissions } from '@/lib/useToolPermissions';
 import { formatFriendlyAiError, getToolStarterPrompts } from '@/lib/toolPrompts';
 import { translateTool } from '@/lib/i18nCatalog';
 import { isMobileSpeechDevice, normalizeAudioMimeType, startLiveSpeechStream } from '@/lib/speechRecognition';
@@ -584,23 +584,15 @@ export default function ToolDetailPage() {
     const attached = overrideAttachments ?? attachments;
     if (!content && attached.length === 0) return null;
 
-    if (!canAccessTool(tool.slug)) {
-      setError(
-        isKm
-          ? 'ឧបករណ៍នេះត្រូវបានបិទជាបណ្តោះអាសន្នដោយអ្នកគ្រប់គ្រង។'
-          : 'This AI tool is currently disabled by the administrator.'
-      );
-      return null;
-    }
-
     if (!session?.user) {
       navigate('/login');
       return null;
     }
 
+    const toolPermParams = getQuotaParamsForTool(tool.slug);
     const quota = getEffectiveDailyQuota({
       profile,
-      ...getQuotaParamsForTool(tool.slug),
+      ...toolPermParams,
       toolLimitFree: null,
       usedToday: usageToday,
     });
@@ -611,8 +603,8 @@ export default function ToolDetailPage() {
             ? `គណនី Pro របស់អ្នកបានដល់កម្រិតប្រើប្រាស់ប្រចាំថ្ងៃ (${quota.limit} ដង) ដែល Admin បានកំណត់។`
             : `Your Pro account reached its daily admin cap (${quota.limit} runs).`
           : isKm
-            ? `អ្នកបានប្រើប្រាស់អស់ដែនកំណត់ប្រចាំថ្ងៃ (${quota.limit} ដង) ហើយ។ សូមអាប់គ្រេតទៅ Pro ដើម្បីប្រើមិនកំណត់។`
-            : `You have reached your daily limit (${quota.limit} runs) for this tool. Upgrade to Pro for unlimited usage.`
+            ? 'អ្នកបានប្រើប្រាស់អស់ដែនកំណត់ប្រចាំថ្ងៃហើយ។ សូមអាប់គ្រេតទៅ Pro ដើម្បីប្រើមិនកំណត់។'
+            : 'You have reached your daily free limit for this tool. Upgrade to Pro for unlimited usage.'
       );
       return null;
     }
@@ -655,7 +647,6 @@ export default function ToolDetailPage() {
         const chosenStyle = IMAGE_STYLE_OPTIONS.find((s) => s.id === imageStyle);
         const generated = await generateAiImage({
           prompt: content || 'Educational creative artwork',
-          slug: tool.slug,
           size: imageSize,
           styleHint:
             tool.slug === 'ai-logo-generator' && imageStyle === 'photorealistic'
@@ -1120,6 +1111,10 @@ export default function ToolDetailPage() {
   }
 
   async function handleTranscribeAudioOnlyClick() {
+    if (!session?.user) {
+      navigate('/login');
+      return;
+    }
     const blob = savedAudioBlobRef.current;
     if (!blob) return;
     await transcribeBlobOnly(blob, voiceDraftRef.current.audioMimeType || blob.type || 'audio/wav');
@@ -1245,8 +1240,7 @@ export default function ToolDetailPage() {
     }
 
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const activeToolSlug = tool?.slug || slug || 'ai-voice-report';
-    const wsUrl = `${proto}//${window.location.host}/api/ai/live-transcribe?lang=${encodeURIComponent(voiceLang)}&tool=${encodeURIComponent(activeToolSlug)}`;
+    const wsUrl = `${proto}//${window.location.host}/api/ai/live-transcribe?lang=${encodeURIComponent(voiceLang)}`;
 
     let fallbackTriggered = false;
     const triggerFallback = () => {
@@ -1300,9 +1294,10 @@ export default function ToolDetailPage() {
             return;
           }
           if (msg.type === 'final' && typeof msg.text === 'string') {
+            const committedText = msg.text;
             const nextTranscript = appendLiveTranscriptSegment(
               voiceDraftRef.current.transcript,
-              msg.text,
+              committedText,
               { isDelta: true }
             );
             voiceDraftRef.current = {
@@ -1311,7 +1306,7 @@ export default function ToolDetailPage() {
             };
             setVoiceDraft((prev) => ({
               ...prev,
-              transcript: appendLiveTranscriptSegment(prev.transcript, msg.text, { isDelta: true }),
+              transcript: appendLiveTranscriptSegment(prev.transcript, committedText, { isDelta: true }),
             }));
             setInterimTranscript('');
             return;
@@ -1399,17 +1394,15 @@ export default function ToolDetailPage() {
       window.clearInterval(voiceTimerRef.current);
       voiceTimerRef.current = null;
     }
-    if (voiceRecorderRef.current && voiceRecorderRef.current.state !== 'inactive') {
-      try {
-        voiceRecorderRef.current.stop();
-      } catch {
-        // Ignore Safari InvalidStateError if recorder already stopped
-      }
-    }
+    voiceRecorderRef.current?.stop();
     setVoiceRecording(false);
   }
 
   async function startVoiceCapture(options: { continueExisting: boolean }) {
+    if (!session?.user) {
+      navigate('/login');
+      return;
+    }
     if (voiceRecording || voiceProcessing || running) return;
     if (
       typeof navigator === 'undefined' ||
@@ -1466,28 +1459,14 @@ export default function ToolDetailPage() {
       liveTranscribeAbortRef.current?.abort();
       liveTranscribeAbortRef.current = new AbortController();
 
-      let stream: MediaStream;
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-            channelCount: 1,
-          },
-        });
-      } catch (constraintErr) {
-        const errName = constraintErr instanceof Error ? constraintErr.name : '';
-        if (
-          errName === 'OverconstrainedError' ||
-          errName === 'ConstraintNotSatisfiedError' ||
-          errName === 'TypeError'
-        ) {
-          stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        } else {
-          throw constraintErr;
-        }
-      }
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          channelCount: 1,
+        },
+      });
       voiceStreamRef.current = stream;
       setActiveMicStream(stream);
       const mimeType =
@@ -1663,38 +1642,17 @@ export default function ToolDetailPage() {
         totalSeconds += 1;
         setVoiceSeconds((s) => s + 1);
       }, 1000);
-    } catch (err) {
+    } catch {
       if (unlockedAudioCtx) {
         void unlockedAudioCtx.close().catch(() => {});
       }
       setActiveMicStream(null);
       setActiveMicAnalyser(null);
-      const errName = err instanceof Error ? err.name : '';
-      if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
-        setError(
-          isKm
-            ? 'សូមអនុញ្ញាតសិទ្ធិប្រើមីក្រូហ្វូនក្នុងកម្មវិធីរុករក (Browser) ដើម្បីថតសំឡេងផ្ទាល់។'
-            : 'Microphone permission was denied. Please allow microphone access in your browser settings.'
-        );
-      } else if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
-        setError(
-          isKm
-            ? 'រកមិនឃើញមីក្រូហ្វូននៅលើឧបករណ៍នេះទេ។ សូមភ្ជាប់មីក្រូហ្វូន ឬបង្ហោះឯកសារសំឡេង។'
-            : 'No microphone was found on this device. Connect a microphone or upload an audio file.'
-        );
-      } else if (errName === 'NotReadableError' || errName === 'TrackStartError') {
-        setError(
-          isKm
-            ? 'មីក្រូហ្វូនកំពុងត្រូវបានប្រើដោយកម្មវិធីផ្សេង។ សូមបិទកម្មវិធីនោះជាមុនសិន រួចសាកល្បងម្តងទៀត។'
-            : 'Your microphone is busy in another app. Close the other app using the mic and try again.'
-        );
-      } else {
-        setError(
-          isKm
-            ? 'មិនអាចបើកមីក្រូហ្វូនបានទេ។ សូមពិនិត្យសិទ្ធិមីក្រូហ្វូន ឬបង្ហោះឯកសារសំឡេង។'
-            : 'Could not access microphone. Allow mic permissions or upload an audio file.'
-        );
-      }
+      setError(
+        isKm
+          ? 'មិនអាចបើកមីក្រូហ្វូនបានទេ។ សូមពិនិត្យសិទ្ធិមីក្រូហ្វូន ឬបង្ហោះឯកសារសំឡេង។'
+          : 'Could not access microphone. Allow mic permissions or upload an audio file.'
+      );
     }
   }
 
@@ -1727,6 +1685,10 @@ export default function ToolDetailPage() {
   }
 
   async function processUploadedAudioFile(file: File) {
+    if (!session?.user) {
+      navigate('/login');
+      return;
+    }
     if (file.size > MAX_VOICE_FILE_BYTES) {
       setError(
         isKm
@@ -1969,12 +1931,12 @@ export default function ToolDetailPage() {
             <Lock className="w-7 h-7" />
           </div>
           <h1 className="text-xl font-extrabold text-slate-900 dark:text-slate-100">
-            {isKm ? 'ឧបករណ៍នេះត្រូវបានបិទជាបណ្តោះអាសន្ន' : 'Tool Currently Unavailable'}
+            {isKm ? 'ឧបករណ៍នេះត្រូវបានបិទជាបណ្តោះអាសន្ន' : 'AI Tool Currently Unavailable'}
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-2">
             {isKm
               ? 'អ្នកគ្រប់គ្រងប្រព័ន្ធបានផ្អាកដំណើរការឧបករណ៍នេះជាបណ្តោះអាសន្ន។ សូមជ្រើសរើសឧបករណ៍ AI ផ្សេងទៀត។'
-              : 'This AI tool has been temporarily disabled by the administrator. Please explore other active AI tools.'}
+              : 'This AI tool has been temporarily disabled by the administrator.'}
           </p>
           <Link to="/tools" className="btn-primary mt-6 inline-flex text-sm">
             {t('tool.backToTools')}
@@ -1986,18 +1948,17 @@ export default function ToolDetailPage() {
 
   const Icon = getToolIcon(tool.icon);
   const tr = translateTool(tool, lang);
+  const toolPermParams = getQuotaParamsForTool(tool.slug);
   const quotaState = getEffectiveDailyQuota({
     profile,
-    ...getQuotaParamsForTool(tool.slug),
+    ...toolPermParams,
     toolLimitFree: null,
     usedToday: usageToday,
   });
   const isPro = quotaState.effectivePlan === 'pro';
   const effectiveLimit = quotaState.limit ?? 0;
   const remaining = quotaState.remaining ?? 0;
-  const showQuotaBadge = Boolean(
-    session && (quotaState.isUnlimited || quotaState.hasConfiguredLimit)
-  );
+  const showQuotaBadge = Boolean(session && (quotaState.isUnlimited || quotaState.hasConfiguredLimit));
   const starterPrompts = getToolStarterPrompts(tool.slug, isKm);
   const limitReached = Boolean(session && quotaState.reachedLimit);
   const isImageTool = tool.slug === 'ai-image-generator' || tool.slug === 'ai-logo-generator';
@@ -2821,7 +2782,7 @@ export default function ToolDetailPage() {
               </div>
 
               <div className="flex items-center gap-2">
-                {showQuotaBadge && !quotaState.isUnlimited && (
+                {session && !quotaState.isUnlimited && (
                   <span className="text-xs text-slate-400 sm:hidden tabular-nums">
                     {remaining}/{effectiveLimit}
                   </span>
@@ -3136,7 +3097,6 @@ export default function ToolDetailPage() {
           </div>
         </div>
       )}
-
       <VoiceDeleteConfirmModal
         open={Boolean(voiceDeleteTarget)}
         isKm={isKm}
