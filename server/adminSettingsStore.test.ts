@@ -59,7 +59,7 @@ test('checkToolPermissionOnServer blocks disabled tools for normal users and all
   const publicStudent = await getPublicSettingsForCaller({
     authorization: 'Bearer mock-access-token-user-student-1',
   });
-  assert.equal(publicStudent.myDailyLimit, 2);
+  assert.equal(publicStudent.userDailyLimit, 2);
   assert.equal('userDailyLimits' in publicStudent, false);
   resetServerStoreForTests();
 });

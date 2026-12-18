@@ -105,7 +105,10 @@ export default function Navbar() {
 
         <ul className="hidden md:flex items-center gap-0.5 lg:gap-1 min-w-0">
           {navLinks.map((l) => {
-            const active = pathname === l.to || (l.to !== '/' && pathname.startsWith(l.to));
+            const active =
+              pathname === l.to ||
+              (l.to !== '/' && pathname.startsWith(l.to)) ||
+              (l.to === '/toolai' && (pathname === '/tools' || pathname.startsWith('/tools/')));
             return (
               <li key={l.to} className="shrink-0">
                 <Link

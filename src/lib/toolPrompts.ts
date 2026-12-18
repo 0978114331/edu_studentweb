@@ -208,5 +208,11 @@ export function formatFriendlyAiError(rawMessage: string, isKm: boolean): string
       : rawMessage;
   }
 
+  if (upper.includes('REQUEST FAILED (500)') || upper.includes('INTERNAL_ERROR') || upper.includes('(500)')) {
+    return isKm
+      ? 'ម៉ាស៊ីនមេ AI ជួបបញ្ហាបណ្តោះអាសន្ន (500)។ សូមចុច «ព្យាយាមម្តងទៀត» ឬពិនិត្យការភ្ជាប់ API Keys នៅលើម៉ាស៊ីនមេ។'
+      : 'The AI server encountered a temporary error (500). Please click Retry or verify your server API configuration.';
+  }
+
   return rawMessage;
 }

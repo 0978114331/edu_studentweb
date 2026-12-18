@@ -336,8 +336,8 @@ export function checkAndConsumeServerQuota(params: {
       allowed: true,
       quota: getEffectiveDailyQuota({
         profile: null,
-        defaultFreeDailyLimit: settings.defaultDailyLimit,
-        adminToolDailyLimit: slug ? (settings.toolDailyLimits[slug] ?? null) : null,
+        adminDefaultLimit: settings.defaultDailyLimit,
+        adminToolLimit: slug ? (settings.toolDailyLimits[slug] ?? null) : null,
         usedToday: 0,
       }),
     };
@@ -345,14 +345,14 @@ export function checkAndConsumeServerQuota(params: {
 
   const store = loadDailyUsageStore();
   const usedToday = Number(store.counts[userKey] ?? 0);
-  const userDailyLimit = settings.userDailyLimits[userKey] ?? null;
-  const adminToolDailyLimit = slug ? (settings.toolDailyLimits[slug] ?? null) : null;
+  const adminUserLimit = settings.userDailyLimits[userKey] ?? null;
+  const adminToolLimit = slug ? (settings.toolDailyLimits[slug] ?? null) : null;
 
   const quota = getEffectiveDailyQuota({
     profile: caller.profile,
-    defaultFreeDailyLimit: settings.defaultDailyLimit,
-    adminToolDailyLimit,
-    userDailyLimit,
+    adminDefaultLimit: settings.defaultDailyLimit,
+    adminToolLimit,
+    adminUserLimit,
     usedToday,
   });
 

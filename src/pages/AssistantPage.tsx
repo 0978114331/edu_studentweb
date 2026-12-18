@@ -213,10 +213,10 @@ export default function AssistantPage() {
     }
   }, [messages, loading, activeSessionId, session?.user?.id, accountMemoryHydratedId]);
 
-  // Support optional ?q=... prompt query param
+  // Support optional ?q=... or ?prompt=... query param
   useEffect(() => {
     if (initialQueryHandledRef.current) return;
-    const qParam = searchParams.get('q');
+    const qParam = searchParams.get('q') || searchParams.get('prompt');
     if (qParam && qParam.trim()) {
       initialQueryHandledRef.current = true;
       setSearchParams({}, { replace: true });
@@ -544,7 +544,8 @@ export default function AssistantPage() {
       <FloatingWorkspaceBar
         visible={floatingBackVisible}
         onBack={() => {
-          if (window.history.length > 1) {
+          const histIdx = (window.history.state as { idx?: number } | null)?.idx ?? 0;
+          if (histIdx > 0) {
             navigate(-1);
           } else {
             navigate('/');

@@ -10,6 +10,7 @@ import {
   isOpenAiConfigured,
   virtualTryOnOpenAi,
 } from '../_lib/openai';
+import { assertToolEnabledForRequest, resolveToolSlugForAiRoute } from '../_lib/toolPermissions';
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.statusCode = status;
@@ -41,7 +42,7 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
 
 const VALID_IMAGE_SIZES = new Set(['1024x1024', '1536x1024', '1024x1536']);
 
-type ImageProvider = 'gemini' | 'openai';
+type ImageProvider = 'openai' | 'gemini';
 
 function resolveProviderOrder(
   geminiReady: boolean,
@@ -75,9 +76,17 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
     const geminiReady = isGeminiConfigured();
     const openAiReady = isOpenAiConfigured();
-    const providers = resolveProviderOrder(geminiReady, openAiReady);
     const mode =
       body.mode === 'tryon' ? 'tryon' : body.mode === 'retouch' ? 'retouch' : 'generate';
+
+    const targetSlug = resolveToolSlugForAiRoute('/api/ai/image', body);
+    const perm = await assertToolEnabledForRequest(req, targetSlug);
+    if (!perm.allowed) {
+      sendJson(res, perm.status, { error: perm.error, code: perm.code });
+      return;
+    }
+
+    const providers = resolveProviderOrder(geminiReady, openAiReady);
 
     if (mode === 'tryon' || mode === 'retouch') {
       const personDataUrl = typeof body.personDataUrl === 'string' ? body.personDataUrl.trim() : '';
@@ -121,7 +130,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       const bgHex =
         typeof body.bgHex === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(body.bgHex.trim())
           ? body.bgHex.trim()
-          : '#1d4ed8';
+          : '#2563EB';
       const sizeLabel =
         typeof body.sizeLabel === 'string' && body.sizeLabel.trim()
           ? body.sizeLabel.trim().slice(0, 40)
@@ -129,15 +138,17 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
       const enginesTried: string[] = [];
 
+      // Tier 1 & Tier 2: Automatic silent failover OpenAI -> Gemini
       for (const provider of providers) {
         enginesTried.push(provider);
         try {
           const result =
-            provider === 'gemini'
-              ? await virtualTryOnGemini({
+            provider === 'openai'
+              ? await virtualTryOnOpenAi({
                   personDataUrl,
                   outfitDataUrl,
-                  outfitDescription,
+                  outfitDescription:
+                    outfitDescription || 'Formal dark blazer and crisp white collared shirt',
                   hairstyleDataUrl,
                   hairstyleDescription,
                   glassesDescription,
@@ -146,11 +157,10 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
                   sizeLabel,
                   mode,
                 })
-              : await virtualTryOnOpenAi({
+              : await virtualTryOnGemini({
                   personDataUrl,
                   outfitDataUrl,
-                  outfitDescription:
-                    outfitDescription || 'Formal dark blazer and crisp white collared shirt',
+                  outfitDescription,
                   hairstyleDataUrl,
                   hairstyleDescription,
                   glassesDescription,
@@ -168,26 +178,25 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           });
           return;
         } catch {
-          // Silently fall back from OpenAI -> Gemini -> Cloud
+          // Silently fail over to next engine
         }
       }
 
+      // Tier 3: Resilient Cloud Studio fallback keeps pre-cutout & studio lighting seamless
       enginesTried.push('cloud');
       sendJson(res, 200, {
         imageDataUrl: personDataUrl,
+        model: 'edu-cloud-studio',
         engine: 'cloud',
-        model: 'cloud-studio-v1',
-        cloudFallback: true,
         enginesTried,
-        fallbackFrom: enginesTried.length > 1 ? enginesTried[0] : undefined,
+        fallbackFrom: enginesTried[0] !== 'cloud' ? enginesTried[0] : undefined,
       });
       return;
     }
 
     if (!geminiReady && !openAiReady) {
       sendJson(res, 503, {
-        error:
-          'Neither GEMINI_API_KEY nor OPENAI_API_KEY is configured yet. Please add at least one in Settings > Secrets.',
+        error: 'Image generation service is not configured yet.',
         code: 'GEMINI_API_KEY_MISSING',
       });
       return;

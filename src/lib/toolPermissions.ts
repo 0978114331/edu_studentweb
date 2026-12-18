@@ -82,15 +82,17 @@ export function canUserAccessTool(
   return !settings.disabledTools.includes(slug.trim());
 }
 
-export function sanitizePublicToolSettings(
-  settings: AdminPlatformSettings,
-  userIdOrEmail?: string | null
-): {
+export interface PublicToolSettings {
   disabledTools: string[];
   defaultDailyLimit: number | null;
   toolDailyLimits: Record<string, number | null>;
   userDailyLimit: number | null;
-} {
+}
+
+export function sanitizePublicToolSettings(
+  settings: AdminPlatformSettings,
+  userIdOrEmail?: string | null
+): PublicToolSettings {
   const key = userIdOrEmail?.trim() || '';
   return {
     disabledTools: [...settings.disabledTools],

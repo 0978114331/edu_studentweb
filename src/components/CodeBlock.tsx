@@ -292,7 +292,7 @@ export default function CodeBlock({
                 const tokens = highlightLine(line, language);
                 return (
                   <tr key={idx} className="hover:bg-white/[0.03]">
-                    <td className="select-none pr-3 sm:pr-4 text-right text-xs text-slate-600 tabular-nums w-7 sm:w-8 align-top">
+                    <td className="select-none pr-3 sm:pr-4 text-right text-xs text-slate-600 tabular-nums whitespace-nowrap min-w-[2.25rem] align-top">
                       {idx + 1}
                     </td>
                     <td className="whitespace-pre align-top">
