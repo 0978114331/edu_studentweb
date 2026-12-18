@@ -62,7 +62,7 @@ export interface ToolChatContext {
 
 function getClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) {
+  if (!apiKey || apiKey === 'undefined' || apiKey === 'null') {
     throw new Error('GEMINI_API_KEY_MISSING');
   }
   return new GoogleGenAI({
@@ -89,11 +89,21 @@ async function runWithModelFallback<T>(
         return { result, model };
       } catch (err) {
         lastError = err;
-        if (!isRateLimitOrTransientError(err)) {
+        if (isAuthOrConfigError(err)) {
           throw err;
         }
+        if (!isRateLimitOrTransientError(err)) {
+          break;
+        }
+        const status =
+          typeof err === 'object' && err !== null && 'status' in err
+            ? (err as { status?: unknown }).status
+            : undefined;
+        if (status === 429) {
+          break;
+        }
         if (attempt < maxAttempts) {
-          await new Promise((resolve) => setTimeout(resolve, 650 * attempt));
+          await new Promise((resolve) => setTimeout(resolve, 250 * attempt));
         }
       }
     }
@@ -178,8 +188,15 @@ export async function* streamChatReply(
           if (!isRateLimitOrTransientError(err)) {
             break;
           }
+          const status =
+            typeof err === 'object' && err !== null && 'status' in err
+              ? (err as { status?: unknown }).status
+              : undefined;
+          if (status === 429) {
+            break;
+          }
           if (attempt < 2) {
-            await new Promise((resolve) => setTimeout(resolve, 650));
+            await new Promise((resolve) => setTimeout(resolve, 250));
           }
         }
       }
@@ -269,7 +286,8 @@ export async function runToolPrompt(params: {
 }
 
 export function isGeminiConfigured(): boolean {
-  return Boolean(process.env.GEMINI_API_KEY?.trim());
+  const key = process.env.GEMINI_API_KEY?.trim();
+  return Boolean(key && key !== 'undefined' && key !== 'null');
 }
 
 function normalizeAudioMimeType(rawMime: string): string {

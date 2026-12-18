@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   canUserAccessTool,
+  isToolVisibleInCatalog,
   normalizeAdminToolSettings,
   parseAdminSettingsFromJson,
   resolveToolSlugForAiRoute,
@@ -11,6 +12,8 @@ import {
 test('normalizeAdminToolSettings sanitizes inputs and ignores zero/negative/invalid limits', () => {
   const normalized = normalizeAdminToolSettings({
     disabledTools: [' photo-studio ', '', 'ai-chat', 'photo-studio'],
+    deletedTools: [' ai-logo-generator ', ''],
+    homeToolSlugs: [' ai-math-solver ', 'ai-writing', 'ai-math-solver'],
     defaultDailyLimit: 0,
     toolDailyLimits: { 'photo-studio': '10', 'ai-math-solver': -3, '': 5 },
     userDailyLimits: { 'u-1': 25, 'u-2': 'invalid' },
@@ -18,17 +21,27 @@ test('normalizeAdminToolSettings sanitizes inputs and ignores zero/negative/inva
   });
 
   assert.deepEqual(normalized.disabledTools, ['photo-studio', 'ai-chat']);
+  assert.deepEqual(normalized.deletedTools, ['ai-logo-generator']);
+  assert.deepEqual(normalized.homeToolSlugs, ['ai-math-solver', 'ai-writing']);
   assert.equal(normalized.defaultDailyLimit, null);
   assert.deepEqual(normalized.toolDailyLimits, { 'photo-studio': 10 });
   assert.deepEqual(normalized.userDailyLimits, { 'u-1': 25 });
 });
 
-test('canUserAccessTool blocks disabled tools for normal users while allowing admins', () => {
-  const settings = { disabledTools: ['photo-studio'] };
+test('canUserAccessTool and isToolVisibleInCatalog enforce disabled and deleted tools properly', () => {
+  const settings = {
+    disabledTools: ['photo-studio'],
+    deletedTools: ['ai-logo-generator'],
+  };
   assert.equal(canUserAccessTool('photo-studio', settings, 'user'), false);
   assert.equal(canUserAccessTool('photo-studio', settings, null), false);
   assert.equal(canUserAccessTool('photo-studio', settings, 'admin'), true);
+  assert.equal(canUserAccessTool('ai-logo-generator', settings, 'admin'), false);
   assert.equal(canUserAccessTool('ai-math-solver', settings, 'user'), true);
+
+  assert.equal(isToolVisibleInCatalog('photo-studio', settings), false);
+  assert.equal(isToolVisibleInCatalog('ai-logo-generator', settings), false);
+  assert.equal(isToolVisibleInCatalog('ai-math-solver', settings), true);
 });
 
 test('sanitizePublicToolSettings hides other users limits and returns current user cap only', () => {
@@ -62,12 +75,16 @@ test('parseAdminSettingsFromJson round-trips serialized settings cleanly', () =>
   const parsed = parseAdminSettingsFromJson(
     JSON.stringify({
       disabledTools: ['ai-voice-report'],
+      deletedTools: ['ai-quiz-generator'],
+      homeToolSlugs: ['ai-math-solver'],
       defaultDailyLimit: 10,
       toolDailyLimits: { 'photo-studio': 3 },
       userDailyLimits: { 'u-1': 15 },
     })
   );
   assert.deepEqual(parsed.disabledTools, ['ai-voice-report']);
+  assert.deepEqual(parsed.deletedTools, ['ai-quiz-generator']);
+  assert.deepEqual(parsed.homeToolSlugs, ['ai-math-solver']);
   assert.equal(parsed.defaultDailyLimit, 10);
   assert.equal(parsed.toolDailyLimits['photo-studio'], 3);
   assert.equal(parsed.userDailyLimits['u-1'], 15);

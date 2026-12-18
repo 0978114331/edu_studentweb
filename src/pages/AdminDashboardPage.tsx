@@ -40,6 +40,8 @@ import {
   Coins,
   QrCode,
   Shirt,
+  Home,
+  RotateCcw,
 } from 'lucide-react';
 import type { AITool, Resource, Profile, Purchase, Testimonial, SiteContentRow, Role, UsageLog } from '@/lib/supabase';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
@@ -62,7 +64,11 @@ import AdminAiNetworkGraph from '@/components/AdminAiNetworkGraph';
 import InvoiceModal from '@/components/InvoiceModal';
 import StudioTemplatesManagerCard from '@/components/StudioTemplatesManagerCard';
 import { resolveInvoiceConfig } from '@/lib/invoiceModel';
-import { findMissingCatalogTools } from '@/lib/toolCatalogSync';
+import {
+  DEFAULT_HOME_TOOL_SLUGS,
+  findMissingCatalogTools,
+  isBuiltInCatalogSlug,
+} from '@/lib/toolCatalogSync';
 import {
   normalizeAdminToolSettings,
   parseAdminSettingsFromJson,
@@ -286,9 +292,22 @@ export default function AdminDashboardPage() {
       supabase.from('purchases').select('*').order('created_at', { ascending: false }),
       supabase.from('testimonials').select('*').order('created_at', { ascending: false }),
       supabase.from('usage_logs').select('*').order('created_at', { ascending: false }).limit(2000),
-    ]).then(async ([toolsRes, resRes, usersRes, purRes, testRes, usageRes]) => {
+      supabase
+        .from('site_content')
+        .select('value_en')
+        .eq('section', 'admin')
+        .eq('key', 'tool_settings')
+        .maybeSingle(),
+    ]).then(async ([toolsRes, resRes, usersRes, purRes, testRes, usageRes, settingsRes]) => {
       let loadedTools = (toolsRes.data as AITool[]) ?? [];
-      const missingCatalogTools = findMissingCatalogTools(loadedTools);
+      const remoteSettings = parseAdminSettingsFromJson(
+        (settingsRes.data as { value_en?: string | null } | null)?.value_en ??
+          content['admin.tool_settings']?.value_en
+      );
+      const deletedSlugSet = new Set(remoteSettings.deletedTools ?? []);
+      const missingCatalogTools = findMissingCatalogTools(loadedTools).filter(
+        (tl) => !deletedSlugSet.has(tl.slug)
+      );
       if (missingCatalogTools.length > 0 && loadedTools.length > 0) {
         const rowsToSeed = missingCatalogTools.map((tool) => ({
           name: tool.name,
@@ -545,8 +564,22 @@ export default function AdminDashboardPage() {
 
   async function deleteTool(id: string) {
     if (!confirm(t('admin.confirmDelete'))) return;
+    const targetTool = tools.find((tl) => tl.id === id);
     await supabase.from('ai_tools').delete().eq('id', id);
-    setTools((prev) => prev.filter((t) => t.id !== id));
+    setTools((prev) => prev.filter((tl) => tl.id !== id));
+    if (targetTool?.slug) {
+      const nextDeleted = Array.from(
+        new Set([...(toolSettings.deletedTools ?? []), targetTool.slug])
+      );
+      const nextHome = Array.isArray(toolSettings.homeToolSlugs)
+        ? toolSettings.homeToolSlugs.filter((s) => s !== targetTool.slug)
+        : toolSettings.homeToolSlugs ?? null;
+      void saveToolSettings({
+        ...toolSettings,
+        deletedTools: nextDeleted,
+        homeToolSlugs: nextHome,
+      });
+    }
   }
 
   async function deleteResource(id: string) {
@@ -1244,6 +1277,94 @@ export default function AdminDashboardPage() {
                     {toolSettingsNotice}
                   </div>
                 )}
+
+                {(() => {
+                  const deletedSet = new Set(toolSettings.deletedTools ?? []);
+                  const activeTools = tools.filter(
+                    (tl) => !deletedSet.has(tl.slug) && !toolSettings.disabledTools.includes(tl.slug)
+                  );
+                  const customSlugs = activeTools
+                    .filter((tl) => !isBuiltInCatalogSlug(tl.slug))
+                    .map((tl) => tl.slug);
+                  const effectiveHomeSlugs =
+                    toolSettings.homeToolSlugs ?? [...DEFAULT_HOME_TOOL_SLUGS, ...customSlugs];
+                  const homeSet = new Set(effectiveHomeSlugs);
+                  return (
+                    <div
+                      data-testid="admin-home-tools-manager"
+                      className="card p-4 mb-4 space-y-3"
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                            <Home className="w-4 h-4 text-brand-500 shrink-0" />
+                            <span>
+                              {lang === 'km'
+                                ? 'ឧបករណ៍ AI បង្ហាញលើទំព័រដើម (Home Page)'
+                                : 'Home Page Featured AI Tools'}
+                            </span>
+                            <span className="rounded-full bg-brand-100 dark:bg-brand-900/60 text-brand-700 dark:text-brand-300 px-2 py-0.5 text-[11px] font-bold tabular-nums">
+                              {activeTools.filter((tl) => homeSet.has(tl.slug)).length}/{activeTools.length}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                            {lang === 'km'
+                              ? 'ជ្រើសរើសឧបករណ៍ AI ដែលបង្ហាញលើទំព័រដើម។ ឧបករណ៍ដែលបានបិទ ឬលុប នឹងត្រូវដកចេញពីទំព័រដើមដោយស្វ័យប្រវត្តិ។'
+                              : 'Choose which active AI tools appear in the Home featured grid. Disabled or deleted tools are automatically hidden.'}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={toolSettingsSaving || toolSettings.homeToolSlugs === null}
+                          onClick={() =>
+                            void saveToolSettings({
+                              ...toolSettings,
+                              homeToolSlugs: null,
+                            })
+                          }
+                          className="btn-outline !py-1.5 !px-3 text-xs whitespace-nowrap shrink-0 disabled:opacity-50"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>{lang === 'km' ? 'លំនាំដើម' : 'Reset Default'}</span>
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto pr-1">
+                        {activeTools.map((tl) => {
+                          const Icon = getToolIcon(tl.icon);
+                          const trTool = translateTool(tl, lang);
+                          const selected = homeSet.has(tl.slug);
+                          return (
+                            <button
+                              key={`home-toggle-${tl.slug}`}
+                              type="button"
+                              disabled={toolSettingsSaving}
+                              data-testid={`admin-home-toggle-${tl.slug}`}
+                              onClick={() => {
+                                const nextSlugs = selected
+                                  ? effectiveHomeSlugs.filter((s) => s !== tl.slug)
+                                  : Array.from(new Set([...effectiveHomeSlugs, tl.slug]));
+                                void saveToolSettings({
+                                  ...toolSettings,
+                                  homeToolSlugs: nextSlugs,
+                                });
+                              }}
+                              className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-semibold border transition ${
+                                selected
+                                  ? 'bg-brand-600 text-white border-brand-600 shadow-xs'
+                                  : 'bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-brand-400'
+                              }`}
+                            >
+                              <Icon className="w-3.5 h-3.5 shrink-0" />
+                              <span className="truncate max-w-[160px]">{trTool.name}</span>
+                              {selected && <Check className="w-3 h-3 shrink-0" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 <div className="relative mb-4">
                   <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -2640,6 +2761,21 @@ export default function AdminDashboardPage() {
               setTools((prev) => prev.map((t) => (t.id === saved.id ? saved : t)));
             } else {
               setTools((prev) => [saved, ...prev]);
+            }
+            const wasDeleted = toolSettings.deletedTools?.includes(saved.slug);
+            const hasCustomHome = Array.isArray(toolSettings.homeToolSlugs);
+            if (wasDeleted || (!editingTool && hasCustomHome)) {
+              const nextDeleted = (toolSettings.deletedTools ?? []).filter(
+                (s) => s !== saved.slug
+              );
+              const nextHome = hasCustomHome
+                ? Array.from(new Set([...(toolSettings.homeToolSlugs ?? []), saved.slug]))
+                : toolSettings.homeToolSlugs ?? null;
+              void saveToolSettings({
+                ...toolSettings,
+                deletedTools: nextDeleted,
+                homeToolSlugs: nextHome,
+              });
             }
             setShowToolModal(false);
           }}

@@ -56,6 +56,27 @@ export const BUILT_IN_CATALOG_TOOLS: AITool[] = BUILT_IN_TOOL_METAS.map((meta, i
   created_at: DEFAULT_CREATED_AT,
 }));
 
+export const DEFAULT_HOME_TOOL_SLUGS: string[] = [
+  'ai-programming',
+  'ai-grammar-checker',
+  'ai-math-solver',
+  'ai-doc-summarizer',
+  'ai-writing',
+  'ai-coding-helper',
+  'ai-chat',
+  'ai-quiz-generator',
+  'ai-flashcards',
+  'ai-research',
+  'ai-image-generator',
+  'ai-voice-report',
+];
+
+const BUILT_IN_SLUG_SET = new Set(BUILT_IN_TOOL_METAS.map((m) => m.slug));
+
+export function isBuiltInCatalogSlug(slug: string): boolean {
+  return BUILT_IN_SLUG_SET.has(slug);
+}
+
 export function isCatalogFallbackId(id: string | null | undefined): boolean {
   return typeof id === 'string' && id.startsWith(FALLBACK_ID_PREFIX);
 }

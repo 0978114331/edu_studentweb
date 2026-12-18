@@ -10,8 +10,7 @@ import { isAnthropicConfigured, runAnthropicConversation, runAnthropicPrompt } f
 import { isGeminiConfigured, runToolPrompt, streamChatReply } from '../_lib/gemini';
 import { collaborateMeetingReportSynthesis, type CollabEngine } from '../_lib/multiAiCollab';
 import { isOpenAiConfigured, runOpenAiPrompt, streamOpenAiChat } from '../_lib/openai';
-import { assertToolEnabledForRequest } from '../_lib/toolPermissions';
-import { resolveToolSlugForAiRoute } from '../../src/lib/toolPermissions';
+import { assertToolEnabledForRequest, resolveToolSlugForAiRoute } from '../_lib/toolPermissions';
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.statusCode = status;
@@ -108,6 +107,14 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
 
     const hasPdf = hasBinaryPdfAttachment(messages);
+    if (hasPdf && !geminiReady) {
+      sendJson(res, 400, {
+        error: 'PDF attachments require GEMINI_API_KEY in server secrets.',
+        code: 'PDF_REQUIRES_GEMINI',
+      });
+      return;
+    }
+
     const preferOpenAi = getEnginePreference(safeToolContext?.slug) === 'openai' && !hasPdf;
     const systemInstruction = safeToolContext?.slug
       ? getToolSystemInstruction(

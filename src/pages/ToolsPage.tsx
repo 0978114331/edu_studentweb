@@ -22,8 +22,8 @@ export default function ToolsPage() {
   const [loading, setLoading] = useState(true);
   const [sort, setSort] = useState<SortKey>('rating');
   const [filterPro, setFilterPro] = useState<'all' | 'free' | 'pro'>('all');
-  const { canAccessTool } = useToolPermissions();
-  const canUsePhotoStudio = canAccessTool('photo-studio');
+  const { isVisibleInCatalog } = useToolPermissions();
+  const canUsePhotoStudio = isVisibleInCatalog('photo-studio');
 
   const q = searchParams.get('q') ?? '';
   const category = searchParams.get('category') ?? '';
@@ -61,8 +61,8 @@ export default function ToolsPage() {
   }, [session]);
 
   const accessibleTools = useMemo(
-    () => tools.filter((item) => canAccessTool(item.slug)),
-    [tools, canAccessTool]
+    () => tools.filter((item) => isVisibleInCatalog(item.slug)),
+    [tools, isVisibleInCatalog]
   );
 
   const filtered = useMemo(() => {

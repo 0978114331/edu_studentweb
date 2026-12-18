@@ -38,8 +38,8 @@ export default function BottomNav() {
   const { theme, toggleTheme } = useTheme();
   const { lang, toggleLang, t } = useLang();
   const [menuOpen, setMenuOpen] = useState(false);
-  const { canAccessTool } = useToolPermissions();
-  const canUsePhotoStudio = canAccessTool('photo-studio');
+  const { isVisibleInCatalog } = useToolPermissions();
+  const canUsePhotoStudio = isVisibleInCatalog('photo-studio');
 
   // Never cover or interfere with AI chat or AI tool chat workspaces
   const isWorkspaceRoute = pathname === '/assistant' || pathname.startsWith('/tools/');

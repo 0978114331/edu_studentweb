@@ -17,6 +17,7 @@ import {
   RotateCcw,
   Sparkles,
   Trash2,
+  X,
   XCircle,
   ZoomIn,
   ZoomOut,
@@ -79,6 +80,13 @@ import { runVirtualTryOn } from '@/lib/aiClient';
 import { formatFriendlyAiError } from '@/lib/toolPrompts';
 import { getEffectiveDailyQuota } from '@/lib/subscriptionEngine';
 import { useToolPermissions } from '@/lib/useToolPermissions';
+import {
+  clearToolMemory,
+  compressImageForMemory,
+  loadToolMemory,
+  saveToolMemory,
+  type StoredMemoryMessage,
+} from '@/lib/userMemory';
 
 type ToolMode = 'locked' | 'erase' | 'restore';
 type StudioTabId = 'outfits' | 'hairstyle' | 'glasses' | 'frame';
@@ -231,8 +239,76 @@ export default function PhotoStudioPage() {
     loadUserStudioHistory(userHistoryKey)
   );
   useEffect(() => {
-    setStudioHistory(loadUserStudioHistory(userHistoryKey));
-  }, [userHistoryKey]);
+    const localItems = loadUserStudioHistory(userHistoryKey);
+    setStudioHistory(localItems);
+
+    const userId = session?.user?.id;
+    if (!userId) return;
+
+    let cancelled = false;
+    loadToolMemory(userId, 'photo-studio-history').then((remoteRows) => {
+      if (cancelled || !Array.isArray(remoteRows) || remoteRows.length === 0) return;
+      const byId = new Map<string, StudioHistoryItem>();
+      for (const local of localItems) {
+        byId.set(local.id, local);
+      }
+      for (const row of remoteRows) {
+        if (!row.imageUrl) continue;
+        let parsedMeta: { sizeId?: PhotoSizeId; bgColor?: string; label?: string } = {};
+        try {
+          parsedMeta = JSON.parse(row.content || '{}');
+        } catch {
+          parsedMeta = {};
+        }
+        if (!byId.has(row.id)) {
+          byId.set(row.id, {
+            id: row.id,
+            imageDataUrl: row.imageUrl,
+            sizeId: parsedMeta.sizeId || '4x6',
+            bgColor: parsedMeta.bgColor || '#1d4ed8',
+            label: parsedMeta.label || '4 × 6 cm',
+            createdAt: row.createdAt || new Date().toISOString(),
+          });
+        }
+      }
+      const merged = Array.from(byId.values())
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .slice(0, 12);
+      setStudioHistory(merged);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [session?.user?.id, userHistoryKey]);
+
+  const syncStudioHistoryToCloud = useCallback(
+    async (items: StudioHistoryItem[]) => {
+      const userId = session?.user?.id;
+      if (!userId) return;
+      if (items.length === 0) {
+        await clearToolMemory(userId, 'photo-studio-history');
+        return;
+      }
+      const payload: StoredMemoryMessage[] = [];
+      for (const item of items.slice(0, 12)) {
+        const compactImg = await compressImageForMemory(item.imageDataUrl, 640, 0.78);
+        payload.push({
+          id: item.id,
+          role: 'assistant',
+          content: JSON.stringify({
+            sizeId: item.sizeId,
+            bgColor: item.bgColor,
+            label: item.label,
+          }),
+          imageUrl: compactImg,
+          createdAt: item.createdAt,
+        });
+      }
+      await saveToolMemory(userId, 'photo-studio-history', payload);
+    },
+    [session?.user?.id]
+  );
 
   // Admin-managed Photo Studio quota state (BG removal stays 100% free)
   const [studioTool, setStudioTool] = useState<AITool | null>(() =>
@@ -242,6 +318,7 @@ export default function PhotoStudioPage() {
   const [quotaError, setQuotaError] = useState<string | null>(null);
   const [hasUploadedPhoto, setHasUploadedPhoto] = useState<boolean>(false);
   const [uploadWarning, setUploadWarning] = useState<string | null>(null);
+  const [uploadPopupOpen, setUploadPopupOpen] = useState<boolean>(false);
   const [historyDeleteTarget, setHistoryDeleteTarget] = useState<StudioHistoryItem | null>(null);
   const { canAccessTool, getQuotaParamsForTool } = useToolPermissions();
   const isPhotoStudioAllowed = canAccessTool('photo-studio');
@@ -772,7 +849,7 @@ export default function PhotoStudioPage() {
   const saveResultToUserHistory = useCallback(
     async (imageUrl: string, label: string) => {
       try {
-        // Compress slightly for fast localStorage & account history reload without losing crisp 4x6 preview
+        // Compress slightly for fast localStorage & cross-device account history reload without losing crisp 4x6 preview
         const compactUrl = await assetUrlToJpegDataUrl(imageUrl);
         const entry: StudioHistoryItem = {
           id: `studio-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -782,12 +859,14 @@ export default function PhotoStudioPage() {
           label,
           createdAt: new Date().toISOString(),
         };
-        setStudioHistory(prependUserStudioHistoryItem(userHistoryKey, entry));
+        const updatedList = prependUserStudioHistoryItem(userHistoryKey, entry);
+        setStudioHistory(updatedList);
+        void syncStudioHistoryToCloud(updatedList);
       } catch {
         // Ignore history storage failures silently
       }
     },
-    [bgColor, sizeId, userHistoryKey]
+    [bgColor, sizeId, syncStudioHistoryToCloud, userHistoryKey]
   );
 
   const requireUploadedPhotoGuard = useCallback((): boolean => {
@@ -803,10 +882,12 @@ export default function PhotoStudioPage() {
             ? 'សូមបង្ហោះរូបភាពរបស់អ្នកជាមុនសិន មុនពេលចុចបង្កើត! មិនមានការដំណើរការ AI ឬកាត់កូតាទេ។'
             : 'Please upload your own photo first before generating. No AI processing or credits were deducted.'
         );
+        setUploadPopupOpen(true);
       }
       return false;
     }
     setUploadWarning(null);
+    setUploadPopupOpen(false);
     return true;
   }, [hasUploadedPhoto, isKm, isProcessingAi, sourceImg]);
 
@@ -3032,6 +3113,70 @@ export default function PhotoStudioPage() {
         onClose={() => setSavePreviewModal(null)}
       />
 
+      {uploadPopupOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="studio-upload-popup-title"
+          data-testid="studio-upload-required-modal"
+          onClick={() => setUploadPopupOpen(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs animate-fade-in"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-5 sm:p-6 text-center space-y-4"
+          >
+            <div className="flex justify-end -mb-2">
+              <button
+                type="button"
+                onClick={() => setUploadPopupOpen(false)}
+                aria-label={isKm ? 'បិទ' : 'Close'}
+                className="grid place-items-center w-8 h-8 rounded-full text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="w-12 h-12 rounded-2xl bg-amber-100 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 grid place-items-center mx-auto">
+              <ImagePlus className="w-6 h-6" />
+            </div>
+            <div className="space-y-1.5">
+              <h3
+                id="studio-upload-popup-title"
+                className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white"
+              >
+                {isKm ? 'សូមបង្ហោះរូបភាពរបស់អ្នកជាមុនសិន' : 'Upload Your Photo First'}
+              </h3>
+              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                {isKm
+                  ? 'រូបបង្ហាញឥឡូវគ្រាន់តែជារូបគំរូប៉ុណ្ណោះ។ សូមជ្រើសរើសរូបថតផ្ទាល់ខ្លួនរបស់អ្នកជាមុនសិន ដើម្បីចុចបង្កើតស្អាត (១ ចុច)។ មិនទាន់កាត់កូតាទេ!'
+                  : 'The current portrait is a demo sample. Please upload your own photo before running 1-Click Studio Generate. Zero credits used.'}
+              </p>
+            </div>
+            <div className="flex flex-col sm:flex-row gap-2 pt-1">
+              <button
+                type="button"
+                data-testid="studio-upload-popup-choose-btn"
+                onClick={() => {
+                  setUploadPopupOpen(false);
+                  fileInputRef.current?.click();
+                }}
+                className="btn-primary flex-1 !py-2.5 text-xs sm:text-sm"
+              >
+                <ImagePlus className="w-4 h-4" />
+                {isKm ? 'ជ្រើសរើសរូបថតឥឡូវនេះ' : 'Choose Photo Now'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setUploadPopupOpen(false)}
+                className="btn-outline !py-2.5 !px-4 text-xs sm:text-sm"
+              >
+                {isKm ? 'បិទ' : 'Close'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {historyDeleteTarget && (
         <div
           role="dialog"
@@ -3052,12 +3197,12 @@ export default function PhotoStudioPage() {
                   id="history-delete-title"
                   className="text-base font-extrabold text-slate-900 dark:text-slate-100"
                 >
-                  {isKm ? 'បញ្ជាក់ការលុបរូបភាព?' : 'Confirm Delete Photo?'}
+                  {isKm ? 'ប្រយ័ត្នការច្រឡំលុប! បញ្ជាក់ការលុបរូបភាព?' : 'Confirm Delete Photo?'}
                 </h3>
                 <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
                   {isKm
-                    ? `តើអ្នកពិតជាចង់លុប "${historyDeleteTarget.label}" ចេញពីប្រវត្តិរូបភាពមែនទេ?`
-                    : `Are you sure you want to delete "${historyDeleteTarget.label}" from your generation history?`}
+                    ? `តើអ្នកពិតជាចង់លុប "${historyDeleteTarget.label}" ចេញពីប្រវត្តិក្នុងគណនីរបស់អ្នកមែនទេ?`
+                    : `Are you sure you want to delete "${historyDeleteTarget.label}" from your synced account history?`}
                 </p>
               </div>
             </div>
@@ -3074,9 +3219,12 @@ export default function PhotoStudioPage() {
                 type="button"
                 data-testid="confirm-history-delete"
                 onClick={() => {
-                  setStudioHistory(
-                    removeUserStudioHistoryItem(userHistoryKey, historyDeleteTarget.id)
+                  const nextList = removeUserStudioHistoryItem(
+                    userHistoryKey,
+                    historyDeleteTarget.id
                   );
+                  setStudioHistory(nextList);
+                  void syncStudioHistoryToCloud(nextList);
                   setHistoryDeleteTarget(null);
                 }}
                 className="rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold !py-2 !px-4 text-xs inline-flex items-center gap-1.5 transition"

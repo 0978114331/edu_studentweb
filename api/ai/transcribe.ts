@@ -9,8 +9,7 @@ import {
   detectTranscriptLanguage,
   normalizeAudioMime,
 } from '../_lib/transcriptClean';
-import { assertToolEnabledForRequest } from '../_lib/toolPermissions';
-import { resolveToolSlugForAiRoute } from '../../src/lib/toolPermissions';
+import { assertToolEnabledForRequest, resolveToolSlugForAiRoute } from '../_lib/toolPermissions';
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.statusCode = status;

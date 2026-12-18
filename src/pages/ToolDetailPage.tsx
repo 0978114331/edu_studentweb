@@ -106,6 +106,7 @@ import {
   type AccountToolMemorySummary,
   type StoredMemoryMessage,
 } from '@/lib/userMemory';
+import { useVisualViewportHeight } from '@/lib/useVisualViewportHeight';
 import FormattedMessage from '@/components/FormattedMessage';
 import { AttachmentPreviewList, AttachmentTriggerButton } from '@/components/AttachmentBar';
 import CameraCaptureButton from '@/components/CameraCaptureButton';
@@ -204,9 +205,14 @@ export default function ToolDetailPage() {
   const [savePreviewModal, setSavePreviewModal] = useState<{ url: string; filename: string } | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [accountMemories, setAccountMemories] = useState<AccountToolMemorySummary[]>([]);
+  const [clearConfirmTarget, setClearConfirmTarget] = useState<
+    null | { kind: 'current' } | { kind: 'memory'; toolSlug: string; title: string }
+  >(null);
 
+  const workspaceRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const { viewportHeightPx } = useVisualViewportHeight(64, 56);
   const abortRef = useRef<AbortController | null>(null);
   const audioInputRef = useRef<HTMLInputElement>(null);
   const voiceRecorderRef = useRef<MediaRecorder | null>(null);
@@ -537,6 +543,12 @@ export default function ToolDetailPage() {
   }
 
   useEffect(() => {
+    const el = workspaceRef.current;
+    if (!el) return;
+    el.style.height = viewportHeightPx ? `${viewportHeightPx}px` : '';
+  }, [viewportHeightPx]);
+
+  useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = 'auto';
@@ -799,6 +811,23 @@ export default function ToolDetailPage() {
     if (session?.user?.id && slug) {
       void clearToolMemory(session.user.id, slug);
     }
+  }
+
+  async function handleConfirmClearHistory() {
+    if (!clearConfirmTarget) return;
+    if (clearConfirmTarget.kind === 'current') {
+      clearConversation();
+      setHistoryOpen(false);
+    } else if (session?.user?.id) {
+      await clearToolMemory(session.user.id, clearConfirmTarget.toolSlug);
+      setAccountMemories((prev) =>
+        prev.filter((m) => m.toolSlug !== clearConfirmTarget.toolSlug)
+      );
+      if (clearConfirmTarget.toolSlug === slug) {
+        setMessages([]);
+      }
+    }
+    setClearConfirmTarget(null);
   }
 
   function startEditMessage(idx: number) {
@@ -1986,13 +2015,14 @@ export default function ToolDetailPage() {
 
   return (
     <div
+      ref={workspaceRef}
       onDragOver={(e) => {
         e.preventDefault();
         setIsDragging(true);
       }}
       onDragLeave={() => setIsDragging(false)}
       onDrop={handleDrop}
-      className={`relative mt-16 flex flex-col h-[calc(100dvh-4rem)] overflow-hidden transition-colors ${
+      className={`relative mt-14 md:mt-16 flex flex-col h-[calc(100dvh-3.5rem)] md:h-[calc(100dvh-4rem)] overflow-hidden transition-colors ${
         isDragging ? 'bg-brand-50/40 dark:bg-brand-950/20' : ''
       }`}
     >
@@ -2041,7 +2071,7 @@ export default function ToolDetailPage() {
               {messages.length > 0 && (
                 <button
                   type="button"
-                  onClick={clearConversation}
+                  onClick={() => setClearConfirmTarget({ kind: 'current' })}
                   className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 min-h-[38px] text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
                   aria-label={isKm ? 'ចាប់ផ្តើមថ្មី' : 'New Chat'}
                   title={isKm ? 'ចាប់ផ្តើមថ្មី' : 'New Chat'}
@@ -2082,6 +2112,9 @@ export default function ToolDetailPage() {
         onScroll={handleStreamScroll}
         onTouchStart={handleStreamTouchStart}
         onTouchMove={handleStreamTouchMove}
+        onTouchEnd={() => {
+          touchStartYRef.current = null;
+        }}
         onWheel={handleStreamWheel}
         className="flex-1 min-w-0 w-full overflow-y-auto overflow-x-hidden"
       >
@@ -2089,7 +2122,7 @@ export default function ToolDetailPage() {
           className={`w-full min-w-0 ${
             isVoiceReportTool
               ? 'max-w-7xl pt-3 sm:pt-5 pb-6 sm:pb-8 px-2 sm:px-5'
-              : 'max-w-3xl pt-14 sm:pt-14 pb-6 sm:pb-8 px-3.5 sm:px-5'
+              : 'max-w-3xl pt-20 sm:pt-20 pb-6 sm:pb-8 px-3.5 sm:px-5'
           } mx-auto space-y-3 sm:space-y-4`}
         >
           {isVoiceReportTool && (
@@ -2724,6 +2757,12 @@ export default function ToolDetailPage() {
               rows={1}
               value={input}
               onChange={(e) => setInput(e.target.value)}
+              onFocus={() => {
+                window.setTimeout(() => {
+                  const el = scrollRef.current;
+                  if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+                }, 160);
+              }}
               onPaste={handlePaste}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {
@@ -2998,10 +3037,7 @@ export default function ToolDetailPage() {
                 {messages.length > 0 && (
                   <button
                     type="button"
-                    onClick={() => {
-                      clearConversation();
-                      setHistoryOpen(false);
-                    }}
+                    onClick={() => setClearConfirmTarget({ kind: 'current' })}
                     className="rounded-lg px-2.5 py-1 text-xs font-medium text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
                   >
                     {t('chat.clearHistory')}
@@ -3101,15 +3137,13 @@ export default function ToolDetailPage() {
                         </button>
                         <button
                           type="button"
-                          onClick={async () => {
-                            await clearToolMemory(session.user.id, item.toolSlug);
-                            setAccountMemories((prev) =>
-                              prev.filter((m) => m.toolSlug !== item.toolSlug)
-                            );
-                            if (item.toolSlug === slug) {
-                              setMessages([]);
-                            }
-                          }}
+                          onClick={() =>
+                            setClearConfirmTarget({
+                              kind: 'memory',
+                              toolSlug: item.toolSlug,
+                              title: itemTitle,
+                            })
+                          }
                           aria-label={`${t('chat.deleteHistory')} ${itemTitle}`}
                           className="grid place-items-center w-8 h-8 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 shrink-0 transition-colors"
                         >
@@ -3135,6 +3169,63 @@ export default function ToolDetailPage() {
         onCancel={() => setVoiceDeleteTarget(null)}
         onConfirm={() => void handleConfirmDeleteVoice()}
       />
+
+      {clearConfirmTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="tool-delete-confirm-title"
+          data-testid="tool-delete-confirm-modal"
+          onClick={() => setClearConfirmTarget(null)}
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-5 space-y-4"
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 grid place-items-center shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3
+                  id="tool-delete-confirm-title"
+                  className="text-base font-extrabold text-slate-900 dark:text-slate-100"
+                >
+                  {isKm ? 'ប្រយ័ត្នការច្រឡំលុប! បញ្ជាក់ការលុប?' : 'Confirm Delete History?'}
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">
+                  {clearConfirmTarget.kind === 'current'
+                    ? isKm
+                      ? `តើអ្នកពិតជាចង់លុបប្រវត្តិការសន្ទនាសម្រាប់ "${tr.name}" មែនទេ? ទិន្នន័យនឹងត្រូវលុបចេញពីគណនីរបស់អ្នក។`
+                      : `Are you sure you want to clear your conversation history for "${tr.name}"? This removes it from your synced account.`
+                    : isKm
+                      ? `តើអ្នកពិតជាចង់លុបប្រវត្តិ "${clearConfirmTarget.title}" ចេញពីគណនីរបស់អ្នកមែនទេ?`
+                      : `Are you sure you want to delete saved account memory for "${clearConfirmTarget.title}"?`}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setClearConfirmTarget(null)}
+                className="btn-outline !py-2 !px-4 text-xs"
+              >
+                {isKm ? 'បោះបង់' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                data-testid="tool-confirm-delete-btn"
+                onClick={() => void handleConfirmClearHistory()}
+                className="rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold !py-2 !px-4 text-xs inline-flex items-center gap-1.5 transition"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                {isKm ? 'បញ្ជាក់ការលុប' : 'Delete'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

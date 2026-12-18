@@ -3,6 +3,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useSiteContent } from '@/context/SiteContentContext';
 import {
   canUserAccessTool,
+  isToolVisibleInCatalog,
   parseAdminSettingsFromJson,
   type AdminPlatformSettings,
 } from '@/lib/toolPermissions';
@@ -10,6 +11,7 @@ import {
 export function useToolPermissions(): {
   settings: AdminPlatformSettings;
   canAccessTool: (slug: string | null | undefined) => boolean;
+  isVisibleInCatalog: (slug: string | null | undefined) => boolean;
   getQuotaParamsForTool: (slug: string | null | undefined) => {
     adminDefaultLimit: number | null;
     adminToolLimit: number | null;
@@ -25,6 +27,11 @@ export function useToolPermissions(): {
   const canAccessTool = useCallback(
     (slug: string | null | undefined) => canUserAccessTool(slug, settings, profile?.role),
     [profile?.role, settings]
+  );
+
+  const isVisibleInCatalog = useCallback(
+    (slug: string | null | undefined) => isToolVisibleInCatalog(slug, settings),
+    [settings]
   );
 
   const userId = session?.user?.id ?? null;
@@ -50,6 +57,7 @@ export function useToolPermissions(): {
   return {
     settings,
     canAccessTool,
+    isVisibleInCatalog,
     getQuotaParamsForTool,
   };
 }

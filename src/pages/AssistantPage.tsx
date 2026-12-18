@@ -52,6 +52,7 @@ import {
   canSaveEditedMessage,
   sliceConversationForEdit,
 } from '@/lib/chatMessageEdit';
+import { useVisualViewportHeight } from '@/lib/useVisualViewportHeight';
 import FormattedMessage from '@/components/FormattedMessage';
 import { AttachmentPreviewList, AttachmentTriggerButton } from '@/components/AttachmentBar';
 import CameraCaptureButton from '@/components/CameraCaptureButton';
@@ -107,7 +108,11 @@ export default function AssistantPage() {
   const [editingMsgText, setEditingMsgText] = useState('');
   const [revealedEditIdx, setRevealedEditIdx] = useState<number | null>(null);
   const [accountMemoryHydratedId, setAccountMemoryHydratedId] = useState<string | null>(null);
+  const [deleteConfirmTarget, setDeleteConfirmTarget] = useState<
+    null | { kind: 'single'; item: ChatSession } | { kind: 'all' }
+  >(null);
 
+  const workspaceRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -116,11 +121,18 @@ export default function AssistantPage() {
   const touchStartYRef = useRef<number | null>(null);
   const programmaticScrollUntilRef = useRef(0);
   const longPressTimerRef = useRef<number | null>(null);
+  const { viewportHeightPx } = useVisualViewportHeight(64, 56);
 
   const isKm = lang === 'km';
   const suggestions = isKm ? SUGGESTIONS_KM : SUGGESTIONS_EN;
   const { canAccessTool } = useToolPermissions();
   const isAssistantAllowed = canAccessTool('ai-chat');
+
+  useEffect(() => {
+    const el = workspaceRef.current;
+    if (!el) return;
+    el.style.height = viewportHeightPx ? `${viewportHeightPx}px` : '';
+  }, [viewportHeightPx]);
 
   // Restore persistent per-account AI Tutor memory across devices & logins
   useEffect(() => {
@@ -439,6 +451,16 @@ export default function AssistantPage() {
     }
   }
 
+  function confirmDeleteHistory() {
+    if (!deleteConfirmTarget) return;
+    if (deleteConfirmTarget.kind === 'single') {
+      handleDeleteHistoryItem(deleteConfirmTarget.item.id);
+    } else {
+      handleClearAllHistory();
+    }
+    setDeleteConfirmTarget(null);
+  }
+
   async function handleCopyMessage(idx: number, content: string) {
     try {
       await navigator.clipboard.writeText(content);
@@ -570,13 +592,14 @@ export default function AssistantPage() {
 
   return (
     <div
+      ref={workspaceRef}
       onDragOver={(e) => {
         e.preventDefault();
         setIsDragging(true);
       }}
       onDragLeave={() => setIsDragging(false)}
       onDrop={handleDrop}
-      className={`relative mt-16 flex flex-col h-[calc(100dvh-4rem)] overflow-hidden transition-colors ${
+      className={`relative mt-14 md:mt-16 flex flex-col h-[calc(100dvh-3.5rem)] md:h-[calc(100dvh-4rem)] overflow-hidden transition-colors ${
         isDragging ? 'bg-brand-50/40 dark:bg-brand-950/20' : ''
       }`}
     >
@@ -630,10 +653,13 @@ export default function AssistantPage() {
         onScroll={handleStreamScroll}
         onTouchStart={handleStreamTouchStart}
         onTouchMove={handleStreamTouchMove}
+        onTouchEnd={() => {
+          touchStartYRef.current = null;
+        }}
         onWheel={handleStreamWheel}
         className="flex-1 min-w-0 w-full overflow-y-auto overflow-x-hidden"
       >
-        <div className="w-full min-w-0 max-w-3xl mx-auto px-3.5 sm:px-4 pt-16 sm:pt-16 pb-5 sm:pb-10 space-y-5 sm:space-y-7">
+        <div className="w-full min-w-0 max-w-3xl mx-auto px-3.5 sm:px-4 pt-20 sm:pt-20 pb-5 sm:pb-10 space-y-5 sm:space-y-7">
           {messages.length === 0 && (
             <div className="py-2 sm:py-8">
               <div className="flex flex-col items-center text-center mb-5 sm:mb-8">
@@ -893,6 +919,12 @@ export default function AssistantPage() {
               rows={1}
               value={input}
               onChange={(e) => setInput(e.target.value)}
+              onFocus={() => {
+                window.setTimeout(() => {
+                  const el = scrollRef.current;
+                  if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+                }, 160);
+              }}
               onPaste={handlePaste}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {
@@ -994,7 +1026,7 @@ export default function AssistantPage() {
                 {historySessions.length > 0 && (
                   <button
                     type="button"
-                    onClick={handleClearAllHistory}
+                    onClick={() => setDeleteConfirmTarget({ kind: 'all' })}
                     className="rounded-lg px-2.5 py-1 text-xs font-medium text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
                   >
                     {t('chat.clearHistory')}
@@ -1054,7 +1086,7 @@ export default function AssistantPage() {
 
                       <button
                         type="button"
-                        onClick={() => handleDeleteHistoryItem(item.id)}
+                        onClick={() => setDeleteConfirmTarget({ kind: 'single', item })}
                         aria-label={`${t('chat.deleteHistory')} ${item.title}`}
                         className="grid place-items-center w-8 h-8 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 shrink-0 transition-colors"
                       >
@@ -1064,6 +1096,69 @@ export default function AssistantPage() {
                   );
                 })
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {deleteConfirmTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="assistant-delete-confirm-title"
+          data-testid="assistant-delete-confirm-modal"
+          onClick={() => setDeleteConfirmTarget(null)}
+          className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-5 space-y-4"
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 grid place-items-center shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3
+                  id="assistant-delete-confirm-title"
+                  className="text-base font-extrabold text-slate-900 dark:text-slate-100"
+                >
+                  {deleteConfirmTarget.kind === 'all'
+                    ? isKm
+                      ? 'បញ្ជាក់ការលុបប្រវត្តិទាំងអស់?'
+                      : 'Clear All Chat History?'
+                    : isKm
+                      ? 'ប្រយ័ត្នការច្រឡំលុប! បញ្ជាក់ការលុប?'
+                      : 'Confirm Delete Conversation?'}
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">
+                  {deleteConfirmTarget.kind === 'all'
+                    ? isKm
+                      ? 'ការសន្ទនាដែលបានរក្សាទុកទាំងអស់នឹងត្រូវលុបចេញពីឧបករណ៍ និងគណនីរបស់អ្នកជាអចិន្ត្រៃយ៍។'
+                      : 'All saved conversations in your history and synced account memory will be permanently removed.'
+                    : isKm
+                      ? `តើអ្នកពិតជាចង់លុប "${deleteConfirmTarget.item.title}" មែនទេ? សកម្មភាពនេះមិនអាចត្រឡប់វិញបានទេ។`
+                      : `Are you sure you want to delete "${deleteConfirmTarget.item.title}"? This action cannot be undone.`}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setDeleteConfirmTarget(null)}
+                className="btn-outline !py-2 !px-4 text-xs"
+              >
+                {isKm ? 'បោះបង់' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                data-testid="assistant-confirm-delete-btn"
+                onClick={confirmDeleteHistory}
+                className="rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold !py-2 !px-4 text-xs inline-flex items-center gap-1.5 transition"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                {isKm ? 'បញ្ជាក់ការលុប' : 'Delete'}
+              </button>
             </div>
           </div>
         </div>

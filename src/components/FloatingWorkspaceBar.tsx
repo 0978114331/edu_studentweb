@@ -24,8 +24,8 @@ export default function FloatingWorkspaceBar({
   return (
     <div
       aria-hidden={!visible}
-      className={`fixed top-[4.55rem] sm:top-[4.75rem] left-0 right-0 z-30 pointer-events-none transition-[opacity,transform] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-        visible ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 -translate-y-4 scale-95'
+      className={`fixed top-[4.45rem] md:top-[4.75rem] left-0 right-0 z-30 pointer-events-none transition-[opacity,transform] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform ${
+        visible ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 -translate-y-6 scale-[0.97]'
       }`}
     >
       <div className="max-w-4xl mx-auto px-3 sm:px-5 flex items-center justify-between gap-2">

@@ -46,9 +46,19 @@ export default function Footer() {
   ];
 
   return (
-    <footer className=" mt-16 border-t border-slate-200/80 dark:border-slate-800/80 bg-white/80 dark:bg-slate-950/85 backdrop-blur-xl bg-no-repeat bg-cover bg-top  " style={{ backgroundImage: `url(${footerPicture})` }}>
-      
-      <div className="section pt-12 pb-24 md:pb-10  ">
+    <footer className="relative overflow-hidden mt-16 border-t border-slate-200/80 dark:border-slate-800/80">
+      <img
+        src={footerPicture}
+        alt=""
+        aria-hidden="true"
+        className="pointer-events-none select-none absolute inset-0 h-full w-full object-cover object-top"
+      />
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 bg-white/75 dark:bg-slate-950/82 backdrop-blur-md"
+      />
+
+      <div className="relative z-10 section pt-12 pb-24 md:pb-10">
         <div className="grid grid-cols-2 md:grid-cols-5 gap-8">
           <div className="col-span-2">
             <Link to="/" className="inline-flex items-center gap-2.5 font-extrabold text-lg">
@@ -61,7 +71,7 @@ export default function Footer() {
                 EDU
               </span>
             </Link>
-            <p className="mt-3 text-sm text-slate-900 dark:text-slate-400 max-w-xs leading-relaxed">
+            <p className="mt-3 text-sm text-slate-800 dark:text-slate-200 max-w-xs leading-relaxed">
               {c('footer', 'tagline', t('footer.tagline'))}
             </p>
             <div className="flex items-center gap-2 mt-5">
@@ -72,7 +82,7 @@ export default function Footer() {
                   aria-label={s.label}
                   target={s.href.startsWith('mailto:') ? undefined : '_blank'}
                   rel={s.href.startsWith('mailto:') ? undefined : 'noopener noreferrer'}
-                  className="grid place-items-center w-9 h-9 rounded-xl bg-slate-100/80 dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 text-slate-900 dark:text-slate-300 hover:text-brand-600 dark:hover:text-brand-400 hover:border-brand-500/40 transition"
+                  className="grid place-items-center w-9 h-9 rounded-xl bg-white/80 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-700/80 text-slate-800 dark:text-slate-200 hover:text-brand-600 dark:hover:text-brand-400 hover:border-brand-500/40 transition"
                 >
                   <s.icon className="w-4 h-4" />
                 </a>
@@ -82,7 +92,7 @@ export default function Footer() {
 
           {footerLinks.map((col) => (
             <div key={col.title} className='md:flex hidden md:flex-col'>
-              <h4 className="font-semibold text-sm text-slate-900 dark:text-slate-100 mb-3.5">
+              <h4 className="font-semibold text-sm text-slate-900 dark:text-white mb-3.5">
                 {col.title}
               </h4>
               <ul className="space-y-2.5">
@@ -90,7 +100,7 @@ export default function Footer() {
                   <li key={l.label}>
                     <Link
                       to={l.to}
-                      className="inline-flex items-center gap-1 text-sm text-slate-900 dark:text-slate-400 hover:text-brand-600 dark:hover:text-brand-400 transition"
+                      className="inline-flex items-center gap-1 text-sm text-slate-800 dark:text-slate-200 hover:text-brand-600 dark:hover:text-brand-400 transition"
                     >
                       <span>{l.label}</span>
                       <ArrowUpRight className="w-3 h-3 opacity-0 -translate-y-0.5 group-hover:opacity-100" />
@@ -103,7 +113,7 @@ export default function Footer() {
 
         </div>
 
-        <div className="md:flex hidden mt-10 pt-6 flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-900 dark:text-slate-400">
+        <div className="md:flex hidden mt-10 pt-6 border-t border-slate-200/60 dark:border-slate-800/60 flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-800 dark:text-slate-300">
           <p>© {new Date().getFullYear()} EDU. {c('footer', 'rights', t('footer.rights'))}</p>
           <p>{c('footer', 'built', t('footer.built'))}</p>
         </div>

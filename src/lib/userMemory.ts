@@ -139,6 +139,7 @@ export async function loadToolMemory(
   toolSlug: string
 ): Promise<StoredMemoryMessage[]> {
   if (!userId || !toolSlug) return [];
+  const maxImages = toolSlug === 'photo-studio-history' ? 12 : MAX_MEMORY_IMAGES;
   try {
     const { data, error } = await supabase
       .from('edu_user_memories')
@@ -149,7 +150,9 @@ export async function loadToolMemory(
 
     if (!error && data && Array.isArray((data as { messages?: unknown }).messages)) {
       const remote = normalizeToolMemoryMessages(
-        (data as { messages: StoredMemoryMessage[] }).messages
+        (data as { messages: StoredMemoryMessage[] }).messages,
+        MAX_MEMORY_MESSAGES,
+        maxImages
       );
       writeLocalCache(userId, toolSlug, remote);
       return remote;
@@ -166,7 +169,8 @@ export async function saveToolMemory(
   messages: StoredMemoryMessage[]
 ): Promise<void> {
   if (!userId || !toolSlug) return;
-  const normalized = normalizeToolMemoryMessages(messages);
+  const maxImages = toolSlug === 'photo-studio-history' ? 12 : MAX_MEMORY_IMAGES;
+  const normalized = normalizeToolMemoryMessages(messages, MAX_MEMORY_MESSAGES, maxImages);
   writeLocalCache(userId, toolSlug, normalized);
 
   try {

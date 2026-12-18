@@ -3,6 +3,8 @@ import process from 'node:process';
 
 export interface AdminPlatformSettings {
   disabledTools: string[];
+  deletedTools?: string[];
+  homeToolSlugs?: string[] | null;
   defaultDailyLimit: number | null;
   toolDailyLimits: Record<string, number | null>;
   userDailyLimits: Record<string, number | null>;
@@ -11,6 +13,8 @@ export interface AdminPlatformSettings {
 
 export const DEFAULT_ADMIN_PLATFORM_SETTINGS: AdminPlatformSettings = {
   disabledTools: [],
+  deletedTools: [],
+  homeToolSlugs: null,
   defaultDailyLimit: null,
   toolDailyLimits: {},
   userDailyLimits: {},
@@ -39,23 +43,29 @@ function normalizeLimitRecord(raw: unknown): Record<string, number | null> {
   return result;
 }
 
+function normalizeSlugList(raw: unknown): string[] {
+  const set = new Set<string>();
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (typeof item === 'string') {
+        const clean = item.trim();
+        if (clean) set.add(clean);
+      }
+    }
+  }
+  return Array.from(set);
+}
+
 export function normalizeAdminToolSettings(raw: unknown): AdminPlatformSettings {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { ...DEFAULT_ADMIN_PLATFORM_SETTINGS };
   }
   const obj = raw as Record<string, unknown>;
-  const disabledSet = new Set<string>();
-  if (Array.isArray(obj.disabledTools)) {
-    for (const item of obj.disabledTools) {
-      if (typeof item === 'string') {
-        const clean = item.trim();
-        if (clean) disabledSet.add(clean);
-      }
-    }
-  }
 
   return {
-    disabledTools: Array.from(disabledSet),
+    disabledTools: normalizeSlugList(obj.disabledTools),
+    deletedTools: normalizeSlugList(obj.deletedTools),
+    homeToolSlugs: Array.isArray(obj.homeToolSlugs) ? normalizeSlugList(obj.homeToolSlugs) : null,
     defaultDailyLimit: normalizePositiveLimit(obj.defaultDailyLimit),
     toolDailyLimits: normalizeLimitRecord(obj.toolDailyLimits),
     userDailyLimits: normalizeLimitRecord(obj.userDailyLimits),
@@ -76,13 +86,15 @@ export function parseAdminSettingsFromJson(rawJson: string | null | undefined): 
 
 export function canUserAccessTool(
   slug: string | null | undefined,
-  settings: Pick<AdminPlatformSettings, 'disabledTools'> | null | undefined,
+  settings: Pick<AdminPlatformSettings, 'disabledTools' | 'deletedTools'> | null | undefined,
   role?: string | null
 ): boolean {
   if (!slug) return true;
+  const clean = slug.trim();
+  if (settings?.deletedTools?.includes(clean)) return false;
   if (role === 'admin') return true;
   if (!settings?.disabledTools?.length) return true;
-  return !settings.disabledTools.includes(slug.trim());
+  return !settings.disabledTools.includes(clean);
 }
 
 export function resolveToolSlugForAiRoute(

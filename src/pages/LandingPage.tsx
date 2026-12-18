@@ -33,10 +33,11 @@ import mascotAiTutorImg from '@/assets/images/mascot_ai_tutor_1796999803142.jpg'
 import HeroAiTutorCard from '@/components/HeroAiTutorCard';
 import SubjectMarqueeStrip from '@/components/SubjectMarqueeStrip';
 import UserAvatar from '@/components/UserAvatar';
-import { TESTIMONIALS as FALLBACK_CREATORS } from '@/data/catalog';
+import { TESTIMONIALS as FALLBACK_CREATORS, getToolIcon } from '@/data/catalog';
 import { SUBJECTS } from '@/data/lmsCatalog';
-import { translateCreator } from '@/lib/i18nCatalog';
-import { supabase, type Testimonial, type SiteStats } from '@/lib/supabase';
+import { translateCreator, translateTool } from '@/lib/i18nCatalog';
+import { BUILT_IN_CATALOG_TOOLS, DEFAULT_HOME_TOOL_SLUGS, isBuiltInCatalogSlug } from '@/lib/toolCatalogSync';
+import { supabase, type AITool, type Testimonial, type SiteStats } from '@/lib/supabase';
 import { useLang } from '@/context/LanguageContext';
 import { useSiteContent } from '@/context/SiteContentContext';
 import { useAuth } from '@/context/AuthContext';
@@ -57,10 +58,11 @@ export default function LandingPage() {
   const { lang, t } = useLang();
   const { get: c } = useSiteContent();
   const { profile } = useAuth();
-  const { canAccessTool } = useToolPermissions();
+  const { settings, isVisibleInCatalog } = useToolPermissions();
   const [query, setQuery] = useState('');
   const [contactForm, setContactForm] = useState({ name: '', email: '', message: '' });
   const [sent, setSent] = useState(false);
+  const [remoteTools, setRemoteTools] = useState<AITool[]>([]);
   const [creators, setCreators] = useState<Testimonial[]>(
     FALLBACK_CREATORS as unknown as Testimonial[]
   );
@@ -81,6 +83,14 @@ export default function LandingPage() {
       .order('created_at', { ascending: false })
       .then(({ data }) => {
         if (data && data.length > 0) setCreators(data as Testimonial[]);
+      });
+
+    supabase
+      .from('ai_tools')
+      .select('*')
+      .order('rating', { ascending: false })
+      .then(({ data }) => {
+        if (data) setRemoteTools(data as AITool[]);
       });
 
     supabase
@@ -114,53 +124,244 @@ export default function LandingPage() {
     setTimeout(() => setSent(false), 4000);
   }
 
-  const quickTools = [
+  const curatedToolMap = new Map<
+    string,
     {
-      titleEn: 'AI Tutor',
-      titleKm: 'ជំនួយការ AI Tutor',
-      descEn: 'Ask questions & get clear lessons',
-      descKm: 'សួរចម្លើយ និងពន្យល់មេរៀន',
-      icon: Bot,
-      tone: 'bg-brand-50 text-brand-600 dark:bg-brand-950/50 dark:text-brand-400',
-      to: '/assistant',
-    },
+      slug: string;
+      titleEn: string;
+      titleKm: string;
+      descEn: string;
+      descKm: string;
+      icon: typeof Bot;
+      tone: string;
+      to: string;
+    }
+  >([
+    [
+      'ai-programming',
+      {
+        slug: 'ai-programming',
+        titleEn: 'Programming',
+        titleKm: 'សរសេរកូដ',
+        descEn: 'Learn coding step by step',
+        descKm: 'រៀន Coding ជាជំហានៗ',
+        icon: Code2,
+        tone: 'bg-indigo-50 text-indigo-600 dark:bg-indigo-950/50 dark:text-indigo-400',
+        to: '/tools/ai-programming',
+      },
+    ],
+    [
+      'ai-grammar-checker',
+      {
+        slug: 'ai-grammar-checker',
+        titleEn: 'English',
+        titleKm: 'ភាសាអង់គ្លេស',
+        descEn: 'Grammar & Vocabulary tutor',
+        descKm: 'វេយ្យាករណ៍ និងវាក្យសព្ទអង់គ្លេស',
+        icon: Languages,
+        tone: 'bg-accent-50 text-accent-600 dark:bg-accent-950/50 dark:text-accent-400',
+        to: '/tools/ai-grammar-checker',
+      },
+    ],
+    [
+      'ai-math-solver',
+      {
+        slug: 'ai-math-solver',
+        titleEn: 'Math Solver',
+        titleKm: 'ដោះស្រាយគណិត',
+        descEn: 'Solve & explain equations',
+        descKm: 'ដោះស្រាយលំហាត់ និងពន្យល់',
+        icon: Calculator,
+        tone: 'bg-amber-50 text-amber-600 dark:bg-amber-950/50 dark:text-amber-400',
+        to: '/tools/ai-math-solver',
+      },
+    ],
+    [
+      'ai-doc-summarizer',
+      {
+        slug: 'ai-doc-summarizer',
+        titleEn: 'Study Assistant',
+        titleKm: 'ជំនួយការសិក្សា',
+        descEn: 'Summarize PDF & study notes',
+        descKm: 'សង្ខេប PDF និងកំណត់ត្រា',
+        icon: FileText,
+        tone: 'bg-violet-50 text-violet-600 dark:bg-violet-950/50 dark:text-violet-400',
+        to: '/tools/ai-doc-summarizer',
+      },
+    ],
+    [
+      'ai-writing',
+      {
+        slug: 'ai-writing',
+        titleEn: 'AI Writing',
+        titleKm: 'សរសេរអត្ថបទ AI',
+        descEn: 'Draft essays and creative content',
+        descKm: 'សរសេរអត្ថបទ និងគំនិតច្នៃប្រឌិត',
+        icon: PenLine,
+        tone: 'bg-rose-50 text-rose-600 dark:bg-rose-950/50 dark:text-rose-400',
+        to: '/tools/ai-writing',
+      },
+    ],
+    [
+      'ai-coding-helper',
+      {
+        slug: 'ai-coding-helper',
+        titleEn: 'AI Coding Helper',
+        titleKm: 'ជំនួយកូដ AI',
+        descEn: 'Explain code and suggest improvements',
+        descKm: 'ពន្យល់កូដ និងជួយកែសម្រួល',
+        icon: Braces,
+        tone: 'bg-sky-50 text-sky-600 dark:bg-sky-950/50 dark:text-sky-400',
+        to: '/tools/ai-coding-helper',
+      },
+    ],
+    [
+      'ai-chat',
+      {
+        slug: 'ai-chat',
+        titleEn: 'AI Chat Assistant',
+        titleKm: 'ជំនួយការឆាត AI',
+        descEn: 'Get help with questions and ideas',
+        descKm: 'សួរសំណួរ និងពិភាក្សាគំនិត',
+        icon: MessageSquare,
+        tone: 'bg-blue-50 text-blue-600 dark:bg-blue-950/50 dark:text-blue-400',
+        to: '/tools/ai-chat',
+      },
+    ],
+    [
+      'ai-quiz-generator',
+      {
+        slug: 'ai-quiz-generator',
+        titleEn: 'AI Quiz Generator',
+        titleKm: 'បង្កើតលំហាត់ Quiz AI',
+        descEn: 'Create quizzes from any topic',
+        descKm: 'បង្កើតលំហាត់ពីប្រធានបទ',
+        icon: ListChecks,
+        tone: 'bg-orange-50 text-orange-600 dark:bg-orange-950/50 dark:text-orange-400',
+        to: '/tools/ai-quiz-generator',
+      },
+    ],
+    [
+      'ai-flashcards',
+      {
+        slug: 'ai-flashcards',
+        titleEn: 'AI Flashcards',
+        titleKm: 'កាតរំលឹកមេរៀន AI',
+        descEn: 'Turn notes into study flashcards',
+        descKm: 'បំប្លែងមេរៀនជាកាតរំលឹក',
+        icon: Layers,
+        tone: 'bg-fuchsia-50 text-fuchsia-600 dark:bg-fuchsia-950/50 dark:text-fuchsia-400',
+        to: '/tools/ai-flashcards',
+      },
+    ],
+    [
+      'ai-research',
+      {
+        slug: 'ai-research',
+        titleEn: 'AI Research Assistant',
+        titleKm: 'ជំនួយការស្រាវជ្រាវ AI',
+        descEn: 'Find and organize research sources',
+        descKm: 'ស្វែងរក និងរៀបចំឯកសារ',
+        icon: SearchIcon,
+        tone: 'bg-teal-50 text-teal-600 dark:bg-teal-950/50 dark:text-teal-400',
+        to: '/tools/ai-research',
+      },
+    ],
+    [
+      'ai-image-generator',
+      {
+        slug: 'ai-image-generator',
+        titleEn: 'AI Image Generator',
+        titleKm: 'បង្កើតរូបភាព AI',
+        descEn: 'Create images from text prompts',
+        descKm: 'បង្កើតរូបភាពពីអត្ថបទ',
+        icon: Palette,
+        tone: 'bg-violet-50 text-violet-600 dark:bg-violet-950/50 dark:text-violet-400',
+        to: '/tools/ai-image-generator',
+      },
+    ],
+    [
+      'ai-voice-report',
+      {
+        slug: 'ai-voice-report',
+        titleEn: 'AI Voice Report',
+        titleKm: 'របាយការណ៍សំឡេង AI',
+        descEn: 'Turn recordings into clear reports',
+        descKm: 'បំប្លែងសំឡេងជារបាយការណ៍',
+        icon: Mic,
+        tone: 'bg-lime-50 text-lime-700 dark:bg-lime-950/50 dark:text-lime-400',
+        to: '/tools/ai-voice-report',
+      },
+    ],
+    [
+      'photo-studio',
+      {
+        slug: 'photo-studio',
+        titleEn: '4x6 AI Photo Studio',
+        titleKm: 'ស្ទូឌីយោរូបថត 4x6 AI',
+        descEn: 'ID photos & studio outfits',
+        descKm: 'បង្កើតរូបថត 4x6 និងឈុតផ្លូវការ',
+        icon: Camera,
+        tone: 'bg-pink-50 text-pink-600 dark:bg-pink-950/50 dark:text-pink-400',
+        to: '/photo-studio',
+      },
+    ],
+  ]);
+
+  const allCatalogToolsMap = new Map<string, AITool>();
+  for (const tl of BUILT_IN_CATALOG_TOOLS) {
+    allCatalogToolsMap.set(tl.slug, tl);
+  }
+  for (const tl of remoteTools) {
+    allCatalogToolsMap.set(tl.slug, tl);
+  }
+
+  const customDbSlugs = remoteTools
+    .filter((tl) => !isBuiltInCatalogSlug(tl.slug))
+    .map((tl) => tl.slug);
+  const selectedToolSlugs = Array.isArray(settings.homeToolSlugs)
+    ? settings.homeToolSlugs
+    : [...DEFAULT_HOME_TOOL_SLUGS, ...customDbSlugs];
+
+  const featuredToolCards = selectedToolSlugs
+    .filter((slug) => isVisibleInCatalog(slug))
+    .map((slug) => {
+      const curated = curatedToolMap.get(slug);
+      if (curated) return curated;
+      const dbTool = allCatalogToolsMap.get(slug);
+      if (!dbTool) return null;
+      const trEn = translateTool(dbTool, 'en');
+      const trKm = translateTool(dbTool, 'km');
+      return {
+        slug: dbTool.slug,
+        titleEn: trEn.name,
+        titleKm: trKm.name,
+        descEn: trEn.description,
+        descKm: trKm.description,
+        icon: getToolIcon(dbTool.icon),
+        tone: 'bg-brand-50 text-brand-600 dark:bg-brand-950/50 dark:text-brand-400',
+        to: dbTool.slug === 'photo-studio' ? '/photo-studio' : `/tools/${dbTool.slug}`,
+      };
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null);
+
+  const staticShortcuts = [
+    ...(isVisibleInCatalog('ai-chat')
+      ? [
+          {
+            key: 'ai-tutor-home',
+            titleEn: 'AI Tutor',
+            titleKm: 'ជំនួយការ AI Tutor',
+            descEn: 'Ask questions & get clear lessons',
+            descKm: 'សួរចម្លើយ និងពន្យល់មេរៀន',
+            icon: Bot,
+            tone: 'bg-brand-50 text-brand-600 dark:bg-brand-950/50 dark:text-brand-400',
+            to: '/assistant',
+          },
+        ]
+      : []),
     {
-      titleEn: 'Programming',
-      titleKm: 'សរសេរកូដ',
-      descEn: 'Learn coding step by step',
-      descKm: 'រៀន Coding ជាជំហានៗ',
-      icon: Code2,
-      tone: 'bg-indigo-50 text-indigo-600 dark:bg-indigo-950/50 dark:text-indigo-400',
-      to: '/tools/ai-programming',
-    },
-    {
-      titleEn: 'English',
-      titleKm: 'ភាសាអង់គ្លេស',
-      descEn: 'Grammar & Vocabulary tutor',
-      descKm: 'វេយ្យាករណ៍ និងវាក្យសព្ទអង់គ្លេស',
-      icon: Languages,
-      tone: 'bg-accent-50 text-accent-600 dark:bg-accent-950/50 dark:text-accent-400',
-      to: '/tools/ai-grammar-checker',
-    },
-    {
-      titleEn: 'Math Solver',
-      titleKm: 'ដោះស្រាយគណិត',
-      descEn: 'Solve & explain equations',
-      descKm: 'ដោះស្រាយលំហាត់ និងពន្យល់',
-      icon: Calculator,
-      tone: 'bg-amber-50 text-amber-600 dark:bg-amber-950/50 dark:text-amber-400',
-      to: '/tools/ai-math-solver',
-    },
-    {
-      titleEn: 'Study Assistant',
-      titleKm: 'ជំនួយការសិក្សា',
-      descEn: 'Summarize PDF & study notes',
-      descKm: 'សង្ខេប PDF និងកំណត់ត្រា',
-      icon: FileText,
-      tone: 'bg-violet-50 text-violet-600 dark:bg-violet-950/50 dark:text-violet-400',
-      to: '/tools/ai-doc-summarizer',
-    },
-    {
+      key: 'courses-home',
       titleEn: 'Learning Paths',
       titleKm: 'ផ្លូវមេរៀន',
       descEn: 'Follow guided study courses',
@@ -170,6 +371,7 @@ export default function LandingPage() {
       to: '/courses',
     },
     {
+      key: 'qr-home',
       titleEn: 'QR Code Studio',
       titleKm: 'បង្កើត QR Code',
       descEn: 'Create a custom QR code',
@@ -178,83 +380,14 @@ export default function LandingPage() {
       tone: 'bg-cyan-50 text-cyan-600 dark:bg-cyan-950/50 dark:text-cyan-400',
       to: '/toolmore',
     },
-    {
-      titleEn: 'AI Writing',
-      titleKm: 'AI Writing',
-      descEn: 'Draft essays and creative content',
-      descKm: 'Draft essays and creative content',
-      icon: PenLine,
-      tone: 'bg-rose-50 text-rose-600 dark:bg-rose-950/50 dark:text-rose-400',
-      to: '/tools/ai-writing',
-    },
-    {
-      titleEn: 'AI Coding Helper',
-      titleKm: 'AI Coding Helper',
-      descEn: 'Explain code and suggest improvements',
-      descKm: 'Explain code and suggest improvements',
-      icon: Braces,
-      tone: 'bg-sky-50 text-sky-600 dark:bg-sky-950/50 dark:text-sky-400',
-      to: '/tools/ai-coding-helper',
-    },
-    {
-      titleEn: 'AI Chat Assistant',
-      titleKm: 'AI Chat Assistant',
-      descEn: 'Get help with questions and ideas',
-      descKm: 'Get help with questions and ideas',
-      icon: MessageSquare,
-      tone: 'bg-blue-50 text-blue-600 dark:bg-blue-950/50 dark:text-blue-400',
-      to: '/tools/ai-chat',
-    },
-    {
-      titleEn: 'AI Quiz Generator',
-      titleKm: 'AI Quiz Generator',
-      descEn: 'Create quizzes from any topic',
-      descKm: 'Create quizzes from any topic',
-      icon: ListChecks,
-      tone: 'bg-orange-50 text-orange-600 dark:bg-orange-950/50 dark:text-orange-400',
-      to: '/tools/ai-quiz-generator',
-    },
-    {
-      titleEn: 'AI Flashcards',
-      titleKm: 'AI Flashcards',
-      descEn: 'Turn notes into study flashcards',
-      descKm: 'Turn notes into study flashcards',
-      icon: Layers,
-      tone: 'bg-fuchsia-50 text-fuchsia-600 dark:bg-fuchsia-950/50 dark:text-fuchsia-400',
-      to: '/tools/ai-flashcards',
-    },
-    {
-      titleEn: 'AI Research Assistant',
-      titleKm: 'AI Research Assistant',
-      descEn: 'Find and organize research sources',
-      descKm: 'Find and organize research sources',
-      icon: SearchIcon,
-      tone: 'bg-teal-50 text-teal-600 dark:bg-teal-950/50 dark:text-teal-400',
-      to: '/tools/ai-research',
-    },
-    {
-      titleEn: 'AI Image Generator',
-      titleKm: 'AI Image Generator',
-      descEn: 'Create images from text prompts',
-      descKm: 'Create images from text prompts',
-      icon: Palette,
-      tone: 'bg-violet-50 text-violet-600 dark:bg-violet-950/50 dark:text-violet-400',
-      to: '/tools/ai-image-generator',
-    },
-    {
-      titleEn: 'AI Voice Report',
-      titleKm: 'AI Voice Report',
-      descEn: 'Turn recordings into clear reports',
-      descKm: 'Turn recordings into clear reports',
-      icon: Mic,
-      tone: 'bg-lime-50 text-lime-700 dark:bg-lime-950/50 dark:text-lime-400',
-      to: '/tools/ai-voice-report',
-    },
-  ].filter((item) => {
-    if (!item.to.startsWith('/tools/')) return true;
-    const slug = item.to.slice('/tools/'.length);
-    return canAccessTool(slug);
-  });
+  ];
+
+  const quickTools = [
+    ...staticShortcuts.slice(0, isVisibleInCatalog('ai-chat') ? 1 : 0),
+    ...featuredToolCards.slice(0, 4).map((it) => ({ ...it, key: it.slug })),
+    ...staticShortcuts.slice(isVisibleInCatalog('ai-chat') ? 1 : 0),
+    ...featuredToolCards.slice(4).map((it) => ({ ...it, key: it.slug })),
+  ];
 
   return (
     <div className="pt-14 md:pt-16 pb-20 md:pb-0">
@@ -385,7 +518,7 @@ export default function LandingPage() {
                   <Bot className="w-4 h-4 text-brand-600" />
                   {t('nav.aiTutor')}
                 </Link>
-                {canAccessTool('photo-studio') && (
+                {isVisibleInCatalog('photo-studio') && (
                   <Link to="/photo-studio" className="btn-ghost text-sm">
                     <Camera className="w-4 h-4 text-accent-600" />
                     {t('nav.photoStudio')}
@@ -444,23 +577,23 @@ export default function LandingPage() {
             {isKm ? 'មើលទាំងអស់' : 'View all'}
           </Link>
         </div>
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-7">
+        <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-3 sm:gap-3 lg:grid-cols-5 xl:grid-cols-7">
           {quickTools.map((item, idx) => {
             const Icon = item.icon;
             return (
               <Link
-                key={item.titleEn}
+                key={item.key}
                 to={item.to}
                 style={{ animationDelay: `${idx * 45}ms` }}
-                className="card edu-desktop-lift animate-edu-reveal flex min-h-32 flex-col items-center p-3 text-center hover:border-brand-400 group sm:min-h-36 sm:p-4"
+                className="card edu-desktop-lift animate-edu-reveal flex min-h-[104px] flex-col items-center justify-center p-2.5 text-center hover:border-brand-400 group sm:min-h-36 sm:justify-start sm:p-4"
               >
-                <div className={`grid h-10 w-10 place-items-center rounded-2xl ${item.tone} mb-2.5 transition-transform duration-300 group-hover:scale-110 group-hover:rotate-3 sm:h-11 sm:w-11`}>
-                  <Icon className="h-5 w-5" />
+                <div className={`grid h-9 w-9 place-items-center rounded-xl ${item.tone} mb-1.5 transition-transform duration-300 group-hover:scale-110 group-hover:rotate-3 sm:mb-2.5 sm:h-11 sm:w-11 sm:rounded-2xl`}>
+                  <Icon className="h-4 w-4 sm:h-5 sm:w-5" />
                 </div>
-                <h3 className="text-xs font-bold text-slate-900 dark:text-slate-100 sm:text-sm">
+                <h3 className="text-[11px] font-bold leading-tight text-slate-900 dark:text-slate-100 line-clamp-2 sm:text-sm">
                   {isKm ? item.titleKm : item.titleEn}
                 </h3>
-                <p className="mt-1 line-clamp-2 text-[11px] text-slate-500 dark:text-slate-400 sm:text-xs">
+                <p className="hidden sm:block mt-1 line-clamp-2 text-xs text-slate-500 dark:text-slate-400">
                   {isKm ? item.descKm : item.descEn}
                 </p>
               </Link>

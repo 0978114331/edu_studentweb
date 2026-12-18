@@ -41,8 +41,8 @@ export default function Navbar() {
   const isKm = lang === 'km';
   const isAdmin = isAdminRole(profile?.role);
   const isTeacher = isTeacherOrAdmin(profile?.role);
-  const { canAccessTool } = useToolPermissions();
-  const canUsePhotoStudio = canAccessTool('photo-studio');
+  const { isVisibleInCatalog } = useToolPermissions();
+  const canUsePhotoStudio = isVisibleInCatalog('photo-studio');
   const userEmail = session?.user?.email ?? null;
   const userMetadata = (session?.user?.user_metadata as Record<string, unknown> | undefined) ?? null;
   const fullName =
@@ -94,14 +94,14 @@ export default function Navbar() {
           : 'bg-white/85 dark:bg-slate-950/80 backdrop-blur-md border-b border-slate-200/50 dark:border-slate-800/50'
       }`}
     >
-      <nav className="section flex items-center justify-between gap-2 sm:gap-4 h-14 md:h-16">
-        <Link to="/" className="flex items-center gap-2 font-extrabold text-lg whitespace-nowrap shrink-0">
+      <nav className="section flex items-center justify-between gap-1.5 sm:gap-4 h-14 md:h-16">
+        <Link to="/" className="flex items-center gap-1.5 sm:gap-2 font-extrabold whitespace-nowrap shrink-0 min-w-0">
           <img
             src="/assets/aistudio/c27be6ea-8cd8-4d42-82c5-7d46549d0957_0d84879e.png"
             alt={isKm ? 'និមិត្តសញ្ញា EDU' : 'EDU Logo'}
-            className="w-9 h-9 md:w-10 md:h-10 object-contain shrink-0"
+            className="w-7 h-7 sm:w-9 sm:h-9 md:w-10 md:h-10 object-contain shrink-0"
           />
-          <span className="bg-gradient-to-r from-brand-600 to-accent-600 bg-clip-text text-transparent tracking-tight">
+          <span className="bg-gradient-to-r from-brand-600 to-accent-600 bg-clip-text text-transparent tracking-tight text-[13px] min-[390px]:text-sm sm:text-lg">
             EDUCATION
           </span>
         </Link>
@@ -129,7 +129,7 @@ export default function Navbar() {
           })}
         </ul>
 
-        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+        <div className="flex items-center gap-0.5 sm:gap-1.5 shrink-0">
           <div className="hidden lg:block">
             <PWAInstallButton compact />
           </div>
@@ -151,18 +151,18 @@ export default function Navbar() {
           <button
             type="button"
             onClick={toggleLang}
-            className="btn-ghost !px-2 !py-2 min-h-[38px] whitespace-nowrap shrink-0"
+            className="btn-ghost !px-1.5 sm:!px-2 !py-1.5 sm:!py-2 min-h-[36px] sm:min-h-[38px] whitespace-nowrap shrink-0"
             aria-label="Toggle language"
             title={lang === 'en' ? 'ភាសាខ្មែរ' : 'English'}
           >
             <Languages className="w-4 h-4" />
-            <span className="text-xs font-bold ml-0.5">{lang === 'en' ? 'EN' : 'KH'}</span>
+            <span className="text-[11px] sm:text-xs font-bold ml-0.5">{lang === 'en' ? 'EN' : 'KH'}</span>
           </button>
 
           <button
             type="button"
             onClick={toggleTheme}
-            className="btn-ghost !p-2 min-h-[38px] shrink-0"
+            className="btn-ghost !p-1.5 sm:!p-2 min-h-[36px] sm:min-h-[38px] shrink-0"
             aria-label="Toggle theme"
           >
             {theme === 'light' ? (
@@ -182,7 +182,7 @@ export default function Navbar() {
               }}
               aria-label={t('nav.notifications')}
               aria-expanded={notifOpen}
-              className="relative btn-ghost !p-2 min-h-[38px] shrink-0"
+              className="relative btn-ghost !p-1.5 sm:!p-2 min-h-[36px] sm:min-h-[38px] shrink-0"
             >
               <Bell className="w-4 h-4" />
               {unreadNotificationsCount > 0 && (
