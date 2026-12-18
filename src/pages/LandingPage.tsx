@@ -254,6 +254,163 @@ export default function LandingPage() {
       to: '/teacher',
     },
   ];
+  const quickToolsMore = [
+    {
+      titleEn: 'Photo Studio',
+      titleKm: 'ស្ទូឌីយោរូបថត',
+      icon: Camera,
+      tone: 'bg-brand-50 text-brand-600 dark:bg-brand-950/50 dark:text-brand-400',
+      to: '/photo-studio',
+    },
+    {
+      titleEn: 'Photo Studio',
+      titleKm: 'ស្ទូឌីយោរូបថត',
+      icon: Camera,
+      tone: 'bg-brand-50 text-brand-600 dark:bg-brand-950/50 dark:text-brand-400',
+      to: '/photo-studio',
+    },
+    {
+      titleEn: 'Photo Studio',
+      titleKm: 'ស្ទូឌីយោរូបថត',
+      icon: Camera,
+      tone: 'bg-brand-50 text-brand-600 dark:bg-brand-950/50 dark:text-brand-400',
+      to: '/photo-studio',
+    },
+    {
+      titleEn: 'Photo Studio',
+      titleKm: 'ស្ទូឌីយោរូបថត',
+      icon: Camera,
+      tone: 'bg-brand-50 text-brand-600 dark:bg-brand-950/50 dark:text-brand-400',
+      to: '/photo-studio',
+    },
+    {
+      titleEn: 'Photo Studio',
+      titleKm: 'ស្ទូឌីយោរូបថត',
+      icon: Camera,
+      tone: 'bg-brand-50 text-brand-600 dark:bg-brand-950/50 dark:text-brand-400',
+      to: '/photo-studio',
+    },
+    {
+      titleEn: 'Photo Studio',
+      titleKm: 'ស្ទូឌីយោរូបថត',
+      icon: Camera,
+      tone: 'bg-brand-50 text-brand-600 dark:bg-brand-950/50 dark:text-brand-400',
+      to: '/photo-studio',
+    },
+    {
+      titleEn: 'Photo Studio',
+      titleKm: 'ស្ទូឌីយោរូបថត',
+      icon: Camera,
+      tone: 'bg-brand-50 text-brand-600 dark:bg-brand-950/50 dark:text-brand-400',
+      to: '/photo-studio',
+    },
+    {
+      titleEn: 'Photo Studio',
+      titleKm: 'ស្ទូឌីយោរូបថត',
+      icon: Camera,
+      tone: 'bg-brand-50 text-brand-600 dark:bg-brand-950/50 dark:text-brand-400',
+      to: '/photo-studio',
+    },
+    {
+      titleEn: 'Voice to Text',
+      titleKm: 'បំម្លែងសំឡេងជាអត្ថបទ',
+      icon: Bot,
+      tone: 'bg-brand-50 text-brand-600 dark:bg-brand-950/50 dark:text-brand-400',
+      to: '/tools/ai-voice-report',
+    },
+    {
+      titleEn: 'AI Tutor',
+      titleKm: 'ជំនួយការ AI Tutor',
+      icon: Mic,
+      tone: 'bg-brand-50 text-brand-600 dark:bg-brand-950/50 dark:text-brand-400',
+      to: '/assistant',
+    },
+    {
+      titleEn: 'Programming',
+      titleKm: 'សរសេរកូដ',
+      icon: Code2,
+      tone: 'bg-indigo-50 text-indigo-600 dark:bg-indigo-950/50 dark:text-indigo-400',
+      to: '/tools/ai-programming',
+    },
+    {
+      titleEn: 'បង្កើត Logo',
+      titleKm: 'create logo',
+      icon: PenTool,
+      tone: 'bg-indigo-50 text-indigo-600 dark:bg-indigo-950/50 dark:text-indigo-400',
+      to: '/tools/ai-logo-generator',
+    },
+    {
+      titleEn: 'AI Presentation Generator',
+      titleKm: 'បង្កើតស្លាយបទបង្ហាញ AI',
+      icon: Presentation,
+      tone: 'bg-indigo-50 text-indigo-600 dark:bg-indigo-950/50 dark:text-indigo-400',
+      to: '/tools/ai-presentation',
+    },
+    {
+      titleEn: 'QR Code Studio',
+      titleKm: 'បង្កើត QR Code',
+      icon: QrCode,
+      tone: 'bg-cyan-50 text-cyan-600 dark:bg-cyan-950/50 dark:text-cyan-400',
+      to: '/toolmore',
+    },
+  ];
+
+  const eduHighlight = [
+    {
+      titleEn: 'Personalized Learning Paths',
+      titleKm: 'រៀនតាមផ្លូវផ្ទាល់ខ្លួន',
+      subEn: 'Structured Subject Tracks',
+      subKm: 'Learning Paths',
+      icon: Compass,
+      tone: 'bg-rose-50 text-rose-600 dark:bg-rose-950/40 dark:text-rose-400',
+      to: '/courses',
+    },
+    {
+      titleEn: 'Interactive AI Quizzes',
+      titleKm: 'បង្កើតលំហាត់ និងប្រឡង AI Quiz',
+      subEn: 'MCQ, True/False & Fill-in',
+      subKm: 'AI Quiz Practice',
+      icon: ListChecks,
+      tone: 'bg-accent-50 text-accent-600 dark:bg-accent-950/40 dark:text-accent-400',
+      to: '/tools/ai-quiz-generator',
+    },
+    {
+      titleEn: 'PDF Study Summaries',
+      titleKm: 'សង្ខេបឯកសារ PDF & Notes',
+      subEn: 'Export & Download PDF',
+      subKm: 'PDF & Study Notes',
+      icon: FileText,
+      tone: 'bg-indigo-50 text-indigo-600 dark:bg-indigo-950/40 dark:text-indigo-400',
+      to: '/resources',
+    },
+    {
+      titleEn: 'Progress & Study Streaks',
+      titleKm: 'តាមដានការរីកចម្រើន',
+      subEn: 'Student Analytics',
+      subKm: 'Progress Tracking',
+      icon: BarChart3,
+      tone: 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-400',
+      to: '/dashboard',
+    },
+    {
+      titleEn: 'Peer & Teacher Q&A',
+      titleKm: 'សហគមន៍ចែករំលែកចំណេះដឹង',
+      subEn: 'Community Discussions',
+      subKm: 'Community',
+      icon: MessageSquare,
+      tone: 'bg-brand-50 text-brand-600 dark:bg-brand-950/40 dark:text-brand-400',
+      to: '/community',
+    },
+    {
+      titleEn: 'Teacher Course Studio',
+      titleKm: 'ធនធានសម្រាប់គ្រូបង្រៀន',
+      subEn: 'Publish & Grade Work',
+      subKm: 'Teacher Resources',
+      icon: GraduationCap,
+      tone: 'bg-sky-50 text-sky-600 dark:bg-sky-950/40 dark:text-sky-400',
+      to: '/teacher',
+    },
+  ];
 
   const activeCommunityPosts = posts.filter((p) => p.status === 'active').slice(0, 3);
 
@@ -458,7 +615,7 @@ export default function LandingPage() {
           </div>
         
         </div>
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-7">
+        <div className="grid grid-cols-3 gap-5 sm:grid-cols-5 lg:grid-cols-6 xl:grid-cols-7 sm:hidden  ">
           {quickTools.map((item, idx) => {
             const Icon = item.icon;
             return (
@@ -466,17 +623,36 @@ export default function LandingPage() {
                 key={item.titleEn}
                 to={item.to}
                 style={{ animationDelay: `${idx * 45}ms` }}
-                className="card edu-desktop-lift animate-edu-reveal flex min-h-32 flex-col items-center p-3 text-center hover:border-brand-400 group sm:min-h-36 sm:p-4"
+                className="card edu-desktop-lift animate-edu-reveal flex min-h-[100px] flex-col items-center p-3 text-center hover:border-brand-400 group  sm:p-4 justify-center"
               >
-                <div className={`grid h-10 w-10 place-items-center rounded-2xl ${item.tone} mb-2.5 transition-transform duration-300 group-hover:scale-110 group-hover:rotate-3 sm:h-11 sm:w-11`}>
+                <div className={`grid h-7 w-5 place-items-center rounded-2xl ${item.tone} mb-2.5 transition-transform duration-300 group-hover:scale-110 group-hover:rotate-3 sm:h-15 sm:w-11`}>
                   <Icon className="h-5 w-5" />
                 </div>
-                <h3 className="text-xs font-bold text-slate-900 dark:text-slate-100 sm:text-sm">
+                <h3 className="text-[10px] font-bold text-slate-900 dark:text-slate-100 sm:text-[12px]">
                   {isKm ? item.titleKm : item.titleEn}
                 </h3>
-                <p className="mt-1 line-clamp-2 text-[11px] text-slate-500 dark:text-slate-400 sm:text-xs">
-                  {isKm ? item.descKm : item.descEn}
-                </p>
+            
+              </Link>
+            );
+          })}
+        </div>
+        <div className="hidden sm:grid grid-cols-3 gap-5 sm:grid-cols-5 lg:grid-cols-6 xl:grid-cols-7  ">
+          {quickToolsMore.map((item, idx) => {
+            const Icon = item.icon;
+            return (
+              <Link
+                key={item.titleEn}
+                to={item.to}
+                style={{ animationDelay: `${idx * 45}ms` }}
+                className="card edu-desktop-lift animate-edu-reveal flex min-h-[100px] flex-col items-center p-3 text-center hover:border-brand-400 group  sm:p-4 justify-center"
+              >
+                <div className={`grid h-7 w-5 place-items-center rounded-2xl ${item.tone} mb-2.5 transition-transform duration-300 group-hover:scale-110 group-hover:rotate-3 sm:h-15 sm:w-11`}>
+                  <Icon className="h-5 w-5" />
+                </div>
+                <h3 className="text-[10px] font-bold text-slate-900 dark:text-slate-100 sm:text-[12px]">
+                  {isKm ? item.titleKm : item.titleEn}
+                </h3>
+            
               </Link>
             );
           })}
