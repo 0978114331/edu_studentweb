@@ -1,7 +1,7 @@
-export const MAX_RAW_UPLOAD_BYTES = Math.floor(2.9 * 1024 * 1024);
+export const MAX_RAW_UPLOAD_BYTES = Math.floor(3.2 * 1024 * 1024);
 export const MAX_VOICE_FILE_BYTES = 60 * 1024 * 1024;
 export const TARGET_VOICE_SAMPLE_RATE = 16000;
-export const MAX_CHUNK_SECONDS = 25;
+export const MAX_CHUNK_SECONDS = 90;
 
 export interface AudioChunkPayload {
   base64: string;
@@ -72,39 +72,6 @@ export function downsampleToMono16k(
   return pcm;
 }
 
-/**
- * Boosts faint / distant speech in 16-bit mono PCM audio cleanly with a soft cap
- * to avoid clipping while preserving near-zero room silence.
- */
-export function normalizeQuietAudioSamples(samples: Int16Array): Int16Array {
-  if (samples.length === 0) return samples;
-  let peak = 0;
-  for (let i = 0; i < samples.length; i += 1) {
-    const abs = Math.abs(samples[i]);
-    if (abs > peak) peak = abs;
-  }
-
-  // Only boost audible faint recordings (skip pure digital silence and already-loud audio)
-  if (peak < 40 || peak >= 18000) {
-    return samples;
-  }
-
-  const targetPeak = 24000;
-  const gain = Math.min(6.5, targetPeak / peak);
-  if (gain <= 1.15) {
-    return samples;
-  }
-
-  const out = new Int16Array(samples.length);
-  for (let i = 0; i < samples.length; i += 1) {
-    const scaled = samples[i] * gain;
-    if (scaled > 32767) out[i] = 32767;
-    else if (scaled < -32768) out[i] = -32768;
-    else out[i] = Math.round(scaled);
-  }
-  return out;
-}
-
 export function encodeMonoPcmWav(
   samples: Int16Array,
   sampleRate: number = TARGET_VOICE_SAMPLE_RATE
@@ -154,14 +121,11 @@ export async function blobToBase64(blob: Blob): Promise<string> {
 
 export async function chunkAudioBlobForTranscription(
   blob: Blob,
-  fallbackMimeType?: string,
-  options?: { enhanceQuietAudio?: boolean }
+  fallbackMimeType?: string
 ): Promise<AudioChunkPayload[]> {
   const resolvedMime = fallbackMimeType || blob.type || 'audio/webm';
-  const shouldNormalizeWithWebAudio =
-    blob.size > MAX_RAW_UPLOAD_BYTES || Boolean(options?.enhanceQuietAudio);
 
-  if (!shouldNormalizeWithWebAudio && blob.size <= MAX_RAW_UPLOAD_BYTES) {
+  if (blob.size <= MAX_RAW_UPLOAD_BYTES) {
     const base64 = await blobToBase64(blob);
     return [{ base64, mimeType: resolvedMime, part: 1, total: 1 }];
   }
@@ -173,11 +137,11 @@ export async function chunkAudioBlobForTranscription(
       : undefined;
 
   if (!AudioCtx) {
-    if (blob.size <= 3.1 * 1024 * 1024) {
+    if (blob.size <= 11 * 1024 * 1024) {
       const base64 = await blobToBase64(blob);
       return [{ base64, mimeType: resolvedMime, part: 1, total: 1 }];
     }
-    throw new Error('Browser audio decoder unavailable for files larger than 3 MB.');
+    throw new Error('Browser audio decoder unavailable for files larger than 10 MB.');
   }
 
   const ctx = new AudioCtx();
@@ -190,12 +154,11 @@ export async function chunkAudioBlobForTranscription(
       channels.push(audioBuffer.getChannelData(c));
     }
 
-    const mono16kRaw = downsampleToMono16k(
+    const mono16k = downsampleToMono16k(
       channels,
       audioBuffer.sampleRate,
       TARGET_VOICE_SAMPLE_RATE
     );
-    const mono16k = normalizeQuietAudioSamples(mono16kRaw);
     const ranges = computeChunkSampleRanges(
       mono16k.length,
       TARGET_VOICE_SAMPLE_RATE,
@@ -223,7 +186,7 @@ export async function chunkAudioBlobForTranscription(
     }
     return payloads;
   } catch (err) {
-    if (blob.size <= 3.1 * 1024 * 1024) {
+    if (blob.size <= 11 * 1024 * 1024) {
       const base64 = await blobToBase64(blob);
       return [{ base64, mimeType: resolvedMime, part: 1, total: 1 }];
     }

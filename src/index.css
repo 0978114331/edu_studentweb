@@ -22,7 +22,7 @@
     touch-action: pan-x pan-y;
   }
   body {
-    @apply antialiased bg-slate-200 text-slate-900 dark:bg-slate-950 dark:text-slate-100;
+    @apply antialiased bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100;
   }
   ::selection {
     @apply bg-brand-500/25;
@@ -176,21 +176,6 @@ html {
   animation: eduNetFlow 0.55s linear infinite;
 }
 
-@keyframes eduPopoverEnter {
-  0% {
-    opacity: 0;
-    transform: translate3d(0, 18px, 0) scale(0.96);
-  }
-  100% {
-    opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
-  }
-}
-
-.animate-edu-popover {
-  animation: eduPopoverEnter 0.24s cubic-bezier(0.16, 1, 0.3, 1) both;
-}
-
 .no-scrollbar {
   -ms-overflow-style: none;
   scrollbar-width: none;
@@ -239,8 +224,4 @@ html {
 
 .edu-math-inline .katex {
   font-size: 0.98em;
-}
-
-.katex .mtext {
-  font-family: 'Kantumruy Pro', 'Plus Jakarta Sans', system-ui, sans-serif;
 }

@@ -1,5 +1,3 @@
-import { formatReadableMathText } from './mathTypeset';
-
 export type MarkdownBlock =
   | { type: 'heading'; level: number; text: string }
   | { type: 'paragraph'; text: string }
@@ -19,7 +17,25 @@ export type InlineSegment =
   | { type: 'link'; label: string; url: string };
 
 export function cleanMathExpression(expr: string): string {
-  return formatReadableMathText(expr);
+  return expr
+    .replace(/\\text\{([^}]*)\}/g, '$1')
+    .replace(/\\mathrm\{([^}]*)\}/g, '$1')
+    .replace(/\\rightarrow|\\to/g, '→')
+    .replace(/\\leftarrow/g, '←')
+    .replace(/\\leftrightarrow/g, '↔')
+    .replace(/\\implies/g, '⟹')
+    .replace(/\\times/g, '×')
+    .replace(/\\div/g, '÷')
+    .replace(/\\pm/g, '±')
+    .replace(/\\leq/g, '≤')
+    .replace(/\\geq/g, '≥')
+    .replace(/\\neq/g, '≠')
+    .replace(/\\approx/g, '≈')
+    .replace(/\\cdot/g, '·')
+    .replace(/\\frac\{([^}]*)\}\{([^}]*)\}/g, '($1)/($2)')
+    .replace(/\\sqrt\{([^}]*)\}/g, '√($1)')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function stripOuterMathDelimiters(raw: string): string {
@@ -31,16 +47,6 @@ function stripOuterMathDelimiters(raw: string): string {
     return trimmed.slice(2, -2).trim();
   }
   return trimmed;
-}
-
-function isStandaloneBareLatexLine(trimmed: string): boolean {
-  if (!trimmed || trimmed.startsWith('$') || trimmed.startsWith('\\[')) return false;
-  if (/^[#*>-]|^\d+[.)]\s/.test(trimmed)) return false;
-  const hasStrongLatex = /\\(?:frac|dfrac|sqrt|sum|int|lim|implies|begin\{aligned\})/.test(trimmed);
-  const hasNaturalProse = /[\u1780-\u17ff]{3,}|[a-zA-Z]{5,}\s+[a-zA-Z]{4,}/.test(
-    trimmed.replace(/\\(?:text|mathrm)\{[^}]*\}/g, '').replace(/\\[a-zA-Z]+/g, '')
-  );
-  return hasStrongLatex && !hasNaturalProse;
 }
 
 function looksLikeMathFenceContent(language: string, code: string): boolean {
@@ -166,13 +172,6 @@ export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
       continue;
     }
 
-    // Standalone bare LaTeX equation line (without $...$ delimiters)
-    if (isStandaloneBareLatexLine(trimmed)) {
-      blocks.push({ type: 'math', tex: trimmed });
-      i++;
-      continue;
-    }
-
     // Markdown table
     if (
       i + 1 < lines.length &&
@@ -251,7 +250,6 @@ export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
         /^```/.test(cur) ||
         cur.startsWith('$$') ||
         cur.startsWith('\\[') ||
-        isStandaloneBareLatexLine(cur) ||
         (i + 1 < lines.length && isTableRowLine(lines[i]) && isTableSeparatorLine(lines[i + 1])) ||
         /^(#{1,4})\s+/.test(cur) ||
         /^(-{3,}|\*{3,}|_{3,})$/.test(cur) ||
@@ -275,7 +273,7 @@ export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
 export function parseInlineMarkdown(text: string): InlineSegment[] {
   const segments: InlineSegment[] = [];
   const pattern =
-    /(\$\$[^$]+\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|(?<!\\)\$(?!\s*\d+(?:[.,]\d+)?(?:\s|$))(?:\\.|[^$\n\\])+?(?<!\\)\$(?!\d)|`[^`\n]+`|\*\*[^*]+\*\*|\*[^*\n]+\*|\[[^\]]+\]\(https?:\/\/[^)\s]+\)|https?:\/\/[^\s<>\]"']+)/g;
+    /(\$\$[^$]+\$\$|\\\[[^\]]+\\\]|\\\([\s\S]+?\\\)|(?<!\\)\$(?!\s)(?:\\.|[^$\n\\])+?(?<!\s)\$(?!\d)|`[^`\n]+`|\*\*[^*]+\*\*|\*[^*\n]+\*|\[[^\]]+\]\(https?:\/\/[^)\s]+\)|https?:\/\/[^\s<>\]"']+)/g;
 
   let lastIndex = 0;
   let match: RegExpExecArray | null;

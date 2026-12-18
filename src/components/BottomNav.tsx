@@ -4,6 +4,7 @@ import {
   Home,
   Bot,
   BookOpen,
+  MessageSquare,
   User,
   X,
   LayoutDashboard,
@@ -20,7 +21,6 @@ import {
   Camera,
   GraduationCap,
   FolderOpen,
-  Sparkles,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useTheme } from '@/context/ThemeContext';
@@ -30,7 +30,6 @@ import { PWAInstallButton } from '@/components/PWAControls';
 import { getEmailDisplayName } from '@/lib/userAvatar';
 import { isAdminRole, isTeacherOrAdmin } from '@/lib/rbac';
 import { translateRoleLabel } from '@/lib/i18nCatalog';
-import { useToolPermissions } from '@/lib/useToolPermissions';
 
 export default function BottomNav() {
   const { pathname } = useLocation();
@@ -38,8 +37,6 @@ export default function BottomNav() {
   const { theme, toggleTheme } = useTheme();
   const { lang, toggleLang, t } = useLang();
   const [menuOpen, setMenuOpen] = useState(false);
-  const { canAccessTool } = useToolPermissions();
-  const canUsePhotoStudio = canAccessTool('photo-studio');
 
   // Never cover or interfere with AI chat or AI tool chat workspaces
   const isWorkspaceRoute = pathname === '/assistant' || pathname.startsWith('/tools/');
@@ -57,10 +54,10 @@ export default function BottomNav() {
   const tabs = [
     { to: '/', label: t('nav.home'), icon: Home, active: pathname === '/' },
     {
-      to: '/toolai',
-      label: t('nav.toolAI'),
-      icon: Sparkles,
-      active: pathname === '/toolai',
+      to: '/tools',
+      label: t('nav.tools'),
+      icon: Wrench,
+      active: pathname === '/tools',
     },
     {
       to: '/courses',
@@ -69,10 +66,10 @@ export default function BottomNav() {
       active: pathname.startsWith('/courses'),
     },
     {
-      to: '/toolmore',
-      label: t('nav.toolMore'),
-      icon: Wrench,
-      // active: pathname.startsWith('/community'),
+      to: '/community',
+      label: t('nav.community'),
+      icon: MessageSquare,
+      active: pathname.startsWith('/community'),
     },
   ];
 
@@ -271,7 +268,7 @@ export default function BottomNav() {
               <SheetLink
                 to="/assistant"
                 icon={Bot}
-                label={t('nav.community')}
+                label={t('nav.aiTutor')}
                 onSelect={() => setMenuOpen(false)}
               />
               <SheetLink
@@ -280,14 +277,12 @@ export default function BottomNav() {
                 label={t('nav.resources')}
                 onSelect={() => setMenuOpen(false)}
               />
-              {canUsePhotoStudio && (
-                <SheetLink
-                  to="/photo-studio"
-                  icon={Camera}
-                  label={t('nav.photoStudio')}
-                  onSelect={() => setMenuOpen(false)}
-                />
-              )}
+              <SheetLink
+                to="/photo-studio"
+                icon={Camera}
+                label={t('nav.photoStudio')}
+                onSelect={() => setMenuOpen(false)}
+              />
               <SheetLink
                 to="/teacher"
                 icon={GraduationCap}

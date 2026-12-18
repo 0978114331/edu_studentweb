@@ -1,16 +1,12 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { mapGeminiError } from '../_lib/aiPrompts';
-import { isAnthropicConfigured, runAnthropicPrompt } from '../_lib/anthropic';
-import { isGeminiConfigured, runToolPrompt, transcribeAudioWithGemini } from '../_lib/gemini';
-import { collaborateTranscriptRepair, type CollabEngine } from '../_lib/multiAiCollab';
-import { isOpenAiConfigured, runOpenAiPrompt, transcribeAudioWithOpenAi } from '../_lib/openai';
+import { isGeminiConfigured, transcribeAudioWithGemini } from '../_lib/gemini';
+import { isOpenAiConfigured, transcribeAudioWithOpenAi } from '../_lib/openai';
 import {
   cleanBilingualTranscript,
   detectTranscriptLanguage,
   normalizeAudioMime,
 } from '../_lib/transcriptClean';
-import { assertToolEnabledForRequest } from '../_lib/toolPermissions';
-import { resolveToolSlugForAiRoute } from '../../src/lib/toolPermissions';
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.statusCode = status;
@@ -66,8 +62,6 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     const rawMime = typeof body.mimeType === 'string' ? body.mimeType : 'audio/webm';
     const mimeType = normalizeAudioMime(rawMime);
     const lang = typeof body.lang === 'string' ? body.lang : undefined;
-    const collaborative = body.collaborative !== false;
-    const mode = body.mode === 'meeting' ? 'meeting' : 'dictation';
 
     if (!audioBase64 || audioBase64.length > 16_000_000) {
       sendJson(res, 400, {
@@ -85,16 +79,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       return;
     }
 
-    const targetSlug = resolveToolSlugForAiRoute('/api/ai/transcribe', body);
-    const perm = await assertToolEnabledForRequest(req, targetSlug);
-    if (!perm.allowed) {
-      sendJson(res, perm.status, { error: perm.error, code: perm.code });
-      return;
-    }
-
     const geminiReady = isGeminiConfigured();
     const openAiReady = isOpenAiConfigured();
-    const anthropicReady = isAnthropicConfigured();
 
     if (!geminiReady && !openAiReady) {
       sendJson(res, 503, {
@@ -104,187 +90,28 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       return;
     }
 
-    const startedAt = Date.now();
-    const withBudgetTimeout = <T>(promise: Promise<T>, ms: number, label: string): Promise<T> => {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      return Promise.race([
-        promise.finally(() => {
-          if (timer) clearTimeout(timer);
-        }),
-        new Promise<T>((_, reject) => {
-          timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
-        }),
-      ]);
-    };
-
-    let primaryText = '';
-    let primaryEngine: CollabEngine = openAiReady && mode === 'meeting' ? 'openai' : 'gemini';
-    let secondaryText = '';
-    let secondaryEngine: CollabEngine | undefined;
-    let firstError: unknown;
-
-    if (mode === 'dictation') {
-      // Low-latency live streaming dictation (~1–2s): fast Gemini audio pass with OpenAI failover on errors
-      let geminiSucceeded = false;
-      if (geminiReady) {
-        try {
-          const gRes = await transcribeAudioWithGemini({
-            audioBase64,
-            mimeType,
-            lang,
-            fast: true,
-          });
-          geminiSucceeded = true;
-          primaryText = cleanBilingualTranscript(gRes.text);
-          primaryEngine = 'gemini';
-        } catch (err) {
-          firstError = err;
-        }
-      }
-
-      if (!primaryText && openAiReady && !geminiSucceeded) {
-        try {
-          const oRes = await transcribeAudioWithOpenAi({ audioBase64, mimeType, lang });
-          primaryText = cleanBilingualTranscript(oRes.text);
-          primaryEngine = 'openai';
-        } catch (err) {
-          if (!firstError) firstError = err;
-        }
-      }
-    } else if (geminiReady && openAiReady) {
-      // Run Gemini + OpenAI Whisper in parallel (capped at 9.5s) instead of sequential chaining
-      const [gOutcome, oOutcome] = await Promise.allSettled([
-        withBudgetTimeout(
-          transcribeAudioWithGemini({ audioBase64, mimeType, lang, fast: true }),
-          9500,
-          'Gemini meeting ASR'
-        ),
-        withBudgetTimeout(
-          transcribeAudioWithOpenAi({ audioBase64, mimeType, lang }),
-          9500,
-          'OpenAI Whisper ASR'
-        ),
-      ]);
-
-      const gText = gOutcome.status === 'fulfilled' ? cleanBilingualTranscript(gOutcome.value.text) : '';
-      const oText = oOutcome.status === 'fulfilled' ? cleanBilingualTranscript(oOutcome.value.text) : '';
-
-      if (gOutcome.status === 'rejected') firstError = gOutcome.reason;
-      else if (oOutcome.status === 'rejected') firstError = oOutcome.reason;
-
-      const prefersGemini = Boolean(lang?.startsWith('km')) && /[\u1780-\u17FF]/.test(gText);
-      if (prefersGemini && gText) {
-        primaryText = gText;
-        primaryEngine = 'gemini';
-        if (oText && oText !== gText) {
-          secondaryText = oText;
-          secondaryEngine = 'openai';
-        }
-      } else if (oText) {
-        primaryText = oText;
-        primaryEngine = 'openai';
-        if (gText && gText !== oText) {
-          secondaryText = gText;
-          secondaryEngine = 'gemini';
-        }
-      } else if (gText) {
-        primaryText = gText;
-        primaryEngine = 'gemini';
-      }
-    } else if (openAiReady) {
+    // Prefer Gemini for Khmer & bilingual dictation accuracy when available, or OpenAI Whisper
+    if (geminiReady) {
       try {
-        const oRes = await withBudgetTimeout(
-          transcribeAudioWithOpenAi({ audioBase64, mimeType, lang }),
-          9500,
-          'OpenAI Whisper ASR'
-        );
-        primaryText = cleanBilingualTranscript(oRes.text);
-        primaryEngine = 'openai';
+        const result = await transcribeAudioWithGemini({ audioBase64, mimeType, lang });
+        const cleaned = cleanBilingualTranscript(result.text);
+        sendJson(res, 200, {
+          text: cleaned,
+          detectedLang: detectTranscriptLanguage(cleaned),
+          engine: 'gemini',
+        });
+        return;
       } catch (err) {
-        firstError = err;
-      }
-    } else if (geminiReady) {
-      try {
-        const gRes = await withBudgetTimeout(
-          transcribeAudioWithGemini({ audioBase64, mimeType, lang, fast: false }),
-          9500,
-          'Gemini meeting ASR'
-        );
-        primaryText = cleanBilingualTranscript(gRes.text);
-        primaryEngine = 'gemini';
-      } catch (err) {
-        firstError = err;
+        if (!openAiReady) throw err;
       }
     }
 
-    if (!primaryText) {
-      if (firstError) throw firstError;
-      sendJson(res, 200, {
-        text: '',
-        detectedLang: 'en',
-        engine: primaryEngine,
-        enginesUsed: [primaryEngine],
-      });
-      return;
-    }
-
-    let finalText = primaryText;
-    let enginesUsed: CollabEngine[] = [primaryEngine];
-    if (secondaryEngine) enginesUsed.push(secondaryEngine);
-
-    const remainingBudgetMs = 16_000 - (Date.now() - startedAt);
-    if (
-      mode === 'meeting' &&
-      collaborative &&
-      remainingBudgetMs >= 3500 &&
-      (anthropicReady || openAiReady || geminiReady)
-    ) {
-      try {
-        const repaired = await withBudgetTimeout(
-          collaborateTranscriptRepair({
-            primaryTranscript: primaryText,
-            primaryEngine,
-            secondaryTranscript: secondaryText || undefined,
-            secondaryEngine,
-            lang,
-            status: { gemini: geminiReady, openai: openAiReady, anthropic: anthropicReady },
-            cleanFallback: cleanBilingualTranscript,
-            runners: {
-              anthropic: async (sys, input) => {
-                const out = await runAnthropicPrompt({ input, systemInstruction: sys, maxTokens: 3000 });
-                return { text: out.text, model: out.model };
-              },
-              openai: async (sys, input) => {
-                const text = await runOpenAiPrompt({ input, systemInstruction: sys, model: 'gpt-4o' });
-                return { text, model: 'gpt-4o' };
-              },
-              gemini: async (sys, input) => {
-                const text = await runToolPrompt({
-                  slug: 'ai-voice-report',
-                  name: 'Transcript Verifier',
-                  description: sys,
-                  input,
-                  lang,
-                });
-                return { text, model: 'gemini-4-hydrogen' };
-              },
-            },
-          }),
-          Math.min(6000, remainingBudgetMs),
-          'Collaborative transcript polish'
-        );
-        finalText = repaired.text;
-        enginesUsed = repaired.enginesUsed;
-      } catch {
-        // Keep clean primary transcript without failing the request on timeout
-      }
-    }
-
+    const result = await transcribeAudioWithOpenAi({ audioBase64, mimeType, lang });
+    const cleaned = cleanBilingualTranscript(result.text);
     sendJson(res, 200, {
-      text: finalText,
-      detectedLang: detectTranscriptLanguage(finalText),
-      engine: primaryEngine,
-      enginesUsed,
+      text: cleaned,
+      detectedLang: detectTranscriptLanguage(cleaned),
+      engine: 'openai',
     });
   } catch (err) {
     const mapped = mapGeminiError(err);

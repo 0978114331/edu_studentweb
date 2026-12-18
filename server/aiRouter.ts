@@ -3,7 +3,6 @@ export type AiEngine = 'openai' | 'gemini';
 const OPENAI_PRIMARY_TEXT_TOOLS = new Set([
   'ai-math-solver',
   'ai-presentation',
-  'ai-voice-report',
 ]);
 
 const OPENAI_IMAGE_TOOLS = new Set([

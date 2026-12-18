@@ -9,7 +9,7 @@ export interface CutoutResult {
 }
 
 const MEDIAPIPE_WASM_URL =
-  'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.3.0/wasm';
+  'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.4.0/wasm';
 const SELFIE_MODEL_URL =
   'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite';
 
@@ -20,27 +20,15 @@ async function getOrCreateSegmenter(): Promise<ImageSegmenter> {
 
   segmenterPromise = (async () => {
     const vision = await FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_URL);
-    try {
-      return await ImageSegmenter.createFromOptions(vision, {
-        baseOptions: {
-          modelAssetPath: SELFIE_MODEL_URL,
-          delegate: 'GPU',
-        },
-        runningMode: 'IMAGE',
-        outputConfidenceMasks: true,
-        outputCategoryMask: false,
-      });
-    } catch {
-      return await ImageSegmenter.createFromOptions(vision, {
-        baseOptions: {
-          modelAssetPath: SELFIE_MODEL_URL,
-          delegate: 'CPU',
-        },
-        runningMode: 'IMAGE',
-        outputConfidenceMasks: true,
-        outputCategoryMask: false,
-      });
-    }
+    return await ImageSegmenter.createFromOptions(vision, {
+      baseOptions: {
+        modelAssetPath: SELFIE_MODEL_URL,
+        delegate: 'CPU',
+      },
+      runningMode: 'IMAGE',
+      outputConfidenceMasks: true,
+      outputCategoryMask: false,
+    });
   })().catch((err) => {
     segmenterPromise = null;
     throw err;
@@ -156,15 +144,17 @@ export function computeEdgeFallbackMask(
 export async function segmentPortraitForeground(
   sourceImage: HTMLImageElement
 ): Promise<CutoutResult> {
+  const natW = Math.max(1, sourceImage.naturalWidth || sourceImage.width || 1);
+  const natH = Math.max(1, sourceImage.naturalHeight || sourceImage.height || 1);
   const maxDim = 960;
-  const scale = Math.min(1, maxDim / Math.max(sourceImage.naturalWidth, sourceImage.naturalHeight));
-  const width = Math.max(1, Math.round(sourceImage.naturalWidth * scale));
-  const height = Math.max(1, Math.round(sourceImage.naturalHeight * scale));
+  const scale = Math.min(1, maxDim / Math.max(natW, natH));
+  const width = Math.max(1, Math.round(natW * scale));
+  const height = Math.max(1, Math.round(natH * scale));
 
   const workCanvas = document.createElement('canvas');
   workCanvas.width = width;
   workCanvas.height = height;
-  const ctx = workCanvas.getContext('2d');
+  const ctx = workCanvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) {
     throw new Error('Could not acquire 2D canvas context');
   }
@@ -221,7 +211,7 @@ export async function segmentPortraitForeground(
     }
     result.close();
   } catch {
-    // Graceful fallback below
+    segmenterPromise = null;
   }
 
   const imageData = ctx.getImageData(0, 0, width, height);

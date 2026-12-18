@@ -1,18 +1,4 @@
 import { parseSseBuffer } from '@/lib/sseParser';
-import { supabase } from '@/lib/supabase';
-
-async function buildAiRequestHeaders(): Promise<Record<string, string>> {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  try {
-    const { data } = await supabase.auth.getSession();
-    if (data.session?.access_token) {
-      headers.Authorization = `Bearer ${data.session.access_token}`;
-    }
-  } catch {
-    // Continue anonymously if auth session cannot be read
-  }
-  return headers;
-}
 
 export interface AiAttachmentPayload {
   name: string;
@@ -37,12 +23,11 @@ export async function streamAssistantChat(params: {
   };
   signal?: AbortSignal;
   onChunk: (text: string) => void;
-  onMeta?: (meta: { engine?: string; model?: string; fallbackFrom?: string; enginesUsed?: string[] }) => void;
+  onMeta?: (meta: { engine?: string; model?: string; fallbackFrom?: string }) => void;
 }): Promise<void> {
-  const headers = await buildAiRequestHeaders();
   const response = await fetch('/api/ai/chat', {
     method: 'POST',
-    headers,
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       messages: params.messages.map((m) => ({
         role: m.role,
@@ -105,13 +90,8 @@ export async function streamAssistantChat(params: {
       if (evt.error) {
         throw new Error(evt.error);
       }
-      if (evt.engine || evt.model || evt.enginesUsed) {
-        params.onMeta?.({
-          engine: evt.engine,
-          model: evt.model,
-          fallbackFrom: evt.fallbackFrom,
-          enginesUsed: Array.isArray(evt.enginesUsed) ? evt.enginesUsed : undefined,
-        });
+      if (evt.engine || evt.model) {
+        params.onMeta?.({ engine: evt.engine, model: evt.model, fallbackFrom: evt.fallbackFrom });
       }
       if (evt.text) {
         params.onChunk(evt.text);
@@ -125,13 +105,8 @@ export async function streamAssistantChat(params: {
       if (evt.error) {
         throw new Error(evt.error);
       }
-      if (evt.engine || evt.model || evt.enginesUsed) {
-        params.onMeta?.({
-          engine: evt.engine,
-          model: evt.model,
-          fallbackFrom: evt.fallbackFrom,
-          enginesUsed: Array.isArray(evt.enginesUsed) ? evt.enginesUsed : undefined,
-        });
+      if (evt.engine || evt.model) {
+        params.onMeta?.({ engine: evt.engine, model: evt.model, fallbackFrom: evt.fallbackFrom });
       }
       if (evt.text) {
         params.onChunk(evt.text);
@@ -189,10 +164,9 @@ export async function runAiToolDetailed(params: {
   model?: string;
   enginesUsed?: string[];
 }> {
-  const headers = await buildAiRequestHeaders();
   const response = await fetch('/api/ai/tool', {
     method: 'POST',
-    headers,
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       slug: params.slug,
       name: params.name,
@@ -255,16 +229,13 @@ export async function generateAiImage(params: {
   prompt: string;
   size?: '1024x1024' | '1536x1024' | '1024x1536';
   styleHint?: string;
-  slug?: string;
   signal?: AbortSignal;
 }): Promise<{ imageDataUrl: string; revisedPrompt?: string; model: string; engine: string }> {
-  const headers = await buildAiRequestHeaders();
   const response = await fetch('/api/ai/image', {
     method: 'POST',
-    headers,
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       mode: 'generate',
-      slug: params.slug,
       prompt: params.prompt,
       size: params.size ?? '1024x1024',
       styleHint: params.styleHint,
@@ -290,14 +261,14 @@ export async function generateAiImage(params: {
   }
 
   if (!payload.imageDataUrl) {
-    throw new Error('The image generation service did not return an image.');
+    throw new Error('OpenAI did not return an image.');
   }
 
   return {
     imageDataUrl: payload.imageDataUrl,
     revisedPrompt: payload.revisedPrompt,
-    model: payload.model ?? 'studio-image',
-    engine: payload.engine ?? 'cloud',
+    model: payload.model ?? 'gpt-image-2.5-flare',
+    engine: payload.engine ?? 'openai',
   };
 }
 
@@ -313,14 +284,18 @@ export async function runVirtualTryOn(params: {
   sizeLabel: string;
   mode?: 'tryon' | 'retouch';
   signal?: AbortSignal;
-}): Promise<{ imageDataUrl: string; model: string; engine: string; fallbackFrom?: string }> {
-  const headers = await buildAiRequestHeaders();
+}): Promise<{
+  imageDataUrl: string;
+  model: string;
+  engine: string;
+  fallbackFrom?: string;
+  cloudFallback?: boolean;
+}> {
   const response = await fetch('/api/ai/image', {
     method: 'POST',
-    headers,
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       mode: params.mode ?? 'tryon',
-      slug: 'photo-studio',
       personDataUrl: params.personDataUrl,
       outfitDataUrl: params.outfitDataUrl,
       outfitDescription: params.outfitDescription,
@@ -344,6 +319,7 @@ export async function runVirtualTryOn(params: {
     model?: string;
     engine?: string;
     fallbackFrom?: string;
+    cloudFallback?: boolean;
     error?: string;
   };
 
@@ -357,9 +333,10 @@ export async function runVirtualTryOn(params: {
 
   return {
     imageDataUrl: payload.imageDataUrl,
-    model: payload.model ?? 'studio-ai',
+    model: payload.model ?? 'cloud-studio-v1',
     engine: payload.engine ?? 'cloud',
     fallbackFrom: payload.fallbackFrom,
+    cloudFallback: Boolean(payload.cloudFallback),
   };
 }
 
@@ -367,85 +344,32 @@ export async function transcribeVoiceAudio(params: {
   audioBase64: string;
   mimeType: string;
   lang?: string;
-  collaborative?: boolean;
-  mode?: 'dictation' | 'meeting';
-  toolSlug?: string;
-  signal?: AbortSignal;
-}): Promise<{
-  text: string;
-  engine: string;
-  enginesUsed?: string[];
-  detectedLang?: 'en' | 'km' | 'bilingual';
-}> {
-  const { signal: externalSignal, ...requestBody } = params;
-  const maxAttempts = 2;
+}): Promise<{ text: string; engine: string; detectedLang?: 'en' | 'km' | 'bilingual' }> {
+  const response = await fetch('/api/ai/transcribe', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
 
-  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    const controller = new AbortController();
-    const timeoutId = globalThis.setTimeout(() => controller.abort(), 22_000);
-    const onExternalAbort = () => controller.abort();
-    externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
-
-    try {
-      const headers = await buildAiRequestHeaders();
-      const response = await fetch('/api/ai/transcribe', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(requestBody),
-        signal: controller.signal,
-      });
-
-      if (
-        attempt < maxAttempts &&
-        (response.status === 502 || response.status === 503 || response.status === 504)
-      ) {
-        await new Promise((r) => setTimeout(r, 400));
-        continue;
-      }
-
-      const contentType = response.headers.get('content-type') ?? '';
-      if (!contentType.includes('application/json')) {
-        if (response.status === 413) {
-          throw new Error('Audio clip is too large for a single upload. Please record a shorter clip or split the audio.');
-        }
-        throw new Error(`Voice transcription endpoint returned status ${response.status}.`);
-      }
-
-      const payload = (await response.json().catch(() => ({}))) as {
-        text?: string;
-        engine?: string;
-        enginesUsed?: string[];
-        detectedLang?: 'en' | 'km' | 'bilingual';
-        error?: string;
-      };
-
-      if (!response.ok) {
-        throw new Error(payload.error || `Voice transcription failed (${response.status})`);
-      }
-
-      return {
-        text: payload.text ?? '',
-        engine: payload.engine ?? 'gemini',
-        enginesUsed: Array.isArray(payload.enginesUsed) ? payload.enginesUsed : undefined,
-        detectedLang: payload.detectedLang,
-      };
-    } catch (err) {
-      if (externalSignal?.aborted) {
-        throw err;
-      }
-      if (attempt < maxAttempts && err instanceof Error && err.name === 'AbortError') {
-        await new Promise((r) => setTimeout(r, 400));
-        continue;
-      }
-      if (err instanceof Error && err.name === 'AbortError') {
-        throw new Error('Voice transcription timed out. Please try a shorter audio clip.');
-      }
-      throw err;
-    } finally {
-      globalThis.clearTimeout(timeoutId);
-      externalSignal?.removeEventListener('abort', onExternalAbort);
-    }
+  const contentType = response.headers.get('content-type') ?? '';
+  if (!contentType.includes('application/json')) {
+    throw new Error('Voice transcription endpoint is unavailable.');
   }
 
-  throw new Error('Voice transcription failed.');
+  const payload = (await response.json().catch(() => ({}))) as {
+    text?: string;
+    engine?: string;
+    detectedLang?: 'en' | 'km' | 'bilingual';
+    error?: string;
+  };
+
+  if (!response.ok) {
+    throw new Error(payload.error || `Voice transcription failed (${response.status})`);
+  }
+
+  return {
+    text: payload.text ?? '',
+    engine: payload.engine ?? 'gemini',
+    detectedLang: payload.detectedLang,
+  };
 }

@@ -1,10 +1,5 @@
 import process from 'node:process';
-import {
-  GoogleGenAI,
-  Modality,
-  type GenerateContentResponse,
-  type LiveServerMessage,
-} from '@google/genai';
+import { GoogleGenAI, type GenerateContentResponse } from '@google/genai';
 import {
   buildChatContents,
   buildGeminiParts,
@@ -19,31 +14,11 @@ import {
 
 const MODEL_CANDIDATES = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-2.5-flash'] as const;
 const TRANSCRIBE_MODEL_CANDIDATES = [
-  'gemini-3.5-flash-lite',
+  'gemini-3.5-transcribe',
   'gemini-4-hydrogen',
+  'gemini-3.5-flash-lite',
+  'gemini-2.5-flash',
 ] as const;
-
-const NON_SPEECH_NOISE_RE =
-  /^(?:<noise>|\[noise\]|\(noise\)|<silence>|\[silence\]|\(silence\)|\[music\]|\(music\)|\[no speech\]|\(no speech\)|no speech detected\.?)$/i;
-
-function sanitizeTranscribedSpeech(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed || NON_SPEECH_NOISE_RE.test(trimmed)) return '';
-  if (/^there is no speech in the audio/i.test(trimmed)) return '';
-  return trimmed;
-}
-
-function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  return Promise.race([
-    promise.finally(() => {
-      if (timer) clearTimeout(timer);
-    }),
-    new Promise<T>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
-    }),
-  ]);
-}
 
 function isAuthOrConfigError(err: unknown): boolean {
   const msg = (err instanceof Error ? err.message : String(err ?? '')).toUpperCase();
@@ -76,61 +51,6 @@ function getClient(): GoogleGenAI {
       headers: {
         'User-Agent': 'aistudio-build',
       },
-    },
-  });
-}
-
-let cachedLiveAi: { key: string; client: GoogleGenAI } | null = null;
-
-// Live API (BidiGenerateContent) requires v1beta; @google/genai 3.x defaults to v1.
-function getLiveClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) {
-    throw new Error('GEMINI_API_KEY_MISSING');
-  }
-  if (!cachedLiveAi || cachedLiveAi.key !== apiKey) {
-    cachedLiveAi = {
-      key: apiKey,
-      client: new GoogleGenAI({
-        apiKey,
-        apiVersion: 'v1beta',
-        httpOptions: {
-          headers: {
-            'User-Agent': 'aistudio-build',
-          },
-        },
-      }),
-    };
-  }
-  return cachedLiveAi.client;
-}
-
-export async function createLiveTranscribeSession(params: {
-  languageCodes?: string[];
-  onOpen?: () => void;
-  onMessage: (message: LiveServerMessage) => void;
-  onError?: (err: unknown) => void;
-  onClose?: (event?: { code?: number; reason?: string }) => void;
-}) {
-  const liveAi = getLiveClient();
-  const codes =
-    Array.isArray(params.languageCodes) && params.languageCodes.length > 0
-      ? params.languageCodes
-      : ['km-KH', 'en-US'];
-
-  return liveAi.live.connect({
-    model: 'gemini-3.5-transcribe-live',
-    config: {
-      responseModalities: [Modality.TEXT],
-      inputAudioTranscription: {
-        languageCodes: codes,
-      },
-    },
-    callbacks: {
-      onopen: params.onOpen,
-      onmessage: params.onMessage,
-      onerror: params.onError,
-      onclose: params.onClose,
     },
   });
 }
@@ -347,42 +267,34 @@ export async function transcribeAudioWithGemini(params: {
   audioBase64: string;
   mimeType: string;
   lang?: string;
-  fast?: boolean;
 }): Promise<{ text: string; model: string }> {
   const ai = getClient();
   const safeMime = normalizeAudioMimeType(params.mimeType);
   const hint =
-    'Listen carefully and transcribe ONLY the clearest, loudest foreground primary speaker verbatim; ignore faint distant background voices and room noise. The speaker may speak Khmer, English, or switch between Khmer and English in the same sentence. Write Khmer words accurately in connected native Khmer script (អក្សរខ្មែរ) and English words in English. NEVER output Thai script (ภาษาไทย) or misread Khmer speech as Thai. Preserve technical terms, numbers, and mixed phrases naturally without translating or romanizing. If the clip contains only silence or faint non-speech noise, return empty text. Return ONLY the exact spoken words with no explanation or quotes.';
-
-  const candidates = params.fast
-    ? (['gemini-3.5-flash-lite'] as const)
-    : TRANSCRIBE_MODEL_CANDIDATES;
-  const perAttemptMs = params.fast ? 5500 : 8500;
+    'Listen carefully and transcribe the spoken audio verbatim. The speaker may speak Khmer, English, or switch between Khmer and English in the same sentence. Write Khmer words accurately in native Khmer script (អក្សរខ្មែរ) and English words in English. NEVER output Thai script (ภาษาไทย) or misread Khmer speech as Thai. Preserve technical terms, numbers, and mixed phrases naturally without translating or romanizing. Return ONLY the exact transcribed text with no explanation or quotes.';
 
   let lastError: unknown;
-  for (const candidateModel of candidates) {
+  for (const candidateModel of TRANSCRIBE_MODEL_CANDIDATES) {
     try {
-      const response = await withTimeout(
-        ai.models.generateContent({
-          model: candidateModel,
-          contents: {
-            parts: [
-              {
-                inlineData: {
-                  mimeType: safeMime,
-                  data: params.audioBase64,
-                },
+      const response = await ai.models.generateContent({
+        model: candidateModel,
+        contents: {
+          parts: [
+            {
+              inlineData: {
+                mimeType: safeMime,
+                data: params.audioBase64,
               },
-              { text: hint },
-            ],
-          },
-        }),
-        perAttemptMs,
-        `Gemini transcribe (${candidateModel})`
-      );
-      const rawText = extractResponseText(response);
-      const text = sanitizeTranscribedSpeech(rawText);
-      return { text, model: candidateModel };
+            },
+            { text: hint },
+          ],
+        },
+      });
+      const text = extractResponseText(response).trim();
+      if (text) {
+        return { text, model: candidateModel };
+      }
+      lastError = new Error('No speech detected in the audio.');
     } catch (err) {
       lastError = err;
       if (isAuthOrConfigError(err)) {
@@ -391,6 +303,9 @@ export async function transcribeAudioWithGemini(params: {
     }
   }
 
+  if (lastError instanceof Error && lastError.message === 'No speech detected in the audio.') {
+    return { text: '', model: TRANSCRIBE_MODEL_CANDIDATES[0] };
+  }
   throw lastError ?? new Error('Audio transcription failed.');
 }
 
@@ -452,13 +367,13 @@ export async function generateGeminiImage(params: {
       if (extracted) {
         return { ...extracted, model };
       }
-      lastError = new Error('Studio image model returned no image.');
+      lastError = new Error('Gemini image model returned no image.');
     } catch (err) {
       lastError = err;
       if (isAuthOrConfigError(err)) throw err;
     }
   }
-  throw lastError ?? new Error('Image generation failed.');
+  throw lastError ?? new Error('Gemini image generation failed.');
 }
 
 export async function virtualTryOnGemini(params: {
@@ -476,7 +391,7 @@ export async function virtualTryOnGemini(params: {
   const ai = getClient();
   const personPart = parseDataUrlParts(params.personDataUrl);
   if (!personPart) {
-    throw new Error('Invalid portrait image provided for Photo Studio.');
+    throw new Error('Invalid portrait image provided for Gemini Photo Studio.');
   }
 
   const outfitPart = params.outfitDataUrl ? parseDataUrlParts(params.outfitDataUrl) : null;
@@ -507,10 +422,6 @@ export async function virtualTryOnGemini(params: {
     'STUDIO ENHANCEMENT: Fix phone-camera glare or uneven shadows with balanced softbox front lighting, clean posture symmetry, and sharp focus.',
   ];
 
-  if (params.bodyShapeDescription) {
-    instructions.push(`BODY FIT: Fit the torso, shoulders, and collar proportion cleanly as a ${params.bodyShapeDescription}.`);
-  }
-
   if (params.outfitDescription && params.mode !== 'retouch') {
     if (outfitRefLabel) {
       instructions.push(
@@ -523,6 +434,12 @@ export async function virtualTryOnGemini(params: {
     }
   } else {
     instructions.push('Ensure clothing appears neat, pressed, and studio-ready.');
+  }
+
+  if (params.bodyShapeDescription) {
+    instructions.push(
+      `BODY PROPORTION & FIT: Tailor the shoulders and torso fit cleanly to a ${params.bodyShapeDescription} build while keeping facial structure untouched.`
+    );
   }
 
   if (params.hairstyleDescription) {
@@ -546,7 +463,7 @@ export async function virtualTryOnGemini(params: {
   }
 
   instructions.push(
-    `BACKGROUND: Replace the entire background cleanly with an even, smooth solid studio backdrop in exact hex color ${params.bgHex} with clean hair-edge separation.`
+    `BACKGROUND: Ensure the background is completely smooth and even solid studio backdrop in exact hex color ${params.bgHex} with clean hair-edge separation.`
   );
 
   parts.push({ text: instructions.join(' ') });
@@ -565,13 +482,13 @@ export async function virtualTryOnGemini(params: {
       if (extracted) {
         return { imageDataUrl: extracted.imageDataUrl, model };
       }
-      lastError = new Error('Studio image editor returned an empty image.');
+      lastError = new Error('Gemini studio editor returned an empty image.');
     } catch (err) {
       lastError = err;
       if (isAuthOrConfigError(err)) throw err;
     }
   }
 
-  throw lastError ?? new Error('Photo studio image processing failed.');
+  throw lastError ?? new Error('Gemini Cloud photo studio processing failed.');
 }
 

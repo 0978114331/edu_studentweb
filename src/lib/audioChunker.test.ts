@@ -7,7 +7,6 @@ import {
   computeChunkSampleRanges,
   downsampleToMono16k,
   encodeMonoPcmWav,
-  normalizeQuietAudioSamples,
 } from './audioChunker';
 
 test('audio limits allow up to 60 MB long meetings while chunking under 3.2 MB', () => {
@@ -41,15 +40,4 @@ test('encodeMonoPcmWav emits a valid RIFF/WAVE PCM16 header and payload size', (
   const waveText = String.fromCharCode(wav[8], wav[9], wav[10], wav[11]);
   assert.equal(headerText, 'RIFF');
   assert.equal(waveText, 'WAVE');
-});
-
-test('normalizeQuietAudioSamples amplifies faint distant voice without clipping and skips digital silence', () => {
-  const faint = new Int16Array([0, 1200, -1500, 3000, -4000]);
-  const boosted = normalizeQuietAudioSamples(faint);
-  assert.equal(boosted[0], 0);
-  assert.ok(Math.abs(boosted[4]) >= 22000 && Math.abs(boosted[4]) <= 32767);
-
-  const silence = new Int16Array([0, 10, -12, 5]);
-  const keptSilence = normalizeQuietAudioSamples(silence);
-  assert.deepEqual(Array.from(keptSilence), Array.from(silence));
 });

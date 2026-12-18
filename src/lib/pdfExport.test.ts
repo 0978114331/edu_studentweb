@@ -1,21 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  buildPdfFromJpegPages,
-  formatInlineForPlainLine,
-  parsePresentationSlides,
-} from './pdfExport.ts';
-
-test('formatInlineForPlainLine strips LaTeX delimiters and formats readable math operations cleanly', () => {
-  const rendered = formatInlineForPlainLine(
-    'Solve **Step 1**: $x = \\frac{15 - 5}{2} = 5$ and $\\sqrt{x^2 + 1} \\implies y_1 \\geq 0$'
-  );
-  assert.ok(!rendered.includes('$'));
-  assert.ok(!rendered.includes('\\frac'));
-  assert.ok(!rendered.includes('\\sqrt'));
-  assert.ok(rendered.includes('(15 - 5)/2'));
-  assert.ok(rendered.includes('√(x² + 1)'));
-});
+import { buildPdfFromJpegPages, parsePresentationSlides } from './pdfExport.ts';
 
 test('parsePresentationSlides extracts numbered slides, bullets, and speaker notes', () => {
   const md = [
