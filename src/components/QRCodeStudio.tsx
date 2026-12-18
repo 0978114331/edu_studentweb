@@ -108,30 +108,25 @@ export default function QRCodeStudio() {
   ];
 
   return (
-      <div className="relative overflow-hidden rounded-3xl border border-brand-100 dark:border-brand-900/60 bg-gradient-to-br from-brand-50 via-white to-indigo-50 dark:from-brand-950/40 dark:via-slate-900 dark:to-indigo-950/30 p-5 sm:p-8 lg:p-10">
+      <div className="relative overflow-hidden">
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute -right-20 -top-20 h-64 w-64 rounded-full bg-brand-300/20 blur-3xl"
+          className="pointer-events-none absolute -right-20 -top-20 h-64 w-64 rounded-full"
         />
         <div className="relative">
           <div className="max-w-2xl mb-7">
-            <div className="inline-flex items-center gap-2 rounded-full bg-brand-100/80 dark:bg-brand-900/50 px-3 py-1 text-xs font-bold uppercase tracking-wide text-brand-700 dark:text-brand-300">
+            <div className="inline-flex items-center gap-2 rounded-full  px-3 py-1 text-xs font-bold uppercase tracking-wide text-brand-700 dark:text-brand-300">
               <QrCode className="h-4 w-4" />
               {isKm ? 'ឧបករណ៍ឥតគិតថ្លៃ' : 'Free online tool'}
             </div>
             <h2 className="mt-3 text-2xl sm:text-3xl font-extrabold tracking-tight">
-              {isKm ? 'បង្កើត QR Code ផ្ទាល់ខ្លួន' : 'Create a QR code that stands out'}
+              {isKm ? 'បង្កើត QR Code' : 'Create a QR code'}
             </h2>
-            <p className="mt-2 text-sm sm:text-base text-slate-600 dark:text-slate-300">
-              {isKm
-                ? 'បង្កើតតំណភ្ជាប់ អត្ថបទ ឬ Wi-Fi QR code ហើយកែពណ៌តាមចិត្ត។'
-                : 'Make a QR code for a link, a message, or Wi-Fi. Customize the colors and download it as a PNG.'}
-            </p>
           </div>
 
-          <div className="grid lg:grid-cols-[1fr_320px] gap-5 lg:gap-7 items-stretch">
-            <div className="rounded-2xl bg-white/90 dark:bg-slate-900/90 p-4 sm:p-6 shadow-sm">
-              <div className="flex flex-wrap gap-2 mb-5" role="tablist" aria-label={isKm ? 'ប្រភេទ QR code' : 'QR code type'}>
+          <div className="grid lg:grid-cols-[1fr_320px] gap-5 lg:gap-7 items-stretch p-5  rounded-xl bg-white/90 dark:bg-slate-900/90 ">
+            <div className="rounded-2xl  sm:p-6 shadow-sm">
+              <div className="flex flex-wrap gap-2 mb-5 " role="tablist" aria-label={isKm ? 'ប្រភេទ QR code' : 'QR code type'}>
                 {modes.map(({ key, label, icon: Icon }) => (
                   <button
                     key={key}
