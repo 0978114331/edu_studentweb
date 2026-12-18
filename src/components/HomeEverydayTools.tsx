@@ -80,7 +80,7 @@ export default function HomeEverydayTools() {
 
   return (
     <>
-    <section className="section py-10 sm:py-14">
+    <section className=" py-10 sm:py-14">
 
       <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
