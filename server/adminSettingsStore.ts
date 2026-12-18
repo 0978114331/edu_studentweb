@@ -1,0 +1,383 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import process from 'node:process';
+import {
+  DEFAULT_ADMIN_PLATFORM_SETTINGS,
+  canUserAccessTool,
+  normalizeAdminToolSettings,
+  parseAdminSettingsFromJson,
+  sanitizePublicToolSettings,
+  type AdminPlatformSettings,
+  type PublicToolSettings,
+} from '../src/lib/toolPermissions.ts';
+import { getEffectiveDailyQuota, type EffectiveQuotaResult } from '../src/lib/subscriptionEngine.ts';
+import type { Profile } from '../src/lib/supabase.ts';
+
+const DATA_DIR = path.resolve(process.cwd(), '.data');
+const SETTINGS_FILE_PATH = path.resolve(DATA_DIR, 'admin-tool-settings.json');
+const USAGE_FILE_PATH = path.resolve(DATA_DIR, 'daily-usage-counts.json');
+
+interface DailyUsageStore {
+  date: string;
+  counts: Record<string, number>;
+}
+
+export interface VerifiedCaller {
+  authenticated: boolean;
+  userId: string | null;
+  role: string | null;
+  profile: Pick<Profile, 'plan' | 'role' | 'pro_expires_at' | 'pro_daily_limit'> | null;
+  bearerToken: string | null;
+}
+
+let cachedSettings: AdminPlatformSettings | null = null;
+let lastSupabaseReadMs = 0;
+
+function getTodayUtcDate(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function getSupabaseEnv(): { url: string; anonKey: string } | null {
+  const url = (process.env.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const anonKey = (process.env.VITE_SUPABASE_ANON_KEY || '').trim();
+  if (!url || !anonKey) return null;
+  return { url, anonKey };
+}
+
+function ensureDataDir(): void {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+}
+
+export function loadLocalAdminSettings(): AdminPlatformSettings {
+  if (cachedSettings) return cachedSettings;
+  try {
+    if (fs.existsSync(SETTINGS_FILE_PATH)) {
+      const raw = fs.readFileSync(SETTINGS_FILE_PATH, 'utf8');
+      cachedSettings = parseAdminSettingsFromJson(raw);
+      return cachedSettings;
+    }
+  } catch {
+    // Fallback to defaults if disk read fails
+  }
+  cachedSettings = { ...DEFAULT_ADMIN_PLATFORM_SETTINGS };
+  return cachedSettings;
+}
+
+export function saveLocalAdminSettings(next: AdminPlatformSettings): AdminPlatformSettings {
+  const normalized = normalizeAdminToolSettings({
+    ...next,
+    updatedAt: next.updatedAt || new Date().toISOString(),
+  });
+  cachedSettings = normalized;
+  try {
+    ensureDataDir();
+    fs.writeFileSync(SETTINGS_FILE_PATH, JSON.stringify(normalized, null, 2), 'utf8');
+  } catch {
+    // Keep in memory if filesystem is read-only (e.g. serverless)
+  }
+  return normalized;
+}
+
+export async function getAuthoritativeAdminSettings(forceRefresh = false): Promise<AdminPlatformSettings> {
+  const local = loadLocalAdminSettings();
+  const supa = getSupabaseEnv();
+  if (!supa) return local;
+
+  const nowMs = Date.now();
+  if (!forceRefresh && nowMs - lastSupabaseReadMs < 5_000 && cachedSettings) {
+    return cachedSettings;
+  }
+
+  try {
+    lastSupabaseReadMs = nowMs;
+    const queryUrl = `${supa.url}/rest/v1/site_content?section=eq.admin&key=eq.tool_settings&select=value_en&limit=1`;
+    const res = await fetch(queryUrl, {
+      headers: {
+        apikey: supa.anonKey,
+        Authorization: `Bearer ${supa.anonKey}`,
+      },
+      signal: AbortSignal.timeout(2500),
+    });
+    if (res.ok) {
+      const rows = (await res.json()) as Array<{ value_en?: string }>;
+      if (Array.isArray(rows) && rows[0]?.value_en) {
+        const parsed = parseAdminSettingsFromJson(rows[0].value_en);
+        cachedSettings = parsed;
+        return parsed;
+      }
+    }
+  } catch {
+    // Fall back gracefully to local cache
+  }
+  return local;
+}
+
+export async function syncAdminSettingsToSupabase(
+  settings: AdminPlatformSettings,
+  bearerToken: string
+): Promise<void> {
+  const supa = getSupabaseEnv();
+  if (!supa || !bearerToken) return;
+
+  try {
+    const serialized = JSON.stringify(normalizeAdminToolSettings(settings));
+    await fetch(`${supa.url}/rest/v1/site_content?on_conflict=section,key`, {
+      method: 'POST',
+      headers: {
+        apikey: supa.anonKey,
+        Authorization: `Bearer ${bearerToken}`,
+        'Content-Type': 'application/json',
+        Prefer: 'resolution=merge-duplicates',
+      },
+      body: JSON.stringify([
+        {
+          section: 'admin',
+          key: 'tool_settings',
+          value_en: serialized,
+          value_km: serialized,
+        },
+      ]),
+      signal: AbortSignal.timeout(4000),
+    });
+  } catch {
+    // Local file store remains updated even if Supabase mirror fails transiently
+  }
+}
+
+export function extractBearerToken(
+  headers: Record<string, string | string[] | undefined>
+): string | null {
+  const raw = headers.authorization;
+  const headerStr = Array.isArray(raw) ? raw[0] : raw;
+  if (!headerStr || typeof headerStr !== 'string') return null;
+  const match = headerStr.match(/^Bearer\s+(.+)$/i);
+  return match?.[1]?.trim() || null;
+}
+
+export async function verifyCallerIdentity(
+  headers: Record<string, string | string[] | undefined>
+): Promise<VerifiedCaller> {
+  const token = extractBearerToken(headers);
+  if (!token) {
+    return { authenticated: false, userId: null, role: null, profile: null, bearerToken: null };
+  }
+
+  const supa = getSupabaseEnv();
+  if (supa) {
+    try {
+      const userRes = await fetch(`${supa.url}/auth/v1/user`, {
+        headers: {
+          apikey: supa.anonKey,
+          Authorization: `Bearer ${token}`,
+        },
+        signal: AbortSignal.timeout(3500),
+      });
+      if (!userRes.ok) {
+        return { authenticated: false, userId: null, role: null, profile: null, bearerToken: null };
+      }
+      const userData = (await userRes.json()) as { id?: string };
+      const userId = typeof userData?.id === 'string' ? userData.id : null;
+      if (!userId) {
+        return { authenticated: false, userId: null, role: null, profile: null, bearerToken: null };
+      }
+
+      const profileRes = await fetch(
+        `${supa.url}/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}&select=id,role,plan,pro_expires_at,pro_daily_limit&limit=1`,
+        {
+          headers: {
+            apikey: supa.anonKey,
+            Authorization: `Bearer ${token}`,
+          },
+          signal: AbortSignal.timeout(3500),
+        }
+      );
+      if (profileRes.ok) {
+        const rows = (await profileRes.json()) as Array<
+          Pick<Profile, 'plan' | 'role' | 'pro_expires_at' | 'pro_daily_limit'>
+        >;
+        const prof = rows?.[0] ?? null;
+        return {
+          authenticated: true,
+          userId,
+          role: prof?.role ?? 'user',
+          profile: prof,
+          bearerToken: token,
+        };
+      }
+      return {
+        authenticated: true,
+        userId,
+        role: 'user',
+        profile: null,
+        bearerToken: token,
+      };
+    } catch {
+      return { authenticated: false, userId: null, role: null, profile: null, bearerToken: null };
+    }
+  }
+
+  // Preview/local mock mode (strictly active ONLY when Supabase env vars are absent)
+  if (token.startsWith('mock-access-token-')) {
+    const userId = token.slice('mock-access-token-'.length).trim();
+    if (!userId) {
+      return { authenticated: false, userId: null, role: null, profile: null, bearerToken: null };
+    }
+    const rawCode = headers['x-admin-code'];
+    const adminCodeHeader = Array.isArray(rawCode) ? rawCode[0] : rawCode;
+    const configuredAdminCode = (process.env.ADMIN_ACCESS_CODE || 'EDU-ADMIN-2026').trim();
+    const isSeededAdmin = userId === 'user-admin-1';
+    const hasValidAdminCode =
+      typeof adminCodeHeader === 'string' &&
+      configuredAdminCode.length > 0 &&
+      adminCodeHeader.trim() === configuredAdminCode;
+
+    const role = isSeededAdmin || hasValidAdminCode ? 'admin' : 'user';
+    return {
+      authenticated: true,
+      userId,
+      role,
+      profile: {
+        plan: role === 'admin' ? 'pro' : 'free',
+        role: role as Profile['role'],
+        pro_expires_at: null,
+        pro_daily_limit: null,
+      },
+      bearerToken: token,
+    };
+  }
+
+  return { authenticated: false, userId: null, role: null, profile: null, bearerToken: null };
+}
+
+export async function isCallerAuthorizedAdmin(
+  headers: Record<string, string | string[] | undefined>
+): Promise<{ ok: true; caller: VerifiedCaller } | { ok: false; status: number; error: string }> {
+  const caller = await verifyCallerIdentity(headers);
+  if (!caller.authenticated) {
+    return { ok: false, status: 401, error: 'Authentication required for admin settings.' };
+  }
+  if (caller.role !== 'admin') {
+    return { ok: false, status: 403, error: 'Administrator access is required.' };
+  }
+  return { ok: true, caller };
+}
+
+export async function getPublicSettingsForCaller(
+  headers: Record<string, string | string[] | undefined>
+): Promise<PublicToolSettings> {
+  const settings = await getAuthoritativeAdminSettings();
+  const caller = await verifyCallerIdentity(headers);
+  return sanitizePublicToolSettings(settings, caller.userId);
+}
+
+export async function checkToolPermissionOnServer(
+  slug: string | null,
+  headers: Record<string, string | string[] | undefined>
+): Promise<{ allowed: true; caller: VerifiedCaller; settings: AdminPlatformSettings } | { allowed: false; status: number; code: string; error: string }> {
+  const settings = await getAuthoritativeAdminSettings();
+  const caller = await verifyCallerIdentity(headers);
+  if (slug && !canUserAccessTool(slug, settings, caller.role)) {
+    return {
+      allowed: false,
+      status: 403,
+      code: 'TOOL_DISABLED',
+      error: 'This AI tool is currently disabled by the administrator.',
+    };
+  }
+  return { allowed: true, caller, settings };
+}
+
+function loadDailyUsageStore(): DailyUsageStore {
+  const today = getTodayUtcDate();
+  try {
+    if (fs.existsSync(USAGE_FILE_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(USAGE_FILE_PATH, 'utf8')) as DailyUsageStore;
+      if (parsed && parsed.date === today && parsed.counts && typeof parsed.counts === 'object') {
+        return parsed;
+      }
+    }
+  } catch {
+    // Reset cleanly on parse/read failure
+  }
+  return { date: today, counts: {} };
+}
+
+function saveDailyUsageStore(store: DailyUsageStore): void {
+  try {
+    ensureDataDir();
+    fs.writeFileSync(USAGE_FILE_PATH, JSON.stringify(store), 'utf8');
+  } catch {
+    // Ignore read-only filesystem gracefully
+  }
+}
+
+export function checkAndConsumeServerQuota(params: {
+  caller: VerifiedCaller;
+  slug: string | null;
+  settings: AdminPlatformSettings;
+}): { allowed: true; quota: EffectiveQuotaResult } | { allowed: false; status: number; code: string; error: string } {
+  const { caller, slug, settings } = params;
+  if (caller.role === 'admin') {
+    return {
+      allowed: true,
+      quota: getEffectiveDailyQuota({
+        profile: caller.profile,
+        usedToday: 0,
+      }),
+    };
+  }
+
+  const userKey = caller.userId;
+  if (!userKey) {
+    // Unauthenticated preview guests: check tool/default limits only via frontend usage logs, do not lock on null userId unless explicitly desired
+    return {
+      allowed: true,
+      quota: getEffectiveDailyQuota({
+        profile: null,
+        defaultFreeDailyLimit: settings.defaultDailyLimit,
+        adminToolDailyLimit: slug ? (settings.toolDailyLimits[slug] ?? null) : null,
+        usedToday: 0,
+      }),
+    };
+  }
+
+  const store = loadDailyUsageStore();
+  const usedToday = Number(store.counts[userKey] ?? 0);
+  const userDailyLimit = settings.userDailyLimits[userKey] ?? null;
+  const adminToolDailyLimit = slug ? (settings.toolDailyLimits[slug] ?? null) : null;
+
+  const quota = getEffectiveDailyQuota({
+    profile: caller.profile,
+    defaultFreeDailyLimit: settings.defaultDailyLimit,
+    adminToolDailyLimit,
+    userDailyLimit,
+    usedToday,
+  });
+
+  if (quota.hasConfiguredLimit && quota.reachedLimit) {
+    return {
+      allowed: false,
+      status: 429,
+      code: 'DAILY_LIMIT_REACHED',
+      error: `Daily usage limit (${quota.limit}) reached for today.`,
+    };
+  }
+
+  store.counts[userKey] = usedToday + 1;
+  saveDailyUsageStore(store);
+
+  return { allowed: true, quota };
+}
+
+export function resetServerStoreForTests(): void {
+  cachedSettings = null;
+  lastSupabaseReadMs = 0;
+  try {
+    if (fs.existsSync(SETTINGS_FILE_PATH)) fs.unlinkSync(SETTINGS_FILE_PATH);
+    if (fs.existsSync(USAGE_FILE_PATH)) fs.unlinkSync(USAGE_FILE_PATH);
+  } catch {
+    // Ignore
+  }
+}

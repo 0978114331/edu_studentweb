@@ -38,6 +38,7 @@ import {
   STUDIO_AUTO_ENHANCE_TONE,
   applyStageDragDelta,
   buildOutfitGarmentCanvas,
+  canExecutePhotoStudioGeneration,
   computeCoverDrawRect,
   computeOutfitOverlayRect,
   computePrintSheet8Grid,
@@ -77,6 +78,7 @@ import {
 import { runVirtualTryOn } from '@/lib/aiClient';
 import { formatFriendlyAiError } from '@/lib/toolPrompts';
 import { getEffectiveDailyQuota } from '@/lib/subscriptionEngine';
+import { useToolPermissions } from '@/lib/useToolPermissions';
 
 type ToolMode = 'locked' | 'erase' | 'restore';
 type StudioTabId = 'outfits' | 'hairstyle' | 'glasses' | 'frame';
@@ -238,6 +240,11 @@ export default function PhotoStudioPage() {
   );
   const [usageToday, setUsageToday] = useState<number>(0);
   const [quotaError, setQuotaError] = useState<string | null>(null);
+  const [hasUploadedPhoto, setHasUploadedPhoto] = useState<boolean>(false);
+  const [uploadWarning, setUploadWarning] = useState<string | null>(null);
+  const [historyDeleteTarget, setHistoryDeleteTarget] = useState<StudioHistoryItem | null>(null);
+  const { canAccessTool, getQuotaParamsForTool } = useToolPermissions();
+  const isPhotoStudioAllowed = canAccessTool('photo-studio');
 
   const [sourceImg, setSourceImg] = useState<HTMLImageElement | null>(null);
   const [sourceName, setSourceName] = useState<string>('sample-man');
@@ -312,20 +319,21 @@ export default function PhotoStudioPage() {
     [bodyShapeId]
   );
 
-  // Close active node popover or confirm modal on Escape
+  // Close active node popover, confirm modal, or history delete dialog on Escape
   useEffect(() => {
-    if (!activeNodePopover && !confirmGenerateOpen) return;
+    if (!activeNodePopover && !confirmGenerateOpen && !historyDeleteTarget) return;
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setActiveNodePopover(null);
         setConfirmGenerateOpen(false);
+        setHistoryDeleteTarget(null);
       }
     };
     document.addEventListener('keydown', handleEsc);
     return () => {
       document.removeEventListener('keydown', handleEsc);
     };
-  }, [activeNodePopover, confirmGenerateOpen]);
+  }, [activeNodePopover, confirmGenerateOpen, historyDeleteTarget]);
 
   // Real progress indicator tracking active studio AI jobs
   useEffect(() => {
@@ -356,19 +364,23 @@ export default function PhotoStudioPage() {
   const hasGlassesActive = glassesId !== 'none';
   const hasHairstyleActive = hairstyleId !== 'none';
 
-  const freeQuotaLimit = Math.max(0, Number(studioTool?.usage_limit_free ?? 5));
+  const studioQuotaParams = useMemo(
+    () => getQuotaParamsForTool('photo-studio'),
+    [getQuotaParamsForTool]
+  );
   const quotaState = useMemo(
     () =>
       getEffectiveDailyQuota({
         profile,
-        toolLimitFree: freeQuotaLimit || 5,
+        ...studioQuotaParams,
+        toolLimitFree: null,
         usedToday: usageToday,
       }),
-    [freeQuotaLimit, profile, usageToday]
+    [profile, studioQuotaParams, usageToday]
   );
   const isProUser = quotaState.effectivePlan === 'pro';
   const remainingQuota = quotaState.remaining ?? 0;
-  const effectiveLimit = quotaState.limit ?? freeQuotaLimit;
+  const effectiveLimit = quotaState.limit ?? 0;
 
   useEffect(() => {
     let active = true;
@@ -409,7 +421,7 @@ export default function PhotoStudioPage() {
   const canStartStudioAction = useCallback((): boolean => {
     setQuotaError(null);
     if (!session?.user) {
-      if (studioTool?.is_pro && freeQuotaLimit === 0) {
+      if (studioTool?.is_pro && studioTool?.usage_limit_free === 0) {
         setQuotaError(
           isKm
             ? 'មុខងារ 4×6 Photo Studio ត្រូវបានកំណត់ជាគម្រោង Pro។ សូមចូលគណនី ឬអាប់ដេតទៅ Pro។'
@@ -424,7 +436,7 @@ export default function PhotoStudioPage() {
       return true;
     }
 
-    if (quotaState.reachedLimit) {
+    if (quotaState.hasConfiguredLimit && quotaState.reachedLimit) {
       setQuotaError(
         quotaState.isAdminCappedPro
           ? isKm
@@ -439,13 +451,14 @@ export default function PhotoStudioPage() {
     return true;
   }, [
     effectiveLimit,
-    freeQuotaLimit,
     isKm,
+    quotaState.hasConfiguredLimit,
     quotaState.isAdminCappedPro,
     quotaState.isUnlimited,
     quotaState.reachedLimit,
     session?.user,
     studioTool?.is_pro,
+    studioTool?.usage_limit_free,
   ]);
 
   const recordStudioUsageSuccess = useCallback(async (): Promise<void> => {
@@ -530,13 +543,24 @@ export default function PhotoStudioPage() {
     (
       url: string,
       label = 'portrait',
-      options?: { resetCharge?: boolean; updateNodePreview?: boolean; autoRemoveBg?: boolean }
+      options?: {
+        resetCharge?: boolean;
+        updateNodePreview?: boolean;
+        autoRemoveBg?: boolean;
+        isUserUpload?: boolean;
+      }
     ) => {
       const img = new Image();
       if (!url.startsWith('data:')) {
         img.crossOrigin = 'anonymous';
       }
       img.onload = () => {
+        if (options?.isUserUpload === true) {
+          setHasUploadedPhoto(true);
+          setUploadWarning(null);
+        } else if (options?.isUserUpload === false) {
+          setHasUploadedPhoto(false);
+        }
         if (options?.resetCharge) {
           hasChargedCurrentPhotoRef.current = false;
           setAiResultReady(false);
@@ -577,6 +601,7 @@ export default function PhotoStudioPage() {
       loadImageUrl(DEFAULT_SAMPLE_PORTRAIT_URL, 'sample-man', {
         resetCharge: true,
         autoRemoveBg: true,
+        isUserUpload: false,
       });
     }
   }, [sourceImg, loadImageUrl]);
@@ -668,11 +693,13 @@ export default function PhotoStudioPage() {
         const cleanName = file.name.replace(/\.[^.]+$/, '') || 'photo';
         setPreTryOnImg(null);
         setTryOnError(null);
+        setUploadWarning(null);
         setNodeDragTarget('portrait');
         loadImageUrl(reader.result, cleanName, {
           resetCharge: true,
           updateNodePreview: true,
           autoRemoveBg: true,
+          isUserUpload: true,
         });
       }
     };
@@ -763,7 +790,28 @@ export default function PhotoStudioPage() {
     [bgColor, sizeId, userHistoryKey]
   );
 
+  const requireUploadedPhotoGuard = useCallback((): boolean => {
+    const guard = canExecutePhotoStudioGeneration({
+      hasUploadedPhoto,
+      hasSourceImg: Boolean(sourceImg),
+      isProcessing: isProcessingAi,
+    });
+    if (!guard.allowed) {
+      if (guard.reason === 'NO_UPLOADED_PHOTO') {
+        setUploadWarning(
+          isKm
+            ? 'សូមបង្ហោះរូបភាពរបស់អ្នកជាមុនសិន មុនពេលចុចបង្កើត! មិនមានការដំណើរការ AI ឬកាត់កូតាទេ។'
+            : 'Please upload your own photo first before generating. No AI processing or credits were deducted.'
+        );
+      }
+      return false;
+    }
+    setUploadWarning(null);
+    return true;
+  }, [hasUploadedPhoto, isKm, isProcessingAi, sourceImg]);
+
   const handleAiVirtualTryOn = async () => {
+    if (!requireUploadedPhotoGuard()) return;
     if (!sourceImg || isAiBlendingOutfit) return;
     const templateUrl =
       selectedTemplateId === 'custom' ? customOutfitUrl : selectedTemplate?.imageUrl ?? null;
@@ -940,8 +988,9 @@ export default function PhotoStudioPage() {
     await runFreeBgCutout(sourceImg);
   };
 
-  // Opens confirmation prompt first so accidental clicks never start AI or charge quota
+  // Opens confirmation prompt first ONLY when user has uploaded a real photo
   const handleOneClickStudioEnhance = () => {
+    if (!requireUploadedPhotoGuard()) return;
     if (!sourceImg || isProcessingAi) return;
     setCancelledNotice(null);
     setActiveNodePopover(null);
@@ -950,6 +999,7 @@ export default function PhotoStudioPage() {
 
   const executeConfirmedStudioGenerate = async () => {
     setConfirmGenerateOpen(false);
+    if (!requireUploadedPhotoGuard()) return;
     if (!sourceImg || isProcessingAi) return;
     if (selectedTemplateId !== null || hairstyleId !== 'none' || glassesId !== 'none') {
       await handleAiVirtualTryOn();
@@ -1511,6 +1561,31 @@ export default function PhotoStudioPage() {
   const ringCircumference = 2 * Math.PI * ringRadius;
   const ringOffset = ringCircumference * (1 - aiPipelineProgress / 100);
 
+  if (!isPhotoStudioAllowed) {
+    return (
+      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 pb-24 md:pb-14">
+        <div className="section pt-24 pb-16">
+          <div className="max-w-xl mx-auto rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center shadow-soft">
+            <div className="w-14 h-14 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-500 grid place-items-center mx-auto mb-4">
+              <Lock className="w-7 h-7" />
+            </div>
+            <h1 className="text-xl font-extrabold text-slate-900 dark:text-slate-100">
+              {isKm ? 'ឧបករណ៍នេះត្រូវបានបិទជាបណ្តោះអាសន្ន' : 'Photo Studio Currently Unavailable'}
+            </h1>
+            <p className="text-sm text-slate-500 dark:text-slate-400 mt-2">
+              {isKm
+                ? 'អ្នកគ្រប់គ្រងប្រព័ន្ធបានបិទមុខងារ 4×6 Photo Studio ជាបណ្តោះអាសន្ន។ សូមជ្រើសរើសឧបករណ៍ AI ផ្សេងទៀត។'
+                : 'This AI tool has been temporarily disabled by the administrator. Please explore other active AI tools.'}
+            </p>
+            <Link to="/tools" className="btn-primary mt-6 inline-flex text-sm">
+              {isKm ? 'ត្រឡប់ទៅឧបករណ៍ AI' : 'Back to AI Tools'}
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 pb-24 md:pb-14">
       <div className="section pt-20 sm:pt-24 pb-8">
@@ -1530,7 +1605,7 @@ export default function PhotoStudioPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            {session?.user && (
+            {session?.user && (quotaState.isUnlimited || quotaState.hasConfiguredLimit) && (
               <div
                 data-testid="photo-studio-quota"
                 className={`px-3 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 tabular-nums ${
@@ -1606,6 +1681,7 @@ export default function PhotoStudioPage() {
                         resetCharge: true,
                         updateNodePreview: true,
                         autoRemoveBg: true,
+                        isUserUpload: false,
                       });
                     }}
                     title={isKm ? sample.labelKm : sample.labelEn}
@@ -1627,6 +1703,36 @@ export default function PhotoStudioPage() {
             </div>
           </div>
         </div>
+
+        {uploadWarning && (
+          <div
+            role="alert"
+            data-testid="studio-upload-warning"
+            className="mb-5 rounded-2xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/50 px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+          >
+            <p className="text-xs sm:text-sm font-semibold text-amber-800 dark:text-amber-200">
+              {uploadWarning}
+            </p>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="btn-primary text-xs !py-1.5 !px-3"
+              >
+                <ImagePlus className="w-3.5 h-3.5" />
+                {t('photo.upload')}
+              </button>
+              <button
+                type="button"
+                aria-label={isKm ? 'បិទការព្រមាន' : 'Dismiss warning'}
+                onClick={() => setUploadWarning(null)}
+                className="text-xs font-bold text-amber-700 dark:text-amber-300 hover:opacity-80 px-2"
+              >
+                ×
+              </button>
+            </div>
+          </div>
+        )}
 
         {quotaError && (
           <div className="mb-5 rounded-2xl border border-rose-200 dark:border-rose-800 bg-rose-50/90 dark:bg-rose-950/40 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
@@ -2197,7 +2303,7 @@ export default function PhotoStudioPage() {
                     type="button"
                     data-testid="one-click-studio-ai"
                     onClick={handleOneClickStudioEnhance}
-                    disabled={!sourceImg || isProcessingAi}
+                    disabled={isProcessingAi}
                     className="w-full rounded-xl bg-gradient-to-r from-brand-600 to-indigo-600 hover:from-brand-700 hover:to-indigo-700 text-white text-xs font-bold py-2.5 px-3 min-h-[42px] shadow-sm transition disabled:opacity-60 inline-flex items-center justify-center gap-1.5"
                   >
                     <Sparkles className={`w-3.5 h-3.5 ${isProcessingAi ? 'animate-spin' : ''}`} />
@@ -2757,6 +2863,7 @@ export default function PhotoStudioPage() {
                         loadImageUrl(item.imageDataUrl, `history-${item.id}`, {
                           updateNodePreview: false,
                           autoRemoveBg: false,
+                          isUserUpload: true,
                         });
                       }}
                       className="w-full text-left block"
@@ -2774,9 +2881,7 @@ export default function PhotoStudioPage() {
                     </button>
                     <button
                       type="button"
-                      onClick={() =>
-                        setStudioHistory(removeUserStudioHistoryItem(userHistoryKey, item.id))
-                      }
+                      onClick={() => setHistoryDeleteTarget(item)}
                       aria-label={`Delete history item ${item.label}`}
                       className="absolute top-1 right-1 p-1 rounded-lg bg-slate-900/70 text-white opacity-90 hover:bg-rose-600 transition"
                     >
@@ -2926,6 +3031,63 @@ export default function PhotoStudioPage() {
         isKm={isKm}
         onClose={() => setSavePreviewModal(null)}
       />
+
+      {historyDeleteTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="history-delete-title"
+          data-testid="studio-history-delete-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs"
+        >
+          <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-5">
+            <div className="flex items-start gap-3">
+              <img
+                src={historyDeleteTarget.imageDataUrl}
+                alt={historyDeleteTarget.label}
+                className="w-14 h-18 rounded-xl object-cover object-top border border-slate-200 dark:border-slate-700 shrink-0"
+              />
+              <div className="min-w-0 flex-1">
+                <h3
+                  id="history-delete-title"
+                  className="text-base font-extrabold text-slate-900 dark:text-slate-100"
+                >
+                  {isKm ? 'បញ្ជាក់ការលុបរូបភាព?' : 'Confirm Delete Photo?'}
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
+                  {isKm
+                    ? `តើអ្នកពិតជាចង់លុប "${historyDeleteTarget.label}" ចេញពីប្រវត្តិរូបភាពមែនទេ?`
+                    : `Are you sure you want to delete "${historyDeleteTarget.label}" from your generation history?`}
+                </p>
+              </div>
+            </div>
+            <div className="mt-5 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                data-testid="cancel-history-delete"
+                onClick={() => setHistoryDeleteTarget(null)}
+                className="btn-outline !py-2 !px-4 text-xs"
+              >
+                {isKm ? 'បោះបង់' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                data-testid="confirm-history-delete"
+                onClick={() => {
+                  setStudioHistory(
+                    removeUserStudioHistoryItem(userHistoryKey, historyDeleteTarget.id)
+                  );
+                  setHistoryDeleteTarget(null);
+                }}
+                className="rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold !py-2 !px-4 text-xs inline-flex items-center gap-1.5 transition"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                {isKm ? 'បញ្ជាក់ការលុប' : 'Confirm Delete'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

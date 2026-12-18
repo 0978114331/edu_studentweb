@@ -1,4 +1,18 @@
 import { parseSseBuffer } from '@/lib/sseParser';
+import { supabase } from '@/lib/supabase';
+
+async function buildAiRequestHeaders(): Promise<Record<string, string>> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  try {
+    const { data } = await supabase.auth.getSession();
+    if (data.session?.access_token) {
+      headers.Authorization = `Bearer ${data.session.access_token}`;
+    }
+  } catch {
+    // Continue anonymously if auth session cannot be read
+  }
+  return headers;
+}
 
 export interface AiAttachmentPayload {
   name: string;
@@ -25,9 +39,10 @@ export async function streamAssistantChat(params: {
   onChunk: (text: string) => void;
   onMeta?: (meta: { engine?: string; model?: string; fallbackFrom?: string; enginesUsed?: string[] }) => void;
 }): Promise<void> {
+  const headers = await buildAiRequestHeaders();
   const response = await fetch('/api/ai/chat', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify({
       messages: params.messages.map((m) => ({
         role: m.role,
@@ -174,9 +189,10 @@ export async function runAiToolDetailed(params: {
   model?: string;
   enginesUsed?: string[];
 }> {
+  const headers = await buildAiRequestHeaders();
   const response = await fetch('/api/ai/tool', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify({
       slug: params.slug,
       name: params.name,
@@ -239,13 +255,16 @@ export async function generateAiImage(params: {
   prompt: string;
   size?: '1024x1024' | '1536x1024' | '1024x1536';
   styleHint?: string;
+  slug?: string;
   signal?: AbortSignal;
 }): Promise<{ imageDataUrl: string; revisedPrompt?: string; model: string; engine: string }> {
+  const headers = await buildAiRequestHeaders();
   const response = await fetch('/api/ai/image', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify({
       mode: 'generate',
+      slug: params.slug,
       prompt: params.prompt,
       size: params.size ?? '1024x1024',
       styleHint: params.styleHint,
@@ -295,11 +314,13 @@ export async function runVirtualTryOn(params: {
   mode?: 'tryon' | 'retouch';
   signal?: AbortSignal;
 }): Promise<{ imageDataUrl: string; model: string; engine: string; fallbackFrom?: string }> {
+  const headers = await buildAiRequestHeaders();
   const response = await fetch('/api/ai/image', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify({
       mode: params.mode ?? 'tryon',
+      slug: 'photo-studio',
       personDataUrl: params.personDataUrl,
       outfitDataUrl: params.outfitDataUrl,
       outfitDescription: params.outfitDescription,
@@ -348,6 +369,7 @@ export async function transcribeVoiceAudio(params: {
   lang?: string;
   collaborative?: boolean;
   mode?: 'dictation' | 'meeting';
+  toolSlug?: string;
   signal?: AbortSignal;
 }): Promise<{
   text: string;
@@ -365,9 +387,10 @@ export async function transcribeVoiceAudio(params: {
     externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
 
     try {
+      const headers = await buildAiRequestHeaders();
       const response = await fetch('/api/ai/transcribe', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify(requestBody),
         signal: controller.signal,
       });

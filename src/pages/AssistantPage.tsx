@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useSearchParams, useNavigate } from 'react-router-dom';
+import { Link, useSearchParams, useNavigate } from 'react-router-dom';
 import {
   Sparkles,
   Trash2,
@@ -12,12 +12,14 @@ import {
   Image as ImageIcon,
   ArrowUp,
   History,
+  Lock,
   Pencil,
   Plus,
   X,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useLang } from '@/context/LanguageContext';
+import { useToolPermissions } from '@/lib/useToolPermissions';
 import { streamAssistantChat, type AiChatMessage } from '@/lib/aiClient';
 import {
   formatFileSize,
@@ -117,6 +119,8 @@ export default function AssistantPage() {
 
   const isKm = lang === 'km';
   const suggestions = isKm ? SUGGESTIONS_KM : SUGGESTIONS_EN;
+  const { canAccessTool } = useToolPermissions();
+  const isAssistantAllowed = canAccessTool('ai-chat');
 
   // Restore persistent per-account AI Tutor memory across devices & logins
   useEffect(() => {
@@ -229,6 +233,15 @@ export default function AssistantPage() {
     overrideAttachments?: ChatAttachment[],
     baseMessages?: UiChatMessage[]
   ) {
+    if (!canAccessTool('ai-chat')) {
+      setError(
+        isKm
+          ? 'ឧបករណ៍នេះត្រូវបានបិទជាបណ្តោះអាសន្នដោយអ្នកគ្រប់គ្រង។'
+          : 'AI Chat Assistant is currently disabled by the administrator.'
+      );
+      return;
+    }
+
     const content = text.trim();
     const attached = overrideAttachments ?? attachments;
     if ((!content && attached.length === 0) || loading) return;
@@ -527,6 +540,32 @@ export default function AssistantPage() {
     } else if (e.deltaY > 8 && (scrollRef.current?.scrollTop ?? 0) > 24) {
       setFloatingBackVisible(false);
     }
+  }
+
+  if (!isAssistantAllowed) {
+    return (
+      <div className="pt-24 pb-20 max-w-xl mx-auto px-4">
+        <div
+          data-testid="assistant-disabled-guard"
+          className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center shadow-soft"
+        >
+          <div className="w-14 h-14 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-500 grid place-items-center mx-auto mb-4">
+            <Lock className="w-7 h-7" />
+          </div>
+          <h1 className="text-xl font-extrabold text-slate-900 dark:text-slate-100">
+            {isKm ? 'ជំនួយការ AI ត្រូវបានបិទជាបណ្តោះអាសន្ន' : 'AI Assistant Currently Unavailable'}
+          </h1>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mt-2">
+            {isKm
+              ? 'អ្នកគ្រប់គ្រងប្រព័ន្ធបានផ្អាកដំណើរការជំនួយការ AI ជាបណ្តោះអាសន្ន។ សូមជ្រើសរើសឧបករណ៍ AI ផ្សេងទៀត។'
+              : 'The AI Chat Assistant has been temporarily disabled by the administrator.'}
+          </p>
+          <Link to="/tools" className="btn-primary mt-6 inline-flex text-sm">
+            {isKm ? 'ទៅកាន់ឧបករណ៍ AI' : 'Browse AI Tools'}
+          </Link>
+        </div>
+      </div>
+    );
   }
 
   return (

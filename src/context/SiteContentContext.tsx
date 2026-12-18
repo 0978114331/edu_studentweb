@@ -40,9 +40,11 @@ export function SiteContentProvider({ children }: { children: ReactNode }) {
     const handleSync = () => load();
     window.addEventListener('focus', handleSync);
     window.addEventListener('edu-studio-templates-updated', handleSync);
+    window.addEventListener('edu-tool-settings-updated', handleSync);
     return () => {
       window.removeEventListener('focus', handleSync);
       window.removeEventListener('edu-studio-templates-updated', handleSync);
+      window.removeEventListener('edu-tool-settings-updated', handleSync);
     };
   }, []);
 

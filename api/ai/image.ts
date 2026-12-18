@@ -10,6 +10,8 @@ import {
   isOpenAiConfigured,
   virtualTryOnOpenAi,
 } from '../_lib/openai';
+import { assertToolEnabledForRequest } from '../_lib/toolPermissions';
+import { resolveToolSlugForAiRoute } from '../../src/lib/toolPermissions';
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.statusCode = status;
@@ -77,6 +79,13 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     const openAiReady = isOpenAiConfigured();
     const mode =
       body.mode === 'tryon' ? 'tryon' : body.mode === 'retouch' ? 'retouch' : 'generate';
+
+    const targetSlug = resolveToolSlugForAiRoute('/api/ai/image', body);
+    const perm = await assertToolEnabledForRequest(req, targetSlug);
+    if (!perm.allowed) {
+      sendJson(res, perm.status, { error: perm.error, code: perm.code });
+      return;
+    }
 
     const providers = resolveProviderOrder(geminiReady, openAiReady);
 

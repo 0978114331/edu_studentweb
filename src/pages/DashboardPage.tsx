@@ -36,6 +36,7 @@ import {
 import { computeDaysRemaining } from '@/lib/subscriptionEngine';
 import InvoiceModal from '@/components/InvoiceModal';
 import StudioTemplatesManagerCard from '@/components/StudioTemplatesManagerCard';
+import { useToolPermissions } from '@/lib/useToolPermissions';
 
 export default function DashboardPage() {
   const { session, profile, loading } = useAuth();
@@ -53,6 +54,7 @@ export default function DashboardPage() {
   const [certCourseTitle, setCertCourseTitle] = useState<string | null>(null);
   const isKm = lang === 'km';
   const isAdmin = isAdminRole(profile?.role);
+  const { canAccessTool } = useToolPermissions();
 
   const c = (section: string, key: string, fallback: string) => {
     const row = content[`${section}.${key}`];
@@ -413,13 +415,15 @@ export default function DashboardPage() {
               <Clock className="w-5 h-5 text-brand-500" />
               <h2 className="text-xl font-bold">{t('dashboard.recentlyUsed')}</h2>
             </div>
-            {recent.length === 0 ? (
+            {recent.filter((tl) => canAccessTool(tl.slug)).length === 0 ? (
               <EmptyState text={t('tools.noResults')} cta to="/tools" />
             ) : (
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                {recent.map((tl) => (
-                  <MiniToolCard key={tl.id} tool={tl} />
-                ))}
+                {recent
+                  .filter((tl) => canAccessTool(tl.slug))
+                  .map((tl) => (
+                    <MiniToolCard key={tl.id} tool={tl} />
+                  ))}
               </div>
             )}
           </section>
@@ -429,7 +433,7 @@ export default function DashboardPage() {
               <Heart className="w-5 h-5 text-rose-500" />
               <h2 className="text-xl font-bold">{t('dashboard.favoriteTools')}</h2>
             </div>
-            {favorites.length === 0 ? (
+            {favorites.filter((tl) => canAccessTool(tl.slug)).length === 0 ? (
               <EmptyState
                 text={
                   isKm
@@ -441,9 +445,11 @@ export default function DashboardPage() {
               />
             ) : (
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                {favorites.map((tl) => (
-                  <MiniToolCard key={tl.id} tool={tl} />
-                ))}
+                {favorites
+                  .filter((tl) => canAccessTool(tl.slug))
+                  .map((tl) => (
+                    <MiniToolCard key={tl.id} tool={tl} />
+                  ))}
               </div>
             )}
           </section>

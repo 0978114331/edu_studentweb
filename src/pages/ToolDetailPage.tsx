@@ -40,8 +40,8 @@ import {
   MAX_VOICE_FILE_BYTES,
 } from '@/lib/audioChunker';
 import { appendLiveTranscriptSegment } from '@/lib/audioFocusDsp';
-import { appendLiveTranscriptSegment } from '@/lib/audioFocusDsp';
 import { createUnlockedAudioContext, startLivePcmChunkCapture } from '@/lib/liveAudioPcmStreamer';
+import { useToolPermissions } from '@/lib/useToolPermissions';
 import {
   formatFileSize,
   MAX_ATTACHMENTS,
@@ -145,6 +145,7 @@ export default function ToolDetailPage() {
   const { session, profile } = useAuth();
   const { t, lang } = useLang();
   const isKm = lang === 'km';
+  const { canAccessTool, getQuotaParamsForTool } = useToolPermissions();
 
   const [tool, setTool] = useState<AITool | null>(null);
   const [loading, setLoading] = useState(true);
@@ -583,6 +584,15 @@ export default function ToolDetailPage() {
     const attached = overrideAttachments ?? attachments;
     if (!content && attached.length === 0) return null;
 
+    if (!canAccessTool(tool.slug)) {
+      setError(
+        isKm
+          ? 'ឧបករណ៍នេះត្រូវបានបិទជាបណ្តោះអាសន្នដោយអ្នកគ្រប់គ្រង។'
+          : 'This AI tool is currently disabled by the administrator.'
+      );
+      return null;
+    }
+
     if (!session?.user) {
       navigate('/login');
       return null;
@@ -590,7 +600,8 @@ export default function ToolDetailPage() {
 
     const quota = getEffectiveDailyQuota({
       profile,
-      toolLimitFree: tool.usage_limit_free,
+      ...getQuotaParamsForTool(tool.slug),
+      toolLimitFree: null,
       usedToday: usageToday,
     });
     if (quota.reachedLimit) {
@@ -600,8 +611,8 @@ export default function ToolDetailPage() {
             ? `គណនី Pro របស់អ្នកបានដល់កម្រិតប្រើប្រាស់ប្រចាំថ្ងៃ (${quota.limit} ដង) ដែល Admin បានកំណត់។`
             : `Your Pro account reached its daily admin cap (${quota.limit} runs).`
           : isKm
-            ? 'អ្នកបានប្រើប្រាស់អស់ដែនកំណត់ប្រចាំថ្ងៃហើយ។ សូមអាប់គ្រេតទៅ Pro ដើម្បីប្រើមិនកំណត់។'
-            : 'You have reached your daily free limit for this tool. Upgrade to Pro for unlimited usage.'
+            ? `អ្នកបានប្រើប្រាស់អស់ដែនកំណត់ប្រចាំថ្ងៃ (${quota.limit} ដង) ហើយ។ សូមអាប់គ្រេតទៅ Pro ដើម្បីប្រើមិនកំណត់។`
+            : `You have reached your daily limit (${quota.limit} runs) for this tool. Upgrade to Pro for unlimited usage.`
       );
       return null;
     }
@@ -644,6 +655,7 @@ export default function ToolDetailPage() {
         const chosenStyle = IMAGE_STYLE_OPTIONS.find((s) => s.id === imageStyle);
         const generated = await generateAiImage({
           prompt: content || 'Educational creative artwork',
+          slug: tool.slug,
           size: imageSize,
           styleHint:
             tool.slug === 'ai-logo-generator' && imageStyle === 'photorealistic'
@@ -1233,7 +1245,8 @@ export default function ToolDetailPage() {
     }
 
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${proto}//${window.location.host}/api/ai/live-transcribe?lang=${encodeURIComponent(voiceLang)}`;
+    const activeToolSlug = tool?.slug || slug || 'ai-voice-report';
+    const wsUrl = `${proto}//${window.location.host}/api/ai/live-transcribe?lang=${encodeURIComponent(voiceLang)}&tool=${encodeURIComponent(activeToolSlug)}`;
 
     let fallbackTriggered = false;
     const triggerFallback = () => {
@@ -1386,7 +1399,13 @@ export default function ToolDetailPage() {
       window.clearInterval(voiceTimerRef.current);
       voiceTimerRef.current = null;
     }
-    voiceRecorderRef.current?.stop();
+    if (voiceRecorderRef.current && voiceRecorderRef.current.state !== 'inactive') {
+      try {
+        voiceRecorderRef.current.stop();
+      } catch {
+        // Ignore Safari InvalidStateError if recorder already stopped
+      }
+    }
     setVoiceRecording(false);
   }
 
@@ -1447,14 +1466,28 @@ export default function ToolDetailPage() {
       liveTranscribeAbortRef.current?.abort();
       liveTranscribeAbortRef.current = new AbortController();
 
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-          channelCount: 1,
-        },
-      });
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+            channelCount: 1,
+          },
+        });
+      } catch (constraintErr) {
+        const errName = constraintErr instanceof Error ? constraintErr.name : '';
+        if (
+          errName === 'OverconstrainedError' ||
+          errName === 'ConstraintNotSatisfiedError' ||
+          errName === 'TypeError'
+        ) {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        } else {
+          throw constraintErr;
+        }
+      }
       voiceStreamRef.current = stream;
       setActiveMicStream(stream);
       const mimeType =
@@ -1630,17 +1663,38 @@ export default function ToolDetailPage() {
         totalSeconds += 1;
         setVoiceSeconds((s) => s + 1);
       }, 1000);
-    } catch {
+    } catch (err) {
       if (unlockedAudioCtx) {
         void unlockedAudioCtx.close().catch(() => {});
       }
       setActiveMicStream(null);
       setActiveMicAnalyser(null);
-      setError(
-        isKm
-          ? 'មិនអាចបើកមីក្រូហ្វូនបានទេ។ សូមពិនិត្យសិទ្ធិមីក្រូហ្វូន ឬបង្ហោះឯកសារសំឡេង។'
-          : 'Could not access microphone. Allow mic permissions or upload an audio file.'
-      );
+      const errName = err instanceof Error ? err.name : '';
+      if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+        setError(
+          isKm
+            ? 'សូមអនុញ្ញាតសិទ្ធិប្រើមីក្រូហ្វូនក្នុងកម្មវិធីរុករក (Browser) ដើម្បីថតសំឡេងផ្ទាល់។'
+            : 'Microphone permission was denied. Please allow microphone access in your browser settings.'
+        );
+      } else if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
+        setError(
+          isKm
+            ? 'រកមិនឃើញមីក្រូហ្វូននៅលើឧបករណ៍នេះទេ។ សូមភ្ជាប់មីក្រូហ្វូន ឬបង្ហោះឯកសារសំឡេង។'
+            : 'No microphone was found on this device. Connect a microphone or upload an audio file.'
+        );
+      } else if (errName === 'NotReadableError' || errName === 'TrackStartError') {
+        setError(
+          isKm
+            ? 'មីក្រូហ្វូនកំពុងត្រូវបានប្រើដោយកម្មវិធីផ្សេង។ សូមបិទកម្មវិធីនោះជាមុនសិន រួចសាកល្បងម្តងទៀត។'
+            : 'Your microphone is busy in another app. Close the other app using the mic and try again.'
+        );
+      } else {
+        setError(
+          isKm
+            ? 'មិនអាចបើកមីក្រូហ្វូនបានទេ។ សូមពិនិត្យសិទ្ធិមីក្រូហ្វូន ឬបង្ហោះឯកសារសំឡេង។'
+            : 'Could not access microphone. Allow mic permissions or upload an audio file.'
+        );
+      }
     }
   }
 
@@ -1904,16 +1958,46 @@ export default function ToolDetailPage() {
     );
   }
 
+  if (!canAccessTool(tool.slug)) {
+    return (
+      <div className="pt-24 pb-20 max-w-xl mx-auto px-4">
+        <div
+          data-testid="tool-disabled-guard"
+          className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center shadow-soft"
+        >
+          <div className="w-14 h-14 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-500 grid place-items-center mx-auto mb-4">
+            <Lock className="w-7 h-7" />
+          </div>
+          <h1 className="text-xl font-extrabold text-slate-900 dark:text-slate-100">
+            {isKm ? 'ឧបករណ៍នេះត្រូវបានបិទជាបណ្តោះអាសន្ន' : 'Tool Currently Unavailable'}
+          </h1>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mt-2">
+            {isKm
+              ? 'អ្នកគ្រប់គ្រងប្រព័ន្ធបានផ្អាកដំណើរការឧបករណ៍នេះជាបណ្តោះអាសន្ន។ សូមជ្រើសរើសឧបករណ៍ AI ផ្សេងទៀត។'
+              : 'This AI tool has been temporarily disabled by the administrator. Please explore other active AI tools.'}
+          </p>
+          <Link to="/tools" className="btn-primary mt-6 inline-flex text-sm">
+            {t('tool.backToTools')}
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
   const Icon = getToolIcon(tool.icon);
   const tr = translateTool(tool, lang);
   const quotaState = getEffectiveDailyQuota({
     profile,
-    toolLimitFree: tool.usage_limit_free,
+    ...getQuotaParamsForTool(tool.slug),
+    toolLimitFree: null,
     usedToday: usageToday,
   });
   const isPro = quotaState.effectivePlan === 'pro';
-  const effectiveLimit = quotaState.limit ?? tool.usage_limit_free;
+  const effectiveLimit = quotaState.limit ?? 0;
   const remaining = quotaState.remaining ?? 0;
+  const showQuotaBadge = Boolean(
+    session && (quotaState.isUnlimited || quotaState.hasConfiguredLimit)
+  );
   const starterPrompts = getToolStarterPrompts(tool.slug, isKm);
   const limitReached = Boolean(session && quotaState.reachedLimit);
   const isImageTool = tool.slug === 'ai-image-generator' || tool.slug === 'ai-logo-generator';
@@ -1942,8 +2026,11 @@ export default function ToolDetailPage() {
           backAriaLabel={t('tool.backToTools')}
           rightActions={
             <>
-              {session && (
-                <span className="hidden sm:inline-flex items-center gap-1 text-xs text-slate-600 dark:text-slate-300 px-2.5 py-1 rounded-full tabular-nums">
+              {showQuotaBadge && (
+                <span
+                  data-testid="tool-quota-badge"
+                  className="hidden sm:inline-flex items-center gap-1 text-xs text-slate-600 dark:text-slate-300 px-2.5 py-1 rounded-full tabular-nums"
+                >
                   <Zap className="w-3.5 h-3.5 text-brand-500" />
                   {quotaState.isUnlimited
                     ? isKm
@@ -2040,8 +2127,11 @@ export default function ToolDetailPage() {
               </button>
 
               <div className="inline-flex items-center gap-1 rounded-full px-1.5 py-1 min-h-[38px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xs">
-                {session && (
-                  <span className="hidden sm:inline-flex items-center gap-1 text-xs text-slate-600 dark:text-slate-300 px-2.5 py-1 rounded-full tabular-nums">
+                {showQuotaBadge && (
+                  <span
+                    data-testid="tool-quota-badge"
+                    className="hidden sm:inline-flex items-center gap-1 text-xs text-slate-600 dark:text-slate-300 px-2.5 py-1 rounded-full tabular-nums"
+                  >
                     <Zap className="w-3.5 h-3.5 text-brand-500" />
                     {quotaState.isUnlimited
                       ? isKm
@@ -2731,7 +2821,7 @@ export default function ToolDetailPage() {
               </div>
 
               <div className="flex items-center gap-2">
-                {session && !quotaState.isUnlimited && (
+                {showQuotaBadge && !quotaState.isUnlimited && (
                   <span className="text-xs text-slate-400 sm:hidden tabular-nums">
                     {remaining}/{effectiveLimit}
                   </span>

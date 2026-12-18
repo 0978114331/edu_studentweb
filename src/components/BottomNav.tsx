@@ -30,6 +30,7 @@ import { PWAInstallButton } from '@/components/PWAControls';
 import { getEmailDisplayName } from '@/lib/userAvatar';
 import { isAdminRole, isTeacherOrAdmin } from '@/lib/rbac';
 import { translateRoleLabel } from '@/lib/i18nCatalog';
+import { useToolPermissions } from '@/lib/useToolPermissions';
 
 export default function BottomNav() {
   const { pathname } = useLocation();
@@ -37,6 +38,8 @@ export default function BottomNav() {
   const { theme, toggleTheme } = useTheme();
   const { lang, toggleLang, t } = useLang();
   const [menuOpen, setMenuOpen] = useState(false);
+  const { canAccessTool } = useToolPermissions();
+  const canUsePhotoStudio = canAccessTool('photo-studio');
 
   // Never cover or interfere with AI chat or AI tool chat workspaces
   const isWorkspaceRoute = pathname === '/assistant' || pathname.startsWith('/tools/');
@@ -277,12 +280,14 @@ export default function BottomNav() {
                 label={t('nav.resources')}
                 onSelect={() => setMenuOpen(false)}
               />
-              <SheetLink
-                to="/photo-studio"
-                icon={Camera}
-                label={t('nav.photoStudio')}
-                onSelect={() => setMenuOpen(false)}
-              />
+              {canUsePhotoStudio && (
+                <SheetLink
+                  to="/photo-studio"
+                  icon={Camera}
+                  label={t('nav.photoStudio')}
+                  onSelect={() => setMenuOpen(false)}
+                />
+              )}
               <SheetLink
                 to="/teacher"
                 icon={GraduationCap}

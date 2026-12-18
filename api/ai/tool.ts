@@ -9,6 +9,7 @@ import {
   runResilientTextEngines,
 } from '../_lib/multiAiCollab';
 import { isOpenAiConfigured, runOpenAiPrompt } from '../_lib/openai';
+import { assertToolEnabledForRequest } from '../_lib/toolPermissions';
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.statusCode = status;
@@ -70,6 +71,11 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
 
     const slug = typeof body.slug === 'string' ? body.slug : 'ai-chat';
+    const perm = await assertToolEnabledForRequest(req, slug);
+    if (!perm.allowed) {
+      sendJson(res, perm.status, { error: perm.error, code: perm.code });
+      return;
+    }
     const name = typeof body.name === 'string' ? body.name : undefined;
     const description = typeof body.description === 'string' ? body.description : undefined;
     const input = typeof body.input === 'string' ? body.input : '';

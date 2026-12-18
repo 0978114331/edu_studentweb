@@ -10,6 +10,8 @@ import { isAnthropicConfigured, runAnthropicConversation, runAnthropicPrompt } f
 import { isGeminiConfigured, runToolPrompt, streamChatReply } from '../_lib/gemini';
 import { collaborateMeetingReportSynthesis, type CollabEngine } from '../_lib/multiAiCollab';
 import { isOpenAiConfigured, runOpenAiPrompt, streamOpenAiChat } from '../_lib/openai';
+import { assertToolEnabledForRequest } from '../_lib/toolPermissions';
+import { resolveToolSlugForAiRoute } from '../../src/lib/toolPermissions';
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.statusCode = status;
@@ -87,6 +89,13 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
                 : undefined,
           }
         : undefined;
+
+    const targetSlug = resolveToolSlugForAiRoute('/api/ai/chat', body);
+    const perm = await assertToolEnabledForRequest(req, targetSlug);
+    if (!perm.allowed) {
+      sendJson(res, perm.status, { error: perm.error, code: perm.code });
+      return;
+    }
 
     const geminiReady = isGeminiConfigured();
     const openAiReady = isOpenAiConfigured();

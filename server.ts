@@ -41,7 +41,20 @@ import {
   transcribeAudioWithOpenAi,
   virtualTryOnOpenAi,
 } from './server/openai.ts';
+import {
+  checkAndConsumeServerQuota,
+  checkToolPermissionOnServer,
+  getAuthoritativeAdminSettings,
+  getPublicSettingsForCaller,
+  isCallerAuthorizedAdmin,
+  saveLocalAdminSettings,
+  syncAdminSettingsToSupabase,
+} from './server/adminSettingsStore.ts';
 import { createRateLimiter, extractClientIp } from './server/rateLimit.ts';
+import {
+  normalizeAdminToolSettings,
+  resolveToolSlugForAiRoute,
+} from './src/lib/toolPermissions.ts';
 import {
   cleanBilingualTranscript,
   detectTranscriptLanguage,
@@ -88,6 +101,56 @@ async function startServer() {
     });
   });
 
+  app.get('/api/tools/settings', async (req, res) => {
+    try {
+      const publicSettings = await getPublicSettingsForCaller(req.headers);
+      res.json(publicSettings);
+    } catch {
+      res.status(500).json({ error: 'Failed to load tool settings.', code: 'INTERNAL_ERROR' });
+    }
+  });
+
+  app.get('/api/admin/tool-settings', async (req, res) => {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(auth.status).json({ error: auth.error, code: auth.status === 401 ? 'UNAUTHORIZED' : 'FORBIDDEN' });
+      return;
+    }
+    const settings = await getAuthoritativeAdminSettings(true);
+    res.json({ settings });
+  });
+
+  app.post('/api/admin/tool-settings', async (req, res) => {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(auth.status).json({ error: auth.error, code: auth.status === 401 ? 'UNAUTHORIZED' : 'FORBIDDEN' });
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const current = await getAuthoritativeAdminSettings();
+    const merged = normalizeAdminToolSettings({
+      disabledTools: Array.isArray(body.disabledTools) ? body.disabledTools : current.disabledTools,
+      defaultDailyLimit:
+        'defaultDailyLimit' in body ? body.defaultDailyLimit : current.defaultDailyLimit,
+      toolDailyLimits:
+        body.toolDailyLimits && typeof body.toolDailyLimits === 'object'
+          ? body.toolDailyLimits
+          : current.toolDailyLimits,
+      userDailyLimits:
+        body.userDailyLimits && typeof body.userDailyLimits === 'object'
+          ? body.userDailyLimits
+          : current.userDailyLimits,
+      updatedAt: new Date().toISOString(),
+    });
+
+    const saved = saveLocalAdminSettings(merged);
+    if (auth.caller.bearerToken) {
+      await syncAdminSettingsToSupabase(saved, auth.caller.bearerToken);
+    }
+    res.json({ ok: true, settings: saved });
+  });
+
   app.post('/api/ai/chat', async (req, res) => {
     const { messages, lang, toolContext } = (req.body ?? {}) as {
       messages?: unknown;
@@ -121,6 +184,22 @@ async function startServer() {
               typeof toolContext.description === 'string' ? toolContext.description : undefined,
           }
         : undefined;
+
+    const targetSlug = resolveToolSlugForAiRoute('/api/ai/chat', req.body as Record<string, unknown>);
+    const perm = await checkToolPermissionOnServer(targetSlug, req.headers);
+    if (!perm.allowed) {
+      res.status(perm.status).json({ error: perm.error, code: perm.code });
+      return;
+    }
+    const quotaCheck = checkAndConsumeServerQuota({
+      caller: perm.caller,
+      slug: targetSlug,
+      settings: perm.settings,
+    });
+    if (!quotaCheck.allowed) {
+      res.status(quotaCheck.status).json({ error: quotaCheck.error, code: quotaCheck.code });
+      return;
+    }
 
     const hasPdf = hasBinaryPdfAttachment(messages);
     const preferOpenAi = getEnginePreference(safeToolContext?.slug) === 'openai' && !hasPdf;
@@ -320,6 +399,21 @@ async function startServer() {
     const safeInput = typeof input === 'string' ? input : '';
     const safeLang = typeof lang === 'string' ? lang : undefined;
 
+    const perm = await checkToolPermissionOnServer(safeSlug, req.headers);
+    if (!perm.allowed) {
+      res.status(perm.status).json({ error: perm.error, code: perm.code });
+      return;
+    }
+    const quotaCheck = checkAndConsumeServerQuota({
+      caller: perm.caller,
+      slug: safeSlug,
+      settings: perm.settings,
+    });
+    if (!quotaCheck.allowed) {
+      res.status(quotaCheck.status).json({ error: quotaCheck.error, code: quotaCheck.code });
+      return;
+    }
+
     const hasPdf = hasBinaryPdfAttachment([{ attachments }]);
     const preferOpenAi = getEnginePreference(safeSlug) === 'openai' && !hasPdf;
     const geminiReady = isGeminiConfigured();
@@ -410,6 +504,22 @@ async function startServer() {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const mode =
       body.mode === 'tryon' ? 'tryon' : body.mode === 'retouch' ? 'retouch' : 'generate';
+
+    const targetSlug = resolveToolSlugForAiRoute('/api/ai/image', body);
+    const perm = await checkToolPermissionOnServer(targetSlug, req.headers);
+    if (!perm.allowed) {
+      res.status(perm.status).json({ error: perm.error, code: perm.code });
+      return;
+    }
+    const quotaCheck = checkAndConsumeServerQuota({
+      caller: perm.caller,
+      slug: targetSlug,
+      settings: perm.settings,
+    });
+    if (!quotaCheck.allowed) {
+      res.status(quotaCheck.status).json({ error: quotaCheck.error, code: quotaCheck.code });
+      return;
+    }
 
     const providers: Array<'openai' | 'gemini'> = (['openai', 'gemini'] as const).filter((p) =>
       p === 'openai' ? openAiReady : geminiReady
@@ -591,6 +701,13 @@ async function startServer() {
 
       if (!audioBase64 || audioBase64.length > 16_000_000 || !mimeType.startsWith('audio/')) {
         res.status(400).json({ error: 'Please record a valid voice audio clip.', code: 'BAD_AUDIO' });
+        return;
+      }
+
+      const targetSlug = resolveToolSlugForAiRoute('/api/ai/transcribe', body);
+      const perm = await checkToolPermissionOnServer(targetSlug, req.headers);
+      if (!perm.allowed) {
+        res.status(perm.status).json({ error: perm.error, code: perm.code });
         return;
       }
 
@@ -808,6 +925,23 @@ async function startServer() {
   });
 
   liveWss.on('connection', async (clientWs, req) => {
+    const reqUrl = new URL(req.url ?? '/', 'http://localhost');
+    const wsSlug = (reqUrl.searchParams.get('tool') ?? 'ai-voice-report').trim() || 'ai-voice-report';
+    const wsPerm = await checkToolPermissionOnServer(wsSlug, req.headers);
+    if (!wsPerm.allowed) {
+      if (clientWs.readyState === WebSocket.OPEN) {
+        clientWs.send(
+          JSON.stringify({
+            type: 'error',
+            code: wsPerm.code,
+            message: wsPerm.error,
+          })
+        );
+      }
+      clientWs.close(1008, 'Tool disabled');
+      return;
+    }
+
     if (!isGeminiConfigured()) {
       if (clientWs.readyState === WebSocket.OPEN) {
         clientWs.send(
@@ -822,7 +956,6 @@ async function startServer() {
       return;
     }
 
-    const reqUrl = new URL(req.url ?? '/', 'http://localhost');
     const langParam = (reqUrl.searchParams.get('lang') ?? 'bilingual').trim();
     const languageCodes =
       langParam === 'km-KH' || langParam === 'km'

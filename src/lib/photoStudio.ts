@@ -786,6 +786,28 @@ export function shouldChargeStudioAction(
   return !hasChargedCurrentPhoto;
 }
 
+export type StudioGenerationGuardResult =
+  | { allowed: true }
+  | { allowed: false; reason: 'PROCESSING' | 'NO_UPLOADED_PHOTO' };
+
+/**
+ * Prevents Photo Studio AI generation or quota deduction when no real user portrait has been uploaded
+ * (auto-loaded sample portraits alone do not satisfy upload validation).
+ */
+export function canExecutePhotoStudioGeneration(params: {
+  hasUploadedPhoto: boolean;
+  hasSourceImg: boolean;
+  isProcessing?: boolean;
+}): StudioGenerationGuardResult {
+  if (params.isProcessing) {
+    return { allowed: false, reason: 'PROCESSING' };
+  }
+  if (!params.hasUploadedPhoto || !params.hasSourceImg) {
+    return { allowed: false, reason: 'NO_UPLOADED_PHOTO' };
+  }
+  return { allowed: true };
+}
+
 export function clampDragOffset(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return 0;
   return Math.max(min, Math.min(max, value));

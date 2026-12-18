@@ -14,6 +14,7 @@ import {
   STUDIO_AUTO_ENHANCE_TONE,
   applyStageDragDelta,
   buildStudioHistoryStorageKey,
+  canExecutePhotoStudioGeneration,
   clampDragOffset,
   computeCoverDrawRect,
   computeOutfitOverlayRect,
@@ -151,6 +152,25 @@ test('shouldChargeStudioAction charges at most once per portrait session and ski
   assert.equal(shouldChargeStudioAction(false, true), false);
   assert.equal(shouldChargeStudioAction(true, true), false);
   assert.ok(STUDIO_AUTO_ENHANCE_TONE.brightness >= 100);
+});
+
+test('canExecutePhotoStudioGeneration requires an uploaded user photo and blocks sample-only portraits', () => {
+  assert.deepEqual(
+    canExecutePhotoStudioGeneration({ hasUploadedPhoto: false, hasSourceImg: true, isProcessing: false }),
+    { allowed: false, reason: 'NO_UPLOADED_PHOTO' }
+  );
+  assert.deepEqual(
+    canExecutePhotoStudioGeneration({ hasUploadedPhoto: true, hasSourceImg: false, isProcessing: false }),
+    { allowed: false, reason: 'NO_UPLOADED_PHOTO' }
+  );
+  assert.deepEqual(
+    canExecutePhotoStudioGeneration({ hasUploadedPhoto: true, hasSourceImg: true, isProcessing: true }),
+    { allowed: false, reason: 'PROCESSING' }
+  );
+  assert.deepEqual(
+    canExecutePhotoStudioGeneration({ hasUploadedPhoto: true, hasSourceImg: true, isProcessing: false }),
+    { allowed: true }
+  );
 });
 
 test('background presets provide crisp standard studio colors', () => {

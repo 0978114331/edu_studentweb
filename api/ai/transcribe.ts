@@ -9,6 +9,8 @@ import {
   detectTranscriptLanguage,
   normalizeAudioMime,
 } from '../_lib/transcriptClean';
+import { assertToolEnabledForRequest } from '../_lib/toolPermissions';
+import { resolveToolSlugForAiRoute } from '../../src/lib/toolPermissions';
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.statusCode = status;
@@ -80,6 +82,13 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         error: 'Unsupported audio MIME type.',
         code: 'BAD_AUDIO',
       });
+      return;
+    }
+
+    const targetSlug = resolveToolSlugForAiRoute('/api/ai/transcribe', body);
+    const perm = await assertToolEnabledForRequest(req, targetSlug);
+    if (!perm.allowed) {
+      sendJson(res, perm.status, { error: perm.error, code: perm.code });
       return;
     }
 

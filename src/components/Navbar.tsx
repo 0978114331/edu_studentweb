@@ -24,6 +24,7 @@ import { PWAInstallButton } from '@/components/PWAControls';
 import { getEmailDisplayName } from '@/lib/userAvatar';
 import { isAdminRole, isTeacherOrAdmin } from '@/lib/rbac';
 import { translateRoleLabel } from '@/lib/i18nCatalog';
+import { useToolPermissions } from '@/lib/useToolPermissions';
 
 export default function Navbar() {
   const { pathname } = useLocation();
@@ -40,6 +41,8 @@ export default function Navbar() {
   const isKm = lang === 'km';
   const isAdmin = isAdminRole(profile?.role);
   const isTeacher = isTeacherOrAdmin(profile?.role);
+  const { canAccessTool } = useToolPermissions();
+  const canUsePhotoStudio = canAccessTool('photo-studio');
   const userEmail = session?.user?.email ?? null;
   const userMetadata = (session?.user?.user_metadata as Record<string, unknown> | undefined) ?? null;
   const fullName =
@@ -315,14 +318,16 @@ export default function Navbar() {
                         {t('nav.teacher')}
                       </Link>
                     )}
-                    <Link
-                      to="/photo-studio"
-                      onClick={() => setProfileOpen(false)}
-                      className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
-                    >
-                      <Camera className="w-4 h-4 text-accent-500" />
-                      {t('nav.photoStudio')}
-                    </Link>
+                    {canUsePhotoStudio && (
+                      <Link
+                        to="/photo-studio"
+                        onClick={() => setProfileOpen(false)}
+                        className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                      >
+                        <Camera className="w-4 h-4 text-accent-500" />
+                        {t('nav.photoStudio')}
+                      </Link>
+                    )}
                     {isAdmin && (
                       <Link
                         to="/admin"
@@ -373,14 +378,16 @@ export default function Navbar() {
                 {profileOpen && (
                   <div className="absolute right-0 mt-2 w-64 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-3 z-50 animate-fade-in">
                     <div className="space-y-1">
-                      <Link
-                        to="/photo-studio"
-                        onClick={() => setProfileOpen(false)}
-                        className="flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-semibold text-slate-800 dark:text-slate-100 bg-brand-50/70 dark:bg-brand-950/50 hover:bg-brand-100/80 dark:hover:bg-brand-900/60 transition"
-                      >
-                        <Camera className="w-4 h-4 text-brand-600 dark:text-brand-400" />
-                        {t('nav.photoStudio')}
-                      </Link>
+                      {canUsePhotoStudio && (
+                        <Link
+                          to="/photo-studio"
+                          onClick={() => setProfileOpen(false)}
+                          className="flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-semibold text-slate-800 dark:text-slate-100 bg-brand-50/70 dark:bg-brand-950/50 hover:bg-brand-100/80 dark:hover:bg-brand-900/60 transition"
+                        >
+                          <Camera className="w-4 h-4 text-brand-600 dark:text-brand-400" />
+                          {t('nav.photoStudio')}
+                        </Link>
+                      )}
                       <Link
                         to="/resources"
                         onClick={() => setProfileOpen(false)}
