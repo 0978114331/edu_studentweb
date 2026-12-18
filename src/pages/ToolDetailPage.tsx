@@ -11,9 +11,7 @@ import {
   History,
   Image as ImageIcon,
   Info,
-  Loader2,
   Lock,
-  Mic,
   Pencil,
   Presentation,
   RotateCcw,
@@ -22,7 +20,6 @@ import {
   Square,
   Star,
   Trash2,
-  Upload,
   X,
   Zap,
 } from 'lucide-react';
@@ -38,9 +35,12 @@ import {
   type AiChatMessage,
 } from '@/lib/aiClient';
 import {
+  blobToBase64,
   chunkAudioBlobForTranscription,
   MAX_VOICE_FILE_BYTES,
 } from '@/lib/audioChunker';
+import { appendLiveTranscriptSegment } from '@/lib/audioFocusDsp';
+import { createUnlockedAudioContext, startLivePcmChunkCapture } from '@/lib/liveAudioPcmStreamer';
 import {
   formatFileSize,
   MAX_ATTACHMENTS,
@@ -52,11 +52,35 @@ import {
   exportPresentationPdf,
   parsePresentationSlides,
 } from '@/lib/pdfExport';
-import { downloadWordDocument } from '@/lib/wordExport';
+import { downloadDocxDocument } from '@/lib/wordExport';
 import { getEffectiveDailyQuota } from '@/lib/subscriptionEngine';
+import { useToolPermissions } from '@/lib/useToolPermissions';
 import { formatFriendlyAiError, getToolStarterPrompts } from '@/lib/toolPrompts';
 import { translateTool } from '@/lib/i18nCatalog';
-import { normalizeAudioMimeType } from '@/lib/speechRecognition';
+import {
+  formatSpeechErrorMessage,
+  isMobileSpeechDevice,
+  normalizeAudioMimeType,
+  startLiveSpeechStream,
+} from '@/lib/speechRecognition';
+import { mergeAudioBlobsToWav } from '@/lib/audioStitcher';
+import {
+  createVoiceSessionId,
+  deleteVoiceRecordingFromHistory,
+  listVoiceRecordingHistory,
+  loadVoiceRecordingById,
+  saveVoiceRecordingToHistory,
+  type VoiceRecordingMeta,
+} from '@/lib/voiceHistoryStore';
+import {
+  buildVoiceDocumentMarkdown,
+  clearVoiceDraft,
+  createDefaultVoiceDraft,
+  loadVoiceDraft,
+  saveVoiceDraft,
+  type VoiceDraftState,
+  type VoiceLanguageMode,
+} from '@/lib/voiceReportParser';
 import { findFallbackCatalogToolBySlug, isCatalogFallbackId } from '@/lib/toolCatalogSync';
 import {
   resolveFloatingVisibilityFromScroll,
@@ -88,6 +112,7 @@ import CameraCaptureButton from '@/components/CameraCaptureButton';
 import FloatingWorkspaceBar from '@/components/FloatingWorkspaceBar';
 import ImageSaveModal from '@/components/ImageSaveModal';
 import VoiceInputButton from '@/components/VoiceInputButton';
+import VoiceReportWorkspace, { VoiceDeleteConfirmModal } from '@/components/VoiceReportWorkspace';
 import PaymentModal from '@/components/PaymentModal';
 
 interface ToolChatMessage {
@@ -125,6 +150,7 @@ export default function ToolDetailPage() {
   const { session, profile } = useAuth();
   const { t, lang } = useLang();
   const isKm = lang === 'km';
+  const { canAccessTool, getQuotaParamsForTool } = useToolPermissions();
 
   const [tool, setTool] = useState<AITool | null>(null);
   const [loading, setLoading] = useState(true);
@@ -152,6 +178,24 @@ export default function ToolDetailPage() {
   const [voiceSeconds, setVoiceSeconds] = useState(0);
   const [voiceProcessing, setVoiceProcessing] = useState(false);
   const [voiceProgressText, setVoiceProgressText] = useState<string | null>(null);
+  const [voiceDraft, setVoiceDraft] = useState<VoiceDraftState>(() => createDefaultVoiceDraft(isKm));
+  const [interimTranscript, setInterimTranscript] = useState('');
+  const [autoSaveState, setAutoSaveState] = useState<'saved' | 'saving'>('saved');
+  const [voiceDraftHydrated, setVoiceDraftHydrated] = useState(false);
+  const [savedAudioUrl, setSavedAudioUrl] = useState<string | null>(null);
+  const [savedAudioName, setSavedAudioName] = useState<string | null>(null);
+  const [voiceExportingPdf, setVoiceExportingPdf] = useState(false);
+  const [activeMicStream, setActiveMicStream] = useState<MediaStream | null>(null);
+  const [activeMicAnalyser, setActiveMicAnalyser] = useState<AnalyserNode | null>(null);
+  const [liveChunkStreaming, setLiveChunkStreaming] = useState(false);
+  const [voiceHistory, setVoiceHistory] = useState<VoiceRecordingMeta[]>([]);
+  const [voiceDeleteTarget, setVoiceDeleteTarget] = useState<
+    null | { kind: 'active' } | { kind: 'history'; item: VoiceRecordingMeta }
+  >(null);
+  const [voiceStatusBanner, setVoiceStatusBanner] = useState<{
+    type: 'success' | 'info';
+    message: string;
+  } | null>(null);
   const [floatingBarVisible, setFloatingBarVisible] = useState(true);
   const [editingMsgIdx, setEditingMsgIdx] = useState<number | null>(null);
   const [editingMsgText, setEditingMsgText] = useState('');
@@ -167,11 +211,36 @@ export default function ToolDetailPage() {
   const audioInputRef = useRef<HTMLInputElement>(null);
   const voiceRecorderRef = useRef<MediaRecorder | null>(null);
   const voiceStreamRef = useRef<MediaStream | null>(null);
+  const liveStreamStopRef = useRef<(() => void) | null>(null);
+  const livePcmStopRef = useRef<(() => Promise<Blob | null>) | null>(null);
+  const livePcmQueueRef = useRef<Blob[]>([]);
+  const livePcmDrainingRef = useRef(false);
+  const livePcmErrorCountRef = useRef(0);
+  const liveTranscribeAbortRef = useRef<AbortController | null>(null);
+  const liveWsRef = useRef<WebSocket | null>(null);
+  const liveWsReadyRef = useRef(false);
+  const liveWsPingRef = useRef<number | null>(null);
+  const liveWsCloseTimerRef = useRef<number | null>(null);
+  const liveWsHandshakeTimerRef = useRef<number | null>(null);
+  const interimTranscriptRef = useRef('');
+  const webSpeechBrokenRef = useRef(false);
+  const lastWebSpeechResultAtRef = useRef(0);
+  const voiceDraftRef = useRef<VoiceDraftState>(voiceDraft);
+  const voiceHistoryRef = useRef<VoiceRecordingMeta[]>(voiceHistory);
+  const savedAudioUrlRef = useRef<string | null>(null);
+  const savedAudioBlobRef = useRef<Blob | null>(null);
+  const discardingRecordingRef = useRef(false);
+  const statusBannerTimerRef = useRef<number | null>(null);
   const voiceTimerRef = useRef<number | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
   const lastScrollTopRef = useRef(0);
   const touchStartYRef = useRef<number | null>(null);
   const programmaticScrollUntilRef = useRef(0);
+  const skipNextVoiceSaveRef = useRef(false);
+
+  voiceDraftRef.current = voiceDraft;
+  voiceHistoryRef.current = voiceHistory;
+  interimTranscriptRef.current = interimTranscript;
 
   useEffect(() => {
     if (!slug) return;
@@ -233,6 +302,97 @@ export default function ToolDetailPage() {
       cancelled = true;
     };
   }, [session?.user?.id, slug]);
+
+  // Hydrate Auto-Saved AI Voice Assistant draft + persistent Recording History
+  useEffect(() => {
+    if (slug !== 'ai-voice-report') {
+      setVoiceDraftHydrated(false);
+      return;
+    }
+    let cancelled = false;
+    const userScope = session?.user?.id || 'guest';
+    const stored =
+      loadVoiceDraft(session?.user?.id) ??
+      (session?.user?.id ? loadVoiceDraft('guest') : null);
+    skipNextVoiceSaveRef.current = true;
+    const initialDraft = stored ?? createDefaultVoiceDraft(isKm);
+    setVoiceDraft(initialDraft);
+    setVoiceSeconds(initialDraft.audioDurationSeconds || 0);
+    setAutoSaveState('saved');
+    setVoiceDraftHydrated(true);
+
+    void listVoiceRecordingHistory(userScope).then((items) => {
+      if (!cancelled) setVoiceHistory(items);
+    });
+
+    if (initialDraft.sessionId) {
+      void loadVoiceRecordingById(initialDraft.sessionId).then((rec) => {
+        if (cancelled || !rec) return;
+        if (rec.audioBlob && rec.audioBlob.size > 0) {
+          savedAudioBlobRef.current = rec.audioBlob;
+          if (savedAudioUrlRef.current) {
+            URL.revokeObjectURL(savedAudioUrlRef.current);
+          }
+          const url = URL.createObjectURL(rec.audioBlob);
+          savedAudioUrlRef.current = url;
+          setSavedAudioUrl(url);
+          setSavedAudioName(rec.audioFileName || 'meeting-recording.wav');
+          setVoiceSeconds(rec.audioDurationSeconds || initialDraft.audioDurationSeconds || 0);
+        }
+      });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [slug, session?.user?.id, isKm]);
+
+  // Auto-save Voice Assistant workspace changes continuously (and sync active history record)
+  useEffect(() => {
+    if (slug !== 'ai-voice-report' || !voiceDraftHydrated) return;
+    if (skipNextVoiceSaveRef.current) {
+      skipNextVoiceSaveRef.current = false;
+      return;
+    }
+    setAutoSaveState('saving');
+    const timer = window.setTimeout(() => {
+      saveVoiceDraft(voiceDraft, session?.user?.id);
+      const userScope = session?.user?.id || 'guest';
+      const hasContent =
+        Boolean(voiceDraft.transcript.trim()) ||
+        Boolean(voiceDraft.reportMarkdown.trim()) ||
+        Boolean(savedAudioBlobRef.current);
+      if (hasContent && !voiceRecording) {
+        const sid = voiceDraft.sessionId || createVoiceSessionId();
+        const existing = voiceHistoryRef.current.find((h) => h.id === sid);
+        if (!voiceDraft.sessionId) {
+          skipNextVoiceSaveRef.current = true;
+          setVoiceDraft((prev) => (prev.sessionId ? prev : { ...prev, sessionId: sid }));
+        }
+        saveVoiceDraft({ ...voiceDraft, sessionId: sid }, session?.user?.id);
+        void saveVoiceRecordingToHistory({
+          id: sid,
+          userId: userScope,
+          docTitle: voiceDraft.docTitle,
+          participants: voiceDraft.participants,
+          timestampLabel: voiceDraft.timestampLabel,
+          voiceLang: voiceDraft.voiceLang,
+          transcript: voiceDraft.transcript,
+          reportMarkdown: voiceDraft.reportMarkdown,
+          audioDurationSeconds: voiceDraft.audioDurationSeconds,
+          audioMimeType: voiceDraft.audioMimeType,
+          audioFileName: savedAudioName || existing?.audioFileName || 'meeting-recording.wav',
+          audioSizeBytes: savedAudioBlobRef.current?.size ?? voiceDraft.audioSizeBytes,
+          hasAudio: Boolean(savedAudioBlobRef.current) || Boolean(existing?.hasAudio),
+          audioBlob: savedAudioBlobRef.current,
+          createdAt: existing?.createdAt || voiceDraft.updatedAt || new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        }).then((updated) => setVoiceHistory(updated));
+      }
+      setAutoSaveState('saved');
+    }, 280);
+    return () => window.clearTimeout(timer);
+  }, [slug, voiceDraft, voiceDraftHydrated, session?.user?.id, voiceRecording, savedAudioName]);
 
   // Auto-save finished messages & generated visuals to user's persistent account memory
   useEffect(() => {
@@ -386,12 +546,21 @@ export default function ToolDetailPage() {
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
+      liveStreamStopRef.current?.();
+      void livePcmStopRef.current?.();
+      liveTranscribeAbortRef.current?.abort();
+      closeLiveTranscribeWsImmediate();
       if (voiceTimerRef.current) window.clearInterval(voiceTimerRef.current);
       if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
+      if (statusBannerTimerRef.current) window.clearTimeout(statusBannerTimerRef.current);
       if (voiceRecorderRef.current && voiceRecorderRef.current.state !== 'inactive') {
         voiceRecorderRef.current.stop();
       }
       voiceStreamRef.current?.getTracks().forEach((tr) => tr.stop());
+      if (savedAudioUrlRef.current) {
+        URL.revokeObjectURL(savedAudioUrlRef.current);
+        savedAudioUrlRef.current = null;
+      }
     };
   }, []);
 
@@ -414,20 +583,22 @@ export default function ToolDetailPage() {
     promptText: string,
     overrideAttachments?: ChatAttachment[],
     baseMessages?: ToolChatMessage[]
-  ) {
-    if (!tool || running) return;
+  ): Promise<string | null> {
+    if (!tool || running) return null;
     const content = promptText.trim();
     const attached = overrideAttachments ?? attachments;
-    if (!content && attached.length === 0) return;
+    if (!content && attached.length === 0) return null;
 
     if (!session?.user) {
       navigate('/login');
-      return;
+      return null;
     }
 
+    const toolPermParams = getQuotaParamsForTool(tool.slug);
     const quota = getEffectiveDailyQuota({
       profile,
-      toolLimitFree: tool.usage_limit_free,
+      ...toolPermParams,
+      toolLimitFree: null,
       usedToday: usageToday,
     });
     if (quota.reachedLimit) {
@@ -440,7 +611,7 @@ export default function ToolDetailPage() {
             ? 'អ្នកបានប្រើប្រាស់អស់ដែនកំណត់ប្រចាំថ្ងៃហើយ។ សូមអាប់គ្រេតទៅ Pro ដើម្បីប្រើមិនកំណត់។'
             : 'You have reached your daily free limit for this tool. Upgrade to Pro for unlimited usage.'
       );
-      return;
+      return null;
     }
 
     const prior = baseMessages ?? messages;
@@ -463,6 +634,7 @@ export default function ToolDetailPage() {
     const controller = new AbortController();
     abortRef.current = controller;
     let receivedAnyText = false;
+    let accumulatedReply = '';
 
     const apiPayload: AiChatMessage[] = nextHistory.map((m) => ({
       role: m.role,
@@ -489,13 +661,14 @@ export default function ToolDetailPage() {
         });
 
         receivedAnyText = true;
+        accumulatedReply = generated.revisedPrompt || content;
         setMessages((prev) => {
           const updated = [...prev];
           const lastIdx = updated.length - 1;
           if (lastIdx >= 0 && updated[lastIdx].role === 'assistant') {
             updated[lastIdx] = {
               ...updated[lastIdx],
-              content: generated.revisedPrompt || content,
+              content: accumulatedReply,
               imageUrl: generated.imageDataUrl,
               engine: generated.engine,
               model: generated.model,
@@ -511,6 +684,9 @@ export default function ToolDetailPage() {
         }
         setUsageToday((u) => u + 1);
       } else {
+        if (tool.slug === 'ai-voice-report') {
+          setVoiceDraft((prev) => ({ ...prev, reportMarkdown: '' }));
+        }
         await streamAssistantChat({
           messages: apiPayload,
           lang,
@@ -529,6 +705,7 @@ export default function ToolDetailPage() {
                   ...updated[lastIdx],
                   engine: meta.engine,
                   model: meta.model,
+                  enginesUsed: meta.enginesUsed,
                 };
               }
               return updated;
@@ -536,6 +713,13 @@ export default function ToolDetailPage() {
           },
           onChunk: (chunk) => {
             receivedAnyText = true;
+            accumulatedReply += chunk;
+            if (tool.slug === 'ai-voice-report') {
+              setVoiceDraft((prev) => ({
+                ...prev,
+                reportMarkdown: accumulatedReply,
+              }));
+            }
             setMessages((prev) => {
               const updated = [...prev];
               const lastIdx = updated.length - 1;
@@ -558,6 +742,7 @@ export default function ToolDetailPage() {
               : 'The AI returned an empty response. Please try again.'
           );
           setLastFailedTurn({ prompt: content, attachments: attached });
+          return null;
         } else {
           if (!isCatalogFallbackId(tool.id)) {
             await supabase
@@ -565,8 +750,10 @@ export default function ToolDetailPage() {
               .insert({ tool_id: tool.id, user_id: session.user.id });
           }
           setUsageToday((u) => u + 1);
+          return accumulatedReply;
         }
       }
+      return accumulatedReply || null;
     } catch (err) {
       if ((err as Error)?.name === 'AbortError') {
         if (!receivedAnyText) {
@@ -580,6 +767,7 @@ export default function ToolDetailPage() {
         setError(formatFriendlyAiError(raw, isKm));
         setLastFailedTurn({ prompt: content, attachments: attached });
       }
+      return null;
     } finally {
       abortRef.current = null;
       setRunning(false);
@@ -752,16 +940,134 @@ export default function ToolDetailPage() {
     }
   }
 
-  async function transcribeAndSummarizeBlob(blob: Blob, mimeType: string) {
+  function showVoiceStatus(message: string, type: 'success' | 'info' = 'success') {
+    if (statusBannerTimerRef.current) {
+      window.clearTimeout(statusBannerTimerRef.current);
+      statusBannerTimerRef.current = null;
+    }
+    setVoiceStatusBanner({ type, message });
+    statusBannerTimerRef.current = window.setTimeout(() => {
+      setVoiceStatusBanner(null);
+      statusBannerTimerRef.current = null;
+    }, 4500);
+  }
+
+  function saveRecordedAudioLocally(blob: Blob, mimeType: string, filename: string, durationSec?: number) {
+    if (savedAudioUrlRef.current) {
+      URL.revokeObjectURL(savedAudioUrlRef.current);
+      savedAudioUrlRef.current = null;
+    }
+    savedAudioBlobRef.current = blob;
+    const url = URL.createObjectURL(blob);
+    savedAudioUrlRef.current = url;
+    setSavedAudioUrl(url);
+    setSavedAudioName(filename);
+    setVoiceDraft((prev) => ({
+      ...prev,
+      audioMimeType: mimeType,
+      audioSizeBytes: blob.size,
+      audioDurationSeconds: typeof durationSec === 'number' ? durationSec : prev.audioDurationSeconds,
+    }));
+  }
+
+  async function persistCurrentSessionToHistory(overrides?: {
+    draft?: VoiceDraftState;
+    audioBlob?: Blob | null;
+    fileName?: string;
+  }) {
+    const active = overrides?.draft ?? voiceDraftRef.current;
+    const blob = overrides?.audioBlob !== undefined ? overrides.audioBlob : savedAudioBlobRef.current;
+    const sid = active.sessionId || createVoiceSessionId();
+    const userScope = session?.user?.id || 'guest';
+    const existing = voiceHistoryRef.current.find((h) => h.id === sid);
+    const nowIso = new Date().toISOString();
+
+    const nextDraft: VoiceDraftState = {
+      ...active,
+      sessionId: sid,
+      audioDurationSeconds: active.audioDurationSeconds,
+      audioMimeType: blob?.type || active.audioMimeType,
+      audioSizeBytes: blob?.size ?? active.audioSizeBytes,
+      updatedAt: nowIso,
+    };
+    setVoiceDraft(nextDraft);
+    saveVoiceDraft(nextDraft, session?.user?.id);
+
+    const updatedList = await saveVoiceRecordingToHistory({
+      id: sid,
+      userId: userScope,
+      docTitle: nextDraft.docTitle,
+      participants: nextDraft.participants,
+      timestampLabel: nextDraft.timestampLabel,
+      voiceLang: nextDraft.voiceLang,
+      transcript: nextDraft.transcript,
+      reportMarkdown: nextDraft.reportMarkdown,
+      audioDurationSeconds: nextDraft.audioDurationSeconds,
+      audioMimeType: nextDraft.audioMimeType,
+      audioFileName: overrides?.fileName || savedAudioName || existing?.audioFileName || 'meeting-recording.wav',
+      audioSizeBytes: nextDraft.audioSizeBytes,
+      hasAudio: Boolean(blob && blob.size > 0) || Boolean(existing?.hasAudio),
+      audioBlob: blob,
+      createdAt: existing?.createdAt || nowIso,
+      updatedAt: nowIso,
+    });
+    setVoiceHistory(updatedList);
+  }
+
+  async function summarizeTranscriptToReport(transcriptText: string, reportTime?: string) {
+    const clean = cleanBilingualTranscript(transcriptText);
+    if (!clean) return;
+    const activeDraft = voiceDraftRef.current;
+    const stamp = reportTime || activeDraft.timestampLabel || formatReportTimestamp(new Date(), isKm ? 'km' : 'en');
+    const detectedLang = detectTranscriptLanguage(clean);
+
+    setVoiceDraft((prev) => ({ ...prev, timestampLabel: stamp }));
+    setVoiceProgressText(
+      isKm
+        ? 'កំពុងបង្កើតសេចក្តីសង្ខេប និងរបាយការណ៍ប្រជុំ AI...'
+        : 'Generating structured AI meeting summary & report...'
+    );
+
+    const prompt =
+      detectedLang === 'en'
+        ? `Timestamp: ${stamp}\nDocument Title: ${activeDraft.docTitle}\n${
+            activeDraft.participants ? `Participants: ${activeDraft.participants}\n` : ''
+          }Produce a formal A4 meeting report with these exact sections: ### Executive Summary, ### Key Discussion Points, ### Important Decisions, ### Meeting Results, and ### Action Items and Tasks. Present clear professional English first followed by fluent natural Khmer explanations.\n\nTranscript:\n"${clean}"`
+        : detectedLang === 'km'
+          ? `កាលបរិច្ឆេទ និងម៉ោង: ${stamp}\nចំណងជើង: ${activeDraft.docTitle}\n${
+              activeDraft.participants ? `អ្នកចូលរួម: ${activeDraft.participants}\n` : ''
+            }ភាសាសំឡេង៖ ភាសាខ្មែរ។ សូមសរសេររបាយការណ៍ផ្លូវការជាភាសាខ្មែររលូន តភ្ជាប់ពាក្យត្រឹមត្រូវ ដោយបែងចែកផ្នែក៖ ### សេចក្តីសង្ខេបប្រតិបត្តិ, ### ចំណុចពិភាក្សាសំខាន់ៗ, ### សេចក្តីសម្រេចសំខាន់ៗ, ### លទ្ធផលនៃកិច្ចប្រជុំ, និង ### កិច្ចការបន្ត និងភារកិច្ច៖\n\n"${clean}"`
+          : `Timestamp: ${stamp}\nDocument Title: ${activeDraft.docTitle}\nBilingual Khmer & English transcript. Synthesize a complete formal meeting report with exact sections: ### Executive Summary, ### Key Discussion Points, ### Important Decisions, ### Meeting Results, and ### Action Items and Tasks.\n\nTranscript:\n"${clean}"`;
+
+    const generated = await sendPrompt(prompt);
+    if (generated) {
+      await persistCurrentSessionToHistory({
+        draft: {
+          ...voiceDraftRef.current,
+          reportMarkdown: generated,
+          timestampLabel: stamp,
+        },
+      });
+    }
+  }
+
+  async function transcribeBlobOnly(blob: Blob, mimeType: string): Promise<string> {
     setVoiceProcessing(true);
     setVoiceProgressText(
-      isKm ? 'កំពុងរៀបចំ និងបំបែកឯកសារសំឡេង...' : 'Preparing audio stream...'
+      isKm
+        ? 'កំពុងបង្កើនភាពច្បាស់សំឡេង និងបំប្លែងជាអក្សរ...'
+        : 'Enhancing audio & transcribing speech...'
     );
     setError(null);
-    try {
-      const chunks = await chunkAudioBlobForTranscription(blob, mimeType || 'audio/webm');
-      const partsText: string[] = [];
+    const activeLang = voiceDraftRef.current.voiceLang;
+    const transcribeLang =
+      activeLang === 'bilingual' ? (isKm ? 'km-KH' : 'en-US') : activeLang;
 
+    try {
+      const chunks = await chunkAudioBlobForTranscription(blob, mimeType || 'audio/webm', {
+        enhanceQuietAudio: true,
+      });
+      const partsText: string[] = [];
       for (const chunk of chunks) {
         setVoiceProgressText(
           chunks.length > 1
@@ -769,98 +1075,462 @@ export default function ToolDetailPage() {
               ? `កំពុងបំប្លែងសំឡេង ផ្នែកទី ${chunk.part}/${chunk.total}...`
               : `Transcribing part ${chunk.part}/${chunk.total}...`
             : isKm
-              ? 'កំពុងបំប្លែងសំឡេងទៅជាអក្សរ...'
-              : 'Transcribing speech to text...'
+              ? 'កំពុងបំប្លែងសំឡេងប្រជុំ...'
+              : 'Transcribing meeting audio...'
         );
         const res = await transcribeVoiceAudio({
           audioBase64: chunk.base64,
           mimeType: chunk.mimeType,
-          lang: isKm ? 'km-KH' : 'en-US',
+          lang: transcribeLang,
+          collaborative: true,
+          mode: 'meeting',
         });
         const clean = res.text.trim();
-        if (clean) {
-          partsText.push(clean);
-        }
+        if (clean) partsText.push(clean);
       }
 
-      const transcript = cleanBilingualTranscript(partsText.join('\n\n'));
-      if (!transcript) {
+      const cleanTranscript = cleanBilingualTranscript(partsText.join('\n\n'));
+      if (!cleanTranscript) {
         throw new Error(
           isKm
-            ? 'មិនអាចចាប់យកសំឡេងបានទេ។ សូមព្យាយាមថតឱ្យច្បាស់ជាងមុន។'
-            : 'No speech detected in the audio. Please try recording clearly.'
+            ? 'មិនអាចចាប់យកពាក្យសំឡេងបានទេ។ អ្នកអាចវាយបញ្ចូលអត្ថបទដោយផ្ទាល់បាន។'
+            : 'No speech detected in the audio. You can type or edit the transcript manually.'
         );
       }
 
-      const detectedLang = detectTranscriptLanguage(transcript);
-      const reportTime = formatReportTimestamp(new Date(), isKm ? 'km' : 'en');
-
-      setVoiceProgressText(
-        isKm ? 'កំពុងសំយោគរបាយការណ៍ប្រជុំ...' : 'Synthesizing structured meeting report...'
-      );
-
-      const prompt =
-        detectedLang === 'en'
-          ? `Timestamp: ${reportTime}\nSpoken language detected: English. Produce a formal structured report with Title, Date & Time (${reportTime}), Executive Summary, Key Discussion Points, Decisions Made, and Action Items — presenting clear English first followed directly by a fluent, natural Khmer explanation/translation (ភាសាខ្មែររលូន មិនដាច់ពាក្យ) in every section.\n\nTranscript:\n"${transcript}"`
-          : detectedLang === 'km'
-            ? `កាលបរិច្ឆេទ និងម៉ោង: ${reportTime}\nភាសាសំឡេង៖ ភាសាខ្មែរ។ សូមសរសេររបាយការណ៍ផ្លូវការជាភាសាខ្មែររលូន និងតភ្ជាប់ពាក្យត្រឹមត្រូវ (ហាមលោតពាក្យដាច់ៗ) ដែលមាន ចំណងជើង, កាលបរិច្ឆេទ និងម៉ោង (${reportTime}), សេចក្តីសង្ខេបប្រតិបត្តិ, ចំណុចសំខាន់ៗ, សេចក្តីសម្រេច និងកិច្ចការបន្ត៖\n\n"${transcript}"`
-            : `Timestamp: ${reportTime}\nSpoken audio contains bilingual Khmer & English. Clean up any broken syllables and synthesize a clear structured report with Title, Date & Time (${reportTime}), Executive Summary, Key Points, Decisions Made, and Action Items (include both English & fluent Khmer explanations where helpful).\n\nTranscript:\n"${transcript}"`;
-      await sendPrompt(prompt);
+      const updatedDraft: VoiceDraftState = {
+        ...voiceDraftRef.current,
+        transcript: cleanTranscript,
+      };
+      setVoiceDraft(updatedDraft);
+      await persistCurrentSessionToHistory({ draft: updatedDraft });
+      return cleanTranscript;
     } catch (err) {
-      const raw = err instanceof Error ? err.message : 'Unable to transcribe voice report.';
+      const raw = err instanceof Error ? err.message : 'Unable to transcribe audio.';
       setError(formatFriendlyAiError(raw, isKm));
+      return '';
     } finally {
       setVoiceProcessing(false);
       setVoiceProgressText(null);
     }
   }
 
-  async function toggleVoiceReportRecording() {
+  async function handleTranscribeAudioOnlyClick() {
     if (!session?.user) {
       navigate('/login');
       return;
     }
-    if (voiceRecording) {
-      if (voiceTimerRef.current) {
-        window.clearInterval(voiceTimerRef.current);
-        voiceTimerRef.current = null;
-      }
-      voiceRecorderRef.current?.stop();
-      setVoiceRecording(false);
+    const blob = savedAudioBlobRef.current;
+    if (!blob) return;
+    await transcribeBlobOnly(blob, voiceDraftRef.current.audioMimeType || blob.type || 'audio/wav');
+  }
+
+  async function handleGenerateVoiceSummary() {
+    if (!session?.user) {
+      navigate('/login');
       return;
     }
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+    let transcriptText = voiceDraftRef.current.transcript.trim();
+    if (!transcriptText && savedAudioBlobRef.current) {
+      transcriptText = await transcribeBlobOnly(
+        savedAudioBlobRef.current,
+        voiceDraftRef.current.audioMimeType || savedAudioBlobRef.current.type || 'audio/wav'
+      );
+    }
+    if (!transcriptText) {
       setError(
         isKm
-          ? 'ឧបករណ៍របស់អ្នកមិនគាំទ្រការថតសំឡេងទេ។ សូមសាកល្បង Upload ឯកសារសំឡេងជំនួស។'
+          ? 'សូមថតសំឡេង ឬវាយអត្ថបទចូលក្នុងឯកសារជាមុនសិន។'
+          : 'Please record speech or type transcript notes first before generating a summary.'
+      );
+      return;
+    }
+    await summarizeTranscriptToReport(transcriptText);
+  }
+
+  async function drainLivePcmQueue() {
+    if (livePcmDrainingRef.current) return;
+    livePcmDrainingRef.current = true;
+    setLiveChunkStreaming(true);
+    let appendedAny = false;
+    try {
+      while (livePcmQueueRef.current.length > 0 && !discardingRecordingRef.current) {
+        const wavBlob = livePcmQueueRef.current.shift();
+        if (!wavBlob) continue;
+        const activeLang = voiceDraftRef.current.voiceLang;
+        const transcribeLang =
+          activeLang === 'bilingual' ? (isKm ? 'km-KH' : 'en-US') : activeLang;
+        try {
+          const base64 = await blobToBase64(wavBlob);
+          const res = await transcribeVoiceAudio({
+            audioBase64: base64,
+            mimeType: 'audio/wav',
+            lang: transcribeLang,
+            collaborative: false,
+            mode: 'dictation',
+            signal: liveTranscribeAbortRef.current?.signal,
+          });
+          livePcmErrorCountRef.current = 0;
+          const cleanChunk = cleanBilingualTranscript(res.text);
+          if (cleanChunk && !discardingRecordingRef.current) {
+            appendedAny = true;
+            const currentText = voiceDraftRef.current.transcript;
+            const nextTranscript = currentText.trim()
+              ? `${currentText.trimEnd()} ${cleanChunk}`
+              : cleanChunk;
+            voiceDraftRef.current = {
+              ...voiceDraftRef.current,
+              transcript: nextTranscript,
+            };
+            setVoiceDraft((prev) => ({
+              ...prev,
+              transcript: prev.transcript.trim()
+                ? `${prev.transcript.trimEnd()} ${cleanChunk}`
+                : cleanChunk,
+            }));
+          }
+        } catch (err) {
+          if (err instanceof Error && err.name === 'AbortError') {
+            break;
+          }
+          livePcmErrorCountRef.current += 1;
+          if (livePcmErrorCountRef.current >= 2) {
+            const raw = err instanceof Error ? err.message : 'Unable to transcribe live audio.';
+            setError(formatFriendlyAiError(raw, isKm));
+          }
+        }
+      }
+      if (appendedAny && !discardingRecordingRef.current && !voiceRecorderRef.current) {
+        await persistCurrentSessionToHistory({ draft: voiceDraftRef.current });
+      }
+    } finally {
+      livePcmDrainingRef.current = false;
+      setLiveChunkStreaming(false);
+    }
+  }
+
+  function closeLiveTranscribeWsImmediate() {
+    if (liveWsCloseTimerRef.current) {
+      window.clearTimeout(liveWsCloseTimerRef.current);
+      liveWsCloseTimerRef.current = null;
+    }
+    if (liveWsHandshakeTimerRef.current) {
+      window.clearTimeout(liveWsHandshakeTimerRef.current);
+      liveWsHandshakeTimerRef.current = null;
+    }
+    if (liveWsPingRef.current) {
+      window.clearInterval(liveWsPingRef.current);
+      liveWsPingRef.current = null;
+    }
+    liveWsReadyRef.current = false;
+    const ws = liveWsRef.current;
+    liveWsRef.current = null;
+    if (ws) {
+      try {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'stop' }));
+        }
+        ws.close(1000, 'Session ended');
+      } catch {
+        // Ignore WS close errors
+      }
+    }
+  }
+
+  function connectLiveTranscribeWs(voiceLang: VoiceLanguageMode, onFallbackActivated: () => void) {
+    closeLiveTranscribeWsImmediate();
+    if (typeof window === 'undefined' || typeof WebSocket === 'undefined') {
+      onFallbackActivated();
+      return;
+    }
+
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${proto}//${window.location.host}/api/ai/live-transcribe?lang=${encodeURIComponent(voiceLang)}`;
+
+    let fallbackTriggered = false;
+    const triggerFallback = () => {
+      if (fallbackTriggered || discardingRecordingRef.current) return;
+      fallbackTriggered = true;
+      liveWsReadyRef.current = false;
+      onFallbackActivated();
+    };
+
+    try {
+      const ws = new WebSocket(wsUrl);
+      liveWsRef.current = ws;
+
+      liveWsHandshakeTimerRef.current = window.setTimeout(() => {
+        if (!liveWsReadyRef.current && liveWsRef.current === ws) {
+          try {
+            ws.close(1000, 'Handshake timeout fallback');
+          } catch {
+            // Ignore close errors
+          }
+          triggerFallback();
+        }
+      }, 1900);
+
+      ws.onopen = () => {
+        liveWsPingRef.current = window.setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'ping' }));
+          }
+        }, 15_000);
+      };
+
+      ws.onmessage = (event) => {
+        if (discardingRecordingRef.current) return;
+        try {
+          const msg = JSON.parse(String(event.data)) as {
+            type?: string;
+            text?: string;
+            finished?: boolean;
+          };
+          if (msg.type === 'ready') {
+            if (liveWsHandshakeTimerRef.current) {
+              window.clearTimeout(liveWsHandshakeTimerRef.current);
+              liveWsHandshakeTimerRef.current = null;
+            }
+            liveWsReadyRef.current = true;
+            // Cancel desktop Web Speech if live WS came online so both never duplicate words
+            if (liveStreamStopRef.current) {
+              liveStreamStopRef.current();
+              liveStreamStopRef.current = null;
+            }
+            return;
+          }
+          if (msg.type === 'interim' && typeof msg.text === 'string') {
+            setInterimTranscript(msg.text);
+            return;
+          }
+          if (msg.type === 'final' && typeof msg.text === 'string') {
+            const committedText = msg.text;
+            const nextTranscript = appendLiveTranscriptSegment(
+              voiceDraftRef.current.transcript,
+              committedText,
+              { isDelta: true }
+            );
+            voiceDraftRef.current = {
+              ...voiceDraftRef.current,
+              transcript: nextTranscript,
+            };
+            setVoiceDraft((prev) => ({
+              ...prev,
+              transcript: appendLiveTranscriptSegment(prev.transcript, committedText, { isDelta: true }),
+            }));
+            setInterimTranscript('');
+            return;
+          }
+          if (msg.type === 'error') {
+            triggerFallback();
+          }
+        } catch {
+          // Ignore malformed WS message
+        }
+      };
+
+      ws.onerror = () => {
+        triggerFallback();
+      };
+
+      ws.onclose = () => {
+        if (liveWsRef.current === ws) {
+          liveWsRef.current = null;
+        }
+        if (liveWsPingRef.current) {
+          window.clearInterval(liveWsPingRef.current);
+          liveWsPingRef.current = null;
+        }
+        liveWsReadyRef.current = false;
+        if (voiceRecorderRef.current && !discardingRecordingRef.current) {
+          triggerFallback();
+        }
+      };
+    } catch {
+      triggerFallback();
+    }
+  }
+
+  function stopVoiceRecording() {
+    if (!voiceRecording) return;
+    discardingRecordingRef.current = false;
+    liveStreamStopRef.current?.();
+    liveStreamStopRef.current = null;
+    const trailingInterim = interimTranscriptRef.current.trim();
+    setInterimTranscript('');
+    setActiveMicAnalyser(null);
+    const stopPcm = livePcmStopRef.current;
+    livePcmStopRef.current = null;
+    const wsWasActive = liveWsReadyRef.current;
+
+    if (stopPcm) {
+      void stopPcm().then((tailBlob) => {
+        if (!wsWasActive && tailBlob) {
+          const shouldUsePcmFallback =
+            webSpeechBrokenRef.current || Date.now() - lastWebSpeechResultAtRef.current > 3500;
+          if (shouldUsePcmFallback) {
+            livePcmQueueRef.current.push(tailBlob);
+            void drainLivePcmQueue();
+          }
+        }
+      });
+    }
+
+    // Give Gemini Live WS a brief 450ms grace window for the last spoken phrase to commit cleanly
+    if (liveWsRef.current) {
+      if (liveWsCloseTimerRef.current) {
+        window.clearTimeout(liveWsCloseTimerRef.current);
+      }
+      liveWsCloseTimerRef.current = window.setTimeout(() => {
+        if (
+          trailingInterim &&
+          !discardingRecordingRef.current &&
+          !voiceDraftRef.current.transcript.trimEnd().endsWith(trailingInterim)
+        ) {
+          const merged = appendLiveTranscriptSegment(voiceDraftRef.current.transcript, trailingInterim, {
+            isDelta: false,
+          });
+          voiceDraftRef.current = { ...voiceDraftRef.current, transcript: merged };
+          setVoiceDraft((prev) => ({
+            ...prev,
+            transcript: appendLiveTranscriptSegment(prev.transcript, trailingInterim, { isDelta: false }),
+          }));
+        }
+        closeLiveTranscribeWsImmediate();
+      }, 450);
+    }
+
+    if (voiceTimerRef.current) {
+      window.clearInterval(voiceTimerRef.current);
+      voiceTimerRef.current = null;
+    }
+    voiceRecorderRef.current?.stop();
+    setVoiceRecording(false);
+  }
+
+  async function startVoiceCapture(options: { continueExisting: boolean }) {
+    if (!session?.user) {
+      navigate('/login');
+      return;
+    }
+    if (voiceRecording || voiceProcessing || running) return;
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === 'undefined'
+    ) {
+      setError(
+        isKm
+          ? 'ឧបករណ៍របស់អ្នកមិនគាំទ្រការថតសំឡេងទេ។ សូមសាកល្បងបង្ហោះឯកសារសំឡេងជំនួស។'
           : 'Microphone recording is unavailable in this browser. Try uploading an audio file instead.'
       );
       return;
     }
 
+    const continueExisting = options.continueExisting;
+    const prevBlob = continueExisting ? savedAudioBlobRef.current : null;
+    const baseSeconds = continueExisting
+      ? Math.max(voiceSeconds, voiceDraftRef.current.audioDurationSeconds || 0)
+      : 0;
+
+    if (!continueExisting) {
+      if (savedAudioUrlRef.current) {
+        URL.revokeObjectURL(savedAudioUrlRef.current);
+        savedAudioUrlRef.current = null;
+      }
+      savedAudioBlobRef.current = null;
+      setSavedAudioUrl(null);
+      setSavedAudioName(null);
+      setInterimTranscript('');
+      setVoiceSeconds(0);
+      const freshDraft: VoiceDraftState = {
+        ...createDefaultVoiceDraft(isKm),
+        sessionId: createVoiceSessionId(),
+        voiceLang: voiceDraftRef.current.voiceLang,
+      };
+      setVoiceDraft(freshDraft);
+      saveVoiceDraft(freshDraft, session?.user?.id);
+    } else if (!voiceDraftRef.current.sessionId) {
+      const assignedId = createVoiceSessionId();
+      setVoiceDraft((prev) => ({ ...prev, sessionId: assignedId }));
+    }
+
+    // Unlock ONE shared AudioContext synchronously on user tap BEFORE awaiting getUserMedia (required on iOS Safari)
+    const unlockedAudioCtx = createUnlockedAudioContext();
+
     try {
       setError(null);
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const isMobileDevice = isMobileSpeechDevice();
+      discardingRecordingRef.current = false;
+      webSpeechBrokenRef.current = isMobileDevice;
+      lastWebSpeechResultAtRef.current = 0;
+      livePcmErrorCountRef.current = 0;
+      livePcmQueueRef.current = [];
+      liveTranscribeAbortRef.current?.abort();
+      liveTranscribeAbortRef.current = new AbortController();
+
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+            channelCount: { ideal: 1 },
+          },
+        });
+      } catch (constraintErr) {
+        const errName = constraintErr instanceof DOMException ? constraintErr.name : '';
+        if (errName === 'OverconstrainedError' || errName === 'ConstraintNotSatisfiedError') {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        } else {
+          throw constraintErr;
+        }
+      }
       voiceStreamRef.current = stream;
+      setActiveMicStream(stream);
       const mimeType =
         ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'].find((m) =>
           MediaRecorder.isTypeSupported(m)
         ) ?? '';
       const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
       const chunks: BlobPart[] = [];
+      let totalSeconds = baseSeconds;
+
       recorder.ondataavailable = (ev) => {
         if (ev.data.size > 0) chunks.push(ev.data);
       };
-      recorder.onstop = () => {
+      recorder.onstop = async () => {
+        liveStreamStopRef.current?.();
+        liveStreamStopRef.current = null;
+        setInterimTranscript('');
+        setActiveMicAnalyser(null);
+        if (livePcmStopRef.current) {
+          const stopPcm = livePcmStopRef.current;
+          livePcmStopRef.current = null;
+          void stopPcm();
+        }
+
         stream.getTracks().forEach((tr) => tr.stop());
         voiceStreamRef.current = null;
+        voiceRecorderRef.current = null;
+        setActiveMicStream(null);
         if (voiceTimerRef.current) {
           window.clearInterval(voiceTimerRef.current);
           voiceTimerRef.current = null;
         }
-        const finalType = normalizeAudioMimeType(recorder.mimeType || mimeType || 'audio/webm');
-        const blob = new Blob(chunks, { type: finalType });
-        if (blob.size < 400) {
+
+        if (discardingRecordingRef.current) {
+          discardingRecordingRef.current = false;
+          return;
+        }
+
+        const rawType = normalizeAudioMimeType(recorder.mimeType || mimeType || 'audio/webm');
+        const ext = rawType.includes('mp4') ? 'm4a' : rawType.includes('ogg') ? 'ogg' : 'webm';
+        const segmentBlob = new Blob(chunks, { type: rawType });
+        const liveCaptured = voiceDraftRef.current.transcript;
+
+        if (segmentBlob.size < 400 && !prevBlob && !liveCaptured.trim()) {
           setError(
             isKm
               ? 'ការថតសំឡេងខ្លីពេក ឬមិនឮសំឡេងទេ។ សូមនិយាយឱ្យបានច្បាស់យ៉ាងតិច ១-២ វិនាទី រួចចុចបញ្ឈប់។'
@@ -868,21 +1538,138 @@ export default function ToolDetailPage() {
           );
           return;
         }
-        void transcribeAndSummarizeBlob(blob, finalType);
+
+        // Preserve & stitch original audio cleanly without auto-modifying transcript or calling AI
+        let finalBlob: Blob | null = segmentBlob.size >= 400 ? segmentBlob : prevBlob;
+        let finalMime = finalBlob?.type || rawType;
+        let finalFileName = `meeting-recording.${ext}`;
+
+        if (prevBlob && prevBlob.size > 0 && segmentBlob.size >= 400) {
+          try {
+            const stitched = await mergeAudioBlobsToWav([prevBlob, segmentBlob]);
+            finalBlob = stitched.blob;
+            finalMime = stitched.mimeType;
+            finalFileName = 'meeting-recording.wav';
+            if (stitched.durationSeconds > totalSeconds) {
+              totalSeconds = stitched.durationSeconds;
+            }
+          } catch {
+            finalBlob = segmentBlob;
+            finalMime = rawType;
+          }
+        }
+
+        if (finalBlob && finalBlob.size > 0) {
+          saveRecordedAudioLocally(finalBlob, finalMime, finalFileName, totalSeconds);
+        }
+
+        const stamp =
+          voiceDraftRef.current.timestampLabel ||
+          formatReportTimestamp(new Date(), isKm ? 'km' : 'en');
+        const stoppedDraft: VoiceDraftState = {
+          ...voiceDraftRef.current,
+          sessionId: voiceDraftRef.current.sessionId || createVoiceSessionId(),
+          timestampLabel: stamp,
+          audioDurationSeconds: totalSeconds,
+          audioMimeType: finalMime,
+          audioSizeBytes: finalBlob?.size ?? voiceDraftRef.current.audioSizeBytes,
+          updatedAt: new Date().toISOString(),
+        };
+        setVoiceDraft(stoppedDraft);
+        await persistCurrentSessionToHistory({
+          draft: stoppedDraft,
+          audioBlob: finalBlob,
+          fileName: finalFileName,
+        });
       };
+
       voiceRecorderRef.current = recorder;
-      setVoiceSeconds(0);
+      setVoiceSeconds(baseSeconds);
+      setInterimTranscript('');
       setVoiceRecording(true);
       recorder.start(250);
+
+      // 1) Primary Real-Time Engine across ALL phones & ALL computers: Gemini 3.5 Transcribe Live WebSocket
+      const activateFallbackLive = () => {
+        if (discardingRecordingRef.current || !voiceRecorderRef.current) return;
+        if (!isMobileDevice && !liveStreamStopRef.current && !webSpeechBrokenRef.current) {
+          liveStreamStopRef.current = startLiveSpeechStream({
+            lang: voiceDraftRef.current.voiceLang,
+            isKm,
+            onInterim: (text) => {
+              if (text.trim()) {
+                lastWebSpeechResultAtRef.current = Date.now();
+              }
+              setInterimTranscript(text);
+            },
+            onFinalChunk: (chunk) => {
+              lastWebSpeechResultAtRef.current = Date.now();
+              const cleanChunk = cleanBilingualTranscript(chunk);
+              if (!cleanChunk) return;
+              setVoiceDraft((prev) => ({
+                ...prev,
+                transcript: prev.transcript.trim()
+                  ? `${prev.transcript.trimEnd()} ${cleanChunk}`
+                  : cleanChunk,
+              }));
+            },
+            onUnsupportedOrError: (code) => {
+              if (
+                code === 'unsupported' ||
+                code === 'service-not-allowed' ||
+                code === 'language-not-supported' ||
+                code === 'not-allowed' ||
+                code === 'start-failed' ||
+                code === 'network'
+              ) {
+                webSpeechBrokenRef.current = true;
+              }
+            },
+          });
+        }
+      };
+
+      connectLiveTranscribeWs(voiceDraftRef.current.voiceLang, activateFallbackLive);
+
+      // 2) Single-AudioContext DSP PCM Streamer: feeds primary-speaker audio into Live WebSocket
+      //    and automatically provides fast HTTP VAD WAV chunking whenever WS is unavailable.
+      const pcmHandle = startLivePcmChunkCapture({
+        stream,
+        audioContext: unlockedAudioCtx,
+        onPcm16kFrame: (b64Pcm16k) => {
+          const ws = liveWsRef.current;
+          if (ws && ws.readyState === WebSocket.OPEN && !discardingRecordingRef.current) {
+            ws.send(JSON.stringify({ audio: b64Pcm16k }));
+          }
+        },
+        shouldSkipWavChunks: () => liveWsReadyRef.current,
+        onChunkReady: (wavBlob) => {
+          if (liveWsReadyRef.current) return;
+          const webSpeechRecent =
+            !isMobileDevice &&
+            !webSpeechBrokenRef.current &&
+            lastWebSpeechResultAtRef.current > 0 &&
+            Date.now() - lastWebSpeechResultAtRef.current < 3500;
+          if (webSpeechRecent) return;
+          livePcmQueueRef.current.push(wavBlob);
+          void drainLivePcmQueue();
+        },
+      });
+      livePcmStopRef.current = pcmHandle.stop;
+      setActiveMicAnalyser(pcmHandle.analyser);
+
       voiceTimerRef.current = window.setInterval(() => {
+        totalSeconds += 1;
         setVoiceSeconds((s) => s + 1);
       }, 1000);
-    } catch {
-      setError(
-        isKm
-          ? 'មិនអាចបើកមីក្រូហ្វូនបានទេ។ សូមពិនិត្យសិទ្ធិមីក្រូហ្វូន ឬ Upload ឯកសារសំឡេង។'
-          : 'Could not access microphone. Allow mic permissions or upload an audio file.'
-      );
+    } catch (err) {
+      if (unlockedAudioCtx) {
+        void unlockedAudioCtx.close().catch(() => {});
+      }
+      setActiveMicStream(null);
+      setActiveMicAnalyser(null);
+      const errName = err instanceof DOMException ? err.name : 'not-allowed';
+      setError(formatSpeechErrorMessage(errName, isKm));
     }
   }
 
@@ -914,10 +1701,7 @@ export default function ToolDetailPage() {
     }
   }
 
-  async function handleAudioFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
+  async function processUploadedAudioFile(file: File) {
     if (!session?.user) {
       navigate('/login');
       return;
@@ -931,7 +1715,206 @@ export default function ToolDetailPage() {
       return;
     }
     const inferredMime = inferAudioMimeType(file);
-    await transcribeAndSummarizeBlob(file, inferredMime);
+    const sid = createVoiceSessionId();
+    const stamp = formatReportTimestamp(new Date(), isKm ? 'km' : 'en');
+    const titleFromFile = file.name.replace(/\.[^.]+$/, '') || (isKm ? 'ឯកសារសំឡេង' : 'Uploaded Audio');
+    const nextDraft: VoiceDraftState = {
+      ...createDefaultVoiceDraft(isKm),
+      sessionId: sid,
+      docTitle: titleFromFile,
+      timestampLabel: stamp,
+      voiceLang: voiceDraftRef.current.voiceLang,
+      audioMimeType: inferredMime,
+      audioSizeBytes: file.size,
+      audioDurationSeconds: 0,
+      updatedAt: new Date().toISOString(),
+    };
+    setVoiceSeconds(0);
+    setVoiceDraft(nextDraft);
+    saveRecordedAudioLocally(file, inferredMime, file.name, 0);
+    await persistCurrentSessionToHistory({
+      draft: nextDraft,
+      audioBlob: file,
+      fileName: file.name,
+    });
+    showVoiceStatus(
+      isKm
+        ? 'បានរក្សាទុកឯកសារសំឡេង! ចុច "បំប្លែងសំឡេងជាអក្សរ" ឬ "កែឯកសារ / បង្កើតសង្ខេប AI" នៅពេលរួចរាល់។'
+        : 'Audio saved to History! Click "Transcribe Audio" or "Edit Document / Generate Summary" whenever ready.'
+    );
+  }
+
+  async function handleAudioFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await processUploadedAudioFile(file);
+  }
+
+  async function handleAudioFilesDropped(files: File[]) {
+    const audioFile =
+      files.find((f) => {
+        const lower = f.name.toLowerCase();
+        return (
+          f.type.startsWith('audio/') ||
+          /\.(mp3|wav|m4a|mp4|webm|ogg|oga|aac|flac)$/i.test(lower)
+        );
+      }) ?? files[0];
+    if (!audioFile) return;
+    await processUploadedAudioFile(audioFile);
+  }
+
+  async function handleSelectHistoryRecording(id: string) {
+    if (voiceRecording || voiceProcessing || running) return;
+    const rec = await loadVoiceRecordingById(id);
+    if (!rec) return;
+
+    if (savedAudioUrlRef.current) {
+      URL.revokeObjectURL(savedAudioUrlRef.current);
+      savedAudioUrlRef.current = null;
+    }
+    savedAudioBlobRef.current = rec.audioBlob;
+    if (rec.audioBlob && rec.audioBlob.size > 0) {
+      const url = URL.createObjectURL(rec.audioBlob);
+      savedAudioUrlRef.current = url;
+      setSavedAudioUrl(url);
+      setSavedAudioName(rec.audioFileName || 'meeting-recording.wav');
+    } else {
+      setSavedAudioUrl(null);
+      setSavedAudioName(null);
+    }
+
+    skipNextVoiceSaveRef.current = true;
+    const restoredDraft: VoiceDraftState = {
+      sessionId: rec.id,
+      docTitle: rec.docTitle,
+      participants: rec.participants,
+      timestampLabel: rec.timestampLabel,
+      voiceLang: rec.voiceLang,
+      outputMode: 'report',
+      transcript: rec.transcript,
+      reportMarkdown: rec.reportMarkdown,
+      audioDurationSeconds: rec.audioDurationSeconds,
+      audioMimeType: rec.audioMimeType,
+      audioSizeBytes: rec.audioSizeBytes,
+      updatedAt: rec.updatedAt,
+    };
+    setVoiceDraft(restoredDraft);
+    setVoiceSeconds(rec.audioDurationSeconds || 0);
+    setInterimTranscript('');
+    saveVoiceDraft(restoredDraft, session?.user?.id);
+    setAutoSaveState('saved');
+    setError(null);
+  }
+
+  function resetActiveVoiceWorkspace() {
+    if (savedAudioUrlRef.current) {
+      URL.revokeObjectURL(savedAudioUrlRef.current);
+      savedAudioUrlRef.current = null;
+    }
+    savedAudioBlobRef.current = null;
+    setSavedAudioUrl(null);
+    setSavedAudioName(null);
+    setInterimTranscript('');
+    setVoiceSeconds(0);
+    skipNextVoiceSaveRef.current = true;
+    const fresh = createDefaultVoiceDraft(isKm);
+    setVoiceDraft(fresh);
+    clearVoiceDraft(session?.user?.id);
+    setAutoSaveState('saved');
+    clearConversation();
+  }
+
+  async function handleConfirmDeleteVoice() {
+    const target = voiceDeleteTarget;
+    if (!target) return;
+    setVoiceDeleteTarget(null);
+    const userScope = session?.user?.id || 'guest';
+
+    if (target.kind === 'active') {
+      livePcmQueueRef.current = [];
+      liveTranscribeAbortRef.current?.abort();
+      closeLiveTranscribeWsImmediate();
+      if (voiceRecording) {
+        discardingRecordingRef.current = true;
+        liveStreamStopRef.current?.();
+        liveStreamStopRef.current = null;
+        void livePcmStopRef.current?.();
+        livePcmStopRef.current = null;
+        if (voiceTimerRef.current) {
+          window.clearInterval(voiceTimerRef.current);
+          voiceTimerRef.current = null;
+        }
+        voiceRecorderRef.current?.stop();
+        setVoiceRecording(false);
+      }
+      const sid = voiceDraftRef.current.sessionId;
+      if (sid) {
+        const updated = await deleteVoiceRecordingFromHistory(sid, userScope);
+        setVoiceHistory(updated);
+      }
+      resetActiveVoiceWorkspace();
+      showVoiceStatus(
+        isKm
+          ? 'បានលុបការថតសំឡេង និងឯកសារដោយជោគជ័យ។'
+          : 'Recording and document deleted successfully.'
+      );
+      return;
+    }
+
+    const updated = await deleteVoiceRecordingFromHistory(target.item.id, userScope);
+    setVoiceHistory(updated);
+    if (voiceDraftRef.current.sessionId === target.item.id) {
+      resetActiveVoiceWorkspace();
+    }
+    showVoiceStatus(
+      isKm
+        ? 'បានលុបការថតសំឡេងចេញពីប្រវត្តិដោយជោគជ័យ។'
+        : 'Recording deleted from history successfully.'
+    );
+  }
+
+  function handleVoiceExportDocx() {
+    const md = buildVoiceDocumentMarkdown({
+      title: voiceDraft.docTitle,
+      timestampLabel: voiceDraft.timestampLabel,
+      participants: voiceDraft.participants,
+      transcript: voiceDraft.transcript,
+      reportMarkdown: voiceDraft.reportMarkdown,
+      isKm,
+    });
+    downloadDocxDocument(
+      {
+        title: voiceDraft.docTitle || tr.name,
+        subtitle: tr.category,
+        contentMarkdown: md,
+        generatedAt: voiceDraft.timestampLabel || formatReportTimestamp(new Date(), isKm ? 'km' : 'en'),
+      },
+      voiceDraft.docTitle || tool?.slug
+    );
+  }
+
+  async function handleVoiceExportPdf() {
+    if (voiceExportingPdf) return;
+    setVoiceExportingPdf(true);
+    try {
+      const md = buildVoiceDocumentMarkdown({
+        title: voiceDraft.docTitle,
+        timestampLabel: voiceDraft.timestampLabel,
+        participants: voiceDraft.participants,
+        transcript: voiceDraft.transcript,
+        reportMarkdown: voiceDraft.reportMarkdown,
+        isKm,
+      });
+      await exportMarkdownAsPdf(voiceDraft.docTitle || tr.name, md, {
+        generatedAt: voiceDraft.timestampLabel || formatReportTimestamp(new Date(), isKm ? 'km' : 'en'),
+        subtitle: tr.category,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to export PDF.');
+    } finally {
+      setVoiceExportingPdf(false);
+    }
   }
 
   if (loading) {
@@ -954,16 +1937,45 @@ export default function ToolDetailPage() {
     );
   }
 
+  if (!canAccessTool(tool.slug)) {
+    return (
+      <div className="pt-24 pb-20 max-w-xl mx-auto px-4">
+        <div
+          data-testid="tool-disabled-guard"
+          className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center shadow-soft"
+        >
+          <div className="w-14 h-14 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-500 grid place-items-center mx-auto mb-4">
+            <Lock className="w-7 h-7" />
+          </div>
+          <h1 className="text-xl font-extrabold text-slate-900 dark:text-slate-100">
+            {isKm ? 'ឧបករណ៍នេះត្រូវបានបិទជាបណ្តោះអាសន្ន' : 'AI Tool Currently Unavailable'}
+          </h1>
+          <p className="text-sm text-slate-500 dark:text-slate-400 mt-2">
+            {isKm
+              ? 'អ្នកគ្រប់គ្រងប្រព័ន្ធបានផ្អាកដំណើរការឧបករណ៍នេះជាបណ្តោះអាសន្ន។ សូមជ្រើសរើសឧបករណ៍ AI ផ្សេងទៀត។'
+              : 'This AI tool has been temporarily disabled by the administrator.'}
+          </p>
+          <Link to="/tools" className="btn-primary mt-6 inline-flex text-sm">
+            {t('tool.backToTools')}
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
   const Icon = getToolIcon(tool.icon);
   const tr = translateTool(tool, lang);
+  const toolPermParams = getQuotaParamsForTool(tool.slug);
   const quotaState = getEffectiveDailyQuota({
     profile,
-    toolLimitFree: tool.usage_limit_free,
+    ...toolPermParams,
+    toolLimitFree: null,
     usedToday: usageToday,
   });
   const isPro = quotaState.effectivePlan === 'pro';
-  const effectiveLimit = quotaState.limit ?? tool.usage_limit_free;
+  const effectiveLimit = quotaState.limit ?? 0;
   const remaining = quotaState.remaining ?? 0;
+  const showQuotaBadge = Boolean(session && (quotaState.isUnlimited || quotaState.hasConfiguredLimit));
   const starterPrompts = getToolStarterPrompts(tool.slug, isKm);
   const limitReached = Boolean(session && quotaState.reachedLimit);
   const isImageTool = tool.slug === 'ai-image-generator' || tool.slug === 'ai-logo-generator';
@@ -984,82 +1996,85 @@ export default function ToolDetailPage() {
         isDragging ? 'bg-brand-50/40 dark:bg-brand-950/20' : ''
       }`}
     >
-      <FloatingWorkspaceBar
-        visible={floatingBarVisible}
-        onBack={() => navigate('/tools')}
-        backLabel={isKm ? 'ត្រឡប់' : 'Back'}
-        backAriaLabel={t('tool.backToTools')}
-        rightActions={
-          <>
-            {session && (
-              <span className="hidden sm:inline-flex items-center gap-1 text-xs text-slate-600 dark:text-slate-300 px-2.5 py-1 rounded-full tabular-nums">
-                <Zap className="w-3.5 h-3.5 text-brand-500" />
-                {quotaState.isUnlimited
-                  ? isKm
-                    ? 'មិនកំណត់'
-                    : 'Unlimited'
-                  : isPro
+      {!isVoiceReportTool && (
+        <FloatingWorkspaceBar
+          visible={floatingBarVisible}
+          onBack={() => navigate('/tools')}
+          backLabel={isKm ? 'ត្រឡប់' : 'Back'}
+          backAriaLabel={t('tool.backToTools')}
+          rightActions={
+            <>
+              {showQuotaBadge && (
+                <span
+                  data-testid="tool-quota-badge"
+                  className="hidden sm:inline-flex items-center gap-1 text-xs text-slate-600 dark:text-slate-300 px-2.5 py-1 rounded-full tabular-nums"
+                >
+                  <Zap className="w-3.5 h-3.5 text-brand-500" />
+                  {quotaState.isUnlimited
                     ? isKm
+                      ? 'មិនកំណត់'
+                      : 'Unlimited'
+                    : isPro
                       ? `Pro ${remaining}/${effectiveLimit}`
-                      : `Pro ${remaining}/${effectiveLimit}`
-                    : isKm
-                      ? `នៅសល់ ${remaining}/${effectiveLimit}`
-                      : `${remaining}/${effectiveLimit} left`}
-              </span>
-            )}
-
-            <button
-              type="button"
-              data-testid="tool-history-btn"
-              onClick={() => setHistoryOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 min-h-[44px] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
-              aria-label={t('chat.history')}
-            >
-              <History className="w-3.5 h-3.5" />
-              <span>{t('chat.history')}</span>
-              {messages.length > 0 && (
-                <span className="rounded-full bg-brand-100 dark:bg-brand-900/60 text-brand-700 dark:text-brand-300 px-1.5 py-0.5 text-[10px] font-bold tabular-nums">
-                  {messages.length}
+                      : isKm
+                        ? `នៅសល់ ${remaining}/${effectiveLimit}`
+                        : `${remaining}/${effectiveLimit} left`}
                 </span>
               )}
-            </button>
 
-            {messages.length > 0 && (
               <button
                 type="button"
-                onClick={clearConversation}
-                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 min-h-[38px] text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
-                aria-label={isKm ? 'ចាប់ផ្តើមថ្មី' : 'New Chat'}
-                title={isKm ? 'ចាប់ផ្តើមថ្មី' : 'New Chat'}
+                data-testid="tool-history-btn"
+                onClick={() => setHistoryOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 min-h-[44px] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+                aria-label={t('chat.history')}
               >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">{isKm ? 'ចាប់ផ្តើមថ្មី' : 'New Chat'}</span>
+                <History className="w-3.5 h-3.5" />
+                <span>{t('chat.history')}</span>
+                {messages.length > 0 && (
+                  <span className="rounded-full bg-brand-100 dark:bg-brand-900/60 text-brand-700 dark:text-brand-300 px-1.5 py-0.5 text-[10px] font-bold tabular-nums">
+                    {messages.length}
+                  </span>
+                )}
               </button>
-            )}
 
-            {session && (
+              {messages.length > 0 && (
+                <button
+                  type="button"
+                  onClick={clearConversation}
+                  className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 min-h-[38px] text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+                  aria-label={isKm ? 'ចាប់ផ្តើមថ្មី' : 'New Chat'}
+                  title={isKm ? 'ចាប់ផ្តើមថ្មី' : 'New Chat'}
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">{isKm ? 'ចាប់ផ្តើមថ្មី' : 'New Chat'}</span>
+                </button>
+              )}
+
+              {session && (
+                <button
+                  type="button"
+                  onClick={toggleFavorite}
+                  className="grid place-items-center w-8 h-8 rounded-full text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                  aria-label={isKm ? 'ចូលចិត្ត' : 'Favorite'}
+                >
+                  <Heart className={`w-3.5 h-3.5 ${isFavorite ? 'fill-rose-500 text-rose-500' : ''}`} />
+                </button>
+              )}
+
               <button
                 type="button"
-                onClick={toggleFavorite}
-                className="grid place-items-center w-8 h-8 rounded-full text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-                aria-label={isKm ? 'ចូលចិត្ត' : 'Favorite'}
+                onClick={() => setShowInfo(true)}
+                className="grid place-items-center w-8 h-8 rounded-full text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                aria-label={isKm ? 'ព័ត៌មានឧបករណ៍ និងមតិ' : 'Tool details and reviews'}
+                title={isKm ? 'ព័ត៌មានឧបករណ៍ និងមតិ' : 'Tool details & reviews'}
               >
-                <Heart className={`w-3.5 h-3.5 ${isFavorite ? 'fill-rose-500 text-rose-500' : ''}`} />
+                <Info className="w-3.5 h-3.5" />
               </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() => setShowInfo(true)}
-              className="grid place-items-center w-8 h-8 rounded-full text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-              aria-label={isKm ? 'ព័ត៌មានឧបករណ៍ និងមតិ' : 'Tool details and reviews'}
-              title={isKm ? 'ព័ត៌មានឧបករណ៍ និងមតិ' : 'Tool details & reviews'}
-            >
-              <Info className="w-3.5 h-3.5" />
-            </button>
-          </>
-        }
-      />
+            </>
+          }
+        />
+      )}
 
       {/* Centered Gemini-Style Conversation Stream */}
       <div
@@ -1070,260 +2085,141 @@ export default function ToolDetailPage() {
         onWheel={handleStreamWheel}
         className="flex-1 min-w-0 w-full overflow-y-auto overflow-x-hidden"
       >
-        <div className="w-full min-w-0 max-w-3xl mx-auto px-3.5 sm:px-4 pt-14 sm:pt-14 pb-6 sm:pb-8 space-y-5 sm:space-y-6">
-          {messages.length === 0 && (
-            <div className="py-1 sm:py-4">
-              <div className="flex flex-col items-center text-center mb-4 sm:mb-5">
-                <div className="grid place-items-center w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-gradient-to-br from-brand-500 to-accent-500 text-white shadow-soft mb-2.5 sm:mb-3">
-                  <Icon className="w-5 h-5 sm:w-6 sm:h-6" />
+        <div
+          className={`w-full min-w-0 ${
+            isVoiceReportTool
+              ? 'max-w-7xl pt-3 sm:pt-5 pb-6 sm:pb-8 px-2 sm:px-5'
+              : 'max-w-3xl pt-14 sm:pt-14 pb-6 sm:pb-8 px-3.5 sm:px-5'
+          } mx-auto space-y-3 sm:space-y-4`}
+        >
+          {isVoiceReportTool && (
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+              <button
+                type="button"
+                onClick={() => navigate('/tools')}
+                aria-label={t('tool.backToTools')}
+                className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 min-h-[38px] text-xs font-semibold text-slate-700 dark:text-slate-100 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xs hover:bg-slate-50 dark:hover:bg-slate-800 transition whitespace-nowrap"
+              >
+                <span aria-hidden="true">←</span>
+                <span>{isKm ? 'ត្រឡប់' : 'Back'}</span>
+              </button>
+
+              <div className="inline-flex items-center gap-1 rounded-full px-1.5 py-1 min-h-[38px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xs">
+                {showQuotaBadge && (
+                  <span
+                    data-testid="tool-quota-badge"
+                    className="hidden sm:inline-flex items-center gap-1 text-xs text-slate-600 dark:text-slate-300 px-2.5 py-1 rounded-full tabular-nums"
+                  >
+                    <Zap className="w-3.5 h-3.5 text-brand-500" />
+                    {quotaState.isUnlimited
+                      ? isKm
+                        ? 'មិនកំណត់'
+                        : 'Unlimited'
+                      : isPro
+                        ? `Pro ${remaining}/${effectiveLimit}`
+                        : isKm
+                          ? `នៅសល់ ${remaining}/${effectiveLimit}`
+                          : `${remaining}/${effectiveLimit} left`}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  data-testid="tool-history-btn"
+                  onClick={() => setHistoryOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 min-h-[36px] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+                  aria-label={t('chat.history')}
+                >
+                  <History className="w-3.5 h-3.5" />
+                  <span>{t('chat.history')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowInfo(true)}
+                  className="grid place-items-center w-8 h-8 rounded-full text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                  aria-label={isKm ? 'ព័ត៌មានឧបករណ៍ និងមតិ' : 'Tool details and reviews'}
+                  title={isKm ? 'ព័ត៌មានឧបករណ៍ និងមតិ' : 'Tool details & reviews'}
+                >
+                  <Info className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {(messages.length === 0 || isVoiceReportTool) && (
+            <div className={isVoiceReportTool ? 'py-0' : 'py-1 sm:py-4'}>
+              <div
+                className={
+                  isVoiceReportTool
+                    ? 'flex flex-col sm:flex-row items-center justify-center text-center sm:text-left gap-2.5 sm:gap-3 mb-2.5 sm:mb-3'
+                    : 'flex flex-col items-center text-center mb-4 sm:mb-5'
+                }
+              >
+                <div
+                  className={`grid place-items-center rounded-2xl bg-gradient-to-br from-brand-500 to-accent-500 text-white shadow-soft shrink-0 ${
+                    isVoiceReportTool
+                      ? 'w-9 h-9'
+                      : 'w-11 h-11 sm:w-12 sm:h-12 mb-2.5 sm:mb-3'
+                  }`}
+                >
+                  <Icon className="w-5 h-5" />
                 </div>
-                <h2 className="text-xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white">
-                  {tr.name}
-                </h2>
-                <p className="text-sm sm:text-base text-slate-500 dark:text-slate-400 mt-1 sm:mt-1.5 max-w-xl leading-relaxed">
-                  {tr.description}
-                </p>
+                <div>
+                  <h2
+                    className={`font-extrabold tracking-tight text-slate-900 dark:text-white ${
+                      isVoiceReportTool ? 'text-lg sm:text-xl leading-tight' : 'text-xl sm:text-3xl'
+                    }`}
+                  >
+                    {tr.name}
+                  </h2>
+                  <p
+                    className={`text-slate-500 dark:text-slate-400 leading-relaxed ${
+                      isVoiceReportTool
+                        ? 'text-xs mt-0.5 max-w-xl'
+                        : 'text-sm sm:text-base mt-1 sm:mt-1.5 max-w-2xl'
+                    }`}
+                  >
+                    {tr.description}
+                  </p>
+                </div>
               </div>
 
               {isVoiceReportTool && (
-                <div className="space-y-3 mb-4">
-                  {/* Dark Curved-Spline Meeting Pipeline Graph */}
-                  <div
-                    data-testid="voice-pipeline-card"
-                    className="rounded-2xl border border-slate-800/90 bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 text-slate-100 p-4 shadow-soft overflow-hidden"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-sky-400">
-                        {isKm
-                          ? 'ប្រព័ន្ធបម្លែងសំឡេងប្រជុំ → របាយការណ៍ Word & PDF'
-                          : 'Meeting Voice-to-Document Pipeline'}
-                      </span>
-                      <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-300">
-                        <span
-                          className={`w-2 h-2 rounded-full ${
-                            voiceRecording
-                              ? 'bg-rose-400 animate-ping'
-                              : voiceProcessing || running
-                                ? 'bg-sky-400 animate-pulse'
-                                : 'bg-emerald-400'
-                          }`}
-                        />
-                        {voiceProgressText
-                          ? voiceProgressText
-                          : voiceRecording
-                            ? isKm
-                              ? 'កំពុងថតសំឡេងប្រជុំ...'
-                              : 'Recording meeting audio...'
-                            : voiceProcessing || running
-                              ? isKm
-                                ? 'កំពុងដំណើរការបង្កើតឯកសារ...'
-                                : 'Generating meeting document...'
-                              : isKm
-                                ? 'ត្រៀមរួចរាល់ · គាំទ្ររហូតដល់ 60 MB'
-                                : 'Ready · Supports long audio up to 60 MB'}
-                      </span>
-                    </div>
-
-                    <div className="rounded-xl bg-slate-950/85 border border-slate-800/80 p-2 sm:p-2.5">
-                      <svg
-                        viewBox="0 0 720 124"
-                        className="w-full h-auto select-none"
-                        role="img"
-                        aria-label={isKm ? 'លំហូរបម្លែងសំឡេងប្រជុំ' : 'Meeting Voice Pipeline'}
-                      >
-                        <defs>
-                          <linearGradient id="voiceSplineGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-                            <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.9" />
-                            <stop offset="50%" stopColor="#6366f1" stopOpacity="0.95" />
-                            <stop offset="100%" stopColor="#a855f7" stopOpacity="0.9" />
-                          </linearGradient>
-                          <filter id="voiceNodeGlow" x="-30%" y="-30%" width="160%" height="160%">
-                            <feGaussianBlur stdDeviation="3.5" result="blur" />
-                            <feComposite in="SourceGraphic" in2="blur" operator="over" />
-                          </filter>
-                        </defs>
-
-                        {/* Subtle technical grid */}
-                        <g stroke="rgba(148,163,184,0.08)" strokeWidth="1">
-                          <line x1="12" y1="34" x2="708" y2="34" />
-                          <line x1="12" y1="90" x2="708" y2="90" />
-                          <line x1="176" y1="10" x2="176" y2="114" />
-                          <line x1="360" y1="10" x2="360" y2="114" />
-                          <line x1="544" y1="10" x2="544" y2="114" />
-                        </g>
-
-                        {/* Curved glowing splines + animated particles */}
-                        {[
-                          {
-                            id: 'sp-1',
-                            d: 'M 155 62 C 172 26, 180 98, 197 62',
-                            active: voiceRecording || voiceProcessing || running,
-                            dur: '2.1s',
-                          },
-                          {
-                            id: 'sp-2',
-                            d: 'M 339 62 C 356 98, 364 26, 381 62',
-                            active: voiceProcessing || running,
-                            dur: '2.4s',
-                          },
-                          {
-                            id: 'sp-3',
-                            d: 'M 523 62 C 540 26, 548 98, 565 62',
-                            active: running,
-                            dur: '2.7s',
-                          },
-                        ].map((sp) => (
-                          <g key={sp.id}>
-                            <path
-                              d={sp.d}
-                              fill="none"
-                              stroke="url(#voiceSplineGrad)"
-                              strokeWidth={sp.active ? 3.2 : 2}
-                              strokeOpacity={sp.active ? 0.95 : 0.45}
-                              strokeLinecap="round"
-                            />
-                            <circle
-                              r={sp.active ? 4 : 2.8}
-                              fill="#38bdf8"
-                              opacity={sp.active ? 1 : 0.55}
-                              filter="url(#voiceNodeGlow)"
-                            >
-                              <animateMotion dur={sp.dur} repeatCount="indefinite" path={sp.d} />
-                            </circle>
-                          </g>
-                        ))}
-
-                        {/* 4 Pipeline Nodes (Zero raw AI brand names, centered neatly inside wider cards) */}
-                        {[
-                          {
-                            x: 84,
-                            title: isKm ? 'សំឡេងប្រជុំ' : 'Meeting Audio',
-                            sub: isKm ? 'ថត ឬ Upload 60MB' : 'Record / 60MB File',
-                            active: voiceRecording,
-                            accent: '#38bdf8',
-                          },
-                          {
-                            x: 268,
-                            title: isKm ? 'បំប្លែងអក្សរច្បាស់' : 'Smart Transcript',
-                            sub: isKm ? 'កាត់ផ្នែកស្វ័យប្រវត្តិ' : 'Auto Multi-Chunk',
-                            active: voiceProcessing,
-                            accent: '#818cf8',
-                          },
-                          {
-                            x: 452,
-                            title: isKm ? 'សំយោគរបាយការណ៍' : 'Report Summary',
-                            sub: isKm ? 'ចំណុចសំខាន់ & កិច្ចការ' : 'Decisions & Actions',
-                            active: running,
-                            accent: '#c084fc',
-                          },
-                          {
-                            x: 636,
-                            title: 'Word & PDF',
-                            sub: isKm ? 'ទាញយកភ្លាមៗ' : 'Instant Export',
-                            active: false,
-                            accent: '#34d399',
-                          },
-                        ].map((node) => (
-                          <g key={node.title} transform={`translate(${node.x}, 62)`}>
-                            <rect
-                              x={-71}
-                              y={-28}
-                              width={142}
-                              height={56}
-                              rx={13}
-                              fill={node.active ? '#1e293b' : '#0f172a'}
-                              stroke={node.active ? node.accent : '#334155'}
-                              strokeWidth={node.active ? 2 : 1.2}
-                              filter={node.active ? 'url(#voiceNodeGlow)' : undefined}
-                            />
-                            <circle cx={0} cy={-16} r={3} fill={node.accent} />
-                            <text
-                              x={0}
-                              y={-1}
-                              textAnchor="middle"
-                              fill="#f8fafc"
-                              fontSize="11.2"
-                              fontWeight="700"
-                            >
-                              {node.title}
-                            </text>
-                            <text
-                              x={0}
-                              y={16}
-                              textAnchor="middle"
-                              fill="#94a3b8"
-                              fontSize="9.8"
-                              fontWeight="600"
-                            >
-                              {node.sub}
-                            </text>
-                          </g>
-                        ))}
-                      </svg>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <button
-                      type="button"
-                      disabled={running || voiceProcessing}
-                      onClick={toggleVoiceReportRecording}
-                      data-testid="voice-record-btn"
-                      className={`flex items-center gap-3 rounded-2xl border p-4 text-left transition-all ${
-                        voiceRecording
-                          ? 'border-rose-500 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-200 animate-pulse'
-                          : 'border-brand-500/40 bg-brand-50/60 dark:bg-brand-950/30 text-slate-900 dark:text-white hover:border-brand-500'
-                      } disabled:opacity-50`}
-                    >
-                      <div
-                        className={`grid place-items-center w-10 h-10 rounded-xl shrink-0 ${
-                          voiceRecording ? 'bg-rose-600 text-white' : 'bg-brand-600 text-white'
-                        }`}
-                      >
-                        {voiceRecording ? <Square className="w-4 h-4 fill-current" /> : <Mic className="w-5 h-5" />}
-                      </div>
-                      <div className="min-w-0">
-                        <div className="text-sm font-bold">
-                          {voiceRecording
-                            ? isKm
-                              ? `បញ្ឈប់ និងសង្ខេប (${Math.floor(voiceSeconds / 60)}:${String(voiceSeconds % 60).padStart(2, '0')})`
-                              : `Stop & Summarize (${Math.floor(voiceSeconds / 60)}:${String(voiceSeconds % 60).padStart(2, '0')})`
-                            : isKm
-                              ? 'ថតសំឡេងរបាយការណ៍ឥឡូវនេះ'
-                              : 'Record Meeting Audio Now'}
-                        </div>
-                        <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                          {isKm ? 'និយាយខ្មែរ ឬអង់គ្លេស រួចបំប្លែងជារបាយការណ៍ស្វ័យប្រវត្តិ' : 'Speak Khmer or English to generate structured minutes'}
-                        </div>
-                      </div>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={running || voiceRecording || voiceProcessing}
-                      onClick={() => audioInputRef.current?.click()}
-                      data-testid="voice-upload-btn"
-                      className="flex items-center gap-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-4 text-left hover:border-brand-500/60 transition-all disabled:opacity-50"
-                    >
-                      <div className="grid place-items-center w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-brand-600 dark:text-brand-400 shrink-0">
-                        {voiceProcessing ? <Loader2 className="w-5 h-5 animate-spin" /> : <Upload className="w-5 h-5" />}
-                      </div>
-                      <div className="min-w-0">
-                        <div className="text-sm font-bold text-slate-900 dark:text-white">
-                          {voiceProcessing
-                            ? voiceProgressText || (isKm ? 'កំពុងបំប្លែងសំឡេង...' : 'Transcribing audio...')
-                            : isKm
-                              ? 'ផ្ទុកឯកសារសំឡេង (MP3 / WAV / M4A)'
-                              : 'Upload Meeting Audio (MP3 / WAV / M4A)'}
-                        </div>
-                        <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                          {isKm
-                            ? 'គាំទ្រសំឡេងប្រជុំវែងរហូតដល់ 60 MB + ទាញយក Word & PDF'
-                            : 'Supports long recordings up to 60 MB · Export Word & PDF'}
-                        </div>
-                      </div>
-                    </button>
-                  </div>
+                <div className="mb-2">
+                  <VoiceReportWorkspace
+                    isKm={isKm}
+                    draft={voiceDraft}
+                    onUpdateDraft={(patch) => setVoiceDraft((prev) => ({ ...prev, ...patch }))}
+                    interimTranscript={interimTranscript}
+                    autoSaveState={autoSaveState}
+                    voiceRecording={voiceRecording}
+                    voiceSeconds={voiceSeconds}
+                    voiceProcessing={voiceProcessing}
+                    voiceProgressText={voiceProgressText}
+                    running={running}
+                    micStream={activeMicStream}
+                    micAnalyser={activeMicAnalyser}
+                    liveProcessingChunk={liveChunkStreaming}
+                    savedAudioUrl={savedAudioUrl}
+                    savedAudioName={savedAudioName}
+                    exportingPdf={voiceExportingPdf}
+                    historyItems={voiceHistory}
+                    activeSessionId={voiceDraft.sessionId}
+                    hasRecordedAudio={Boolean(savedAudioBlobRef.current)}
+                    statusBanner={voiceStatusBanner}
+                    onDismissStatusBanner={() => setVoiceStatusBanner(null)}
+                    onStartNewRecording={() => void startVoiceCapture({ continueExisting: false })}
+                    onContinueRecording={() => void startVoiceCapture({ continueExisting: true })}
+                    onStopRecording={stopVoiceRecording}
+                    onRequestDiscardCurrent={() => setVoiceDeleteTarget({ kind: 'active' })}
+                    onSelectAudioClick={() => audioInputRef.current?.click()}
+                    onAudioFilesDropped={handleAudioFilesDropped}
+                    onGenerateSummary={() => void handleGenerateVoiceSummary()}
+                    onTranscribeAudioOnly={() => void handleTranscribeAudioOnlyClick()}
+                    onSelectHistoryItem={(id) => void handleSelectHistoryRecording(id)}
+                    onRequestDeleteHistoryItem={(item) => setVoiceDeleteTarget({ kind: 'history', item })}
+                    onExportDocx={handleVoiceExportDocx}
+                    onExportPdf={() => void handleVoiceExportPdf()}
+                  />
                 </div>
               )}
 
@@ -1344,6 +2240,14 @@ export default function ToolDetailPage() {
                   ))}
                 </div>
               )}
+            </div>
+          )}
+
+          {isVoiceReportTool && messages.length > 0 && (
+            <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                {isKm ? 'ប្រវត្តិសន្ទនា និងការកែលម្អបន្ថែម' : 'Follow-up & Revision Thread'}
+              </p>
             </div>
           )}
 
@@ -1582,7 +2486,7 @@ export default function ToolDetailPage() {
                             <button
                               type="button"
                               onClick={() => copyMessage(i, m.content)}
-                              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors"
+                              className="inline-flex items-center gap-1.5 rounded-lg px-3 py-2 min-h-[40px] text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors"
                             >
                               {copiedIdx === i ? (
                                 <>
@@ -1606,7 +2510,7 @@ export default function ToolDetailPage() {
                                 type="button"
                                 disabled={exportingPdfIdx === i}
                                 onClick={() => handleExportPdf(i, m.content, isPresentationTool)}
-                                className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold text-brand-600 dark:text-brand-400 bg-brand-50 dark:bg-brand-950/50 hover:bg-brand-100 dark:hover:bg-brand-900/60 transition-colors disabled:opacity-50"
+                                className="inline-flex items-center gap-1.5 rounded-lg px-3 py-2 min-h-[40px] text-xs font-semibold text-brand-600 dark:text-brand-400 bg-brand-50 dark:bg-brand-950/50 hover:bg-brand-100 dark:hover:bg-brand-900/60 transition-colors disabled:opacity-50"
                               >
                                 <Download className="w-3.5 h-3.5" />
                                 <span>
@@ -1627,7 +2531,7 @@ export default function ToolDetailPage() {
                                 type="button"
                                 data-testid="download-word-btn"
                                 onClick={() =>
-                                  downloadWordDocument(
+                                  downloadDocxDocument(
                                     {
                                       title: tr.name,
                                       subtitle: tr.category,
@@ -1637,10 +2541,10 @@ export default function ToolDetailPage() {
                                     tool.slug
                                   )
                                 }
-                                className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 transition-colors"
+                                className="inline-flex items-center gap-1.5 rounded-lg px-3 py-2 min-h-[40px] text-xs font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 transition-colors"
                               >
                                 <FileText className="w-3.5 h-3.5" />
-                                <span>{isKm ? 'ទាញយក Word (.doc)' : 'Download Word (.doc)'}</span>
+                                <span>{isKm ? 'ទាញយក Word (.docx)' : 'Download Word (.docx)'}</span>
                               </button>
                             </>
                           )}
@@ -1689,166 +2593,121 @@ export default function ToolDetailPage() {
         </div>
       </div>
 
-      {/* Floating Gemini-Style Bottom Composer */}
-      <div className="shrink-0 bg-slate-50/95 dark:bg-slate-950/95 pt-2 pb-3 sm:pb-4 px-3.5 sm:px-4">
-        <div className="max-w-3xl mx-auto">
-          {!session && (
-            <div className="mb-2.5 flex items-center justify-between gap-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 px-4 py-2.5 text-xs sm:text-sm">
-              <span className="text-slate-600 dark:text-slate-300">
-                {isKm
-                  ? 'សូមចូលគណនីដើម្បីប្រើប្រាស់ និងរក្សាទុកចំនួនដងប្រចាំថ្ងៃរបស់អ្នក។'
-                  : 'Sign in to run this AI tool and track your daily usage.'}
-              </span>
-              <Link to="/login" className="btn-primary !py-1.5 !px-3.5 text-xs whitespace-nowrap shrink-0">
-                {t('nav.signin')}
-              </Link>
-            </div>
-          )}
+      {isVoiceReportTool && (
+        <input
+          ref={audioInputRef}
+          type="file"
+          accept="audio/*,.mp3,.wav,.m4a,.webm,.ogg"
+          className="hidden"
+          onChange={handleAudioFileUpload}
+        />
+      )}
 
-          {limitReached && (
-            <div className="mb-2.5 flex items-center justify-between gap-3 rounded-2xl border border-brand-200 dark:border-brand-800/60 bg-brand-50/90 dark:bg-brand-950/40 px-4 py-2.5 text-xs sm:text-sm">
-              <span className="text-brand-800 dark:text-brand-200">
-                {isKm
-                  ? 'អ្នកបានប្រើអស់ដែនកំណត់ថ្ងៃនេះហើយ។ អាប់គ្រេតទៅ Pro ដើម្បីប្រើមិនកំណត់!'
-                  : 'Daily free limit reached. Upgrade to Pro for unlimited runs.'}
-              </span>
-              {tool.is_pro && Number(tool.price) > 0 && !hasPurchased ? (
-                <button
-                  type="button"
-                  onClick={() => setShowPayment(true)}
-                  className="btn-accent !py-1.5 !px-3.5 text-xs whitespace-nowrap shrink-0"
-                >
-                  <ShoppingCart className="w-3.5 h-3.5" /> ${Number(tool.price).toFixed(2)}
-                </button>
-              ) : (
-                <Link to="/pricing" className="btn-primary !py-1.5 !px-3.5 text-xs whitespace-nowrap shrink-0">
-                  <Lock className="w-3.5 h-3.5" /> {t('tool.upgradeToPro')}
-                </Link>
-              )}
-            </div>
-          )}
-
-          {isImageTool && (
-            <div className="mb-2 flex flex-wrap items-center gap-2 px-1">
-              <div className="inline-flex items-center gap-1 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-1">
-                {IMAGE_ASPECT_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => setImageSize(opt.id)}
-                    className={`rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
-                      imageSize === opt.id
-                        ? 'bg-brand-600 text-white'
-                        : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                    }`}
-                  >
-                    {isKm ? opt.labelKm : opt.labelEn}
-                  </button>
-                ))}
-              </div>
-              <div className="inline-flex items-center gap-1 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-1 overflow-x-auto max-w-full">
-                {IMAGE_STYLE_OPTIONS.map((style) => (
-                  <button
-                    key={style.id}
-                    type="button"
-                    onClick={() => setImageStyle(style.id)}
-                    className={`rounded-lg px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
-                      imageStyle === style.id
-                        ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
-                        : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                    }`}
-                  >
-                    {isKm ? style.labelKm : style.labelEn}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {isMathTool && (
-            <div className="mb-2 flex items-center gap-1.5 overflow-x-auto px-1 pb-0.5">
-              <span className="text-[11px] font-medium text-slate-400 shrink-0">
-                {isKm ? 'និមិត្តសញ្ញា:' : 'Math:'}
-              </span>
-              {MATH_QUICK_SYMBOLS.map((sym) => (
-                <button
-                  key={sym}
-                  type="button"
-                  onClick={() => setInput((prev) => `${prev}${sym}`)}
-                  className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-brand-500/60 shrink-0"
-                >
-                  {sym}
-                </button>
-              ))}
-            </div>
-          )}
-
-          {isVoiceReportTool && (
-            <input
-              ref={audioInputRef}
-              type="file"
-              accept="audio/*,.mp3,.wav,.m4a,.webm,.ogg"
-              className="hidden"
-              onChange={handleAudioFileUpload}
-            />
-          )}
-
-          {isVoiceReportTool && (messages.length > 0 || voiceProcessing || voiceRecording) && (
-            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-brand-200/80 dark:border-brand-800/60 bg-white/95 dark:bg-slate-900/95 px-3.5 py-2.5">
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  disabled={running || voiceProcessing}
-                  onClick={toggleVoiceReportRecording}
-                  className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors ${
-                    voiceRecording
-                      ? 'bg-rose-600 text-white animate-pulse'
-                      : 'bg-brand-600 text-white hover:bg-brand-700'
-                  } disabled:opacity-50`}
-                >
-                  {voiceRecording ? (
-                    <>
-                      <Square className="w-3.5 h-3.5 fill-current" />
-                      <span>
-                        {isKm
-                          ? `បញ្ឈប់ និងសង្ខេប (${Math.floor(voiceSeconds / 60)}:${String(voiceSeconds % 60).padStart(2, '0')})`
-                          : `Stop & Summarize (${Math.floor(voiceSeconds / 60)}:${String(voiceSeconds % 60).padStart(2, '0')})`}
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      <Mic className="w-3.5 h-3.5" />
-                      <span>{isKm ? 'ថតសំឡេងរបាយការណ៍' : 'Record Voice Report'}</span>
-                    </>
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  disabled={running || voiceRecording || voiceProcessing}
-                  onClick={() => audioInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-brand-400 disabled:opacity-50 transition-colors"
-                >
-                  <Upload className="w-3.5 h-3.5" />
-                  <span>{isKm ? 'ផ្ទុកឯកសារសំឡេង (រហូតដល់ 60MB)' : 'Upload Audio (Up to 60MB)'}</span>
-                </button>
-              </div>
-
-              {voiceProcessing && (
-                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-brand-600 dark:text-brand-400">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>{voiceProgressText || (isKm ? 'កំពុងបំប្លែងសំឡេង...' : 'Transcribing audio...')}</span>
+      {/* Floating Gemini-Style Bottom Composer (hidden on clean Voice Studio unless follow-up messages exist) */}
+      {(!isVoiceReportTool || messages.length > 0) && (
+        <div className="shrink-0 bg-slate-50/95 dark:bg-slate-950/95 pt-2 pb-3 sm:pb-4 px-3.5 sm:px-4">
+          <div className="max-w-3xl mx-auto">
+            {!session && (
+              <div className="mb-2.5 flex items-center justify-between gap-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 px-4 py-2.5 text-xs sm:text-sm">
+                <span className="text-slate-600 dark:text-slate-300">
+                  {isKm
+                    ? 'សូមចូលគណនីដើម្បីប្រើប្រាស់ និងរក្សាទុកចំនួនដងប្រចាំថ្ងៃរបស់អ្នក។'
+                    : 'Sign in to run this AI tool and track your daily usage.'}
                 </span>
-              )}
-            </div>
-          )}
+                <Link to="/login" className="btn-primary !py-1.5 !px-3.5 text-xs whitespace-nowrap shrink-0">
+                  {t('nav.signin')}
+                </Link>
+              </div>
+            )}
+
+            {limitReached && (
+              <div className="mb-2.5 flex items-center justify-between gap-3 rounded-2xl border border-brand-200 dark:border-brand-800/60 bg-brand-50/90 dark:bg-brand-950/40 px-4 py-2.5 text-xs sm:text-sm">
+                <span className="text-brand-800 dark:text-brand-200">
+                  {isKm
+                    ? 'អ្នកបានប្រើអស់ដែនកំណត់ថ្ងៃនេះហើយ។ អាប់គ្រេតទៅ Pro ដើម្បីប្រើមិនកំណត់!'
+                    : 'Daily free limit reached. Upgrade to Pro for unlimited runs.'}
+                </span>
+                {tool.is_pro && Number(tool.price) > 0 && !hasPurchased ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowPayment(true)}
+                    className="btn-accent !py-1.5 !px-3.5 text-xs whitespace-nowrap shrink-0"
+                  >
+                    <ShoppingCart className="w-3.5 h-3.5" /> ${Number(tool.price).toFixed(2)}
+                  </button>
+                ) : (
+                  <Link to="/pricing" className="btn-primary !py-1.5 !px-3.5 text-xs whitespace-nowrap shrink-0">
+                    <Lock className="w-3.5 h-3.5" /> {t('tool.upgradeToPro')}
+                  </Link>
+                )}
+              </div>
+            )}
+
+            {isImageTool && (
+              <div className="mb-2 flex flex-wrap items-center gap-2 px-1">
+                <div className="inline-flex items-center gap-1 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-1">
+                  {IMAGE_ASPECT_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setImageSize(opt.id)}
+                      className={`rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+                        imageSize === opt.id
+                          ? 'bg-brand-600 text-white'
+                          : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      {isKm ? opt.labelKm : opt.labelEn}
+                    </button>
+                  ))}
+                </div>
+                <div className="inline-flex items-center gap-1 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-1 overflow-x-auto max-w-full">
+                  {IMAGE_STYLE_OPTIONS.map((style) => (
+                    <button
+                      key={style.id}
+                      type="button"
+                      onClick={() => setImageStyle(style.id)}
+                      className={`rounded-lg px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+                        imageStyle === style.id
+                          ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                          : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      {isKm ? style.labelKm : style.labelEn}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {isMathTool && (
+              <div className="mb-2 flex items-center gap-1.5 overflow-x-auto px-1 pb-0.5">
+                <span className="text-[11px] font-medium text-slate-400 shrink-0">
+                  {isKm ? 'និមិត្តសញ្ញា:' : 'Math:'}
+                </span>
+                {MATH_QUICK_SYMBOLS.map((sym) => (
+                  <button
+                    key={sym}
+                    type="button"
+                    onClick={() => setInput((prev) => `${prev}${sym}`)}
+                    className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-brand-500/60 shrink-0"
+                  >
+                    {sym}
+                  </button>
+                ))}
+              </div>
+            )}
 
           <form
             onSubmit={(e) => {
               e.preventDefault();
               sendPrompt(input);
             }}
-            className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-glass px-3.5 pt-3 pb-2.5 transition-shadow focus-within:ring-2 focus-within:ring-brand-500/40"
+            className={`border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-glass transition-shadow focus-within:ring-2 focus-within:ring-brand-500/40 ${
+              isVoiceReportTool
+                ? 'rounded-2xl px-3 pt-2 pb-1.5'
+                : 'rounded-3xl px-3.5 pt-3 pb-2.5'
+            }`}
           >
             <AttachmentPreviewList
               attachments={attachments}
@@ -1877,11 +2736,17 @@ export default function ToolDetailPage() {
                   ? isKm
                     ? 'ពិពណ៌នារូបភាព ឬឡូហ្គោដែលអ្នកចង់បង្កើត (OpenAI Image)...'
                     : 'Describe the image or logo you want OpenAI to generate...'
-                  : isKm
-                    ? 'សួរ និយាយជាសំឡេង ឬភ្ជាប់រូបភាព/ឯកសារនៅទីនេះ...'
-                    : 'Ask anything, use voice input, or drop an image / PDF...'
+                  : isVoiceReportTool
+                    ? isKm
+                      ? 'សួរ AI បន្ថែម ឬសុំកែសម្រួលរបាយការណ៍នៅទីនេះ...'
+                      : 'Ask AI to refine, translate, or expand this meeting report...'
+                    : isKm
+                      ? 'សួរ និយាយជាសំឡេង ឬភ្ជាប់រូបភាព/ឯកសារនៅទីនេះ...'
+                      : 'Ask anything, use voice input, or drop an image / PDF...'
               }
-              className="w-full resize-none bg-transparent px-1.5 py-1 text-sm sm:text-[15px] text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none min-h-[2.25rem] max-h-40 leading-relaxed"
+              className={`w-full resize-none bg-transparent px-1.5 text-sm sm:text-[15px] text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none max-h-40 leading-relaxed ${
+                isVoiceReportTool ? 'py-0.5 min-h-[1.75rem]' : 'py-1 min-h-[2.25rem]'
+              }`}
             />
 
             <div className="flex items-center justify-between gap-2 pt-1.5 mt-1 border-t border-slate-100 dark:border-slate-800/80">
@@ -1934,7 +2799,7 @@ export default function ToolDetailPage() {
               </div>
 
               <div className="flex items-center gap-2">
-                {session && !quotaState.isUnlimited && (
+                {session && quotaState.hasConfiguredLimit && !quotaState.isUnlimited && (
                   <span className="text-xs text-slate-400 sm:hidden tabular-nums">
                     {remaining}/{effectiveLimit}
                   </span>
@@ -1963,6 +2828,7 @@ export default function ToolDetailPage() {
           </form>
         </div>
       </div>
+      )}
 
       {/* Clean Slide-Over Modal for Tool Details, Usage & Reviews */}
       {showInfo && (
@@ -2011,17 +2877,27 @@ export default function ToolDetailPage() {
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3">
                 <div className="text-xs text-slate-500 dark:text-slate-400">{t('tool.dailyLimit')}</div>
                 <div className="font-semibold mt-0.5 tabular-nums">
-                  {isPro
+                  {quotaState.isUnlimited
                     ? t('tool.unlimited')
-                    : isKm
-                      ? `${tool.usage_limit_free}/ថ្ងៃ`
-                      : `${tool.usage_limit_free}/day`}
+                    : quotaState.hasConfiguredLimit
+                      ? isKm
+                        ? `${effectiveLimit}/ថ្ងៃ`
+                        : `${effectiveLimit}/day`
+                      : isKm
+                        ? 'មិនទាន់កំណត់'
+                        : 'Not configured'}
                 </div>
               </div>
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3">
                 <div className="text-xs text-slate-500 dark:text-slate-400">{t('tool.remainingToday')}</div>
                 <div className="font-semibold mt-0.5 tabular-nums">
-                  {isPro ? t('tool.unlimited') : remaining}
+                  {quotaState.isUnlimited
+                    ? t('tool.unlimited')
+                    : quotaState.hasConfiguredLimit
+                      ? remaining
+                      : isKm
+                        ? 'គ្មានកម្រិត'
+                        : 'No cap'}
                 </div>
               </div>
             </div>
@@ -2248,6 +3124,17 @@ export default function ToolDetailPage() {
           </div>
         </div>
       )}
+      <VoiceDeleteConfirmModal
+        open={Boolean(voiceDeleteTarget)}
+        isKm={isKm}
+        targetTitle={
+          voiceDeleteTarget?.kind === 'history'
+            ? voiceDeleteTarget.item.docTitle || (isKm ? 'ការថតសំឡេងនេះ' : 'this recording')
+            : voiceDraft.docTitle || (isKm ? 'ការថតសំឡេងបច្ចុប្បន្ន' : 'this recording')
+        }
+        onCancel={() => setVoiceDeleteTarget(null)}
+        onConfirm={() => void handleConfirmDeleteVoice()}
+      />
     </div>
   );
 }

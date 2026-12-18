@@ -2,11 +2,6 @@ import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   Search,
-  Sparkles,
-  Brain,
-  GraduationCap,
-  Shield,
-  Globe,
   Camera,
   Mail,
   MapPin,
@@ -20,46 +15,34 @@ import {
   Landmark,
   BookOpen,
   FileText,
-  BarChart3,
   MessageSquare,
   ListChecks,
   Compass,
   Bot,
   Users,
   Zap,
-  Heart,
+  QrCode,
+  PenLine,
+  Braces,
+  Layers,
+  Search as SearchIcon,
+  Palette,
+  Mic,
 } from 'lucide-react';
 import mascotAiTutorImg from '@/assets/images/mascot_ai_tutor_1796999803142.jpg';
-import FeaturedSection from '@/components/FeaturedSection';
 import HeroAiTutorCard from '@/components/HeroAiTutorCard';
 import SubjectMarqueeStrip from '@/components/SubjectMarqueeStrip';
 import UserAvatar from '@/components/UserAvatar';
 import { TESTIMONIALS as FALLBACK_CREATORS } from '@/data/catalog';
 import { SUBJECTS } from '@/data/lmsCatalog';
-import { computeCourseProgress } from '@/lib/lmsEngine';
-import {
-  translateCommunityPost,
-  translateCourseLevel,
-  translateCreator,
-  translatePostType,
-  translateSubjectSlug,
-} from '@/lib/i18nCatalog';
+import { translateCreator } from '@/lib/i18nCatalog';
 import { supabase, type Testimonial, type SiteStats } from '@/lib/supabase';
 import { useLang } from '@/context/LanguageContext';
 import { useSiteContent } from '@/context/SiteContentContext';
-import { useEducation } from '@/context/EducationContext';
 import { useAuth } from '@/context/AuthContext';
+import { useToolPermissions } from '@/lib/useToolPermissions';
 
 const PAYMENTS = ['ABA Pay', 'KHQR', 'Visa', 'MasterCard', 'PayPal', 'Stripe'];
-
-const FEATURES = [
-  { key: 'aiLearning', icon: Brain, to: '/tools' },
-  { key: 'resources', icon: GraduationCap, to: '/resources' },
-  { key: 'fast', icon: Zap, to: '/assistant' },
-  { key: 'secure', icon: Shield, to: '/pricing' },
-  { key: 'multilang', icon: Globe, to: '/signup' },
-  { key: 'pro', icon: Sparkles, to: '/pricing' },
-] as const;
 
 const SUBJECT_ICON_MAP = {
   math: Calculator,
@@ -73,8 +56,8 @@ const SUBJECT_ICON_MAP = {
 export default function LandingPage() {
   const { lang, t } = useLang();
   const { get: c } = useSiteContent();
-  const { courses, posts, userProgress } = useEducation();
   const { profile } = useAuth();
+  const { canAccessTool } = useToolPermissions();
   const [query, setQuery] = useState('');
   const [contactForm, setContactForm] = useState({ name: '', email: '', message: '' });
   const [sent, setSent] = useState(false);
@@ -131,11 +114,6 @@ export default function LandingPage() {
     setTimeout(() => setSent(false), 4000);
   }
 
-  const activeCourse = courses.find((cr) => userProgress.enrolledCourseIds.includes(cr.id));
-  const activeProgress = activeCourse
-    ? computeCourseProgress(activeCourse.lessons, userProgress.completedLessonIds)
-    : null;
-
   const quickTools = [
     {
       titleEn: 'AI Tutor',
@@ -191,66 +169,92 @@ export default function LandingPage() {
       tone: 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/50 dark:text-emerald-400',
       to: '/courses',
     },
-  ];
-
-  const eduHighlights = [
     {
-      titleEn: 'Personalized Learning Paths',
-      titleKm: 'រៀនតាមផ្លូវផ្ទាល់ខ្លួន',
-      subEn: 'Structured Subject Tracks',
-      subKm: 'Learning Paths',
-      icon: Compass,
-      tone: 'bg-rose-50 text-rose-600 dark:bg-rose-950/40 dark:text-rose-400',
-      to: '/courses',
+      titleEn: 'QR Code Studio',
+      titleKm: 'បង្កើត QR Code',
+      descEn: 'Create a custom QR code',
+      descKm: 'បង្កើត QR code តាមចិត្ត',
+      icon: QrCode,
+      tone: 'bg-cyan-50 text-cyan-600 dark:bg-cyan-950/50 dark:text-cyan-400',
+      to: '/toolmore',
     },
     {
-      titleEn: 'Interactive AI Quizzes',
-      titleKm: 'បង្កើតលំហាត់ និងប្រឡង AI Quiz',
-      subEn: 'MCQ, True/False & Fill-in',
-      subKm: 'AI Quiz Practice',
+      titleEn: 'AI Writing',
+      titleKm: 'AI Writing',
+      descEn: 'Draft essays and creative content',
+      descKm: 'Draft essays and creative content',
+      icon: PenLine,
+      tone: 'bg-rose-50 text-rose-600 dark:bg-rose-950/50 dark:text-rose-400',
+      to: '/tools/ai-writing',
+    },
+    {
+      titleEn: 'AI Coding Helper',
+      titleKm: 'AI Coding Helper',
+      descEn: 'Explain code and suggest improvements',
+      descKm: 'Explain code and suggest improvements',
+      icon: Braces,
+      tone: 'bg-sky-50 text-sky-600 dark:bg-sky-950/50 dark:text-sky-400',
+      to: '/tools/ai-coding-helper',
+    },
+    {
+      titleEn: 'AI Chat Assistant',
+      titleKm: 'AI Chat Assistant',
+      descEn: 'Get help with questions and ideas',
+      descKm: 'Get help with questions and ideas',
+      icon: MessageSquare,
+      tone: 'bg-blue-50 text-blue-600 dark:bg-blue-950/50 dark:text-blue-400',
+      to: '/tools/ai-chat',
+    },
+    {
+      titleEn: 'AI Quiz Generator',
+      titleKm: 'AI Quiz Generator',
+      descEn: 'Create quizzes from any topic',
+      descKm: 'Create quizzes from any topic',
       icon: ListChecks,
-      tone: 'bg-accent-50 text-accent-600 dark:bg-accent-950/40 dark:text-accent-400',
+      tone: 'bg-orange-50 text-orange-600 dark:bg-orange-950/50 dark:text-orange-400',
       to: '/tools/ai-quiz-generator',
     },
     {
-      titleEn: 'PDF Study Summaries',
-      titleKm: 'សង្ខេបឯកសារ PDF & Notes',
-      subEn: 'Export & Download PDF',
-      subKm: 'PDF & Study Notes',
-      icon: FileText,
-      tone: 'bg-indigo-50 text-indigo-600 dark:bg-indigo-950/40 dark:text-indigo-400',
-      to: '/resources',
+      titleEn: 'AI Flashcards',
+      titleKm: 'AI Flashcards',
+      descEn: 'Turn notes into study flashcards',
+      descKm: 'Turn notes into study flashcards',
+      icon: Layers,
+      tone: 'bg-fuchsia-50 text-fuchsia-600 dark:bg-fuchsia-950/50 dark:text-fuchsia-400',
+      to: '/tools/ai-flashcards',
     },
     {
-      titleEn: 'Progress & Study Streaks',
-      titleKm: 'តាមដានការរីកចម្រើន',
-      subEn: 'Student Analytics',
-      subKm: 'Progress Tracking',
-      icon: BarChart3,
-      tone: 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-400',
-      to: '/dashboard',
+      titleEn: 'AI Research Assistant',
+      titleKm: 'AI Research Assistant',
+      descEn: 'Find and organize research sources',
+      descKm: 'Find and organize research sources',
+      icon: SearchIcon,
+      tone: 'bg-teal-50 text-teal-600 dark:bg-teal-950/50 dark:text-teal-400',
+      to: '/tools/ai-research',
     },
     {
-      titleEn: 'Peer & Teacher Q&A',
-      titleKm: 'សហគមន៍ចែករំលែកចំណេះដឹង',
-      subEn: 'Community Discussions',
-      subKm: 'Community',
-      icon: MessageSquare,
-      tone: 'bg-brand-50 text-brand-600 dark:bg-brand-950/40 dark:text-brand-400',
-      to: '/community',
+      titleEn: 'AI Image Generator',
+      titleKm: 'AI Image Generator',
+      descEn: 'Create images from text prompts',
+      descKm: 'Create images from text prompts',
+      icon: Palette,
+      tone: 'bg-violet-50 text-violet-600 dark:bg-violet-950/50 dark:text-violet-400',
+      to: '/tools/ai-image-generator',
     },
     {
-      titleEn: 'Teacher Course Studio',
-      titleKm: 'ធនធានសម្រាប់គ្រូបង្រៀន',
-      subEn: 'Publish & Grade Work',
-      subKm: 'Teacher Resources',
-      icon: GraduationCap,
-      tone: 'bg-sky-50 text-sky-600 dark:bg-sky-950/40 dark:text-sky-400',
-      to: '/teacher',
+      titleEn: 'AI Voice Report',
+      titleKm: 'AI Voice Report',
+      descEn: 'Turn recordings into clear reports',
+      descKm: 'Turn recordings into clear reports',
+      icon: Mic,
+      tone: 'bg-lime-50 text-lime-700 dark:bg-lime-950/50 dark:text-lime-400',
+      to: '/tools/ai-voice-report',
     },
-  ];
-
-  const activeCommunityPosts = posts.filter((p) => p.status === 'active').slice(0, 3);
+  ].filter((item) => {
+    if (!item.to.startsWith('/tools/')) return true;
+    const slug = item.to.slice('/tools/'.length);
+    return canAccessTool(slug);
+  });
 
   return (
     <div className="pt-14 md:pt-16 pb-20 md:pb-0">
@@ -332,12 +336,12 @@ export default function LandingPage() {
                 {c('hero', 'badge', t('hero.slogan'))}
               </p>
               <h1
-                className={`text-3xl lg:text-4xl xl:text-[2.75rem] font-extrabold text-slate-900 dark:text-white ${
+                className={` text-3xl lg:text-4xl   xl:text-[2.75rem] font-extrabold text-slate-900 dark:text-white ${
                   isKm ? 'leading-[1.74] tracking-normal' : 'leading-[1.15] tracking-tight'
                 }`}
               >
                 {c('hero', 'title', t('hero.title'))}{' '}
-                <span className={`text-brand-600 dark:text-brand-400 ${isKm ? '' : 'inline-block'}`}>
+                <span className={`mt-7 text-brand-600 dark:text-brand-400 ${isKm ? 'block' : 'inline-block'}`}>
                   {c('hero', 'title.highlight', t('hero.title.highlight'))}
                 </span>
               </h1>
@@ -381,10 +385,12 @@ export default function LandingPage() {
                   <Bot className="w-4 h-4 text-brand-600" />
                   {t('nav.aiTutor')}
                 </Link>
-                <Link to="/photo-studio" className="btn-ghost text-sm">
-                  <Camera className="w-4 h-4 text-accent-600" />
-                  {t('nav.photoStudio')}
-                </Link>
+                {canAccessTool('photo-studio') && (
+                  <Link to="/photo-studio" className="btn-ghost text-sm">
+                    <Camera className="w-4 h-4 text-accent-600" />
+                    {t('nav.photoStudio')}
+                  </Link>
+                )}
               </div>
             </div>
 
@@ -421,228 +427,54 @@ export default function LandingPage() {
             </div>
           </div>
 
-          {/* 6 AI Tool Shortcut Row matching reference */}
-          <div className="mt-10 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3.5">
-            {quickTools.map((item, idx) => {
-              const Icon = item.icon;
-              return (
-                <Link
-                  key={item.titleEn}
-                  to={item.to}
-                  style={{ animationDelay: `${idx * 55}ms` }}
-                  className="card edu-desktop-lift animate-edu-reveal p-4 text-center flex flex-col items-center hover:border-brand-400 group"
-                >
-                  <div className={`grid place-items-center w-11 h-11 rounded-2xl ${item.tone} mb-2.5 group-hover:scale-110 group-hover:rotate-3 transition-transform duration-300`}>
-                    <Icon className="w-5 h-5" />
-                  </div>
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                    {isKm ? item.titleKm : item.titleEn}
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 line-clamp-2">
-                    {isKm ? item.descKm : item.descEn}
-                  </p>
-                </Link>
-              );
-            })}
-          </div>
         </div>
       </section>
 
-      {/* Continue Learning Progress Banner (when enrolled) */}
-      {activeCourse && activeProgress && (
-        <section className="section pt-4 pb-2">
-          <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 sm:p-5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="min-w-0 flex-1">
-              <div className="text-xs font-bold text-brand-600 dark:text-brand-400 uppercase tracking-wide">
-                {t('courses.continue')}
-              </div>
-              <h2 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-slate-100 truncate mt-0.5">
-                {isKm ? activeCourse.titleKm : activeCourse.titleEn}
-              </h2>
-              <div className="mt-2 flex items-center gap-3">
-                <div className="flex-1 max-w-xs h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                  <div
-                    className="h-full bg-brand-600 rounded-full transition-all"
-                    style={{ width: `${activeProgress.percentage}%` }}
-                  />
-                </div>
-                <span className="text-xs font-bold tabular-nums text-slate-600 dark:text-slate-300">
-                  {activeProgress.completedCount}/{activeProgress.totalCount} {t('courses.lessonsCount')} · {activeProgress.percentage}%
-                </span>
-              </div>
-            </div>
-            <Link to={`/courses/${activeCourse.id}`} className="btn-primary !py-2.5 !px-4 text-xs sm:text-sm shrink-0">
-              {t('courses.continue')}
-              <ArrowRight className="w-4 h-4" />
-            </Link>
-          </div>
-        </section>
-      )}
-
-      {/* EDU Key Highlights (removed duplicate Study Subjects block per mobile UX) */}
-      <section className="section py-8 md:py-12">
-        <div className="card p-5 sm:p-6">
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="text-lg sm:text-xl font-extrabold flex items-center gap-2">
-              <Sparkles className="w-5 h-5 text-amber-500" />
-              {t('hero.highlightsTitle')}
-            </h2>
-            <Link to="/tools" className="text-xs font-bold text-brand-600 dark:text-brand-400 hover:underline">
-              {t('common.viewAll')}
-            </Link>
-          </div>
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-            {eduHighlights.map((h) => {
-              const Icon = h.icon;
-              return (
-                <Link
-                  key={h.titleEn}
-                  to={h.to}
-                  className="rounded-xl bg-slate-50/90 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800 p-3.5 text-center hover:border-brand-300 dark:hover:border-brand-700 edu-desktop-lift flex flex-col items-center group"
-                >
-                  <div className={`grid place-items-center w-10 h-10 rounded-xl ${h.tone} mb-2 group-hover:scale-110 transition-transform duration-300`}>
-                    <Icon className="w-5 h-5" />
-                  </div>
-                  <div className="text-xs font-bold text-slate-900 dark:text-slate-100 leading-snug">
-                    {isKm ? h.titleKm : h.titleEn}
-                  </div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                    {isKm ? h.subKm : h.subEn}
-                  </div>
-                </Link>
-              );
-            })}
-          </div>
-        </div>
-      </section>
-
-      {/* Featured Courses Preview — 2 columns on mobile */}
-      <section className="section py-8">
-        <div className="flex items-end justify-between mb-5 gap-3">
+      <section className="section py-8 md:py-10" aria-label={isKm ? 'ឧបករណ៍ AI' : 'AI tools'}>
+        <div className="mb-4 flex items-end justify-between gap-3">
           <div>
-            <p className="text-xs font-bold uppercase tracking-wide text-brand-600 dark:text-brand-400">
-              {t('courses.title')}
+            <p className="text-xs font-bold uppercase tracking-wider text-brand-600 dark:text-brand-400">
+              {isKm ? 'ឧបករណ៍ AI' : 'AI tools'}
             </p>
-            <h2 className="text-xl sm:text-3xl font-extrabold mt-1">
-              {isKm ? 'វគ្គសិក្សាពេញនិយមសម្រាប់អ្នក' : 'Structured Courses'}
+            <h2 className="mt-1 text-xl font-extrabold sm:text-2xl">
+              {isKm ? 'ជ្រើសរើសឧបករណ៍របស់អ្នក' : 'Choose an AI tool'}
             </h2>
           </div>
-          <Link to="/courses" className="btn-outline !py-2 !px-3.5 text-xs sm:text-sm shrink-0">
-            {t('common.viewAll')} <ArrowRight className="w-4 h-4" />
+          <Link to="/tools" className="text-xs font-bold text-brand-600 hover:underline dark:text-brand-400">
+            {isKm ? 'មើលទាំងអស់' : 'View all'}
           </Link>
         </div>
-        <div className="grid grid-cols-2 md:grid-cols-3 gap-3 sm:gap-5">
-          {courses.slice(0, 4).map((course) => {
-            const prog = computeCourseProgress(course.lessons, userProgress.completedLessonIds);
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-7">
+          {quickTools.map((item, idx) => {
+            const Icon = item.icon;
             return (
               <Link
-                key={course.id}
-                to={`/courses/${course.id}`}
-                className="card edu-desktop-lift overflow-hidden flex flex-col group"
+                key={item.titleEn}
+                to={item.to}
+                style={{ animationDelay: `${idx * 45}ms` }}
+                className="card edu-desktop-lift animate-edu-reveal flex min-h-32 flex-col items-center p-3 text-center hover:border-brand-400 group sm:min-h-36 sm:p-4"
               >
-                {course.coverUrl && (
-                  <div className="h-28 sm:h-40 overflow-hidden bg-slate-100 dark:bg-slate-800">
-                    <img
-                      src={course.coverUrl}
-                      alt={isKm ? course.titleKm : course.titleEn}
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                    />
-                  </div>
-                )}
-                <div className="p-3 sm:p-5 flex-1 flex flex-col">
-                  <div className="text-[11px] sm:text-xs font-semibold text-brand-600 dark:text-brand-400 line-clamp-1">
-                    {translateCourseLevel(course.level, lang)} · {course.lessons.length} {t('courses.lessonsCount')}
-                  </div>
-                  <h3 className="font-bold text-sm sm:text-base text-slate-900 dark:text-slate-100 mt-1 line-clamp-2">
-                    {isKm ? course.titleKm : course.titleEn}
-                  </h3>
-                  <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1 line-clamp-2 flex-1">
-                    {isKm ? course.descriptionKm : course.descriptionEn}
-                  </p>
-                  <div className="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[11px] sm:text-xs font-semibold text-slate-600 dark:text-slate-300 gap-1">
-                    <span className="truncate">{course.teacherName}</span>
-                    <span className="text-brand-600 dark:text-brand-400 shrink-0">
-                      {prog.completedCount > 0 ? `${prog.percentage}%` : t('courses.enrollNow')} →
-                    </span>
-                  </div>
+                <div className={`grid h-10 w-10 place-items-center rounded-2xl ${item.tone} mb-2.5 transition-transform duration-300 group-hover:scale-110 group-hover:rotate-3 sm:h-11 sm:w-11`}>
+                  <Icon className="h-5 w-5" />
                 </div>
+                <h3 className="text-xs font-bold text-slate-900 dark:text-slate-100 sm:text-sm">
+                  {isKm ? item.titleKm : item.titleEn}
+                </h3>
+                <p className="mt-1 line-clamp-2 text-[11px] text-slate-500 dark:text-slate-400 sm:text-xs">
+                  {isKm ? item.descKm : item.descEn}
+                </p>
               </Link>
             );
           })}
         </div>
-      </section>
-
-      {/* Preserved Popular AI Tools & Educational Resources */}
-      <FeaturedSection />
-
-      {/* Community Discussions Highlight */}
-      <section className="section py-10">
-        <div className="flex items-end justify-between mb-6">
-          <div>
-            <p className="text-xs font-bold uppercase tracking-wide text-accent-600 dark:text-accent-400">
-              {t('nav.community')}
-            </p>
-            <h2 className="text-2xl sm:text-3xl font-extrabold mt-1">
-              {t('community.title')}
-            </h2>
-          </div>
-          <Link to="/community" className="btn-outline !py-2 !px-3.5 text-xs sm:text-sm">
-            {t('common.viewAll')} <ArrowRight className="w-4 h-4" />
+        <div className="mt-5 flex justify-center">
+          <Link to="/toolmore" className="btn-outline !px-4 !py-2 text-xs">
+            {isKm ? 'ឧបករណ៍បន្ថែម' : 'More tools'}
           </Link>
         </div>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-          {activeCommunityPosts.map((post) => {
-            const trPost = translateCommunityPost(post, lang);
-            return (
-              <Link key={post.id} to="/community" className="card edu-desktop-lift p-5 flex flex-col">
-                <div className="text-xs font-semibold text-brand-600 dark:text-brand-400 uppercase tracking-wide">
-                  {translatePostType(post.type, lang)} · {translateSubjectSlug(post.subject, lang)}
-                </div>
-                <h3 className="font-bold text-base mt-1.5 line-clamp-2 text-slate-900 dark:text-slate-100">
-                  {trPost.title}
-                </h3>
-                <p className="text-sm text-slate-500 dark:text-slate-400 mt-2 line-clamp-2 flex-1">
-                  {trPost.content}
-                </p>
-                <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500">
-                  <span className="font-medium">{post.authorName}</span>
-                  <span className="flex items-center gap-3 tabular-nums">
-                    <span className="inline-flex items-center gap-1">
-                      <Heart className="w-3.5 h-3.5 text-rose-500" /> {post.likes.length}
-                    </span>
-                    <span className="inline-flex items-center gap-1">
-                      <MessageSquare className="w-3.5 h-3.5 text-brand-500" /> {post.comments.length}
-                    </span>
-                  </span>
-                </div>
-              </Link>
-            );
-          })}
-        </div>
       </section>
 
-      {/* Why Choose EDU Features */}
-      <section className="section py-12">
-        <div className="text-center mb-8">
-          <h2 className="text-2xl sm:text-3xl font-extrabold">{c('features', 'title', t('section.features'))}</h2>
-          <p className="text-slate-500 dark:text-slate-400 mt-2">{c('features', 'desc', t('section.features.desc'))}</p>
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-          {FEATURES.map((f) => (
-            <Link key={f.key} to={f.to} className="card edu-desktop-lift p-6 group">
-              <div className="grid place-items-center w-12 h-12 rounded-xl bg-gradient-to-br from-brand-500/15 to-accent-500/15 text-brand-600 dark:text-brand-400 mb-4 group-hover:scale-110 group-hover:rotate-3 transition-transform duration-300">
-                <f.icon className="w-6 h-6" />
-              </div>
-              <h3 className="font-semibold text-lg">{c('features', `${f.key}.title`, t(`feature.${f.key}.title`))}</h3>
-              <p className="text-sm text-slate-500 dark:text-slate-400 mt-2">{c('features', `${f.key}.desc`, t(`feature.${f.key}.desc`))}</p>
-              <div className="flex items-center gap-1 text-sm text-brand-600 dark:text-brand-400 mt-3 font-semibold group-hover:gap-2 transition-all">
-                {t(`feature.${f.key}.cta`)}
-                <ArrowRight className="w-4 h-4" />
-              </div>
-            </Link>
-          ))}
-        </div>
-      </section>
+     
 
       {/* Creator Team (Preserved intact) */}
       <section id="creators" className="section py-14">

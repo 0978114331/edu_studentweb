@@ -9,6 +9,19 @@ import {
   saveLocalAdminSettings,
 } from './adminSettingsStore';
 
+const prevSupaUrl = process.env.VITE_SUPABASE_URL;
+const prevSupaAnon = process.env.VITE_SUPABASE_ANON_KEY;
+
+test.before(() => {
+  delete process.env.VITE_SUPABASE_URL;
+  delete process.env.VITE_SUPABASE_ANON_KEY;
+});
+
+test.after(() => {
+  if (prevSupaUrl !== undefined) process.env.VITE_SUPABASE_URL = prevSupaUrl;
+  if (prevSupaAnon !== undefined) process.env.VITE_SUPABASE_ANON_KEY = prevSupaAnon;
+});
+
 test('admin authorization rejects anonymous and non-admin callers and accepts admin token', async () => {
   resetServerStoreForTests();
   const noAuth = await isCallerAuthorizedAdmin({});

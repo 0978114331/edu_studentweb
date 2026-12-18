@@ -9,6 +9,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useLang } from '@/context/LanguageContext';
 import { translateCategory, translateTool } from '@/lib/i18nCatalog';
 import { isCatalogFallbackId, mergeToolsWithCatalog } from '@/lib/toolCatalogSync';
+import { useToolPermissions } from '@/lib/useToolPermissions';
 
 type SortKey = 'rating' | 'name' | 'newest';
 
@@ -21,6 +22,8 @@ export default function ToolsPage() {
   const [loading, setLoading] = useState(true);
   const [sort, setSort] = useState<SortKey>('rating');
   const [filterPro, setFilterPro] = useState<'all' | 'free' | 'pro'>('all');
+  const { canAccessTool } = useToolPermissions();
+  const canUsePhotoStudio = canAccessTool('photo-studio');
 
   const q = searchParams.get('q') ?? '';
   const category = searchParams.get('category') ?? '';
@@ -57,10 +60,15 @@ export default function ToolsPage() {
       });
   }, [session]);
 
+  const accessibleTools = useMemo(
+    () => tools.filter((item) => canAccessTool(item.slug)),
+    [tools, canAccessTool]
+  );
+
   const filtered = useMemo(() => {
-    if (!q) return tools;
+    if (!q) return accessibleTools;
     const lower = q.toLowerCase();
-    return tools.filter((item) => {
+    return accessibleTools.filter((item) => {
       const km = translateTool(item, 'km');
       return (
         item.name.toLowerCase().includes(lower) ||
@@ -71,7 +79,7 @@ export default function ToolsPage() {
         km.category.toLowerCase().includes(lower)
       );
     });
-  }, [tools, q]);
+  }, [accessibleTools, q]);
 
   async function toggleFavorite(toolId: string) {
     if (!session?.user) return;
@@ -110,7 +118,7 @@ export default function ToolsPage() {
           <div>
             <h1 className="text-3xl font-extrabold">{t('tools.title')}</h1>
             <p className="text-slate-500 dark:text-slate-400 mt-2">
-              {t('tools.subtitle', { count: tools.length })}
+              {t('tools.subtitle', { count: accessibleTools.length })}
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -118,10 +126,12 @@ export default function ToolsPage() {
               <Bot className="w-4 h-4" />
               {t('nav.aiTutor')}
             </Link>
-            <Link to="/photo-studio" className="btn-outline text-sm">
-              <Camera className="w-4 h-4" />
-              {t('nav.photoStudio')}
-            </Link>
+            {canUsePhotoStudio && (
+              <Link to="/photo-studio" className="btn-outline text-sm">
+                <Camera className="w-4 h-4" />
+                {t('nav.photoStudio')}
+              </Link>
+            )}
           </div>
         </div>
 

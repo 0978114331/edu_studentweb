@@ -33,7 +33,7 @@ const EVERYDAY_TOOLS: EverydayTool[] = [
     descriptionKm: 'បង្កើត QR code សម្រាប់តំណភ្ជាប់ សារ ឬ Wi-Fi និងកែពណ៌តាមចិត្ត។',
     icon: QrCode,
     tone: 'bg-cyan-50 text-cyan-600 dark:bg-cyan-950/50 dark:text-cyan-400',
-    to: '/toolmore',
+    to: '/toolmore#qr-code-studio',
   },
   {
     id: 'image-to-pdf',

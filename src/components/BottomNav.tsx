@@ -21,7 +21,6 @@ import {
   GraduationCap,
   FolderOpen,
   Sparkles,
-  Users,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useTheme } from '@/context/ThemeContext';
@@ -61,7 +60,7 @@ export default function BottomNav() {
       to: '/toolai',
       label: t('nav.toolAI'),
       icon: Sparkles,
-      active: pathname === '/toolai' || pathname === '/tools' || pathname.startsWith('/tools/'),
+      active: pathname === '/toolai' || pathname === '/tools',
     },
     {
       to: '/courses',
@@ -272,12 +271,6 @@ export default function BottomNav() {
               <SheetLink
                 to="/assistant"
                 icon={Bot}
-                label={t('nav.aiTutor')}
-                onSelect={() => setMenuOpen(false)}
-              />
-              <SheetLink
-                to="/community"
-                icon={Users}
                 label={t('nav.community')}
                 onSelect={() => setMenuOpen(false)}
               />

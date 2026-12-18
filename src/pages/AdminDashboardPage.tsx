@@ -221,27 +221,30 @@ export default function AdminDashboardPage() {
       },
       { onConflict: 'section,key' }
     );
+
+    // Best-effort sync to Node/Express backend store when running on stateful server
     try {
       const { data: sessionData } = await supabase.auth.getSession();
-      const token = sessionData.session?.access_token;
-      if (token) {
+      const accessToken = sessionData.session?.access_token;
+      if (accessToken) {
         await fetch('/api/admin/tool-settings', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
+            Authorization: `Bearer ${accessToken}`,
           },
-          body: JSON.stringify(normalized),
+          body: serialized,
         });
       }
     } catch {
-      // Static/serverless deployments rely on Supabase site_content mirror
+      // Serverless deployments read directly from Supabase site_content
     }
+
     setToolSettingsSaving(false);
     if (error) {
       setToolSettingsNotice(`Error: ${error.message}`);
     } else {
-      window.dispatchEvent(new CustomEvent('edu-tool-settings-updated'));
+      window.dispatchEvent(new Event('edu-tool-settings-updated'));
       refreshContent();
       setToolSettingsNotice(lang === 'km' ? 'បានរក្សាទុកការកំណត់ឧបករណ៍' : 'Tool settings saved');
     }
@@ -1389,37 +1392,94 @@ export default function AdminDashboardPage() {
                           {filteredTools.map((tool) => {
                             const Icon = getToolIcon(tool.icon);
                             const trTool = translateTool(tool, lang);
+                            const isDisabled = toolSettings.disabledTools.includes(tool.slug);
+                            const toolCap = toolSettings.toolDailyLimits[tool.slug] ?? null;
                             return (
-                              <div key={tool.id} className="p-3.5 flex items-center justify-between gap-3">
-                                <div className="flex items-center gap-3 min-w-0">
-                                  <div className="grid place-items-center w-9 h-9 rounded-xl bg-brand-500/10 text-brand-600 dark:text-brand-400 shrink-0">
-                                    <Icon className="w-4 h-4" />
-                                  </div>
-                                  <div className="min-w-0">
-                                    <div className="font-semibold text-sm truncate">{trTool.name}</div>
-                                    <div className="flex items-center gap-2 text-xs text-slate-500 mt-0.5">
-                                      <span className="truncate">{trTool.category}</span>
-                                      <span>·</span>
-                                      {tool.is_pro ? <span className="badge-pro">{t('common.pro')}</span> : <span className="badge-free">{t('common.free')}</span>}
-                                      <span className="tabular-nums font-semibold">${Number(tool.price).toFixed(2)}</span>
+                              <div key={tool.id} className="p-3.5 space-y-2.5">
+                                <div className="flex items-center justify-between gap-3">
+                                  <div className="flex items-center gap-3 min-w-0">
+                                    <div className="grid place-items-center w-9 h-9 rounded-xl bg-brand-500/10 text-brand-600 dark:text-brand-400 shrink-0">
+                                      <Icon className="w-4 h-4" />
+                                    </div>
+                                    <div className="min-w-0">
+                                      <div className="font-semibold text-sm truncate">{trTool.name}</div>
+                                      <div className="flex items-center gap-2 text-xs text-slate-500 mt-0.5">
+                                        <span className="truncate">{trTool.category}</span>
+                                        <span>·</span>
+                                        {tool.is_pro ? <span className="badge-pro">{t('common.pro')}</span> : <span className="badge-free">{t('common.free')}</span>}
+                                        <span className="tabular-nums font-semibold">${Number(tool.price).toFixed(2)}</span>
+                                      </div>
                                     </div>
                                   </div>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <button
+                                      onClick={() => { setEditingTool(tool); setShowToolModal(true); }}
+                                      className="min-w-[38px] min-h-[38px] grid place-items-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                                      aria-label={`${t('common.edit')} ${trTool.name}`}
+                                    >
+                                      <Pencil className="w-4 h-4" />
+                                    </button>
+                                    <button
+                                      onClick={() => deleteTool(tool.id)}
+                                      className="min-w-[38px] min-h-[38px] grid place-items-center rounded-xl text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                                      aria-label={`${t('common.delete')} ${trTool.name}`}
+                                    >
+                                      <Trash2 className="w-4 h-4" />
+                                    </button>
+                                  </div>
                                 </div>
-                                <div className="flex items-center gap-1 shrink-0">
+                                <div className="flex items-center justify-between gap-2 pl-12">
                                   <button
-                                    onClick={() => { setEditingTool(tool); setShowToolModal(true); }}
-                                    className="min-w-[38px] min-h-[38px] grid place-items-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
-                                    aria-label={`${t('common.edit')} ${trTool.name}`}
+                                    type="button"
+                                    data-testid={`admin-mobile-toggle-tool-${tool.slug}`}
+                                    onClick={() => {
+                                      const nextDisabled = isDisabled
+                                        ? toolSettings.disabledTools.filter((s) => s !== tool.slug)
+                                        : [...toolSettings.disabledTools, tool.slug];
+                                      void saveToolSettings({
+                                        ...toolSettings,
+                                        disabledTools: nextDisabled,
+                                      });
+                                    }}
+                                    className={`px-3 py-1.5 rounded-full text-[11px] font-bold transition whitespace-nowrap ${
+                                      isDisabled
+                                        ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                                        : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                    }`}
                                   >
-                                    <Pencil className="w-4 h-4" />
+                                    {isDisabled
+                                      ? lang === 'km'
+                                        ? 'បានបិទ'
+                                        : 'Disabled'
+                                      : lang === 'km'
+                                        ? 'បើកដំណើរការ'
+                                        : 'Enabled'}
                                   </button>
-                                  <button
-                                    onClick={() => deleteTool(tool.id)}
-                                    className="min-w-[38px] min-h-[38px] grid place-items-center rounded-xl text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                                    aria-label={`${t('common.delete')} ${trTool.name}`}
-                                  >
-                                    <Trash2 className="w-4 h-4" />
-                                  </button>
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    key={`mobile-${tool.slug}-${toolCap ?? 'none'}`}
+                                    defaultValue={toolCap ?? ''}
+                                    placeholder={lang === 'km' ? 'គ្មានកម្រិត' : 'Auto'}
+                                    onBlur={(e) => {
+                                      const raw = e.target.value.trim();
+                                      const parsed = Number(raw);
+                                      const nextVal = raw && Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : null;
+                                      if (nextVal === toolCap) return;
+                                      const nextLimits = { ...toolSettings.toolDailyLimits };
+                                      if (nextVal === null) {
+                                        delete nextLimits[tool.slug];
+                                      } else {
+                                        nextLimits[tool.slug] = nextVal;
+                                      }
+                                      void saveToolSettings({
+                                        ...toolSettings,
+                                        toolDailyLimits: nextLimits,
+                                      });
+                                    }}
+                                    aria-label={`${trTool.name} daily limit mobile`}
+                                    className="input !w-24 !py-1 !px-2 text-xs tabular-nums"
+                                  />
                                 </div>
                               </div>
                             );

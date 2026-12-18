@@ -14,11 +14,31 @@ import {
 
 const MODEL_CANDIDATES = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-2.5-flash'] as const;
 const TRANSCRIBE_MODEL_CANDIDATES = [
-  'gemini-3.5-transcribe',
-  'gemini-4-hydrogen',
   'gemini-3.5-flash-lite',
-  'gemini-2.5-flash',
+  'gemini-4-hydrogen',
 ] as const;
+
+const NON_SPEECH_NOISE_RE =
+  /^(?:<noise>|\[noise\]|\(noise\)|<silence>|\[silence\]|\(silence\)|\[music\]|\(music\)|\[no speech\]|\(no speech\)|no speech detected\.?)$/i;
+
+function sanitizeTranscribedSpeech(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || NON_SPEECH_NOISE_RE.test(trimmed)) return '';
+  if (/^there is no speech in the audio/i.test(trimmed)) return '';
+  return trimmed;
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    promise.finally(() => {
+      if (timer) clearTimeout(timer);
+    }),
+    new Promise<T>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+    }),
+  ]);
+}
 
 function isAuthOrConfigError(err: unknown): boolean {
   const msg = (err instanceof Error ? err.message : String(err ?? '')).toUpperCase();
@@ -265,34 +285,42 @@ export async function transcribeAudioWithGemini(params: {
   audioBase64: string;
   mimeType: string;
   lang?: string;
+  fast?: boolean;
 }): Promise<{ text: string; model: string }> {
   const ai = getClient();
   const safeMime = normalizeAudioMimeType(params.mimeType);
   const hint =
-    'Listen carefully and transcribe the spoken audio accurately into clean, natural sentences. The speaker may speak Khmer, English, or switch between Khmer and English. CRITICAL RULES: (1) Write Khmer words cleanly in native Khmer script (អក្សរខ្មែរ) as connected whole words — NEVER insert spaces between Khmer syllables or characters inside a word. (2) Write English cleanly with normal spacing and punctuation. (3) NEVER output Thai script (ภาษาไทย). Return ONLY the cleaned verbatim transcript text with no explanation or quotes.';
+    'Listen carefully and transcribe ONLY the clearest, loudest foreground primary speaker accurately into clean, natural sentences; ignore faint distant background voices and room noise. The speaker may speak Khmer, English, or switch between Khmer and English. CRITICAL RULES: (1) Write Khmer words cleanly in native Khmer script (អក្សរខ្មែរ) as connected whole words — NEVER insert spaces between Khmer syllables or characters inside a word. (2) Write English cleanly with normal spacing and punctuation. (3) NEVER output Thai script (ภาษาไทย). (4) If the clip contains only silence or faint background noise, return empty text. Return ONLY the cleaned verbatim transcript text with no explanation or quotes.';
+
+  const candidates = params.fast
+    ? (['gemini-3.5-flash-lite'] as const)
+    : TRANSCRIBE_MODEL_CANDIDATES;
+  const perAttemptMs = params.fast ? 5500 : 8500;
 
   let lastError: unknown;
-  for (const candidateModel of TRANSCRIBE_MODEL_CANDIDATES) {
+  for (const candidateModel of candidates) {
     try {
-      const response = await ai.models.generateContent({
-        model: candidateModel,
-        contents: {
-          parts: [
-            {
-              inlineData: {
-                mimeType: safeMime,
-                data: params.audioBase64,
+      const response = await withTimeout(
+        ai.models.generateContent({
+          model: candidateModel,
+          contents: {
+            parts: [
+              {
+                inlineData: {
+                  mimeType: safeMime,
+                  data: params.audioBase64,
+                },
               },
-            },
-            { text: hint },
-          ],
-        },
-      });
-      const text = extractResponseText(response).trim();
-      if (text) {
-        return { text, model: candidateModel };
-      }
-      lastError = new Error('No speech detected in the audio.');
+              { text: hint },
+            ],
+          },
+        }),
+        perAttemptMs,
+        `Gemini transcribe (${candidateModel})`
+      );
+      const rawText = extractResponseText(response);
+      const text = sanitizeTranscribedSpeech(rawText);
+      return { text, model: candidateModel };
     } catch (err) {
       lastError = err;
       if (isAuthOrConfigError(err)) {
@@ -302,9 +330,6 @@ export async function transcribeAudioWithGemini(params: {
     }
   }
 
-  if (lastError instanceof Error && lastError.message === 'No speech detected in the audio.') {
-    return { text: '', model: TRANSCRIBE_MODEL_CANDIDATES[0] };
-  }
   throw lastError ?? new Error('Audio transcription failed.');
 }
 
@@ -390,7 +415,7 @@ export async function virtualTryOnGemini(params: {
   const ai = getClient();
   const personPart = parseDataUrlParts(params.personDataUrl);
   if (!personPart) {
-    throw new Error('Invalid portrait image provided for Gemini Photo Studio.');
+    throw new Error('Invalid portrait image provided for Photo Studio.');
   }
 
   const outfitPart = params.outfitDataUrl ? parseDataUrlParts(params.outfitDataUrl) : null;
@@ -421,6 +446,10 @@ export async function virtualTryOnGemini(params: {
     'STUDIO ENHANCEMENT: Fix phone-camera glare or uneven shadows with balanced softbox front lighting, clean posture symmetry, and sharp focus.',
   ];
 
+  if (params.bodyShapeDescription) {
+    instructions.push(`BODY FIT: Fit the torso, shoulders, and collar proportion cleanly as a ${params.bodyShapeDescription}.`);
+  }
+
   if (params.outfitDescription && params.mode !== 'retouch') {
     if (outfitRefLabel) {
       instructions.push(
@@ -433,12 +462,6 @@ export async function virtualTryOnGemini(params: {
     }
   } else {
     instructions.push('Ensure clothing appears neat, pressed, and studio-ready.');
-  }
-
-  if (params.bodyShapeDescription) {
-    instructions.push(
-      `BODY PROPORTION & FIT: Tailor the shoulders and torso fit cleanly to a ${params.bodyShapeDescription} build while keeping facial structure untouched.`
-    );
   }
 
   if (params.hairstyleDescription) {

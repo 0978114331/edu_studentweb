@@ -8,7 +8,10 @@ const LATIN_CHAR_RE = /[A-Za-z]/;
 export function cleanBilingualTranscript(rawText: string): string {
   if (!rawText || typeof rawText !== 'string') return '';
 
-  let text = rawText.replace(/[\u0E00-\u0E7F]+/g, ' ').replace(/\u200B/g, '');
+  let text = rawText
+    .replace(/[\u0E00-\u0E7F]+/g, ' ')
+    .replace(/<(?:noise|silence|music|inaudible|no[_ ]speech)>|\[(?:noise|silence|music|inaudible|no[_ ]speech)\]|\((?:noise|silence|music|inaudible|no[_ ]speech)\)/gi, ' ')
+    .replace(/\u200B/g, '');
 
   text = text
     .split(/\r?\n/)

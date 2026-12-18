@@ -23,10 +23,11 @@ test('cleanBilingualTranscript joins spaces before Khmer vowels and coeng subscr
   assert.match(cleaned, /ត្រឹមត្រូវ/);
 });
 
-test('cleanBilingualTranscript strips stray Thai characters if ASR leaks them', () => {
-  const mixed = 'Hello ภาษาไทย team ការងារ';
+test('cleanBilingualTranscript strips stray Thai characters and ASR non-speech noise tags', () => {
+  const mixed = 'Hello ภาษาไทย <noise> team [silence] ការងារ (no speech)';
   const cleaned = cleanBilingualTranscript(mixed);
   assert.equal(/[\u0E00-\u0E7F]/.test(cleaned), false);
+  assert.equal(/<noise>|\[silence\]|\(no speech\)/i.test(cleaned), false);
   assert.match(cleaned, /Hello/);
   assert.match(cleaned, /ការងារ/);
 });

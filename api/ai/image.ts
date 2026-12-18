@@ -10,7 +10,8 @@ import {
   isOpenAiConfigured,
   virtualTryOnOpenAi,
 } from '../_lib/openai';
-import { assertToolEnabledForRequest, resolveToolSlugForAiRoute } from '../_lib/toolPermissions';
+import { assertToolEnabledForRequest } from '../_lib/toolPermissions';
+import { resolveToolSlugForAiRoute } from '../../src/lib/toolPermissions';
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.statusCode = status;

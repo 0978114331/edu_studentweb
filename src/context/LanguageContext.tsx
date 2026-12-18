@@ -784,7 +784,7 @@ const km: Dict = {
   'nav.courses': 'មេរៀន',
   'nav.community':'សហគមន៍',
   'nav.aiTutor': 'AI Tutor',
-  'nav.toolMore': 'ឧបករណ៍',
+  'nav.toolMore': 'ឩបករណ៍',
   'nav.teacher': 'ផ្ទាំងគ្រូបង្រៀន',
   'nav.account': 'គណនី',
   'nav.notifications': 'ការជូនដំណឹង',

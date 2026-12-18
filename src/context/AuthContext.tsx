@@ -13,10 +13,14 @@ interface AuthContextValue {
   session: Session | null;
   profile: Profile | null;
   loading: boolean;
+  passwordRecovery: boolean;
+  clearPasswordRecovery: () => void;
   signIn: (email: string, password: string) => Promise<{ error: string | null }>;
   signUp: (email: string, password: string, fullName: string) => Promise<{ error: string | null }>;
   signInWithGoogle: () => Promise<{ error: string | null }>;
+  signInWithGoogleCredential: (idToken: string) => Promise<{ error: string | null }>;
   resetPassword: (email: string) => Promise<{ error: string | null }>;
+  updatePassword: (newPassword: string, emailOverride?: string) => Promise<{ error: string | null }>;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<void>;
 }
@@ -27,6 +31,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [loading, setLoading] = useState(true);
+  const [passwordRecovery, setPasswordRecovery] = useState(() =>
+    typeof window !== 'undefined' && window.location.hash.includes('type=recovery')
+  );
 
   async function loadProfile(userId: string) {
     const { data } = await supabase
@@ -52,7 +59,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
     });
 
-    const { data: sub } = supabase.auth.onAuthStateChange((_event, newSession) => {
+    const { data: sub } = supabase.auth.onAuthStateChange((event, newSession) => {
+      if (event === 'PASSWORD_RECOVERY') {
+        setPasswordRecovery(true);
+      }
       setSession(newSession);
       if (newSession?.user) {
         loadProfile(newSession.user.id).finally(() => setLoading(false));
@@ -69,6 +79,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (session?.user) await loadProfile(session.user.id);
   }
 
+  function clearPasswordRecovery() {
+    setPasswordRecovery(false);
+  }
+
   async function signIn(email: string, password: string) {
     const { error } = await supabase.auth.signInWithPassword({ email, password });
     return { error: error?.message ?? null };
@@ -78,7 +92,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const { error } = await supabase.auth.signUp({
       email,
       password,
-      options: { data: { full_name: fullName } },
+      options: { data: { full_name: fullName.trim() } },
+    });
+    return { error: error?.message ?? null };
+  }
+
+  async function signInWithGoogleCredential(idToken: string) {
+    const { error } = await supabase.auth.signInWithIdToken({
+      provider: 'google',
+      token: idToken,
     });
     return { error: error?.message ?? null };
   }
@@ -86,26 +108,55 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   async function signInWithGoogle() {
     const { error } = await supabase.auth.signInWithOAuth({
       provider: 'google',
-      options: { redirectTo: window.location.origin + '/dashboard' },
+      options: {
+        redirectTo: window.location.origin + '/dashboard',
+        queryParams: { prompt: 'select_account' },
+      },
     });
     return { error: error?.message ?? null };
   }
 
   async function resetPassword(email: string) {
-    const { error } = await supabase.auth.resetPasswordForEmail(email, {
+    const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
       redirectTo: window.location.origin + '/login',
     });
+    return { error: error?.message ?? null };
+  }
+
+  async function updatePassword(newPassword: string, emailOverride?: string) {
+    const payload = emailOverride
+      ? ({ password: newPassword, email: emailOverride } as { password: string; email?: string })
+      : { password: newPassword };
+    const { error } = await supabase.auth.updateUser(payload);
+    if (!error) {
+      setPasswordRecovery(false);
+    }
     return { error: error?.message ?? null };
   }
 
   async function signOut() {
     await supabase.auth.signOut();
     setProfile(null);
+    setPasswordRecovery(false);
   }
 
   return (
     <AuthContext.Provider
-      value={{ session, profile, loading, signIn, signUp, signInWithGoogle, resetPassword, signOut, refreshProfile }}
+      value={{
+        session,
+        profile,
+        loading,
+        passwordRecovery,
+        clearPasswordRecovery,
+        signIn,
+        signUp,
+        signInWithGoogle,
+        signInWithGoogleCredential,
+        resetPassword,
+        updatePassword,
+        signOut,
+        refreshProfile,
+      }}
     >
       {children}
     </AuthContext.Provider>

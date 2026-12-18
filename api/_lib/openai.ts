@@ -476,8 +476,8 @@ export async function virtualTryOnOpenAi(params: {
     ? `Fit clean, anti-reflective ${params.glassesDescription} naturally across the bridge of the nose and eyes.`
     : '';
 
-  const bodyClause = params.bodyShapeDescription
-    ? `Tailor the shoulder and torso proportions cleanly to a ${params.bodyShapeDescription} build while preserving facial features 100%.`
+  const bodyFitClause = params.bodyShapeDescription
+    ? `Fit the shoulders, collar, and garment silhouette naturally as a ${params.bodyShapeDescription}.`
     : '';
 
   const prompt = isRetouchOnly
@@ -486,9 +486,9 @@ export async function virtualTryOnOpenAi(params: {
         'CRITICAL REALISM: 100% genuine studio DSLR photography with real skin texture — NEVER cartoon, illustration, CGI, or anime.',
         'Preserve the exact person facial identity, eyes, eyebrows, nose, mouth, glasses shape, hairstyle, and natural skin tone with 100% likeness.',
         'Fix imperfect lighting or phone selfie flaws: remove harsh reflections or screen glare on eyeglasses, gently even out shadows while keeping natural skin texture, straighten subtle head/shoulder posture symmetry, and ensure clothing looks neatly pressed.',
+        bodyFitClause,
         hairClause,
         glassesClause,
-        bodyClause,
         `Replace the background completely with a smooth, even studio portrait backdrop in exact hex color ${params.bgHex} with soft three-point studio front lighting and sharp photographic focus.`,
       ]
         .filter(Boolean)
@@ -500,9 +500,9 @@ export async function virtualTryOnOpenAi(params: {
         'Preserve the exact face, facial features, natural skin tone, eyes, and expression of the person in the FIRST image with 100% likeness.',
         'Upgrade studio quality naturally: reduce harsh glasses glare or uneven phone shadows, balance flattering softbox front studio lighting, and align posture cleanly.',
         `Replace their original clothing completely with the exact formal outfit shown in the SECOND image (${params.outfitDescription}) so no original collar or shirt shows underneath, seamlessly fitting the neck, collar, and shoulders naturally.`,
+        bodyFitClause,
         hairClause,
         glassesClause,
-        bodyClause,
         `Set a completely smooth, even studio backdrop in exact color ${params.bgHex} with high-definition photographic sharpness.`,
       ]
         .filter(Boolean)
@@ -515,9 +515,9 @@ export async function virtualTryOnOpenAi(params: {
         params.outfitDescription
           ? `Replace their clothing completely with ${params.outfitDescription}, naturally fitting the neck, crisp shirt collar, and blazer shoulders with zero remnants of the old shirt.`
           : 'Keep attire clean and neatly pressed.',
+        bodyFitClause,
         hairClause,
         glassesClause,
-        bodyClause,
         `Set a smooth studio background in exact color ${params.bgHex} with clean soft front studio lighting.`,
       ]
         .filter(Boolean)
@@ -613,28 +613,44 @@ export async function transcribeAudioWithOpenAi(params: {
 
   const bytes = Buffer.from(params.audioBase64, 'base64');
   const blob = new Blob([bytes], { type: safeMime });
-  const form = new FormData();
-  form.append('file', blob, `voice.${ext}`);
-  form.append('model', 'whisper-1');
-  form.append(
-    'prompt',
-    'Transcribe accurately in fluent connected Khmer (អក្សរខ្មែរច្បាស់លាស់ មិនដកឃ្លាពាក្យដាច់ៗ) or clear English with proper punctuation. Never output Thai script.'
-  );
+  const candidateModels = ['gpt-4o-transcribe', 'gpt-4o-mini-transcribe', 'whisper-1'] as const;
+  const promptHint =
+    'Focus on the loudest foreground primary speaker only; ignore faint background noise. Transcribe accurately in fluent connected Khmer (អក្សរខ្មែរច្បាស់លាស់ មិនដកឃ្លាពាក្យដាច់ៗ) or clear English with proper punctuation. Never output Thai script.';
 
-  const res = await fetch('https://api.openai.com/v1/audio/transcriptions', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: form,
-  });
+  let lastErr: unknown;
+  for (const model of candidateModels) {
+    const form = new FormData();
+    form.append('file', blob, `voice.${ext}`);
+    form.append('model', model);
+    form.append('prompt', promptHint);
 
-  if (!res.ok) {
+    const res = await fetch('https://api.openai.com/v1/audio/transcriptions', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: form,
+      signal: AbortSignal.timeout(8500),
+    });
+
+    if (res.ok) {
+      const json = (await res.json()) as { text?: string };
+      const text = json.text?.trim() ?? '';
+      return { text, model };
+    }
+
     const errText = await res.text().catch(() => '');
-    throw parseOpenAiErrorPayload(res.status, errText);
+    const parsedErr = parseOpenAiErrorPayload(res.status, errText);
+    lastErr = parsedErr;
+    if (
+      parsedErr.code === 'OPENAI_MODEL_NOT_FOUND' ||
+      parsedErr.code === 'OPENAI_ORG_VERIFICATION_REQUIRED' ||
+      res.status === 400
+    ) {
+      continue;
+    }
+    throw parsedErr;
   }
 
-  const json = (await res.json()) as { text?: string };
-  const text = json.text?.trim() ?? '';
-  return { text, model: 'whisper-1' };
+  throw lastErr ?? new OpenAiRequestError('OpenAI audio transcription failed.', 502, 'OPENAI_AUDIO_FAILED');
 }

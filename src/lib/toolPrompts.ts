@@ -138,6 +138,21 @@ export function formatFriendlyAiError(rawMessage: string, isKm: boolean): string
   const upper = rawMessage.toUpperCase();
 
   if (
+    upper.includes('TOOL_DISABLED') ||
+    upper.includes('CURRENTLY DISABLED BY THE ADMINISTRATOR')
+  ) {
+    return isKm
+      ? 'ឧបករណ៍ AI នេះត្រូវបានបិទជាបណ្តោះអាសន្នដោយអ្នកគ្រប់គ្រងប្រព័ន្ធ (Admin)។'
+      : 'This AI tool is currently disabled by the administrator.';
+  }
+
+  if (upper.includes('DAILY_LIMIT_REACHED') || upper.includes('DAILY USAGE LIMIT')) {
+    return isKm
+      ? 'អ្នកបានប្រើប្រាស់ដល់កម្រិតកំណត់ប្រចាំថ្ងៃហើយ។ សូមព្យាយាមម្តងទៀតនៅថ្ងៃស្អែក ឬទាក់ទងអ្នកគ្រប់គ្រង។'
+      : 'You have reached your configured daily usage limit for today.';
+  }
+
+  if (
     upper.includes('VERIFY ORGANIZATION') ||
     upper.includes('ORGANIZATION VERIFICATION') ||
     upper.includes('MUST BE VERIFIED') ||
@@ -194,6 +209,16 @@ export function formatFriendlyAiError(rawMessage: string, isKm: boolean): string
     return isKm
       ? 'មិនទាន់បានភ្ជាប់ API Key ទេ។ សូមបញ្ចូល GEMINI_API_KEY ឬ OPENAI_API_KEY ក្នុង Settings > Secrets (ឬ Vercel Environment Variables) រួច Deploy ឡើងវិញ។'
       : rawMessage;
+  }
+
+  if (
+    upper.includes('504') ||
+    upper.includes('TIMED OUT') ||
+    upper.includes('GATEWAY TIMEOUT')
+  ) {
+    return isKm
+      ? 'ការភ្ជាប់បម្លែងសំឡេងចំណាយពេលយូរពេក (Timeout)។ សូមសាកល្បងនិយាយខ្លីៗ ឬចុច «បំប្លែងសំឡេងជាអក្សរ» ម្តងទៀត។'
+      : 'Voice transcription timed out over the network. Please try a shorter clip or click Transcribe Audio again.';
   }
 
   if (

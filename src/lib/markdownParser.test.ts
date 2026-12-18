@@ -95,19 +95,26 @@ test('parseInlineMarkdown parses bold, italic, inline code, links, and raw LaTeX
   ]);
 });
 
-test('parseInlineMarkdown does not mistake currency amounts for inline math', () => {
-  const segments = parseInlineMarkdown('It costs $5 or $10 USD, while $x = 5$ is math.');
+test('parseInlineMarkdown does not mistake currency amounts for inline math while allowing spaced inline math', () => {
+  const segments = parseInlineMarkdown('It costs $5 or $10 USD, while $x = 5$ and $ \\frac{2}{3} $ are math.');
   assert.deepEqual(segments, [
     { type: 'text', value: 'It costs $5 or $10 USD, while ' },
     { type: 'math', value: 'x = 5' },
-    { type: 'text', value: ' is math.' },
+    { type: 'text', value: ' and ' },
+    { type: 'math', value: '\\frac{2}{3}' },
+    { type: 'text', value: ' are math.' },
   ]);
+});
+
+test('parseMarkdownBlocks promotes bare LaTeX equation lines to display math blocks', () => {
+  const blocks = parseMarkdownBlocks('ជំហានទី ១\n\nx = \\frac{15 - 5}{2} = 5');
+  assert.equal(blocks[1]?.type, 'math');
 });
 
 test('cleanMathExpression strips LaTeX wrappers cleanly', () => {
   assert.equal(
     cleanMathExpression('\\text{Water} + \\text{CO}_2 \\rightarrow \\text{Glucose}'),
-    'Water + CO_2 → Glucose'
+    'Water + CO₂ → Glucose'
   );
 });
 

@@ -5,6 +5,7 @@ export interface SseEventPayload {
   engine?: string;
   model?: string;
   fallbackFrom?: string;
+  enginesUsed?: string[];
 }
 
 export function parseSseBuffer(buffer: string): {

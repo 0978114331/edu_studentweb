@@ -2107,7 +2107,7 @@ export default function PhotoStudioPage() {
                   </div>
 
                   {/* Interactive Drag Target Selector: Move Portrait / Suit / Glasses directly by touch or mouse */}
-                  <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1">
+                  <div className="mb-1.5 flex items-center justify-between gap-1">
                     <div className="inline-flex items-center gap-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5">
                       {(
                         [
@@ -2124,7 +2124,7 @@ export default function PhotoStudioPage() {
                             setToolMode('locked');
                             setNodeDragTarget(opt.id);
                           }}
-                          className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold transition whitespace-nowrap ${
+                          className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold transition ${
                             nodeDragTarget === opt.id
                               ? 'bg-indigo-600 text-white shadow-xs'
                               : 'text-slate-600 dark:text-slate-300 hover:text-indigo-600'
@@ -2135,7 +2135,7 @@ export default function PhotoStudioPage() {
                       ))}
                     </div>
 
-                    <div className="inline-flex items-center gap-0.5 shrink-0">
+                    <div className="inline-flex items-center gap-0.5">
                       <button
                         type="button"
                         aria-label="Zoom out"

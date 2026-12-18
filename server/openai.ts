@@ -477,48 +477,43 @@ export async function virtualTryOnOpenAi(params: {
     ? `Fit clean, anti-reflective ${params.glassesDescription} naturally across the bridge of the nose and eyes.`
     : '';
 
-  const bodyClause = params.bodyShapeDescription
-    ? `Tailor the shoulder and torso proportions cleanly to a ${params.bodyShapeDescription} build while preserving facial features 100%.`
+  const bodyFitClause = params.bodyShapeDescription
+    ? `Fit the shoulders, collar, and garment silhouette naturally as a ${params.bodyShapeDescription}.`
     : '';
 
   const prompt = isRetouchOnly
     ? [
-        `Transform and retouch the portrait into an authentic, ultra-crisp, balanced DSLR professional ${params.sizeLabel} studio ID photograph.`,
-        'CRITICAL REALISM: 100% genuine studio DSLR photography with real skin texture — NEVER cartoon, illustration, CGI, or anime.',
+        `Transform and retouch the portrait into an authentic, ultra-crisp, balanced professional ${params.sizeLabel} studio ID photograph.`,
         'Preserve the exact person facial identity, eyes, eyebrows, nose, mouth, glasses shape, hairstyle, and natural skin tone with 100% likeness.',
-        'Fix imperfect lighting or phone selfie flaws: remove harsh reflections or screen glare on eyeglasses, gently even out shadows while keeping natural skin texture, straighten subtle head/shoulder posture symmetry, and ensure clothing looks neatly pressed.',
+        'Fix imperfect lighting or phone selfie flaws: remove harsh reflections or screen glare on eyeglasses, gently even out shadows and harsh blemishes while keeping natural skin texture, tidy stray hair flyaways cleanly around the edges, straighten subtle head/shoulder posture symmetry, and ensure clothing looks neatly pressed.',
+        bodyFitClause,
         hairClause,
         glassesClause,
-        bodyClause,
-        `Replace the background completely with a smooth, even studio portrait backdrop in exact hex color ${params.bgHex} with soft three-point studio front lighting and sharp photographic focus.`,
+        `Replace the background completely with a clean, smooth, even studio portrait backdrop in exact hex color ${params.bgHex} with soft three-point studio front lighting and sharp photographic focus.`,
       ]
         .filter(Boolean)
         .join(' ')
     : outfitBlob
     ? [
-        `Create an authentic, ultra-crisp, high-definition DSLR professional ${params.sizeLabel} studio ID portrait photo.`,
-        'CRITICAL REALISM: 100% genuine studio DSLR photography with real natural skin texture — NEVER cartoon, CGI, or illustration.',
-        'Preserve the exact face, facial features, natural skin tone, eyes, and expression of the person in the FIRST image with 100% likeness.',
-        'Upgrade studio quality naturally: reduce harsh glasses glare or uneven phone shadows, balance flattering softbox front studio lighting, and align posture cleanly.',
+        `Create a crisp, handsome, high-definition professional ${params.sizeLabel} studio ID portrait photo.`,
+        'Preserve the exact face, facial features, natural skin tone, eyes, glasses frame, hair, and expression of the person in the FIRST image with 100% likeness.',
+        'Upgrade studio quality naturally: reduce any harsh glasses glare or uneven phone shadows, balance flattering softbox front studio lighting, clean hair edges, and align posture cleanly.',
         `Replace their original clothing completely with the exact formal outfit shown in the SECOND image (${params.outfitDescription}) so no original collar or shirt shows underneath, seamlessly fitting the neck, collar, and shoulders naturally.`,
+        bodyFitClause,
         hairClause,
         glassesClause,
-        bodyClause,
         `Set a completely smooth, even studio backdrop in exact color ${params.bgHex} with high-definition photographic sharpness.`,
       ]
         .filter(Boolean)
         .join(' ')
     : [
-        `Create an authentic, ultra-crisp, high-definition DSLR professional ${params.sizeLabel} studio ID portrait photo.`,
-        'CRITICAL REALISM: 100% genuine studio DSLR photography — NEVER cartoon or illustration.',
+        `Create a crisp, handsome, high-definition professional ${params.sizeLabel} studio ID portrait photo.`,
         'Preserve the exact face, facial features, skin tone, eyes, and expression of the person in the input image with 100% likeness.',
-        'Enhance studio lighting and cleanliness: soften harsh shadows or glasses glare and balance natural skin tones cleanly.',
-        params.outfitDescription
-          ? `Replace their clothing completely with ${params.outfitDescription}, naturally fitting the neck, crisp shirt collar, and blazer shoulders with zero remnants of the old shirt.`
-          : 'Keep attire clean and neatly pressed.',
+        'Enhance studio lighting and cleanliness: soften harsh shadows or glasses glare, clean hair borders, and balance natural skin tones cleanly.',
+        `Replace their clothing completely with ${params.outfitDescription}, naturally fitting the neck, crisp shirt collar, and blazer shoulders with zero remnants of the old shirt.`,
+        bodyFitClause,
         hairClause,
         glassesClause,
-        bodyClause,
         `Set a smooth studio background in exact color ${params.bgHex} with clean soft front studio lighting.`,
       ]
         .filter(Boolean)
@@ -614,28 +609,44 @@ export async function transcribeAudioWithOpenAi(params: {
 
   const bytes = Buffer.from(params.audioBase64, 'base64');
   const blob = new Blob([bytes], { type: safeMime });
-  const form = new FormData();
-  form.append('file', blob, `voice.${ext}`);
-  form.append('model', 'whisper-1');
-  form.append(
-    'prompt',
-    'Bilingual Khmer (អក្សរខ្មែរ) and English only. Never transcribe as Thai. សន្ទនាជាភាសាខ្មែរ និងភាសាអង់គ្លេស។'
-  );
+  const candidateModels = ['gpt-4o-transcribe', 'gpt-4o-mini-transcribe', 'whisper-1'] as const;
+  const promptHint =
+    'Focus on the loudest foreground primary speaker only; ignore faint background noise. Bilingual Khmer (អក្សរខ្មែរ) and English only. Never transcribe as Thai. សន្ទនាជាភាសាខ្មែរ និងភាសាអង់គ្លេស។';
 
-  const res = await fetch('https://api.openai.com/v1/audio/transcriptions', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: form,
-  });
+  let lastErr: unknown;
+  for (const model of candidateModels) {
+    const form = new FormData();
+    form.append('file', blob, `voice.${ext}`);
+    form.append('model', model);
+    form.append('prompt', promptHint);
 
-  if (!res.ok) {
+    const res = await fetch('https://api.openai.com/v1/audio/transcriptions', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: form,
+      signal: AbortSignal.timeout(8500),
+    });
+
+    if (res.ok) {
+      const json = (await res.json()) as { text?: string };
+      const text = json.text?.trim() ?? '';
+      return { text, model };
+    }
+
     const errText = await res.text().catch(() => '');
-    throw parseOpenAiErrorPayload(res.status, errText);
+    const parsedErr = parseOpenAiErrorPayload(res.status, errText);
+    lastErr = parsedErr;
+    if (
+      parsedErr.code === 'OPENAI_MODEL_NOT_FOUND' ||
+      parsedErr.code === 'OPENAI_ORG_VERIFICATION_REQUIRED' ||
+      res.status === 400
+    ) {
+      continue;
+    }
+    throw parsedErr;
   }
 
-  const json = (await res.json()) as { text?: string };
-  const text = json.text?.trim() ?? '';
-  return { text, model: 'whisper-1' };
+  throw lastErr ?? new OpenAiRequestError('OpenAI audio transcription failed.', 502, 'OPENAI_AUDIO_FAILED');
 }

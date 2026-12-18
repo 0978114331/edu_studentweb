@@ -60,10 +60,11 @@ function AppShell() {
           <Route path="/courses" element={<CoursesPage />} />
           <Route path="/courses/:id" element={<CourseDetailPage />} />
           <Route path="/community" element={<CommunityPage />} />
+          <Route path="/community/" element={<CommunityPage />} />
           <Route path="/toolmore" element={<ToolMore />} />
           <Route path="/teacher" element={<TeacherPortalPage />} />
-          <Route path="/toolai" element={<ToolsPage />} />
           <Route path="/tools" element={<ToolsPage />} />
+          <Route path="/toolai" element={<ToolsPage />} />
           <Route path="/tools/:slug" element={<ToolDetailPage />} />
           <Route path="/resources" element={<ResourcesPage />} />
           <Route path="/resources/:id" element={<ResourceDetailPage />} />
@@ -74,7 +75,6 @@ function AppShell() {
           <Route path="/signup" element={<AuthPage mode="signup" />} />
           <Route path="/dashboard" element={<DashboardPage />} />
           <Route path="/admin" element={<AdminDashboardPage />} />
-          <Route path="*" element={<LandingPage />} />
         </Routes>
       </main>
       {!isWorkspaceRoute && <Footer />}
