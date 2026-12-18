@@ -254,6 +254,7 @@ export default function LandingPage() {
       to: '/teacher',
     },
   ];
+<<<<<<< HEAD
   const quickToolsMore = [
     {
       titleEn: 'Photo Studio',
@@ -411,6 +412,8 @@ export default function LandingPage() {
       to: '/teacher',
     },
   ];
+=======
+>>>>>>> parent of 1868627 (sopheak commit edit home page more)
 
   const activeCommunityPosts = posts.filter((p) => p.status === 'active').slice(0, 3);
 
@@ -615,7 +618,7 @@ export default function LandingPage() {
           </div>
         
         </div>
-        <div className="grid grid-cols-3 gap-5 sm:grid-cols-5 lg:grid-cols-6 xl:grid-cols-7 sm:hidden  ">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-7">
           {quickTools.map((item, idx) => {
             const Icon = item.icon;
             return (
@@ -623,36 +626,17 @@ export default function LandingPage() {
                 key={item.titleEn}
                 to={item.to}
                 style={{ animationDelay: `${idx * 45}ms` }}
-                className="card edu-desktop-lift animate-edu-reveal flex min-h-[100px] flex-col items-center p-3 text-center hover:border-brand-400 group  sm:p-4 justify-center"
+                className="card edu-desktop-lift animate-edu-reveal flex min-h-32 flex-col items-center p-3 text-center hover:border-brand-400 group sm:min-h-36 sm:p-4"
               >
-                <div className={`grid h-7 w-5 place-items-center rounded-2xl ${item.tone} mb-2.5 transition-transform duration-300 group-hover:scale-110 group-hover:rotate-3 sm:h-15 sm:w-11`}>
+                <div className={`grid h-10 w-10 place-items-center rounded-2xl ${item.tone} mb-2.5 transition-transform duration-300 group-hover:scale-110 group-hover:rotate-3 sm:h-11 sm:w-11`}>
                   <Icon className="h-5 w-5" />
                 </div>
-                <h3 className="text-[10px] font-bold text-slate-900 dark:text-slate-100 sm:text-[12px]">
+                <h3 className="text-xs font-bold text-slate-900 dark:text-slate-100 sm:text-sm">
                   {isKm ? item.titleKm : item.titleEn}
                 </h3>
-            
-              </Link>
-            );
-          })}
-        </div>
-        <div className="hidden sm:grid grid-cols-3 gap-5 sm:grid-cols-5 lg:grid-cols-6 xl:grid-cols-7  ">
-          {quickToolsMore.map((item, idx) => {
-            const Icon = item.icon;
-            return (
-              <Link
-                key={item.titleEn}
-                to={item.to}
-                style={{ animationDelay: `${idx * 45}ms` }}
-                className="card edu-desktop-lift animate-edu-reveal flex min-h-[100px] flex-col items-center p-3 text-center hover:border-brand-400 group  sm:p-4 justify-center"
-              >
-                <div className={`grid h-7 w-5 place-items-center rounded-2xl ${item.tone} mb-2.5 transition-transform duration-300 group-hover:scale-110 group-hover:rotate-3 sm:h-15 sm:w-11`}>
-                  <Icon className="h-5 w-5" />
-                </div>
-                <h3 className="text-[10px] font-bold text-slate-900 dark:text-slate-100 sm:text-[12px]">
-                  {isKm ? item.titleKm : item.titleEn}
-                </h3>
-            
+                <p className="mt-1 line-clamp-2 text-[11px] text-slate-500 dark:text-slate-400 sm:text-xs">
+                  {isKm ? item.descKm : item.descEn}
+                </p>
               </Link>
             );
           })}
