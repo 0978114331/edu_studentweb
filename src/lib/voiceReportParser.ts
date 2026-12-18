@@ -1,6 +1,8 @@
 import { cleanMathExpression, parseMarkdownBlocks } from './markdownParser';
 import { cleanBilingualTranscript, formatReportTimestamp } from './transcriptClean';
 
+export type VoiceLanguageMode = 'km-KH' | 'en-US' | 'bilingual';
+
 export interface StructuredVoiceReport {
   title: string;
   executiveSummary: string;
@@ -17,7 +19,7 @@ export interface VoiceDraftState {
   docTitle: string;
   participants: string;
   timestampLabel: string;
-  voiceLang: 'km-KH' | 'en-US' | 'bilingual';
+  voiceLang: VoiceLanguageMode;
   outputMode: 'report' | 'summary' | 'transcript';
   transcript: string;
   reportMarkdown: string;

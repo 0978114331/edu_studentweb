@@ -6,17 +6,6 @@ export interface AdminPlatformSettings {
   updatedAt: string;
 }
 
-export interface PublicToolSettings {
-  disabledTools: string[];
-  defaultDailyLimit: number | null;
-  toolDailyLimits: Record<string, number | null>;
-  myDailyLimit: number | null;
-  updatedAt: string;
-}
-
-export const ADMIN_SETTINGS_SITE_CONTENT_SECTION = 'admin';
-export const ADMIN_SETTINGS_SITE_CONTENT_KEY = 'tool_settings';
-
 export const DEFAULT_ADMIN_PLATFORM_SETTINGS: AdminPlatformSettings = {
   disabledTools: [],
   defaultDailyLimit: null,
@@ -25,7 +14,7 @@ export const DEFAULT_ADMIN_PLATFORM_SETTINGS: AdminPlatformSettings = {
   updatedAt: '',
 };
 
-export function normalizePositiveLimit(value: unknown): number | null {
+function normalizePositiveLimit(value: unknown): number | null {
   if (value === null || value === undefined || value === '') return null;
   const num = typeof value === 'number' ? value : Number(value);
   if (!Number.isFinite(num)) return null;
@@ -82,22 +71,6 @@ export function parseAdminSettingsFromJson(rawJson: string | null | undefined): 
   }
 }
 
-export function serializeAdminSettings(settings: AdminPlatformSettings): string {
-  return JSON.stringify(normalizeAdminToolSettings(settings));
-}
-
-export function isToolDisabled(
-  slug: string | null | undefined,
-  settings: Pick<AdminPlatformSettings, 'disabledTools'> | null | undefined
-): boolean {
-  if (!slug || !settings?.disabledTools?.length) return false;
-  return settings.disabledTools.includes(slug.trim());
-}
-
-/**
- * Normal users (guests, students, teachers) cannot access disabled tools.
- * Admins retain visibility and ability to preview/manage tools.
- */
 export function canUserAccessTool(
   slug: string | null | undefined,
   settings: Pick<AdminPlatformSettings, 'disabledTools'> | null | undefined,
@@ -105,21 +78,25 @@ export function canUserAccessTool(
 ): boolean {
   if (!slug) return true;
   if (role === 'admin') return true;
-  return !isToolDisabled(slug, settings);
+  if (!settings?.disabledTools?.length) return true;
+  return !settings.disabledTools.includes(slug.trim());
 }
 
 export function sanitizePublicToolSettings(
   settings: AdminPlatformSettings,
-  currentUserId?: string | null
-): PublicToolSettings {
-  const normalized = normalizeAdminToolSettings(settings);
-  const uid = currentUserId?.trim();
+  userIdOrEmail?: string | null
+): {
+  disabledTools: string[];
+  defaultDailyLimit: number | null;
+  toolDailyLimits: Record<string, number | null>;
+  userDailyLimit: number | null;
+} {
+  const key = userIdOrEmail?.trim() || '';
   return {
-    disabledTools: normalized.disabledTools,
-    defaultDailyLimit: normalized.defaultDailyLimit,
-    toolDailyLimits: normalized.toolDailyLimits,
-    myDailyLimit: uid ? (normalized.userDailyLimits[uid] ?? null) : null,
-    updatedAt: normalized.updatedAt,
+    disabledTools: [...settings.disabledTools],
+    defaultDailyLimit: settings.defaultDailyLimit,
+    toolDailyLimits: { ...settings.toolDailyLimits },
+    userDailyLimit: key ? (settings.userDailyLimits[key] ?? null) : null,
   };
 }
 
@@ -167,25 +144,4 @@ export function resolveToolSlugForAiRoute(
   }
 
   return null;
-}
-
-export function applyToolToggle(
-  settings: AdminPlatformSettings,
-  slug: string,
-  enabled: boolean,
-  nowIso: string = new Date().toISOString()
-): AdminPlatformSettings {
-  const normalized = normalizeAdminToolSettings(settings);
-  const cleanSlug = slug.trim();
-  const nextSet = new Set(normalized.disabledTools);
-  if (enabled) {
-    nextSet.delete(cleanSlug);
-  } else if (cleanSlug) {
-    nextSet.add(cleanSlug);
-  }
-  return {
-    ...normalized,
-    disabledTools: Array.from(nextSet),
-    updatedAt: nowIso,
-  };
 }

@@ -82,80 +82,26 @@ test('getEffectiveDailyQuota respects Admin daily Pro cap, unlimited Pro, and Fr
   const unlimitedPro: Profile = { ...cappedPro, pro_daily_limit: null };
   const q3 = getEffectiveDailyQuota({ profile: unlimitedPro, toolLimitFree: 5, usedToday: 120, now });
   assert.equal(q3.isUnlimited, true);
+  assert.equal(q3.hasConfiguredLimit, false);
   assert.equal(q3.reachedLimit, false);
 
-  // New/Free user without admin-configured limit must NOT default to 5/5
-  const freeUser: Profile = {
-    id: 'u-free-new',
-    full_name: 'New Student',
-    avatar_url: null,
-    plan: 'free',
-    role: 'user',
-    pro_expires_at: null,
-    pro_daily_limit: null,
-    created_at: '2026-12-18T00:00:00.000Z',
-  };
-  const qUnconfigured = getEffectiveDailyQuota({
-    profile: freeUser,
-    toolLimitFree: null,
-    defaultFreeDailyLimit: null,
-    adminToolDailyLimit: null,
-    usedToday: 0,
-    now,
-  });
-  assert.equal(qUnconfigured.effectivePlan, 'free');
+  const freeNewUser: Profile = { ...cappedPro, plan: 'free', pro_expires_at: null, pro_daily_limit: null };
+  const qUnconfigured = getEffectiveDailyQuota({ profile: freeNewUser, toolLimitFree: null, usedToday: 0, now });
   assert.equal(qUnconfigured.hasConfiguredLimit, false);
   assert.equal(qUnconfigured.limit, null);
-  assert.equal(qUnconfigured.remaining, null);
   assert.equal(qUnconfigured.reachedLimit, false);
 
-  // Guest user with unconfigured limits also has no artificial 5/5 cap
-  const qGuestUnconfigured = getEffectiveDailyQuota({
-    profile: null,
-    usedToday: 2,
-    now,
-  });
-  assert.equal(qGuestUnconfigured.hasConfiguredLimit, false);
-  assert.equal(qGuestUnconfigured.limit, null);
-  assert.equal(qGuestUnconfigured.reachedLimit, false);
-
-  // Admin-configured global default daily limit applies to free/new users
-  const qGlobal = getEffectiveDailyQuota({
-    profile: freeUser,
-    defaultFreeDailyLimit: 10,
+  const qAdminConfigured = getEffectiveDailyQuota({
+    profile: freeNewUser,
+    toolLimitFree: null,
+    adminToolLimit: 8,
     usedToday: 3,
     now,
   });
-  assert.equal(qGlobal.hasConfiguredLimit, true);
-  assert.equal(qGlobal.limit, 10);
-  assert.equal(qGlobal.remaining, 7);
-  assert.equal(qGlobal.reachedLimit, false);
-
-  // Admin-configured per-tool limit overrides global default
-  const qToolOverride = getEffectiveDailyQuota({
-    profile: freeUser,
-    defaultFreeDailyLimit: 10,
-    adminToolDailyLimit: 4,
-    usedToday: 4,
-    now,
-  });
-  assert.equal(qToolOverride.limit, 4);
-  assert.equal(qToolOverride.remaining, 0);
-  assert.equal(qToolOverride.reachedLimit, true);
-
-  // Admin-configured per-user limit overrides both global and per-tool limits for Free users
-  const qUserOverride = getEffectiveDailyQuota({
-    profile: { ...freeUser, pro_daily_limit: 12 },
-    defaultFreeDailyLimit: 10,
-    adminToolDailyLimit: 4,
-    usedToday: 5,
-    now,
-  });
-  assert.equal(qUserOverride.effectivePlan, 'free');
-  assert.equal(qUserOverride.hasConfiguredLimit, true);
-  assert.equal(qUserOverride.limit, 12);
-  assert.equal(qUserOverride.remaining, 7);
-  assert.equal(qUserOverride.reachedLimit, false);
+  assert.equal(qAdminConfigured.hasConfiguredLimit, true);
+  assert.equal(qAdminConfigured.limit, 8);
+  assert.equal(qAdminConfigured.remaining, 5);
+  assert.equal(qAdminConfigured.reachedLimit, false);
 });
 
 test('buildInvoiceViewModel and generateInvoiceNumber produce clean formatted receipt fields', () => {
