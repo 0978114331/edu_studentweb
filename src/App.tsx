@@ -5,6 +5,7 @@ import { ThemeProvider } from '@/context/ThemeContext';
 import { LanguageProvider } from '@/context/LanguageContext';
 import { SiteContentProvider } from '@/context/SiteContentContext';
 import { EducationProvider } from '@/context/EducationContext';
+import { ToastProvider } from '@/components/ToastProvider';
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import BottomNav from '@/components/BottomNav';
@@ -48,12 +49,13 @@ function ScrollToTop() {
 function AppShell() {
   const { pathname } = useLocation();
   const isWorkspaceRoute = pathname === '/assistant' || pathname.startsWith('/tools/');
+  const isDashboardRoute = pathname === '/dashboard' || pathname.startsWith('/dashboard/');
 
   return (
     <div className="min-h-screen flex flex-col">
       <ScrollToTop />
-      <PullToRefresh />
-      <Navbar />
+      {!isDashboardRoute && <PullToRefresh />}
+      {!isDashboardRoute && <Navbar />}
       <main className="flex-1 flex flex-col">
         <Routes>
           <Route path="/" element={<LandingPage />} />
@@ -77,9 +79,9 @@ function AppShell() {
           <Route path="/admin" element={<AdminDashboardPage />} />
         </Routes>
       </main>
-      {!isWorkspaceRoute && <Footer />}
-      <FloatingAiTutor />
-      <BottomNav />
+      {!isWorkspaceRoute && !isDashboardRoute && <Footer />}
+      {!isDashboardRoute && <FloatingAiTutor />}
+      {!isDashboardRoute && <BottomNav />}
       <PWAConnectivityAndUpdate />
     </div>
   );
@@ -92,9 +94,11 @@ function App() {
         <SiteContentProvider>
           <AuthProvider>
             <EducationProvider>
-              <BrowserRouter>
-                <AppShell />
-              </BrowserRouter>
+              <ToastProvider>
+                <BrowserRouter>
+                  <AppShell />
+                </BrowserRouter>
+              </ToastProvider>
             </EducationProvider>
           </AuthProvider>
         </SiteContentProvider>

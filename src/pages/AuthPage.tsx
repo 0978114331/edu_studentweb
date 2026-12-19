@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Link, Navigate, useNavigate } from 'react-router-dom';
 import {
   ArrowLeft,
   ArrowRight,
@@ -27,6 +27,7 @@ declare global {
           initialize: (cfg: {
             client_id: string;
             callback: (res: { credential?: string }) => void;
+            error_callback?: (err: { type?: string; message?: string }) => void;
             ux_mode?: 'popup' | 'redirect';
           }) => void;
           renderButton: (el: HTMLElement, opts: Record<string, unknown>) => void;
@@ -39,6 +40,8 @@ declare global {
 
 export default function AuthPage({ mode }: AuthShellProps) {
   const {
+    session,
+    loading: authLoading,
     signIn,
     signUp,
     signInWithGoogle,
@@ -50,12 +53,6 @@ export default function AuthPage({ mode }: AuthShellProps) {
   } = useAuth();
   const { t, lang } = useLang();
   const navigate = useNavigate();
-  const location = useLocation();
-  const rawFrom = (location.state as { from?: unknown } | null)?.from;
-  const redirectTarget =
-    typeof rawFrom === 'string' && rawFrom.startsWith('/') && !rawFrom.startsWith('//')
-      ? rawFrom
-      : '/dashboard';
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -70,6 +67,7 @@ export default function AuthPage({ mode }: AuthShellProps) {
     passwordRecovery ? 'recovery' : 'auth'
   );
   const [gisReady, setGisReady] = useState(false);
+  const [gisFailed, setGisFailed] = useState(false);
   const googleBtnHostRef = useRef<HTMLDivElement>(null);
 
   const isSignup = mode === 'signup';
@@ -77,7 +75,11 @@ export default function AuthPage({ mode }: AuthShellProps) {
   const googleClientId = (
     (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_GOOGLE_CLIENT_ID ?? ''
   ).trim();
-  const useDirectGoogleGis = Boolean(isSupabaseConfigured && googleClientId);
+  const isAiStudioPreviewHost =
+    typeof window !== 'undefined' && /^ais-(dev|pre)-/i.test(window.location.hostname);
+  const useDirectGoogleGis = Boolean(
+    isSupabaseConfigured && googleClientId && !isAiStudioPreviewHost && !gisFailed
+  );
 
   useEffect(() => {
     if (passwordRecovery) {
@@ -111,8 +113,17 @@ export default function AuthPage({ mode }: AuthShellProps) {
           if (res.error) {
             setError(res.error);
           } else {
-            navigate(redirectTarget);
+            navigate('/dashboard', { replace: true });
           }
+        },
+        error_callback: () => {
+          setGisFailed(true);
+          setGisReady(false);
+          setError(
+            isKm
+              ? 'ការចូល Google ផ្ទាល់មិនអនុញ្ញាតលើអាសយដ្ឋាននេះទេ។ សូមចុចប៊ូតុង Google ខាងក្រោមដើម្បីចូលបន្ត។'
+              : 'Direct Google popup is not authorized for this origin. Please use the Google sign-in button below.'
+          );
         },
         ux_mode: 'popup',
       });
@@ -155,25 +166,14 @@ export default function AuthPage({ mode }: AuthShellProps) {
       cancelled = true;
       script.removeEventListener('load', mountGis);
     };
-  }, [
-    useDirectGoogleGis,
-    googleClientId,
-    view,
-    navigate,
-    redirectTarget,
-    signInWithGoogleCredential,
-    t,
-  ]);
+  }, [useDirectGoogleGis, googleClientId, view, navigate, signInWithGoogleCredential, t, isKm]);
 
   function switchAuthTab(nextMode: 'login' | 'signup') {
     setError(null);
     setInfo(null);
     setView('auth');
     if (nextMode !== mode) {
-      navigate(nextMode === 'signup' ? '/signup' : '/login', {
-        replace: true,
-        state: location.state,
-      });
+      navigate(nextMode === 'signup' ? '/signup' : '/login', { replace: true });
     }
   }
 
@@ -191,9 +191,30 @@ export default function AuthPage({ mode }: AuthShellProps) {
       : await signIn(email.trim(), password);
     setLoading(false);
     if (result.error) {
-      setError(result.error);
+      const normalizedEmail = email.trim().toLowerCase();
+      const isInvalidCreds = /invalid login credentials/i.test(result.error);
+      const isDemoEmail =
+        normalizedEmail === 'admin@edu.app' ||
+        normalizedEmail === 'teacher@edu.app' ||
+        normalizedEmail === 'student@edu.app';
+
+      if (isInvalidCreds && isSupabaseConfigured && isDemoEmail) {
+        setError(
+          isKm
+            ? 'គណនីសាកល្បង (admin@edu.app / teacher@edu.app / student@edu.app) ប្រើបានតែក្នុង Demo Mode ប៉ុណ្ណោះ។ ឥឡូវនេះប្រព័ន្ធបានភ្ជាប់ Supabase ពិត — សូមចូលដោយប្រើអ៊ីមែល Supabase ពិតរបស់អ្នក ឬចុច "បន្តជាមួយ Google · EDU"។'
+            : 'Demo accounts (admin@edu.app / teacher@edu.app / student@edu.app) only work in offline Demo Mode. Live Supabase Auth is connected — please sign in with your real Supabase email and password, or click "Continue with Google · EDU".'
+        );
+      } else if (isInvalidCreds && !isSupabaseConfigured && isDemoEmail) {
+        setError(
+          isKm
+            ? 'ពាក្យសម្ងាត់មិនត្រឹមត្រូវ។ ប្រសិនបើអ្នកបានប្តូរពាក្យសម្ងាត់ពីមុន សូមចុច "ភ្លេចពាក្យសម្ងាត់?" ដើម្បីកំណត់ឡើងវិញ។'
+            : 'Invalid login credentials. If you previously changed this demo password, use "Forgot password?" to reset it.'
+        );
+      } else {
+        setError(result.error);
+      }
     } else {
-      navigate(redirectTarget);
+      navigate('/dashboard', { replace: true });
     }
   }
 
@@ -205,7 +226,7 @@ export default function AuthPage({ mode }: AuthShellProps) {
     if (result.error) {
       setError(result.error);
     } else if (!isSupabaseConfigured) {
-      navigate(redirectTarget);
+      navigate('/dashboard', { replace: true });
     }
   }
 
@@ -261,6 +282,10 @@ export default function AuthPage({ mode }: AuthShellProps) {
         navigate('/login', { replace: true });
       }, 900);
     }
+  }
+
+  if (!authLoading && session && !passwordRecovery && view !== 'recovery') {
+    return <Navigate to="/dashboard" replace />;
   }
 
   return (
@@ -627,59 +652,18 @@ export default function AuthPage({ mode }: AuthShellProps) {
                   </button>
                 )}
 
-                {!isSupabaseConfigured && (
-                  <div
-                    data-testid="local-demo-accounts"
-                    className="mt-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 p-3 space-y-2"
+                {useDirectGoogleGis && gisReady && (
+                  <button
+                    type="button"
+                    data-testid="auth-google-fallback-btn"
+                    onClick={handleGoogle}
+                    disabled={googleLoading}
+                    className="mt-2.5 w-full text-center text-xs font-medium text-slate-500 hover:text-brand-600 dark:text-slate-400 dark:hover:text-brand-400 transition"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
-                        {isKm ? 'គណនីតេស្ត Local Preview' : 'Local Preview Test Accounts'}
-                      </span>
-                      <span className="text-[10px] font-mono text-slate-400">
-                        pw: password123
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-3 gap-1.5">
-                      {[
-                        { label: 'Admin', mail: 'admin@edu.app', roleKm: 'Admin' },
-                        { label: 'Teacher', mail: 'teacher@edu.app', roleKm: 'គ្រូបង្រៀន' },
-                        { label: 'Student', mail: 'student@edu.app', roleKm: 'សិស្ស' },
-                      ].map((acc) => (
-                        <button
-                          key={acc.mail}
-                          type="button"
-                          disabled={loading}
-                          onClick={async () => {
-                            setError(null);
-                            setEmail(acc.mail);
-                            setPassword('password123');
-                            setLoading(true);
-                            const res = await signIn(acc.mail, 'password123');
-                            setLoading(false);
-                            if (res.error) {
-                              setError(res.error);
-                            } else {
-                              navigate(redirectTarget);
-                            }
-                          }}
-                          className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-brand-400 dark:hover:border-brand-500 px-2 py-2 text-left transition"
-                        >
-                          <div className="text-[11px] font-bold text-slate-800 dark:text-slate-100">
-                            {isKm ? acc.roleKm : acc.label}
-                          </div>
-                          <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
-                            {acc.mail}
-                          </div>
-                        </button>
-                      ))}
-                    </div>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                      {isKm
-                        ? 'ចុចប៊ូតុងខាងលើដើម្បីចូលតេស្តភ្លាម ឬបញ្ចូល Email ណាមួយ + លេខសម្ងាត់យ៉ាងតិច ៦ តួអក្សរ។ (Admin Code: EDU-ADMIN-2026)'
-                        : 'Tap a role above for instant sign-in, or enter any valid email + 6+ char password to auto-create a local account. (Admin Code: EDU-ADMIN-2026)'}
-                    </p>
-                  </div>
+                    {isKm
+                      ? 'មានបញ្ហា? ចូលជាមួយ Google តាមវិធីស្តង់ដារ'
+                      : 'Having trouble? Use standard Google sign-in'}
+                  </button>
                 )}
               </>
             )}

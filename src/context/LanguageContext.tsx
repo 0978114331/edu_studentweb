@@ -881,8 +881,10 @@ const LanguageContext = createContext<LanguageContextValue | undefined>(undefine
 
 export function LanguageProvider({ children }: { children: ReactNode }) {
   const [lang, setLangState] = useState<Language>(() => {
-    if (typeof window === 'undefined') return 'en';
-    return (localStorage.getItem('edu-lang') as Language) || 'en';
+    if (typeof window === 'undefined') return 'km';
+    const stored = localStorage.getItem('edu-lang');
+    if (stored === 'km' || stored === 'en') return stored;
+    return 'km';
   });
 
   useEffect(() => {

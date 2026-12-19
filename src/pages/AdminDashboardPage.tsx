@@ -61,6 +61,7 @@ import {
   type UserCohort,
 } from '@/lib/subscriptionEngine';
 import AdminAiNetworkGraph from '@/components/AdminAiNetworkGraph';
+import AdminPaymentsAuditPanel, { AdminPaymentAlertsBell } from '@/components/AdminPaymentsAuditPanel';
 import InvoiceModal from '@/components/InvoiceModal';
 import StudioTemplatesManagerCard from '@/components/StudioTemplatesManagerCard';
 import { resolveInvoiceConfig } from '@/lib/invoiceModel';
@@ -707,6 +708,7 @@ export default function AdminDashboardPage() {
             </div>
           </div>
           <div className="flex items-center gap-2 flex-wrap">
+            <AdminPaymentAlertsBell onOpenAudit={() => setTab('purchases')} />
             <Link to="/dashboard" className="btn-outline !py-2 !px-3.5 text-xs">
               <LayoutDashboard className="w-4 h-4 text-brand-500" />
               {lang === 'km' ? 'មើលផ្ទាំងសិស្ស' : 'Student View'}
@@ -2496,6 +2498,7 @@ export default function AdminDashboardPage() {
             {/* Purchases & Digital Invoice QR Settings */}
             {tab === 'purchases' && (
               <div className="space-y-6">
+                <AdminPaymentsAuditPanel />
                 <InvoiceSettingsCard
                   content={content}
                   lang={lang}

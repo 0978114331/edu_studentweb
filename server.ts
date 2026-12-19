@@ -54,7 +54,21 @@ import {
   isCallerAuthorizedAdmin,
   saveLocalAdminSettings,
   syncAdminSettingsToSupabase,
+  verifyCallerIdentity,
 } from './server/adminSettingsStore.ts';
+import {
+  changeUserPasswordInStore,
+  createPendingPayment,
+  getAdminPaymentsAndAlerts,
+  getPublicToolCatalog,
+  getWalletSummary,
+  markAdminAlertsRead,
+  processVerifiedPaymentWebhook,
+  updateUserPreferences,
+  consumeProToolAtomically,
+  verifySandboxPaymentForOwner,
+  verifyWebhookSignature,
+} from './server/walletStore.ts';
 import { createRateLimiter, extractClientIp } from './server/rateLimit.ts';
 import { getCachedPublicSiteStats } from './server/statsStore.ts';
 import {
@@ -76,7 +90,33 @@ async function startServer() {
   const port = Number(process.env.PORT) || 3000;
   const isProd = process.env.NODE_ENV === 'production';
 
-  app.use(express.json({ limit: '16mb' }));
+  app.use(
+    express.json({
+      limit: '16mb',
+      verify: (req, _res, buf) => {
+        const reqUrl = req.url || '';
+        if (reqUrl.startsWith('/api/payments/webhook')) {
+          (req as express.Request & { rawBody?: Buffer }).rawBody = Buffer.from(buf);
+        }
+      },
+    })
+  );
+
+  const walletRateLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 60 });
+  app.use(['/api/payments', '/api/wallet', '/api/tools/use'], (req, res, next) => {
+    const ip = extractClientIp(req.headers, req.socket.remoteAddress);
+    const verdict = walletRateLimiter.check(ip);
+    res.setHeader('X-RateLimit-Remaining', String(verdict.remaining));
+    if (!verdict.allowed) {
+      res.setHeader('Retry-After', String(verdict.resetAfterSec));
+      res.status(429).json({
+        error: `Too many requests. Please wait ${verdict.resetAfterSec}s before trying again.`,
+        code: 'RATE_LIMITED',
+      });
+      return;
+    }
+    next();
+  });
 
   const aiRateLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 40 });
   app.use('/api/ai', (req, res, next) => {
@@ -1125,6 +1165,180 @@ async function startServer() {
         ...(mapped.engine ? { engine: mapped.engine } : {}),
       });
     }
+  });
+
+  // ---------------------------------------------------------------------------
+  // Credit Wallet, Payments, Verified Webhook, Pro Tool Deduction & Admin Alerts
+  // ---------------------------------------------------------------------------
+
+  app.get('/api/wallet/tools', (_req, res) => {
+    res.json(getPublicToolCatalog());
+  });
+
+  app.get('/api/wallet/me', async (req, res) => {
+    const caller = await verifyCallerIdentity(req.headers);
+    if (!caller.authenticated || !caller.userId) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const page = Number(req.query.page) || 1;
+    const pageSize = Number(req.query.pageSize) || 10;
+    const accountNameHeader = req.headers['x-user-name'];
+    const emailHeader = req.headers['x-user-email'];
+    const summary = getWalletSummary({
+      userId: caller.userId,
+      page,
+      pageSize,
+      accountName: Array.isArray(accountNameHeader) ? accountNameHeader[0] : accountNameHeader,
+      email: Array.isArray(emailHeader) ? emailHeader[0] : emailHeader,
+    });
+    res.json(summary);
+  });
+
+  app.patch('/api/wallet/settings', async (req, res) => {
+    const caller = await verifyCallerIdentity(req.headers);
+    if (!caller.authenticated || !caller.userId) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const result = await updateUserPreferences({
+      userId: caller.userId,
+      accountName: typeof body.accountName === 'string' ? body.accountName : undefined,
+      language: typeof body.language === 'string' ? body.language : undefined,
+      theme: typeof body.theme === 'string' ? body.theme : undefined,
+      notificationsEnabled:
+        typeof body.notificationsEnabled === 'boolean' ? body.notificationsEnabled : undefined,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({
+      ok: true,
+      user: result.user,
+      balance: result.user.balance,
+      credit: result.user.credit,
+    });
+  });
+
+  app.post('/api/wallet/change-password', async (req, res) => {
+    const caller = await verifyCallerIdentity(req.headers);
+    if (!caller.authenticated || !caller.userId) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const result = await changeUserPasswordInStore({
+      userId: caller.userId,
+      currentPassword: typeof body.currentPassword === 'string' ? body.currentPassword : '',
+      newPassword: typeof body.newPassword === 'string' ? body.newPassword : '',
+      confirmPassword: typeof body.confirmPassword === 'string' ? body.confirmPassword : '',
+      bearerToken: caller.bearerToken,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/payments/create', async (req, res) => {
+    const caller = await verifyCallerIdentity(req.headers);
+    if (!caller.authenticated || !caller.userId) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const accountNameHeader = req.headers['x-user-name'];
+    const emailHeader = req.headers['x-user-email'];
+    const result = await createPendingPayment({
+      userId: caller.userId,
+      amountUsd: body.amountUsd ?? body.amount_usd,
+      method: body.method,
+      accountName: Array.isArray(accountNameHeader) ? accountNameHeader[0] : accountNameHeader,
+      email: Array.isArray(emailHeader) ? emailHeader[0] : emailHeader,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.status(201).json(result);
+  });
+
+  app.post('/api/payments/webhook', async (req, res) => {
+    const rawBody = (req as express.Request & { rawBody?: Buffer }).rawBody;
+    const signatureHeader = req.headers['x-webhook-signature'];
+    const signature = Array.isArray(signatureHeader) ? signatureHeader[0] : signatureHeader;
+    if (!rawBody || !verifyWebhookSignature(rawBody, signature)) {
+      res.status(401).json({ ok: false, code: 'INVALID_SIGNATURE', error: 'Invalid webhook signature.' });
+      return;
+    }
+    const result = await processVerifiedPaymentWebhook((req.body ?? {}) as Record<string, unknown>);
+    res.status(result.status).json(result);
+  });
+
+  app.post('/api/payments/:uniquePaymentId/verify-sandbox', async (req, res) => {
+    const caller = await verifyCallerIdentity(req.headers);
+    if (!caller.authenticated || !caller.userId) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const result = await verifySandboxPaymentForOwner({
+      userId: caller.userId,
+      uniquePaymentId: String(req.params.uniquePaymentId || '').trim(),
+    });
+    res.status(result.status).json(result);
+  });
+
+  app.post('/api/tools/use', async (req, res) => {
+    const caller = await verifyCallerIdentity(req.headers);
+    if (!caller.authenticated || !caller.userId) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const toolSlug = String(body.toolSlug ?? body.tool_slug ?? '').trim();
+    if (!toolSlug) {
+      res.status(400).json({ error: 'toolSlug is required.' });
+      return;
+    }
+    const accountNameHeader = req.headers['x-user-name'];
+    const emailHeader = req.headers['x-user-email'];
+    const result = await consumeProToolAtomically({
+      userId: caller.userId,
+      toolSlug,
+      accountName: Array.isArray(accountNameHeader) ? accountNameHeader[0] : accountNameHeader,
+      email: Array.isArray(emailHeader) ? emailHeader[0] : emailHeader,
+    });
+    if (!result.ok) {
+      res.status(result.status).json(result);
+      return;
+    }
+    res.json(result);
+  });
+
+  app.get('/api/admin/payments', async (req, res) => {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(auth.status).json({ error: auth.error });
+      return;
+    }
+    res.json(getAdminPaymentsAndAlerts());
+  });
+
+  app.post('/api/admin/alerts/read', async (req, res) => {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(auth.status).json({ error: auth.error });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const alertIds = Array.isArray(body.alertIds)
+      ? body.alertIds.filter((id): id is string => typeof id === 'string')
+      : undefined;
+    const result = await markAdminAlertsRead(alertIds);
+    res.json(result);
   });
 
   const httpServer = createServer(app);
