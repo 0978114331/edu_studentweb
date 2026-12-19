@@ -9,9 +9,16 @@ export interface CutoutResult {
 }
 
 const MEDIAPIPE_WASM_URL =
-  'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.4.0/wasm';
+  'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm';
 const SELFIE_MODEL_URL =
   'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite';
+
+export function isBenignMediaPipeInfoLog(args: unknown[]): boolean {
+  if (args.length === 0) return false;
+  const first = args[0];
+  if (typeof first !== 'string') return false;
+  return /^\s*INFO:\s+/i.test(first);
+}
 
 let segmenterPromise: Promise<ImageSegmenter> | null = null;
 
@@ -19,16 +26,31 @@ async function getOrCreateSegmenter(): Promise<ImageSegmenter> {
   if (segmenterPromise) return segmenterPromise;
 
   segmenterPromise = (async () => {
-    const vision = await FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_URL);
-    return await ImageSegmenter.createFromOptions(vision, {
-      baseOptions: {
-        modelAssetPath: SELFIE_MODEL_URL,
-        delegate: 'CPU',
-      },
-      runningMode: 'IMAGE',
-      outputConfidenceMasks: true,
-      outputCategoryMask: false,
-    });
+    const originalConsoleError = console.error;
+    const filteredConsoleError = (...args: unknown[]) => {
+      if (isBenignMediaPipeInfoLog(args)) {
+        return;
+      }
+      originalConsoleError.apply(console, args);
+    };
+
+    console.error = filteredConsoleError;
+    try {
+      const vision = await FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_URL);
+      return await ImageSegmenter.createFromOptions(vision, {
+        baseOptions: {
+          modelAssetPath: SELFIE_MODEL_URL,
+          delegate: 'CPU',
+        },
+        runningMode: 'IMAGE',
+        outputConfidenceMasks: true,
+        outputCategoryMask: false,
+      });
+    } finally {
+      if (console.error === filteredConsoleError) {
+        console.error = originalConsoleError;
+      }
+    }
   })().catch((err) => {
     segmenterPromise = null;
     throw err;

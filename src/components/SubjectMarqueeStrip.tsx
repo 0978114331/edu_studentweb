@@ -4,25 +4,58 @@ import type { LucideIcon } from 'lucide-react';
 import type { SubjectInfo } from '@/lib/lmsEngine';
 import { wrapMarqueeScrollLeft } from '@/lib/marqueeMotion';
 
+export interface MarqueeExtraItem {
+  id: string;
+  to: string;
+  labelKm: string;
+  labelEn: string;
+  icon: LucideIcon;
+  accentBg: string;
+  accentText: string;
+}
+
 interface SubjectMarqueeStripProps {
   ariaLabel: string;
   subjects: SubjectInfo[];
   iconMap: Record<SubjectInfo['slug'], LucideIcon>;
+  extraItems?: MarqueeExtraItem[];
 }
 
 export default function SubjectMarqueeStrip({
   ariaLabel,
   subjects,
   iconMap,
+  extraItems = [],
 }: SubjectMarqueeStripProps) {
   const scrollerRef = useRef<HTMLDivElement>(null);
   const pausedUntilRef = useRef<number>(0);
   const isInteractingRef = useRef<boolean>(false);
   const accumDeltaRef = useRef<number>(0);
 
+  const combinedItems = [
+    ...subjects.map((sub) => ({
+      key: `sub-${sub.slug}`,
+      to: `/courses?subject=${sub.slug}`,
+      primary: sub.nameKm,
+      secondary: sub.nameEn,
+      icon: iconMap[sub.slug],
+      accentBg: sub.accentBg,
+      accentText: sub.accentText,
+    })),
+    ...extraItems.map((item) => ({
+      key: `tool-${item.id}`,
+      to: item.to,
+      primary: item.labelKm,
+      secondary: item.labelEn,
+      icon: item.icon,
+      accentBg: item.accentBg,
+      accentText: item.accentText,
+    })),
+  ];
+
   useEffect(() => {
     const el = scrollerRef.current;
-    if (!el || subjects.length === 0) return;
+    if (!el || combinedItems.length === 0) return;
 
     const prefersReducedMotion =
       typeof window !== 'undefined' &&
@@ -56,7 +89,7 @@ export default function SubjectMarqueeStrip({
 
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [subjects.length]);
+  }, [combinedItems.length]);
 
   function pauseTemporarily(ms = 1400) {
     accumDeltaRef.current = 0;
@@ -74,8 +107,8 @@ export default function SubjectMarqueeStrip({
   }
 
   const doubled = [
-    ...subjects.map((sub) => ({ sub, dup: false })),
-    ...subjects.map((sub) => ({ sub, dup: true })),
+    ...combinedItems.map((item) => ({ item, dup: false })),
+    ...combinedItems.map((item) => ({ item, dup: true })),
   ];
 
   return (
@@ -110,24 +143,24 @@ export default function SubjectMarqueeStrip({
       onWheel={() => pauseTemporarily(1600)}
       className="flex items-stretch gap-2.5 overflow-x-auto no-scrollbar pb-1.5 -mx-1 px-1 select-none"
     >
-      {doubled.map(({ sub, dup }, index) => {
-        const Icon = iconMap[sub.slug];
+      {doubled.map(({ item, dup }, index) => {
+        const Icon = item.icon;
         return (
           <Link
-            key={`${sub.slug}-${dup ? 'clone' : 'orig'}-${index}`}
-            to={`/courses?subject=${sub.slug}`}
+            key={`${item.key}-${dup ? 'clone' : 'orig'}-${index}`}
+            to={item.to}
             aria-hidden={dup || undefined}
             tabIndex={dup ? -1 : undefined}
-            className="min-w-[92px] sm:min-w-[104px] shrink-0 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-2.5 flex flex-col items-center text-center shadow-sm hover:border-brand-400 active:scale-[0.98] transition"
+            className="min-w-[96px] sm:min-w-[108px] shrink-0 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-2.5 flex flex-col items-center text-center shadow-sm hover:border-brand-400 active:scale-[0.98] transition"
           >
-            <div className={`grid place-items-center w-10 h-10 rounded-xl ${sub.accentBg} ${sub.accentText} mb-1.5`}>
+            <div className={`grid place-items-center w-10 h-10 rounded-xl ${item.accentBg} ${item.accentText} mb-1.5`}>
               <Icon className="w-5 h-5" />
             </div>
             <span className="text-[11px] font-bold text-slate-900 dark:text-slate-100 leading-tight line-clamp-1">
-              {sub.nameKm}
+              {item.primary}
             </span>
             <span className="text-[10px] text-slate-500 dark:text-slate-400 leading-tight line-clamp-1">
-              {sub.nameEn}
+              {item.secondary}
             </span>
           </Link>
         );

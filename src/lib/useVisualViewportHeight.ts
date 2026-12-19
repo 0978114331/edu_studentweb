@@ -1,12 +1,19 @@
 import { useEffect, useState } from 'react';
 
 /**
- * Tracks the real visual viewport height on mobile iOS/Android browsers so chat workspaces
- * shrink smoothly above the on-screen keyboard instead of pushing the top bar or composer off-screen.
+ * Tracks the real visual viewport top and height on mobile iOS/Android browsers so fixed chat
+ * workspaces remain flush above the on-screen keyboard even if iOS shifts visualViewport.offsetTop.
  */
 export function useVisualViewportHeight(desktopHeaderOffsetPx = 64, mobileHeaderOffsetPx = 56) {
-  const [viewportHeightPx, setViewportHeightPx] = useState<number | null>(null);
-  const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const [viewportRect, setViewportRect] = useState<{
+    topPx: number | null;
+    heightPx: number | null;
+    keyboardOpen: boolean;
+  }>({
+    topPx: null,
+    heightPx: null,
+    keyboardOpen: false,
+  });
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -14,18 +21,26 @@ export function useVisualViewportHeight(desktopHeaderOffsetPx = 64, mobileHeader
     const update = () => {
       const vv = window.visualViewport;
       const isDesktop = window.innerWidth >= 768;
-      const headerOffset = isDesktop ? desktopHeaderOffsetPx : mobileHeaderOffsetPx;
+
+      if (isDesktop) {
+        setViewportRect({ topPx: null, heightPx: null, keyboardOpen: false });
+        return;
+      }
+
       const rawHeight = vv ? vv.height : window.innerHeight;
+      const vvOffsetTop = vv ? Math.max(0, Math.round(vv.offsetTop)) : 0;
       const fullHeight = window.innerHeight || rawHeight;
       const isKbOpen = Boolean(vv && fullHeight - vv.height > 110);
 
-      setKeyboardOpen(isKbOpen);
+      const visibleTop = Math.max(mobileHeaderOffsetPx, vvOffsetTop);
+      const visibleBottom = vvOffsetTop + Math.round(rawHeight);
+      const heightPx = Math.max(240, visibleBottom - visibleTop);
 
-      if (vv && !isDesktop) {
-        setViewportHeightPx(Math.max(260, Math.round(rawHeight - headerOffset)));
-      } else {
-        setViewportHeightPx(null);
-      }
+      setViewportRect({
+        topPx: visibleTop,
+        heightPx,
+        keyboardOpen: isKbOpen,
+      });
     };
 
     update();
@@ -40,5 +55,5 @@ export function useVisualViewportHeight(desktopHeaderOffsetPx = 64, mobileHeader
     };
   }, [desktopHeaderOffsetPx, mobileHeaderOffsetPx]);
 
-  return { viewportHeightPx, keyboardOpen };
+  return viewportRect;
 }

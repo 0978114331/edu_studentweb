@@ -121,7 +121,8 @@ export default function AssistantPage() {
   const touchStartYRef = useRef<number | null>(null);
   const programmaticScrollUntilRef = useRef(0);
   const longPressTimerRef = useRef<number | null>(null);
-  const { viewportHeightPx } = useVisualViewportHeight(64, 56);
+  const wasNearBottomRef = useRef(true);
+  const { topPx, heightPx, keyboardOpen } = useVisualViewportHeight(64, 56);
 
   const isKm = lang === 'km';
   const suggestions = isKm ? SUGGESTIONS_KM : SUGGESTIONS_EN;
@@ -129,10 +130,33 @@ export default function AssistantPage() {
   const isAssistantAllowed = canAccessTool('ai-chat');
 
   useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const prevOverscroll = document.documentElement.style.overscrollBehaviorY;
+    document.documentElement.style.overscrollBehaviorY = 'none';
+    return () => {
+      document.documentElement.style.overscrollBehaviorY = prevOverscroll;
+    };
+  }, []);
+
+  useEffect(() => {
     const el = workspaceRef.current;
     if (!el) return;
-    el.style.height = viewportHeightPx ? `${viewportHeightPx}px` : '';
-  }, [viewportHeightPx]);
+    el.style.top = topPx !== null ? `${topPx}px` : '';
+    el.style.height = heightPx !== null ? `${heightPx}px` : '';
+
+    if (keyboardOpen && typeof window !== 'undefined' && window.scrollY > 0) {
+      window.scrollTo(0, 0);
+    }
+
+    if (wasNearBottomRef.current) {
+      window.requestAnimationFrame(() => {
+        const scroller = scrollRef.current;
+        if (scroller) {
+          scroller.scrollTop = scroller.scrollHeight;
+        }
+      });
+    }
+  }, [topPx, heightPx, keyboardOpen]);
 
   // Restore persistent per-account AI Tutor memory across devices & logins
   useEffect(() => {
@@ -526,6 +550,7 @@ export default function AssistantPage() {
     const currentTop = el.scrollTop;
     const prevTop = lastScrollTopRef.current;
     lastScrollTopRef.current = currentTop;
+    wasNearBottomRef.current = el.scrollHeight - currentTop - el.clientHeight < 140;
 
     if (Date.now() < programmaticScrollUntilRef.current) {
       return;
@@ -599,12 +624,12 @@ export default function AssistantPage() {
       }}
       onDragLeave={() => setIsDragging(false)}
       onDrop={handleDrop}
-      className={`relative mt-14 md:mt-16 flex flex-col h-[calc(100dvh-3.5rem)] md:h-[calc(100dvh-4rem)] overflow-hidden transition-colors ${
+      className={`fixed inset-x-0 top-14 md:static md:mt-16 flex flex-col h-[calc(100dvh-3.5rem)] md:h-[calc(100dvh-4rem)] bg-white dark:bg-slate-950 overflow-hidden transition-colors ${
         isDragging ? 'bg-brand-50/40 dark:bg-brand-950/20' : ''
       }`}
     >
       <FloatingWorkspaceBar
-        visible={floatingBackVisible}
+        visible={floatingBackVisible && !keyboardOpen}
         onBack={() => {
           const histIdx = (window.history.state as { idx?: number } | null)?.idx ?? 0;
           if (histIdx > 0) {
@@ -621,13 +646,13 @@ export default function AssistantPage() {
               type="button"
               data-testid="assistant-history-btn"
               onClick={() => setHistoryOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 min-h-[44px] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1 rounded-full px-2 h-6 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
               aria-label={t('chat.history')}
             >
-              <History className="w-3.5 h-3.5" />
+              <History className="w-3 h-3" />
               <span>{t('chat.history')}</span>
               {historySessions.length > 0 && (
-                <span className="rounded-full bg-brand-100 dark:bg-brand-900/60 text-brand-700 dark:text-brand-300 px-1.5 py-0.5 text-[10px] font-bold tabular-nums">
+                <span className="rounded-full bg-brand-100 dark:bg-brand-900/60 text-brand-700 dark:text-brand-300 px-1.5 py-0 text-[10px] font-bold tabular-nums">
                   {historySessions.length}
                 </span>
               )}
@@ -637,9 +662,9 @@ export default function AssistantPage() {
               <button
                 type="button"
                 onClick={startNewChat}
-                className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 min-h-[44px] text-xs font-semibold bg-brand-600 text-white hover:bg-brand-700 transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1 rounded-full px-2.5 h-6 text-[11px] font-medium bg-brand-600 text-white hover:bg-brand-700 transition-colors whitespace-nowrap shrink-0"
               >
-                <Plus className="w-3.5 h-3.5" />
+                <Plus className="w-3 h-3" />
                 <span>{t('chat.newChat')}</span>
               </button>
             )}
@@ -657,9 +682,9 @@ export default function AssistantPage() {
           touchStartYRef.current = null;
         }}
         onWheel={handleStreamWheel}
-        className="flex-1 min-w-0 w-full overflow-y-auto overflow-x-hidden"
+        className="flex-1 min-h-0 min-w-0 w-full overflow-y-auto overflow-x-hidden overscroll-y-contain"
       >
-        <div className="w-full min-w-0 max-w-3xl mx-auto px-3.5 sm:px-4 pt-20 sm:pt-20 pb-5 sm:pb-10 space-y-5 sm:space-y-7">
+        <div className="w-full min-w-0 max-w-3xl mx-auto px-3.5 sm:px-4 pt-14 sm:pt-14 pb-5 sm:pb-10 space-y-5 sm:space-y-7">
           {messages.length === 0 && (
             <div className="py-2 sm:py-8">
               <div className="flex flex-col items-center text-center mb-5 sm:mb-8">
@@ -895,7 +920,7 @@ export default function AssistantPage() {
       </div>
 
       {/* Floating Gemini-Style Bottom Composer */}
-      <div className="shrink-0 bg-slate-50/95 dark:bg-slate-950/95 pt-2 pb-3 sm:pb-4 px-3.5 sm:px-4">
+      <div className="shrink-0 bg-white/95 dark:bg-slate-950/95 border-t border-slate-200/70 dark:border-slate-800/70 pt-2 pb-2.5 sm:pb-3.5 px-3.5 sm:px-4">
         <div className="max-w-3xl mx-auto">
           <form
             onSubmit={(e) => {
@@ -920,10 +945,16 @@ export default function AssistantPage() {
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onFocus={() => {
+                if (typeof window !== 'undefined' && window.scrollY > 0) {
+                  window.scrollTo(0, 0);
+                }
                 window.setTimeout(() => {
                   const el = scrollRef.current;
-                  if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-                }, 160);
+                  if (!el) return;
+                  if (el.scrollHeight - el.scrollTop - el.clientHeight < 180) {
+                    el.scrollTop = el.scrollHeight;
+                  }
+                }, 140);
               }}
               onPaste={handlePaste}
               onKeyDown={(e) => {

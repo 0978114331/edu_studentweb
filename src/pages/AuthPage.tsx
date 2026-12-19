@@ -247,7 +247,7 @@ export default function AuthPage({ mode }: AuthShellProps) {
   }
 
   return (
-    <div className="pt-16 pb-24 lg:pb-10 min-h-screen flex items-center justify-center bg-slate-50/70 dark:bg-slate-950">
+    <div className="pt-16 pb-24 lg:pb-10 min-h-screen flex items-center justify-center bg-white dark:bg-slate-950">
       <div className="w-full max-w-5xl mx-auto px-4 sm:px-6 py-4 sm:py-8 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
         {/* Left: Compact Desktop Brand Column (no duplicate card subtitle) */}
         <div className="hidden lg:flex lg:col-span-6 flex-col justify-center">

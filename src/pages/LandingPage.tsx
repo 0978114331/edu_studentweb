@@ -28,10 +28,13 @@ import {
   Search as SearchIcon,
   Palette,
   Mic,
+  Star,
+  Lock,
+  Briefcase,
 } from 'lucide-react';
 import mascotAiTutorImg from '@/assets/images/mascot_ai_tutor_1796999803142.jpg';
 import HeroAiTutorCard from '@/components/HeroAiTutorCard';
-import SubjectMarqueeStrip from '@/components/SubjectMarqueeStrip';
+import SubjectMarqueeStrip, { type MarqueeExtraItem } from '@/components/SubjectMarqueeStrip';
 import UserAvatar from '@/components/UserAvatar';
 import { TESTIMONIALS as FALLBACK_CREATORS, getToolIcon } from '@/data/catalog';
 import { SUBJECTS } from '@/data/lmsCatalog';
@@ -326,9 +329,17 @@ export default function LandingPage() {
   const featuredToolCards = selectedToolSlugs
     .filter((slug) => isVisibleInCatalog(slug))
     .map((slug) => {
-      const curated = curatedToolMap.get(slug);
-      if (curated) return curated;
       const dbTool = allCatalogToolsMap.get(slug);
+      const rating = dbTool ? Number(dbTool.rating ?? 4.8) : 4.8;
+      const isPro = dbTool ? Boolean(dbTool.is_pro) : false;
+      const curated = curatedToolMap.get(slug);
+      if (curated) {
+        return {
+          ...curated,
+          rating,
+          isPro,
+        };
+      }
       if (!dbTool) return null;
       const trEn = translateTool(dbTool, 'en');
       const trKm = translateTool(dbTool, 'km');
@@ -341,25 +352,13 @@ export default function LandingPage() {
         icon: getToolIcon(dbTool.icon),
         tone: 'bg-brand-50 text-brand-600 dark:bg-brand-950/50 dark:text-brand-400',
         to: dbTool.slug === 'photo-studio' ? '/photo-studio' : `/tools/${dbTool.slug}`,
+        rating,
+        isPro,
       };
     })
     .filter((item): item is NonNullable<typeof item> => item !== null);
 
   const staticShortcuts = [
-    ...(isVisibleInCatalog('ai-chat')
-      ? [
-          {
-            key: 'ai-tutor-home',
-            titleEn: 'AI Tutor',
-            titleKm: 'ជំនួយការ AI Tutor',
-            descEn: 'Ask questions & get clear lessons',
-            descKm: 'សួរចម្លើយ និងពន្យល់មេរៀន',
-            icon: Bot,
-            tone: 'bg-brand-50 text-brand-600 dark:bg-brand-950/50 dark:text-brand-400',
-            to: '/assistant',
-          },
-        ]
-      : []),
     {
       key: 'courses-home',
       titleEn: 'Learning Paths',
@@ -369,6 +368,8 @@ export default function LandingPage() {
       icon: Compass,
       tone: 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/50 dark:text-emerald-400',
       to: '/courses',
+      rating: 4.9,
+      isPro: false,
     },
     {
       key: 'qr-home',
@@ -379,14 +380,79 @@ export default function LandingPage() {
       icon: QrCode,
       tone: 'bg-cyan-50 text-cyan-600 dark:bg-cyan-950/50 dark:text-cyan-400',
       to: '/toolmore',
+      rating: 4.8,
+      isPro: false,
     },
   ];
 
   const quickTools = [
-    ...staticShortcuts.slice(0, isVisibleInCatalog('ai-chat') ? 1 : 0),
     ...featuredToolCards.slice(0, 4).map((it) => ({ ...it, key: it.slug })),
-    ...staticShortcuts.slice(isVisibleInCatalog('ai-chat') ? 1 : 0),
+    ...staticShortcuts,
     ...featuredToolCards.slice(4).map((it) => ({ ...it, key: it.slug })),
+  ];
+
+  const marqueePopularTools: MarqueeExtraItem[] = [
+    ...(isVisibleInCatalog('photo-studio')
+      ? [
+          {
+            id: 'photo-studio',
+            to: '/photo-studio',
+            labelKm: 'ស្ទូឌីយោរូបថត 4×6',
+            labelEn: '4×6 Photo Studio',
+            icon: Camera,
+            accentBg: 'bg-pink-50 dark:bg-pink-950/50',
+            accentText: 'text-pink-600 dark:text-pink-400',
+          },
+        ]
+      : []),
+    ...(isVisibleInCatalog('ai-voice-report')
+      ? [
+          {
+            id: 'ai-voice-report',
+            to: '/tools/ai-voice-report',
+            labelKm: 'របាយការណ៍សំឡេង',
+            labelEn: 'Voice Report',
+            icon: Mic,
+            accentBg: 'bg-lime-50 dark:bg-lime-950/50',
+            accentText: 'text-lime-700 dark:text-lime-400',
+          },
+        ]
+      : []),
+    ...(isVisibleInCatalog('ai-image-generator')
+      ? [
+          {
+            id: 'ai-image-generator',
+            to: '/tools/ai-image-generator',
+            labelKm: 'បង្កើតរូបភាព',
+            labelEn: 'Image AI',
+            icon: Palette,
+            accentBg: 'bg-violet-50 dark:bg-violet-950/50',
+            accentText: 'text-violet-600 dark:text-violet-400',
+          },
+        ]
+      : []),
+    {
+      id: 'qr-studio',
+      to: '/toolmore',
+      labelKm: 'បង្កើត QR',
+      labelEn: 'QR Studio',
+      icon: QrCode,
+      accentBg: 'bg-cyan-50 dark:bg-cyan-950/50',
+      accentText: 'text-cyan-600 dark:text-cyan-400',
+    },
+    ...(isVisibleInCatalog('ai-resume-builder')
+      ? [
+          {
+            id: 'ai-resume-builder',
+            to: '/tools/ai-resume-builder',
+            labelKm: 'ធ្វើ CV',
+            labelEn: 'CV Builder',
+            icon: Briefcase,
+            accentBg: 'bg-amber-50 dark:bg-amber-950/50',
+            accentText: 'text-amber-600 dark:text-amber-400',
+          },
+        ]
+      : []),
   ];
 
   return (
@@ -444,16 +510,17 @@ export default function LandingPage() {
           mascotSrc={mascotAiTutorImg}
         />
 
-        {/* Continuous Auto-Scrolling Subject Strip with Manual Swipe */}
+        {/* Continuous Auto-Scrolling Subject & Popular Tools Strip */}
         <SubjectMarqueeStrip
           ariaLabel={t('hero.subjectsTitle')}
           subjects={SUBJECTS}
           iconMap={SUBJECT_ICON_MAP}
+          extraItems={marqueePopularTools}
         />
       </section>
 
       {/* DESKTOP & TABLET HERO — matches full EDU showcase */}
-      <section className="hidden md:block relative overflow-hidden bg-gradient-to-b from-[#EFF6FF] via-white to-[#F1F5F9] dark:from-brand-950/30 dark:via-slate-950 dark:to-slate-950 pt-10 pb-14">
+      <section className="hidden md:block relative overflow-hidden bg-gradient-to-b from-[#F4F8FF] via-white to-white dark:from-brand-950/30 dark:via-slate-950 dark:to-slate-950 pt-10 pb-14">
         <div
           aria-hidden="true"
           className="pointer-events-none absolute -top-24 right-1/4 w-96 h-96 rounded-full bg-brand-400/15 blur-3xl animate-edu-float"
@@ -585,8 +652,16 @@ export default function LandingPage() {
                 key={item.key}
                 to={item.to}
                 style={{ animationDelay: `${idx * 45}ms` }}
-                className="card edu-desktop-lift animate-edu-reveal flex min-h-[104px] flex-col items-center justify-center p-2.5 text-center hover:border-brand-400 group sm:min-h-36 sm:justify-start sm:p-4"
+                className="relative card edu-desktop-lift animate-edu-reveal flex min-h-[118px] flex-col items-center p-2.5 text-center hover:border-brand-400 active:scale-[0.98] group sm:min-h-[164px] sm:p-4"
               >
+                {item.isPro && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-2 right-2 text-brand-500 dark:text-brand-400"
+                  >
+                    <Lock className="w-3 h-3" />
+                  </span>
+                )}
                 <div className={`grid h-9 w-9 place-items-center rounded-xl ${item.tone} mb-1.5 transition-transform duration-300 group-hover:scale-110 group-hover:rotate-3 sm:mb-2.5 sm:h-11 sm:w-11 sm:rounded-2xl`}>
                   <Icon className="h-4 w-4 sm:h-5 sm:w-5" />
                 </div>
@@ -596,6 +671,20 @@ export default function LandingPage() {
                 <p className="hidden sm:block mt-1 line-clamp-2 text-xs text-slate-500 dark:text-slate-400">
                   {isKm ? item.descKm : item.descEn}
                 </p>
+                <div className="mt-auto pt-1.5 flex items-center justify-center gap-1 text-[10px] sm:text-[11px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                  <Star className="w-3 h-3 fill-amber-400 text-amber-400 shrink-0" />
+                  <span className="tabular-nums">{item.rating.toFixed(1)}</span>
+                  <span aria-hidden="true">·</span>
+                  <span
+                    className={
+                      item.isPro
+                        ? 'text-brand-600 dark:text-brand-400 font-semibold'
+                        : 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                    }
+                  >
+                    {item.isPro ? t('common.pro') : t('common.free')}
+                  </span>
+                </div>
               </Link>
             );
           })}

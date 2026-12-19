@@ -55,7 +55,7 @@ export default function Footer() {
       />
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 bg-white/75 dark:bg-slate-950/82 backdrop-blur-md"
+        className="pointer-events-none absolute inset-0 bg-gradient-to-b from-white/55 via-white/35 to-white/50 dark:from-slate-950/70 dark:via-slate-950/55 dark:to-slate-950/70 backdrop-blur-[3px]"
       />
 
       <div className="relative z-10 section pt-12 pb-24 md:pb-10">

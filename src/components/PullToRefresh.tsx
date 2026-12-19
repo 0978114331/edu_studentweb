@@ -33,6 +33,8 @@ export default function PullToRefresh() {
 
   useEffect(() => {
     function onTouchStart(e: TouchEvent) {
+      const path = window.location.pathname;
+      if (path === '/assistant' || path.startsWith('/tools/')) return;
       if (refreshingRef.current || e.touches.length !== 1) return;
       if (window.scrollY > 2) return;
       if (hasScrolledAncestor(e.target)) return;

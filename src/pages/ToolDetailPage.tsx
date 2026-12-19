@@ -212,7 +212,8 @@ export default function ToolDetailPage() {
   const workspaceRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const { viewportHeightPx } = useVisualViewportHeight(64, 56);
+  const wasNearBottomRef = useRef(true);
+  const { topPx, heightPx, keyboardOpen } = useVisualViewportHeight(64, 56);
   const abortRef = useRef<AbortController | null>(null);
   const audioInputRef = useRef<HTMLInputElement>(null);
   const voiceRecorderRef = useRef<MediaRecorder | null>(null);
@@ -506,6 +507,7 @@ export default function ToolDetailPage() {
     const currentTop = el.scrollTop;
     const prevTop = lastScrollTopRef.current;
     lastScrollTopRef.current = currentTop;
+    wasNearBottomRef.current = el.scrollHeight - currentTop - el.clientHeight < 140;
 
     if (Date.now() < programmaticScrollUntilRef.current) return;
     setFloatingBarVisible((vis) =>
@@ -543,10 +545,33 @@ export default function ToolDetailPage() {
   }
 
   useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const prevOverscroll = document.documentElement.style.overscrollBehaviorY;
+    document.documentElement.style.overscrollBehaviorY = 'none';
+    return () => {
+      document.documentElement.style.overscrollBehaviorY = prevOverscroll;
+    };
+  }, []);
+
+  useEffect(() => {
     const el = workspaceRef.current;
     if (!el) return;
-    el.style.height = viewportHeightPx ? `${viewportHeightPx}px` : '';
-  }, [viewportHeightPx]);
+    el.style.top = topPx !== null ? `${topPx}px` : '';
+    el.style.height = heightPx !== null ? `${heightPx}px` : '';
+
+    if (keyboardOpen && typeof window !== 'undefined' && window.scrollY > 0) {
+      window.scrollTo(0, 0);
+    }
+
+    if (wasNearBottomRef.current && !isVoiceReportTool) {
+      window.requestAnimationFrame(() => {
+        const scroller = scrollRef.current;
+        if (scroller) {
+          scroller.scrollTop = scroller.scrollHeight;
+        }
+      });
+    }
+  }, [topPx, heightPx, keyboardOpen, slug]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -2022,89 +2047,87 @@ export default function ToolDetailPage() {
       }}
       onDragLeave={() => setIsDragging(false)}
       onDrop={handleDrop}
-      className={`relative mt-14 md:mt-16 flex flex-col h-[calc(100dvh-3.5rem)] md:h-[calc(100dvh-4rem)] overflow-hidden transition-colors ${
+      className={`fixed inset-x-0 top-14 md:static md:mt-16 flex flex-col h-[calc(100dvh-3.5rem)] md:h-[calc(100dvh-4rem)] bg-white dark:bg-slate-950 overflow-hidden transition-colors ${
         isDragging ? 'bg-brand-50/40 dark:bg-brand-950/20' : ''
       }`}
     >
-      {!isVoiceReportTool && (
-        <FloatingWorkspaceBar
-          visible={floatingBarVisible}
-          onBack={() => navigate('/tools')}
-          backLabel={isKm ? 'ត្រឡប់' : 'Back'}
-          backAriaLabel={t('tool.backToTools')}
-          rightActions={
-            <>
-              {showQuotaBadge && (
-                <span
-                  data-testid="tool-quota-badge"
-                  className="hidden sm:inline-flex items-center gap-1 text-xs text-slate-600 dark:text-slate-300 px-2.5 py-1 rounded-full tabular-nums"
-                >
-                  <Zap className="w-3.5 h-3.5 text-brand-500" />
-                  {quotaState.isUnlimited
-                    ? isKm
-                      ? 'មិនកំណត់'
-                      : 'Unlimited'
-                    : isPro
-                      ? `Pro ${remaining}/${effectiveLimit}`
-                      : isKm
-                        ? `នៅសល់ ${remaining}/${effectiveLimit}`
-                        : `${remaining}/${effectiveLimit} left`}
+      <FloatingWorkspaceBar
+        visible={floatingBarVisible && !keyboardOpen}
+        onBack={() => navigate('/tools')}
+        backLabel={isKm ? 'ត្រឡប់' : 'Back'}
+        backAriaLabel={t('tool.backToTools')}
+        rightActions={
+          <>
+            {showQuotaBadge && (
+              <span
+                data-testid="tool-quota-badge"
+                className="hidden sm:inline-flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300 px-2 py-0.5 rounded-full tabular-nums"
+              >
+                <Zap className="w-3 h-3 text-brand-500" />
+                {quotaState.isUnlimited
+                  ? isKm
+                    ? 'មិនកំណត់'
+                    : 'Unlimited'
+                  : isPro
+                    ? `Pro ${remaining}/${effectiveLimit}`
+                    : isKm
+                      ? `នៅសល់ ${remaining}/${effectiveLimit}`
+                      : `${remaining}/${effectiveLimit} left`}
+              </span>
+            )}
+
+            <button
+              type="button"
+              data-testid="tool-history-btn"
+              onClick={() => setHistoryOpen(true)}
+              className="inline-flex items-center gap-1 rounded-full px-2 h-6 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+              aria-label={t('chat.history')}
+            >
+              <History className="w-3 h-3" />
+              <span>{t('chat.history')}</span>
+              {messages.length > 0 && (
+                <span className="rounded-full bg-brand-100 dark:bg-brand-900/60 text-brand-700 dark:text-brand-300 px-1.5 py-0 text-[10px] font-bold tabular-nums">
+                  {messages.length}
                 </span>
               )}
+            </button>
 
+            {messages.length > 0 && (
               <button
                 type="button"
-                data-testid="tool-history-btn"
-                onClick={() => setHistoryOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 min-h-[44px] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
-                aria-label={t('chat.history')}
+                onClick={() => setClearConfirmTarget({ kind: 'current' })}
+                className="inline-flex items-center gap-1 rounded-full px-2 h-6 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+                aria-label={isKm ? 'ចាប់ផ្តើមថ្មី' : 'New Chat'}
+                title={isKm ? 'ចាប់ផ្តើមថ្មី' : 'New Chat'}
               >
-                <History className="w-3.5 h-3.5" />
-                <span>{t('chat.history')}</span>
-                {messages.length > 0 && (
-                  <span className="rounded-full bg-brand-100 dark:bg-brand-900/60 text-brand-700 dark:text-brand-300 px-1.5 py-0.5 text-[10px] font-bold tabular-nums">
-                    {messages.length}
-                  </span>
-                )}
+                <Trash2 className="w-3 h-3" />
+                <span className="hidden sm:inline">{isKm ? 'ចាប់ផ្តើមថ្មី' : 'New Chat'}</span>
               </button>
+            )}
 
-              {messages.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setClearConfirmTarget({ kind: 'current' })}
-                  className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 min-h-[38px] text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
-                  aria-label={isKm ? 'ចាប់ផ្តើមថ្មី' : 'New Chat'}
-                  title={isKm ? 'ចាប់ផ្តើមថ្មី' : 'New Chat'}
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">{isKm ? 'ចាប់ផ្តើមថ្មី' : 'New Chat'}</span>
-                </button>
-              )}
-
-              {session && (
-                <button
-                  type="button"
-                  onClick={toggleFavorite}
-                  className="grid place-items-center w-8 h-8 rounded-full text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-                  aria-label={isKm ? 'ចូលចិត្ត' : 'Favorite'}
-                >
-                  <Heart className={`w-3.5 h-3.5 ${isFavorite ? 'fill-rose-500 text-rose-500' : ''}`} />
-                </button>
-              )}
-
+            {session && (
               <button
                 type="button"
-                onClick={() => setShowInfo(true)}
-                className="grid place-items-center w-8 h-8 rounded-full text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-                aria-label={isKm ? 'ព័ត៌មានឧបករណ៍ និងមតិ' : 'Tool details and reviews'}
-                title={isKm ? 'ព័ត៌មានឧបករណ៍ និងមតិ' : 'Tool details & reviews'}
+                onClick={toggleFavorite}
+                className="grid place-items-center w-6 h-6 rounded-full text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                aria-label={isKm ? 'ចូលចិត្ត' : 'Favorite'}
               >
-                <Info className="w-3.5 h-3.5" />
+                <Heart className={`w-3 h-3 ${isFavorite ? 'fill-rose-500 text-rose-500' : ''}`} />
               </button>
-            </>
-          }
-        />
-      )}
+            )}
+
+            <button
+              type="button"
+              onClick={() => setShowInfo(true)}
+              className="grid place-items-center w-6 h-6 rounded-full text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              aria-label={isKm ? 'ព័ត៌មានឧបករណ៍ និងមតិ' : 'Tool details and reviews'}
+              title={isKm ? 'ព័ត៌មានឧបករណ៍ និងមតិ' : 'Tool details & reviews'}
+            >
+              <Info className="w-3 h-3" />
+            </button>
+          </>
+        }
+      />
 
       {/* Centered Gemini-Style Conversation Stream */}
       <div
@@ -2116,67 +2139,15 @@ export default function ToolDetailPage() {
           touchStartYRef.current = null;
         }}
         onWheel={handleStreamWheel}
-        className="flex-1 min-w-0 w-full overflow-y-auto overflow-x-hidden"
+        className="flex-1 min-h-0 min-w-0 w-full overflow-y-auto overflow-x-hidden overscroll-y-contain"
       >
         <div
           className={`w-full min-w-0 ${
             isVoiceReportTool
-              ? 'max-w-7xl pt-3 sm:pt-5 pb-6 sm:pb-8 px-2 sm:px-5'
-              : 'max-w-3xl pt-20 sm:pt-20 pb-6 sm:pb-8 px-3.5 sm:px-5'
+              ? 'max-w-7xl pt-14 sm:pt-14 pb-6 sm:pb-8 px-2 sm:px-5'
+              : 'max-w-3xl pt-14 sm:pt-14 pb-6 sm:pb-8 px-3.5 sm:px-5'
           } mx-auto space-y-3 sm:space-y-4`}
         >
-          {isVoiceReportTool && (
-            <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
-              <button
-                type="button"
-                onClick={() => navigate('/tools')}
-                aria-label={t('tool.backToTools')}
-                className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 min-h-[38px] text-xs font-semibold text-slate-700 dark:text-slate-100 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xs hover:bg-slate-50 dark:hover:bg-slate-800 transition whitespace-nowrap"
-              >
-                <span aria-hidden="true">←</span>
-                <span>{isKm ? 'ត្រឡប់' : 'Back'}</span>
-              </button>
-
-              <div className="inline-flex items-center gap-1 rounded-full px-1.5 py-1 min-h-[38px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xs">
-                {showQuotaBadge && (
-                  <span
-                    data-testid="tool-quota-badge"
-                    className="hidden sm:inline-flex items-center gap-1 text-xs text-slate-600 dark:text-slate-300 px-2.5 py-1 rounded-full tabular-nums"
-                  >
-                    <Zap className="w-3.5 h-3.5 text-brand-500" />
-                    {quotaState.isUnlimited
-                      ? isKm
-                        ? 'មិនកំណត់'
-                        : 'Unlimited'
-                      : isPro
-                        ? `Pro ${remaining}/${effectiveLimit}`
-                        : isKm
-                          ? `នៅសល់ ${remaining}/${effectiveLimit}`
-                          : `${remaining}/${effectiveLimit} left`}
-                  </span>
-                )}
-                <button
-                  type="button"
-                  data-testid="tool-history-btn"
-                  onClick={() => setHistoryOpen(true)}
-                  className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 min-h-[36px] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
-                  aria-label={t('chat.history')}
-                >
-                  <History className="w-3.5 h-3.5" />
-                  <span>{t('chat.history')}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowInfo(true)}
-                  className="grid place-items-center w-8 h-8 rounded-full text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-                  aria-label={isKm ? 'ព័ត៌មានឧបករណ៍ និងមតិ' : 'Tool details and reviews'}
-                  title={isKm ? 'ព័ត៌មានឧបករណ៍ និងមតិ' : 'Tool details & reviews'}
-                >
-                  <Info className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-          )}
 
           {(messages.length === 0 || isVoiceReportTool) && (
             <div className={isVoiceReportTool ? 'py-0' : 'py-1 sm:py-4'}>
@@ -2638,7 +2609,7 @@ export default function ToolDetailPage() {
 
       {/* Floating Gemini-Style Bottom Composer (hidden on clean Voice Studio unless follow-up messages exist) */}
       {(!isVoiceReportTool || messages.length > 0) && (
-        <div className="shrink-0 bg-slate-50/95 dark:bg-slate-950/95 pt-2 pb-3 sm:pb-4 px-3.5 sm:px-4">
+        <div className="shrink-0 bg-white/95 dark:bg-slate-950/95 border-t border-slate-200/70 dark:border-slate-800/70 pt-2 pb-2.5 sm:pb-3.5 px-3.5 sm:px-4">
           <div className="max-w-3xl mx-auto">
             {!session && (
               <div className="mb-2.5 flex items-center justify-between gap-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 px-4 py-2.5 text-xs sm:text-sm">
@@ -2758,10 +2729,16 @@ export default function ToolDetailPage() {
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onFocus={() => {
+                if (typeof window !== 'undefined' && window.scrollY > 0) {
+                  window.scrollTo(0, 0);
+                }
                 window.setTimeout(() => {
                   const el = scrollRef.current;
-                  if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-                }, 160);
+                  if (!el) return;
+                  if (el.scrollHeight - el.scrollTop - el.clientHeight < 180) {
+                    el.scrollTop = el.scrollHeight;
+                  }
+                }, 140);
               }}
               onPaste={handlePaste}
               onKeyDown={(e) => {

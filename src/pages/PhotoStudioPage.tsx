@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   Camera,
   CheckCircle2,
@@ -29,6 +29,8 @@ import { supabase, type AITool } from '@/lib/supabase';
 import { findFallbackCatalogToolBySlug, isCatalogFallbackId } from '@/lib/toolCatalogSync';
 import { downloadImageFile } from '@/lib/downloadImage';
 import { computeDpiForPhysicalSize, embedDpiInDataUrl } from '@/lib/imageDpi';
+import { useWindowFloatingBar } from '@/lib/useWindowFloatingBar';
+import FloatingWorkspaceBar from '@/components/FloatingWorkspaceBar';
 import ImageSaveModal from '@/components/ImageSaveModal';
 import GenerateConfirmModal from '@/components/photo-studio/GenerateConfirmModal';
 import NodeStylePopover, { type NodePopoverKind } from '@/components/photo-studio/NodeStylePopover';
@@ -317,9 +319,10 @@ export default function PhotoStudioPage() {
   const [usageToday, setUsageToday] = useState<number>(0);
   const [quotaError, setQuotaError] = useState<string | null>(null);
   const [hasUploadedPhoto, setHasUploadedPhoto] = useState<boolean>(false);
-  const [uploadWarning, setUploadWarning] = useState<string | null>(null);
   const [uploadPopupOpen, setUploadPopupOpen] = useState<boolean>(false);
   const [historyDeleteTarget, setHistoryDeleteTarget] = useState<StudioHistoryItem | null>(null);
+  const navigate = useNavigate();
+  const floatingBarVisible = useWindowFloatingBar(true);
   const { canAccessTool, getQuotaParamsForTool } = useToolPermissions();
   const isPhotoStudioAllowed = canAccessTool('photo-studio');
 
@@ -634,7 +637,6 @@ export default function PhotoStudioPage() {
       img.onload = () => {
         if (options?.isUserUpload === true) {
           setHasUploadedPhoto(true);
-          setUploadWarning(null);
         } else if (options?.isUserUpload === false) {
           setHasUploadedPhoto(false);
         }
@@ -770,7 +772,6 @@ export default function PhotoStudioPage() {
         const cleanName = file.name.replace(/\.[^.]+$/, '') || 'photo';
         setPreTryOnImg(null);
         setTryOnError(null);
-        setUploadWarning(null);
         setNodeDragTarget('portrait');
         loadImageUrl(reader.result, cleanName, {
           resetCharge: true,
@@ -877,19 +878,13 @@ export default function PhotoStudioPage() {
     });
     if (!guard.allowed) {
       if (guard.reason === 'NO_UPLOADED_PHOTO') {
-        setUploadWarning(
-          isKm
-            ? 'សូមបង្ហោះរូបភាពរបស់អ្នកជាមុនសិន មុនពេលចុចបង្កើត! មិនមានការដំណើរការ AI ឬកាត់កូតាទេ។'
-            : 'Please upload your own photo first before generating. No AI processing or credits were deducted.'
-        );
         setUploadPopupOpen(true);
       }
       return false;
     }
-    setUploadWarning(null);
     setUploadPopupOpen(false);
     return true;
-  }, [hasUploadedPhoto, isKm, isProcessingAi, sourceImg]);
+  }, [hasUploadedPhoto, isProcessingAi, sourceImg]);
 
   const handleAiVirtualTryOn = async () => {
     if (!requireUploadedPhotoGuard()) return;
@@ -1644,7 +1639,13 @@ export default function PhotoStudioPage() {
 
   if (!isPhotoStudioAllowed) {
     return (
-      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 pb-24 md:pb-14">
+      <div className="min-h-screen bg-white dark:bg-slate-950 pb-24 md:pb-14">
+        <FloatingWorkspaceBar
+          visible={floatingBarVisible}
+          onBack={() => navigate('/tools')}
+          backLabel={isKm ? 'ត្រឡប់' : 'Back'}
+          backAriaLabel={isKm ? 'ត្រឡប់ទៅឧបករណ៍ AI' : 'Back to AI Tools'}
+        />
         <div className="section pt-24 pb-16">
           <div className="max-w-xl mx-auto rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center shadow-soft">
             <div className="w-14 h-14 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-500 grid place-items-center mx-auto mb-4">
@@ -1668,9 +1669,15 @@ export default function PhotoStudioPage() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 pb-24 md:pb-14">
-      <div className="section pt-20 sm:pt-24 pb-8">
-        {/* Clean Header + Upload & Male/Female Sample Portrait Switcher (Zero AI Provider Branding) */}
+    <div className="min-h-screen bg-white dark:bg-slate-950 pb-24 md:pb-14">
+      <FloatingWorkspaceBar
+        visible={floatingBarVisible}
+        onBack={() => navigate('/tools')}
+        backLabel={isKm ? 'ត្រឡប់' : 'Back'}
+        backAriaLabel={isKm ? 'ត្រឡប់ទៅឧបករណ៍ AI' : 'Back to AI Tools'}
+      />
+      <div className="section pt-24 sm:pt-28 pb-8">
+        {/* Clean Header + Male/Female Sample Portrait Switcher */}
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 mb-5">
           <div className="max-w-2xl">
             <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-brand-600 dark:text-brand-400 mb-1">
@@ -1722,14 +1729,6 @@ export default function PhotoStudioPage() {
                 e.target.value = '';
               }}
             />
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="btn-primary text-sm min-h-[42px]"
-            >
-              <ImagePlus className="w-4 h-4" />
-              {t('photo.upload')}
-            </button>
 
             <div
               data-testid="gender-sample-switcher"
@@ -1784,36 +1783,6 @@ export default function PhotoStudioPage() {
             </div>
           </div>
         </div>
-
-        {uploadWarning && (
-          <div
-            role="alert"
-            data-testid="studio-upload-warning"
-            className="mb-5 rounded-2xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/50 px-4 py-3 flex flex-wrap items-center justify-between gap-3"
-          >
-            <p className="text-xs sm:text-sm font-semibold text-amber-800 dark:text-amber-200">
-              {uploadWarning}
-            </p>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="btn-primary text-xs !py-1.5 !px-3"
-              >
-                <ImagePlus className="w-3.5 h-3.5" />
-                {t('photo.upload')}
-              </button>
-              <button
-                type="button"
-                aria-label={isKm ? 'បិទការព្រមាន' : 'Dismiss warning'}
-                onClick={() => setUploadWarning(null)}
-                className="text-xs font-bold text-amber-700 dark:text-amber-300 hover:opacity-80 px-2"
-              >
-                ×
-              </button>
-            </div>
-          </div>
-        )}
 
         {quotaError && (
           <div className="mb-5 rounded-2xl border border-rose-200 dark:border-rose-800 bg-rose-50/90 dark:bg-rose-950/40 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
