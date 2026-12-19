@@ -23,12 +23,36 @@ export interface WalletTransaction {
 }
 
 export interface PendingPayment {
+  tran_id?: string;
   uniquePaymentId: string;
   amountUsd: number;
+  currency?: 'USD' | 'KHR';
+  provider?: 'payway' | 'bakong' | 'sandbox';
+  qr_string?: string | null;
+  checkout_url?: string | null;
+  qr_md5?: string | null;
+  expires_at?: string | null;
+  gatewayConfigured?: boolean;
+  missingEnvVars?: string[];
+  gatewayMessage?: string | null;
   credits: number;
   method: PaymentMethod;
   status: 'pending' | 'paid' | 'failed';
   createdAt: string;
+}
+
+export interface PaymentStatusResponse {
+  ok: boolean;
+  code: string;
+  paymentStatus: 'PENDING' | 'PAID' | 'FAILED' | 'EXPIRED';
+  alreadyProcessed?: boolean;
+  missingEnvVars?: string[];
+  tran_id?: string;
+  message?: string;
+  error?: string;
+  balance?: number;
+  credit?: number;
+  creditsAdded?: number;
 }
 
 export interface ServerToolItem {
@@ -125,10 +149,62 @@ function buildHeaders(input: AuthHeadersInput): Record<string, string> {
   return headers;
 }
 
+async function safeFetchJson<T>(
+  input: RequestInfo | URL,
+  init?: RequestInit
+): Promise<{ res: Response; data: T | null; parseError: string | null }> {
+  const res = await fetch(input, init);
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  const text = await res.text();
+
+  if (!text) {
+    return { res, data: null, parseError: null };
+  }
+
+  if (contentType.includes('application/json')) {
+    try {
+      return { res, data: JSON.parse(text) as T, parseError: null };
+    } catch {
+      return {
+        res,
+        data: null,
+        parseError: `Invalid JSON response from server (HTTP ${res.status}).`,
+      };
+    }
+  }
+
+  try {
+    return { res, data: JSON.parse(text) as T, parseError: null };
+  } catch {
+    return {
+      res,
+      data: null,
+      parseError: `Server returned an unexpected response (HTTP ${res.status}). Please try again.`,
+    };
+  }
+}
+
+function extractApiError(
+  data: unknown,
+  parseError: string | null,
+  fallback: string
+): string {
+  if (data && typeof data === 'object') {
+    const obj = data as { error?: unknown; message?: unknown };
+    if (typeof obj.error === 'string' && obj.error.trim()) return obj.error;
+    if (typeof obj.message === 'string' && obj.message.trim()) return obj.message;
+  }
+  return parseError || fallback;
+}
+
 export async function fetchWalletTools(): Promise<{ creditPerUsd: number; tools: ServerToolItem[] }> {
-  const res = await fetch('/api/wallet/tools');
-  if (!res.ok) throw new Error('Failed to load tool catalog');
-  return (await res.json()) as { creditPerUsd: number; tools: ServerToolItem[] };
+  const { res, data, parseError } = await safeFetchJson<{ creditPerUsd: number; tools: ServerToolItem[] }>(
+    '/api/wallet/tools'
+  );
+  if (!res.ok || !data) {
+    throw new Error(extractApiError(data, parseError, 'Failed to load tool catalog'));
+  }
+  return data;
 }
 
 export async function fetchWalletMe(
@@ -136,76 +212,107 @@ export async function fetchWalletMe(
   page = 1,
   pageSize = 10
 ): Promise<WalletSummaryResponse> {
-  const res = await fetch(`/api/wallet/me?page=${encodeURIComponent(page)}&pageSize=${encodeURIComponent(pageSize)}`, {
-    headers: buildHeaders(auth),
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data?.error || 'Failed to load wallet');
+  const { res, data, parseError } = await safeFetchJson<WalletSummaryResponse>(
+    `/api/wallet/me?page=${encodeURIComponent(page)}&pageSize=${encodeURIComponent(pageSize)}`,
+    { headers: buildHeaders(auth) }
+  );
+  if (!res.ok || !data) {
+    throw new Error(extractApiError(data, parseError, 'Failed to load wallet'));
   }
-  return data as WalletSummaryResponse;
+  return data;
 }
 
 export async function updateWalletSettings(
   auth: AuthHeadersInput,
   patch: Partial<Pick<WalletUser, 'accountName' | 'language' | 'theme' | 'notificationsEnabled'>>
 ): Promise<{ ok: true; user: WalletUser; balance: number; credit: number }> {
-  const res = await fetch('/api/wallet/settings', {
+  const { res, data, parseError } = await safeFetchJson<{
+    ok: true;
+    user: WalletUser;
+    balance: number;
+    credit: number;
+  }>('/api/wallet/settings', {
     method: 'PATCH',
     headers: buildHeaders(auth),
     body: JSON.stringify(patch),
   });
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data?.error || 'Failed to save settings');
+  if (!res.ok || !data) {
+    throw new Error(extractApiError(data, parseError, 'Failed to save settings'));
   }
-  return data as { ok: true; user: WalletUser; balance: number; credit: number };
+  return data;
 }
 
 export async function changeWalletPassword(
   auth: AuthHeadersInput,
   payload: { currentPassword: string; newPassword: string; confirmPassword: string }
 ): Promise<{ ok: true }> {
-  const res = await fetch('/api/wallet/change-password', {
+  const { res, data, parseError } = await safeFetchJson<{ ok: true }>('/api/wallet/change-password', {
     method: 'POST',
     headers: buildHeaders(auth),
     body: JSON.stringify(payload),
   });
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data?.error || 'Failed to update password');
+  if (!res.ok || !data) {
+    throw new Error(extractApiError(data, parseError, 'Failed to update password'));
   }
-  return data as { ok: true };
+  return data;
 }
 
-export async function createTopUpPayment(
-  auth: AuthHeadersInput,
-  payload: { amountUsd: number; method: PaymentMethod }
-): Promise<{
+export interface InitiatePaymentResponse {
   ok: true;
+  tran_id: string;
+  qr_string: string | null;
+  checkout_url: string | null;
+  qr_md5: string | null;
+  amount: number;
+  currency: 'USD' | 'KHR';
+  provider: 'payway' | 'bakong' | 'sandbox';
+  gatewayConfigured?: boolean;
+  missingEnvVars?: string[];
+  gatewayMessage?: string | null;
+  status: 'PENDING';
+  expires_at: string;
   payment: PendingPayment;
   creditPerUsd: number;
   sandboxAvailable: boolean;
   balance: number;
   credit: number;
-}> {
-  const res = await fetch('/api/payments/create', {
-    method: 'POST',
-    headers: buildHeaders(auth),
-    body: JSON.stringify(payload),
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data?.error || 'Failed to create payment');
+}
+
+export async function createTopUpPayment(
+  auth: AuthHeadersInput,
+  payload: { amountUsd: number; method: PaymentMethod; currency?: 'USD' | 'KHR' }
+): Promise<InitiatePaymentResponse> {
+  const { res, data, parseError } = await safeFetchJson<InitiatePaymentResponse>(
+    '/api/payments/initiate',
+    {
+      method: 'POST',
+      headers: buildHeaders(auth),
+      body: JSON.stringify({
+        amount: payload.amountUsd,
+        amountUsd: payload.amountUsd,
+        currency: payload.currency ?? 'USD',
+        method: payload.method,
+      }),
+    }
+  );
+  if (!res.ok || !data) {
+    throw new Error(extractApiError(data, parseError, 'Failed to initiate payment'));
   }
-  return data as {
-    ok: true;
-    payment: PendingPayment;
-    creditPerUsd: number;
-    sandboxAvailable: boolean;
-    balance: number;
-    credit: number;
-  };
+  return data;
+}
+
+export async function fetchPaymentStatus(
+  auth: AuthHeadersInput,
+  tranId: string
+): Promise<PaymentStatusResponse> {
+  const { res, data, parseError } = await safeFetchJson<PaymentStatusResponse>(
+    `/api/payments/status/${encodeURIComponent(tranId)}`,
+    { headers: buildHeaders(auth) }
+  );
+  if (!res.ok || !data) {
+    throw new Error(extractApiError(data, parseError, 'Failed to check payment status'));
+  }
+  return data;
 }
 
 export async function verifySandboxPayment(
@@ -214,27 +321,30 @@ export async function verifySandboxPayment(
 ): Promise<{
   ok: boolean;
   code: 'CREDITED' | 'FAILED_RECORDED' | 'DUPLICATE_BLOCKED' | string;
+  paymentStatus?: 'PENDING' | 'PAID' | 'FAILED' | 'EXPIRED';
+  alreadyProcessed?: boolean;
   message: string;
   balance?: number;
   credit?: number;
   creditsAdded?: number;
 }> {
-  const res = await fetch(`/api/payments/${encodeURIComponent(uniquePaymentId)}/verify-sandbox`, {
-    method: 'POST',
-    headers: buildHeaders(auth),
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data?.message || data?.error || 'Failed to verify payment');
-  }
-  return data as {
+  const { res, data, parseError } = await safeFetchJson<{
     ok: boolean;
     code: 'CREDITED' | 'FAILED_RECORDED' | 'DUPLICATE_BLOCKED' | string;
+    paymentStatus?: 'PENDING' | 'PAID' | 'FAILED' | 'EXPIRED';
+    alreadyProcessed?: boolean;
     message: string;
     balance?: number;
     credit?: number;
     creditsAdded?: number;
-  };
+  }>(`/api/payments/${encodeURIComponent(uniquePaymentId)}/verify-sandbox`, {
+    method: 'POST',
+    headers: buildHeaders(auth),
+  });
+  if (!res.ok || !data) {
+    throw new Error(extractApiError(data, parseError, 'Failed to verify payment'));
+  }
+  return data;
 }
 
 export type UseProToolResult =
@@ -259,48 +369,48 @@ export async function consumeProToolApi(
   auth: AuthHeadersInput,
   toolSlug: string
 ): Promise<UseProToolResult> {
-  const res = await fetch('/api/tools/use', {
+  const { res, data, parseError } = await safeFetchJson<UseProToolResult>('/api/tools/use', {
     method: 'POST',
     headers: buildHeaders(auth),
     body: JSON.stringify({ toolSlug }),
   });
-  const data = (await res.json()) as UseProToolResult;
   if (res.status === 409 && data && data.ok === false) {
     return data;
   }
-  if (!res.ok) {
+  if (!res.ok || !data) {
     return {
       ok: false,
-      code: (data as { code?: string })?.code || 'ERROR',
-      error: (data as { error?: string })?.error || 'Failed to process tool usage',
+      code: (data as { code?: string } | null)?.code || 'ERROR',
+      error: extractApiError(data, parseError, 'Failed to process tool usage'),
     };
   }
   return data;
 }
 
 export async function fetchAdminPayments(auth: AuthHeadersInput): Promise<AdminPaymentsResponse> {
-  const res = await fetch('/api/admin/payments', {
+  const { res, data, parseError } = await safeFetchJson<AdminPaymentsResponse>('/api/admin/payments', {
     headers: buildHeaders(auth),
   });
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data?.error || 'Failed to load admin payments');
+  if (!res.ok || !data) {
+    throw new Error(extractApiError(data, parseError, 'Failed to load admin payments'));
   }
-  return data as AdminPaymentsResponse;
+  return data;
 }
 
 export async function markAdminAlertsReadApi(
   auth: AuthHeadersInput,
   alertIds?: string[]
 ): Promise<{ ok: true; unreadAlertsCount: number }> {
-  const res = await fetch('/api/admin/alerts/read', {
-    method: 'POST',
-    headers: buildHeaders(auth),
-    body: JSON.stringify({ alertIds }),
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data?.error || 'Failed to mark alerts read');
+  const { res, data, parseError } = await safeFetchJson<{ ok: true; unreadAlertsCount: number }>(
+    '/api/admin/alerts/read',
+    {
+      method: 'POST',
+      headers: buildHeaders(auth),
+      body: JSON.stringify({ alertIds }),
+    }
+  );
+  if (!res.ok || !data) {
+    throw new Error(extractApiError(data, parseError, 'Failed to mark alerts read'));
   }
-  return data as { ok: true; unreadAlertsCount: number };
+  return data;
 }

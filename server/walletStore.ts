@@ -2,6 +2,15 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
+import {
+  checkBakongTransactionByMd5,
+  checkPayWayTransaction,
+  getGatewayReadiness,
+  initiateGatewayPayment,
+  isExplicitLiveProvider,
+  isLiveGatewayConfigured,
+  type PaymentGatewayProvider,
+} from './paymentGateway.ts';
 
 export type WalletLanguage = 'km' | 'en';
 export type WalletTheme = 'dark' | 'light';
@@ -50,7 +59,18 @@ export interface PaymentRecord {
   userName: string;
   userEmail: string;
   uniquePaymentId: string;
+  tranId?: string;
   amountUsd: number;
+  currency?: 'USD' | 'KHR';
+  provider?: PaymentGatewayProvider;
+  qrString?: string | null;
+  checkoutUrl?: string | null;
+  qrMd5?: string | null;
+  expiresAt?: string | null;
+  gatewayRef?: string | null;
+  gatewayConfigured?: boolean;
+  missingEnvVars?: string[];
+  gatewayMessage?: string | null;
   credits: number;
   method: PaymentMethod;
   status: PaymentStatus;
@@ -283,9 +303,14 @@ export function creditsToUsd(credits: number, rate = getCreditPerUsd()): number 
   return Math.round((credits / Math.max(rate, 1)) * 100) / 100;
 }
 
+export function hasConfiguredWebhookSecret(): boolean {
+  return (process.env.PAYMENT_WEBHOOK_SECRET || '').trim().length > 0;
+}
+
 export function isSandboxVerificationEnabled(): boolean {
-  const configuredSecret = (process.env.PAYMENT_WEBHOOK_SECRET || '').trim();
-  return configuredSecret.length === 0 && process.env.NODE_ENV !== 'production';
+  if (isExplicitLiveProvider()) return false;
+  if (hasConfiguredWebhookSecret()) return false;
+  return process.env.NODE_ENV !== 'production';
 }
 
 function getEffectiveWebhookSecret(): string {
@@ -467,7 +492,15 @@ async function mirrorPaymentToSupabase(payment: PaymentRecord): Promise<void> {
         {
           user_id: payment.userId,
           unique_payment_id: payment.uniquePaymentId,
+          tran_id: payment.tranId || payment.uniquePaymentId,
           amount_usd: payment.amountUsd,
+          currency: payment.currency || 'USD',
+          provider: payment.provider || 'sandbox',
+          qr_string: payment.qrString ?? null,
+          checkout_url: payment.checkoutUrl ?? null,
+          qr_md5: payment.qrMd5 ?? null,
+          expires_at: payment.expiresAt ?? null,
+          gateway_ref: payment.gatewayRef ?? null,
           credits: payment.credits,
           method: payment.method,
           status: payment.status,
@@ -554,8 +587,18 @@ export function getWalletSummary(params: {
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .slice(0, 5)
     .map((p) => ({
+      tran_id: p.tranId || p.uniquePaymentId,
       uniquePaymentId: p.uniquePaymentId,
       amountUsd: p.amountUsd,
+      currency: p.currency || 'USD',
+      provider: p.provider || 'sandbox',
+      qr_string: p.qrString ?? null,
+      checkout_url: p.checkoutUrl ?? null,
+      qr_md5: p.qrMd5 ?? null,
+      expires_at: p.expiresAt ?? null,
+      gatewayConfigured: p.gatewayConfigured ?? true,
+      missingEnvVars: p.missingEnvVars ?? [],
+      gatewayMessage: p.gatewayMessage ?? null,
       credits: p.credits,
       method: p.method,
       status: p.status,
@@ -700,15 +743,38 @@ export async function changeUserPasswordInStore(params: {
 export async function createPendingPayment(params: {
   userId: string;
   amountUsd: unknown;
+  currency?: unknown;
   method: unknown;
   accountName?: string | null;
   email?: string | null;
 }): Promise<
   | {
       ok: true;
+      tran_id: string;
+      qr_string: string | null;
+      checkout_url: string | null;
+      qr_md5: string | null;
+      amount: number;
+      currency: 'USD' | 'KHR';
+      provider: PaymentGatewayProvider;
+      gatewayConfigured: boolean;
+      missingEnvVars: string[];
+      gatewayMessage: string | null;
+      status: 'PENDING';
+      expires_at: string;
       payment: {
+        tran_id: string;
         uniquePaymentId: string;
         amountUsd: number;
+        currency: 'USD' | 'KHR';
+        provider: PaymentGatewayProvider;
+        qr_string: string | null;
+        checkout_url: string | null;
+        qr_md5: string | null;
+        expires_at: string;
+        gatewayConfigured: boolean;
+        missingEnvVars: string[];
+        gatewayMessage: string | null;
         credits: number;
         method: PaymentMethod;
         status: PaymentStatus;
@@ -719,18 +785,72 @@ export async function createPendingPayment(params: {
       balance: number;
       credit: number;
     }
-  | { ok: false; status: number; error: string }
+  | { ok: false; status: number; code: string; error: string }
 > {
   const numericAmount = Number(params.amountUsd);
-  if (!Number.isFinite(numericAmount) || numericAmount < 1 || numericAmount > 10_000) {
-    return { ok: false, status: 400, error: 'Amount must be between $1 and $10,000 USD.' };
+  const currencyCandidate = String(params.currency ?? 'USD').trim().toUpperCase();
+  if (currencyCandidate !== 'USD' && currencyCandidate !== 'KHR') {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_CURRENCY',
+      error: 'Currency must be USD or KHR.',
+    };
   }
-  const roundedAmount = Math.round(numericAmount * 100) / 100;
+  const currency: 'USD' | 'KHR' = currencyCandidate === 'KHR' ? 'KHR' : 'USD';
 
-  const methodCandidate = String(params.method || '').trim() as PaymentMethod;
-  if (!ALLOWED_PAYMENT_METHODS.has(methodCandidate)) {
-    return { ok: false, status: 400, error: 'Invalid payment method.' };
+  if (currency === 'USD') {
+    if (!Number.isFinite(numericAmount) || numericAmount < 1 || numericAmount > 10_000) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_AMOUNT',
+        error: 'Amount must be between $1 and $10,000 USD.',
+      };
+    }
+  } else if (!Number.isFinite(numericAmount) || numericAmount < 100 || numericAmount > 40_000_000) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_AMOUNT',
+      error: 'Amount must be between 100 and 40,000,000 KHR.',
+    };
   }
+
+  const roundedAmount =
+    currency === 'KHR'
+      ? Math.round(numericAmount)
+      : Math.round(numericAmount * 100) / 100;
+
+  const amountUsdEquivalent =
+    currency === 'KHR' ? Math.round((roundedAmount / 4000) * 100) / 100 : roundedAmount;
+
+  const rawMethod = String(params.method || 'KHQR').trim();
+  const methodCandidate = (rawMethod === '' ? 'KHQR' : rawMethod) as PaymentMethod;
+  if (!ALLOWED_PAYMENT_METHODS.has(methodCandidate)) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_METHOD',
+      error: 'Invalid payment method. Choose ABA Pay, KHQR, Wing, or Visa.',
+    };
+  }
+
+  // Generate ABA PayWay-compatible unique tran_id (<= 20 chars)
+  const tranId = `EDU${Date.now().toString(36).toUpperCase()}${crypto.randomBytes(3).toString('hex').toUpperCase()}`.slice(0, 20);
+  const nowDate = new Date();
+  const now = nowDate.toISOString();
+  const expiresAt = new Date(nowDate.getTime() + 10 * 60_000).toISOString();
+
+  // Call ABA PayWay Sandbox or generate EMVCo/Bakong dynamic KHQR + MD5 hash
+  const gatewayInit = await initiateGatewayPayment({
+    tranId,
+    amount: roundedAmount,
+    currency,
+    method: methodCandidate,
+    userName: params.accountName || undefined,
+    userEmail: params.email || undefined,
+  });
 
   return withTxLock(async () => {
     const store = loadLedger();
@@ -740,21 +860,30 @@ export async function createPendingPayment(params: {
     });
     const rate = getCreditPerUsd();
     // Server computes credits strictly from authoritative rate — never trusts client credits/price.
-    const credits = Math.max(1, Math.round(roundedAmount * rate));
-    const uniquePaymentId = `EDU-PAY-${Date.now()}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
-    const now = new Date().toISOString();
+    const credits = Math.max(1, Math.round(amountUsdEquivalent * rate));
 
     const payment: PaymentRecord = {
       id: crypto.randomUUID(),
       userId: params.userId,
       userName: user.accountName,
       userEmail: user.email,
-      uniquePaymentId,
+      uniquePaymentId: tranId,
+      tranId,
       amountUsd: roundedAmount,
+      currency,
+      provider: gatewayInit.provider,
+      qrString: gatewayInit.qrString,
+      checkoutUrl: gatewayInit.checkoutUrl,
+      qrMd5: gatewayInit.qrMd5,
+      expiresAt,
+      gatewayRef: null,
+      gatewayConfigured: gatewayInit.configured,
+      missingEnvVars: gatewayInit.missingEnvVars,
+      gatewayMessage: gatewayInit.message,
       credits,
       method: methodCandidate,
       status: 'pending',
-      webhookStatus: 'awaiting_webhook',
+      webhookStatus: gatewayInit.configured ? 'awaiting_webhook' : 'gateway_not_configured',
       webhookPayload: null,
       webhookVerifiedAt: null,
       createdAt: now,
@@ -766,16 +895,38 @@ export async function createPendingPayment(params: {
 
     return {
       ok: true,
+      tran_id: tranId,
+      qr_string: gatewayInit.qrString,
+      checkout_url: gatewayInit.checkoutUrl,
+      qr_md5: gatewayInit.qrMd5,
+      amount: roundedAmount,
+      currency,
+      provider: gatewayInit.provider,
+      gatewayConfigured: gatewayInit.configured,
+      missingEnvVars: gatewayInit.missingEnvVars,
+      gatewayMessage: gatewayInit.message,
+      status: 'PENDING',
+      expires_at: expiresAt,
       payment: {
+        tran_id: tranId,
         uniquePaymentId: payment.uniquePaymentId,
         amountUsd: payment.amountUsd,
+        currency,
+        provider: gatewayInit.provider,
+        qr_string: gatewayInit.qrString,
+        checkout_url: gatewayInit.checkoutUrl,
+        qr_md5: gatewayInit.qrMd5,
+        expires_at: expiresAt,
+        gatewayConfigured: gatewayInit.configured,
+        missingEnvVars: gatewayInit.missingEnvVars,
+        gatewayMessage: gatewayInit.message,
         credits: payment.credits,
         method: payment.method,
         status: payment.status,
         createdAt: payment.createdAt,
       },
       creditPerUsd: rate,
-      sandboxAvailable: isSandboxVerificationEnabled(),
+      sandboxAvailable: isSandboxVerificationEnabled() && !isLiveGatewayConfigured(),
       balance: user.balance,
       credit: user.credit,
     };
@@ -790,6 +941,9 @@ export function signWebhookPayload(rawBody: string | Buffer): string {
 }
 
 export function verifyWebhookSignature(rawBody: string | Buffer, signatureHeader: string | undefined): boolean {
+  if (process.env.NODE_ENV === 'production' && !hasConfiguredWebhookSecret()) {
+    return false;
+  }
   if (!signatureHeader || typeof signatureHeader !== 'string') return false;
   const cleaned = signatureHeader.trim().replace(/^sha256=/i, '');
   if (!/^[0-9a-f]{64}$/i.test(cleaned)) return false;
@@ -803,7 +957,20 @@ export function verifyWebhookSignature(rawBody: string | Buffer, signatureHeader
 export interface WebhookProcessResult {
   ok: boolean;
   status: number;
-  code: 'CREDITED' | 'FAILED_RECORDED' | 'DUPLICATE_BLOCKED' | 'PAYMENT_NOT_FOUND' | 'INVALID_PAYLOAD';
+  code:
+    | 'CREDITED'
+    | 'PENDING'
+    | 'EXPIRED'
+    | 'FAILED_RECORDED'
+    | 'DUPLICATE_BLOCKED'
+    | 'PAYMENT_NOT_FOUND'
+    | 'GATEWAY_NOT_CONFIGURED'
+    | 'INVALID_PAYLOAD'
+    | 'FORBIDDEN';
+  paymentStatus?: 'PENDING' | 'PAID' | 'FAILED' | 'EXPIRED';
+  alreadyProcessed?: boolean;
+  missingEnvVars?: string[];
+  tran_id?: string;
   message: string;
   payment?: PaymentRecord;
   balance?: number;
@@ -812,28 +979,101 @@ export interface WebhookProcessResult {
   alert?: AdminAlertRecord;
 }
 
-export async function processVerifiedPaymentWebhook(payload: {
-  unique_payment_id?: string;
-  uniquePaymentId?: string;
-  status?: string;
-  amount_usd?: number;
-  gateway_ref?: string;
+function findPaymentById(store: WalletLedgerStore, id: string): PaymentRecord | undefined {
+  return store.payments.find((p) => p.uniquePaymentId === id || p.tranId === id);
+}
+
+/**
+ * Shared authoritative verification + atomic idempotent wallet settlement handler.
+ * Used by GET /api/payments/status/:tranId, POST /api/payments/webhook, and sandbox verify.
+ */
+export async function verifyAndSettlePayment(params: {
+  tranId: string;
+  trustedWebhookStatus?: 'paid' | 'failed';
+  trustedWebhookAmount?: number;
+  trustedWebhookCurrency?: string;
+  gatewayRef?: string;
+  webhookPayload?: Record<string, unknown>;
+  allowGatewayQuery?: boolean;
+  logDuplicateAlert?: boolean;
 }): Promise<WebhookProcessResult> {
-  const uniquePaymentId = String(payload.unique_payment_id ?? payload.uniquePaymentId ?? '').trim();
-  const rawStatus = String(payload.status ?? '').trim().toLowerCase();
-  if (!uniquePaymentId || (rawStatus !== 'paid' && rawStatus !== 'failed' && rawStatus !== 'success')) {
+  const tranId = String(params.tranId || '').trim();
+  if (!tranId) {
     return {
       ok: false,
       status: 400,
       code: 'INVALID_PAYLOAD',
-      message: 'Webhook requires unique_payment_id and status (paid | failed).',
+      message: 'tran_id is required.',
     };
   }
-  const normalizedStatus: 'paid' | 'failed' = rawStatus === 'failed' ? 'failed' : 'paid';
 
+  // Step 1: Peek at stored payment outside lock before any outbound gateway HTTP call.
+  const snapshotStore = loadLedger();
+  const snapshot = findPaymentById(snapshotStore, tranId);
+  if (!snapshot) {
+    return {
+      ok: false,
+      status: 404,
+      code: 'PAYMENT_NOT_FOUND',
+      message: 'Payment record not found.',
+    };
+  }
+
+  let gatewayVerifiedStatus: 'paid' | 'failed' | 'pending' | null =
+    params.trustedWebhookStatus ?? null;
+  let gatewayPaidAmount: number | undefined = params.trustedWebhookAmount;
+  let gatewayPaidCurrency: string | undefined = params.trustedWebhookCurrency;
+  let gatewayRef: string | null = params.gatewayRef ?? null;
+  let rawGatewayPayload: Record<string, unknown> | null = params.webhookPayload ?? null;
+
+  // Step 2: If payment is still pending and a live gateway is selected, verify server-to-server.
+  if (
+    snapshot.status === 'pending' &&
+    params.allowGatewayQuery !== false &&
+    !params.trustedWebhookStatus &&
+    (snapshot.provider === 'payway' || snapshot.provider === 'bakong')
+  ) {
+    const readiness = getGatewayReadiness();
+    if (
+      (snapshot.provider === 'bakong' && readiness.provider === 'bakong' && !readiness.configured) ||
+      (snapshot.provider === 'payway' && readiness.provider === 'payway' && !readiness.configured)
+    ) {
+      return {
+        ok: true,
+        status: 200,
+        code: 'GATEWAY_NOT_CONFIGURED',
+        paymentStatus: 'PENDING',
+        alreadyProcessed: false,
+        missingEnvVars: readiness.missingEnvVars,
+        tran_id: snapshot.tranId || snapshot.uniquePaymentId,
+        message: readiness.message || `${snapshot.provider} is awaiting server configuration.`,
+        creditsAdded: 0,
+      };
+    }
+
+    const check =
+      snapshot.provider === 'payway'
+        ? await checkPayWayTransaction(snapshot.tranId || snapshot.uniquePaymentId)
+        : snapshot.qrMd5
+          ? await checkBakongTransactionByMd5(snapshot.qrMd5)
+          : null;
+
+    if (check && check.verified) {
+      gatewayVerifiedStatus =
+        check.status === 'PAID' ? 'paid' : check.status === 'FAILED' ? 'failed' : 'pending';
+      if (check.amount !== null) gatewayPaidAmount = check.amount;
+      if (check.currency) gatewayPaidCurrency = check.currency;
+      if (check.gatewayRef) gatewayRef = check.gatewayRef;
+      rawGatewayPayload = check.raw;
+    } else if (check && !check.verified) {
+      gatewayVerifiedStatus = 'pending';
+    }
+  }
+
+  // Step 3: Atomic locked settlement (mirrors SQL SELECT ... FOR UPDATE).
   return withTxLock(async () => {
     const store = loadLedger();
-    const payment = store.payments.find((p) => p.uniquePaymentId === uniquePaymentId);
+    const payment = findPaymentById(store, tranId);
     if (!payment) {
       return {
         ok: false,
@@ -848,30 +1088,37 @@ export async function processVerifiedPaymentWebhook(payload: {
       email: payment.userEmail,
     });
     const now = new Date().toISOString();
+    const canonicalTranId = payment.tranId || payment.uniquePaymentId;
 
-    // Idempotency guard: never double-credit an already processed payment.
+    // Idempotency guard: already PAID or FAILED -> return 200 with alreadyProcessed: true and never double-credit.
     if (payment.status === 'paid' || payment.status === 'failed') {
-      const duplicateAlert: AdminAlertRecord = {
-        id: crypto.randomUUID(),
-        type: 'webhook_duplicate',
-        paymentId: payment.uniquePaymentId,
-        userId: payment.userId,
-        userName: user.accountName,
-        message: `Duplicate webhook blocked for ${payment.uniquePaymentId} (already ${payment.status}).`,
-        isRead: false,
-        createdAt: now,
-      };
-      payment.webhookStatus = 'duplicate_blocked';
-      store.alerts.unshift(duplicateAlert);
-      if (store.alerts.length > 200) store.alerts.length = 200;
-      saveLedger(store);
-      await mirrorAlertToSupabase(duplicateAlert);
+      let duplicateAlert: AdminAlertRecord | undefined;
+      if (params.logDuplicateAlert !== false) {
+        duplicateAlert = {
+          id: crypto.randomUUID(),
+          type: 'webhook_duplicate',
+          paymentId: canonicalTranId,
+          userId: payment.userId,
+          userName: user.accountName,
+          message: `Duplicate callback blocked for ${canonicalTranId} (already ${payment.status}).`,
+          isRead: false,
+          createdAt: now,
+        };
+        payment.webhookStatus = 'duplicate_blocked';
+        store.alerts.unshift(duplicateAlert);
+        if (store.alerts.length > 200) store.alerts.length = 200;
+        saveLedger(store);
+        await mirrorAlertToSupabase(duplicateAlert);
+      }
 
       return {
         ok: true,
         status: 200,
         code: 'DUPLICATE_BLOCKED',
-        message: 'Duplicate webhook blocked; no credits issued.',
+        paymentStatus: payment.status === 'paid' ? 'PAID' : 'FAILED',
+        alreadyProcessed: true,
+        tran_id: canonicalTranId,
+        message: 'Duplicate callback blocked; no additional credits issued.',
         payment,
         balance: user.balance,
         credit: user.credit,
@@ -880,21 +1127,71 @@ export async function processVerifiedPaymentWebhook(payload: {
       };
     }
 
-    // Verify optional amount matches stored pending amount to prevent underpayment tampering.
-    if (payload.amount_usd !== undefined) {
-      const webhookAmount = Math.round(Number(payload.amount_usd) * 100) / 100;
-      if (!Number.isFinite(webhookAmount) || Math.abs(webhookAmount - payment.amountUsd) > 0.01) {
+    // Check expiration if still awaiting payment
+    if (
+      (!gatewayVerifiedStatus || gatewayVerifiedStatus === 'pending') &&
+      payment.expiresAt &&
+      Date.now() > Date.parse(payment.expiresAt)
+    ) {
+      return {
+        ok: true,
+        status: 200,
+        code: 'EXPIRED',
+        paymentStatus: 'EXPIRED',
+        alreadyProcessed: false,
+        tran_id: canonicalTranId,
+        message: 'Payment QR code has expired.',
+        payment,
+        balance: user.balance,
+        credit: user.credit,
+        creditsAdded: 0,
+      };
+    }
+
+    // Still pending at gateway (or waiting for signed webhook)
+    if (!gatewayVerifiedStatus || gatewayVerifiedStatus === 'pending') {
+      return {
+        ok: true,
+        status: 200,
+        code: 'PENDING',
+        paymentStatus: 'PENDING',
+        alreadyProcessed: false,
+        tran_id: canonicalTranId,
+        message: 'Payment is still pending confirmation.',
+        payment,
+        balance: user.balance,
+        credit: user.credit,
+        creditsAdded: 0,
+      };
+    }
+
+    const expectedCurrency = (payment.currency || 'USD').toUpperCase();
+    const actualCurrency = (gatewayPaidCurrency || expectedCurrency).toUpperCase();
+
+    // Strict amount & currency matching before crediting wallet
+    if (gatewayVerifiedStatus === 'paid') {
+      const amountMismatch =
+        gatewayPaidAmount !== undefined &&
+        (!Number.isFinite(gatewayPaidAmount) ||
+          Math.abs(Math.round(gatewayPaidAmount * 100) / 100 - payment.amountUsd) > 0.01);
+      const currencyMismatch = actualCurrency !== expectedCurrency;
+
+      if (amountMismatch || currencyMismatch) {
         payment.status = 'failed';
         payment.webhookStatus = 'amount_mismatch';
+        payment.gatewayRef = gatewayRef ?? payment.gatewayRef ?? null;
         payment.webhookVerifiedAt = now;
-        payment.webhookPayload = { ...payload, rejectedReason: 'amount_mismatch' };
+        payment.webhookPayload = {
+          ...(rawGatewayPayload ?? {}),
+          rejectedReason: amountMismatch ? 'amount_mismatch' : 'currency_mismatch',
+        };
         const mismatchAlert: AdminAlertRecord = {
           id: crypto.randomUUID(),
           type: 'payment_failed',
-          paymentId: payment.uniquePaymentId,
+          paymentId: canonicalTranId,
           userId: payment.userId,
           userName: user.accountName,
-          message: `Payment ${payment.uniquePaymentId} failed: gateway amount mismatch.`,
+          message: `Payment ${canonicalTranId} failed: gateway ${amountMismatch ? 'amount' : 'currency'} mismatch.`,
           isRead: false,
           createdAt: now,
         };
@@ -906,7 +1203,10 @@ export async function processVerifiedPaymentWebhook(payload: {
           ok: true,
           status: 200,
           code: 'FAILED_RECORDED',
-          message: 'Payment amount mismatch recorded as failed.',
+          paymentStatus: 'FAILED',
+          alreadyProcessed: false,
+          tran_id: canonicalTranId,
+          message: 'Payment verification failed due to amount/currency mismatch.',
           payment,
           balance: user.balance,
           credit: user.credit,
@@ -916,23 +1216,25 @@ export async function processVerifiedPaymentWebhook(payload: {
       }
     }
 
+    payment.gatewayRef = gatewayRef ?? payment.gatewayRef ?? null;
     payment.webhookPayload = {
-      status: normalizedStatus,
-      gateway_ref: payload.gateway_ref ?? null,
+      status: gatewayVerifiedStatus,
+      gateway_ref: payment.gatewayRef,
       received_at: now,
+      ...(rawGatewayPayload ? { gateway: rawGatewayPayload } : {}),
     };
     payment.webhookVerifiedAt = now;
 
-    if (normalizedStatus === 'failed') {
+    if (gatewayVerifiedStatus === 'failed') {
       payment.status = 'failed';
       payment.webhookStatus = 'failed';
       const failedAlert: AdminAlertRecord = {
         id: crypto.randomUUID(),
         type: 'payment_failed',
-        paymentId: payment.uniquePaymentId,
+        paymentId: canonicalTranId,
         userId: payment.userId,
         userName: user.accountName,
-        message: `Payment ${payment.uniquePaymentId} ($${payment.amountUsd.toFixed(2)}) failed via ${payment.method}.`,
+        message: `Payment ${canonicalTranId} (${payment.currency === 'KHR' ? `${payment.amountUsd} KHR` : `$${payment.amountUsd.toFixed(2)}`}) failed via ${payment.method}.`,
         isRead: false,
         createdAt: now,
       };
@@ -945,6 +1247,9 @@ export async function processVerifiedPaymentWebhook(payload: {
         ok: true,
         status: 200,
         code: 'FAILED_RECORDED',
+        paymentStatus: 'FAILED',
+        alreadyProcessed: false,
+        tran_id: canonicalTranId,
         message: 'Payment failure recorded.',
         payment,
         balance: user.balance,
@@ -954,7 +1259,7 @@ export async function processVerifiedPaymentWebhook(payload: {
       };
     }
 
-    // Verified success: atomically mark paid, credit user, write ledger row, create admin alert.
+    // Verified PAID: atomically mark paid, credit user once, write transaction row, create admin alert.
     const rate = getCreditPerUsd();
     payment.status = 'paid';
     payment.webhookStatus = 'verified_paid';
@@ -962,13 +1267,18 @@ export async function processVerifiedPaymentWebhook(payload: {
     user.balance = creditsToUsd(user.credit, rate);
     user.updatedAt = now;
 
+    const amountLabel =
+      payment.currency === 'KHR'
+        ? `${payment.amountUsd.toLocaleString()} KHR`
+        : `$${payment.amountUsd.toFixed(2)}`;
+
     const tx: WalletTransactionRecord = {
       id: crypto.randomUUID(),
       userId: user.userId,
       type: 'topup',
-      description: `Top up $${payment.amountUsd.toFixed(2)} (${payment.method})`,
+      description: `Top up ${amountLabel} (${payment.method})`,
       creditDelta: payment.credits,
-      amountUsd: payment.amountUsd,
+      amountUsd: payment.currency === 'KHR' ? Math.round((payment.amountUsd / 4000) * 100) / 100 : payment.amountUsd,
       createdAt: now,
     };
     store.transactions.unshift(tx);
@@ -976,10 +1286,10 @@ export async function processVerifiedPaymentWebhook(payload: {
     const successAlert: AdminAlertRecord = {
       id: crypto.randomUUID(),
       type: 'payment_success',
-      paymentId: payment.uniquePaymentId,
+      paymentId: canonicalTranId,
       userId: user.userId,
       userName: user.accountName,
-      message: `${user.accountName} paid $${payment.amountUsd.toFixed(2)} (+${payment.credits} Credit) via ${payment.method}.`,
+      message: `${user.accountName} paid ${amountLabel} (+${payment.credits} Credit) via ${payment.method}.`,
       isRead: false,
       createdAt: now,
     };
@@ -998,6 +1308,9 @@ export async function processVerifiedPaymentWebhook(payload: {
       ok: true,
       status: 200,
       code: 'CREDITED',
+      paymentStatus: 'PAID',
+      alreadyProcessed: false,
+      tran_id: canonicalTranId,
       message: `Payment verified and +${payment.credits} Credit added.`,
       payment,
       balance: user.balance,
@@ -1008,21 +1321,86 @@ export async function processVerifiedPaymentWebhook(payload: {
   });
 }
 
+export async function processVerifiedPaymentWebhook(payload: {
+  tran_id?: string;
+  tranId?: string;
+  unique_payment_id?: string;
+  uniquePaymentId?: string;
+  status?: string;
+  amount_usd?: number;
+  amount?: number;
+  currency?: string;
+  gateway_ref?: string;
+}): Promise<WebhookProcessResult> {
+  const tranId = String(
+    payload.tran_id ?? payload.tranId ?? payload.unique_payment_id ?? payload.uniquePaymentId ?? ''
+  ).trim();
+  const rawStatus = String(payload.status ?? '').trim().toLowerCase();
+  if (!tranId || (rawStatus !== 'paid' && rawStatus !== 'failed' && rawStatus !== 'success')) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_PAYLOAD',
+      message: 'Webhook requires tran_id (or unique_payment_id) and status (paid | failed).',
+    };
+  }
+  const normalizedStatus: 'paid' | 'failed' = rawStatus === 'failed' ? 'failed' : 'paid';
+  const rawAmount = payload.amount_usd ?? payload.amount;
+
+  return verifyAndSettlePayment({
+    tranId,
+    trustedWebhookStatus: normalizedStatus,
+    trustedWebhookAmount: rawAmount !== undefined ? Number(rawAmount) : undefined,
+    trustedWebhookCurrency: payload.currency,
+    gatewayRef: payload.gateway_ref,
+    allowGatewayQuery: false,
+  });
+}
+
+export async function getPaymentStatusForOwner(params: {
+  userId: string;
+  tranId: string;
+}): Promise<WebhookProcessResult> {
+  const store = loadLedger();
+  const payment = findPaymentById(store, params.tranId);
+  if (!payment) {
+    return {
+      ok: false,
+      status: 404,
+      code: 'PAYMENT_NOT_FOUND',
+      message: 'Payment record not found.',
+    };
+  }
+  if (payment.userId !== params.userId) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'FORBIDDEN',
+      message: 'You can only check status for your own payment.',
+    };
+  }
+  return verifyAndSettlePayment({
+    tranId: payment.tranId || payment.uniquePaymentId,
+    allowGatewayQuery: true,
+    logDuplicateAlert: false,
+  });
+}
+
 export async function verifySandboxPaymentForOwner(params: {
   userId: string;
   uniquePaymentId: string;
 }): Promise<WebhookProcessResult | { ok: false; status: number; code: string; message: string }> {
-  if (!isSandboxVerificationEnabled()) {
+  if (!isSandboxVerificationEnabled() || isLiveGatewayConfigured()) {
     return {
       ok: false,
       status: 403,
       code: 'SANDBOX_DISABLED',
-      message: 'Sandbox verification is disabled when a live webhook secret or production mode is active.',
+      message: 'Sandbox verification is disabled when a live gateway, webhook secret, or production mode is active.',
     };
   }
 
   const store = loadLedger();
-  const payment = store.payments.find((p) => p.uniquePaymentId === params.uniquePaymentId);
+  const payment = findPaymentById(store, params.uniquePaymentId);
   if (!payment) {
     return {
       ok: false,
@@ -1042,9 +1420,11 @@ export async function verifySandboxPaymentForOwner(params: {
 
   // Invoke the exact same HMAC-verified idempotent webhook processor on the server.
   const payload = {
+    tran_id: payment.tranId || payment.uniquePaymentId,
     unique_payment_id: payment.uniquePaymentId,
     status: 'paid',
     amount_usd: payment.amountUsd,
+    currency: payment.currency || 'USD',
     gateway_ref: `SANDBOX-${Date.now()}`,
   };
   const rawBody = JSON.stringify(payload);

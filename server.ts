@@ -60,15 +60,23 @@ import {
   changeUserPasswordInStore,
   createPendingPayment,
   getAdminPaymentsAndAlerts,
+  getPaymentStatusForOwner,
   getPublicToolCatalog,
   getWalletSummary,
+  hasConfiguredWebhookSecret,
   markAdminAlertsRead,
   processVerifiedPaymentWebhook,
   updateUserPreferences,
   consumeProToolAtomically,
+  verifyAndSettlePayment,
   verifySandboxPaymentForOwner,
   verifyWebhookSignature,
 } from './server/walletStore.ts';
+import {
+  getGatewayReadiness,
+  isExplicitLiveProvider,
+  isLiveGatewayConfigured,
+} from './server/paymentGateway.ts';
 import { createRateLimiter, extractClientIp } from './server/rateLimit.ts';
 import { getCachedPublicSiteStats } from './server/statsStore.ts';
 import {
@@ -138,12 +146,18 @@ async function startServer() {
     const geminiConfigured = isGeminiConfigured();
     const openAiConfigured = isOpenAiConfigured();
     const anthropicConfigured = isAnthropicConfigured();
+    const gatewayReadiness = getGatewayReadiness();
     res.json({
       ok: true,
       aiConfigured: geminiConfigured || openAiConfigured || anthropicConfigured,
       geminiConfigured,
       openAiConfigured,
       anthropicConfigured,
+      paymentProvider: gatewayReadiness.provider,
+      paymentGatewayConfigured: gatewayReadiness.configured,
+      paymentMissingEnvVars: gatewayReadiness.missingEnvVars,
+      webhookSecretConfigured: hasConfiguredWebhookSecret(),
+      googleClientConfigured: Boolean((process.env.VITE_GOOGLE_CLIENT_ID || '').trim()),
     });
   });
 
@@ -1243,39 +1257,156 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  app.post('/api/payments/create', async (req, res) => {
-    const caller = await verifyCallerIdentity(req.headers);
-    if (!caller.authenticated || !caller.userId) {
-      res.status(401).json({ error: 'Authentication required.' });
-      return;
+  async function handleInitiatePayment(req: express.Request, res: express.Response) {
+    try {
+      const caller = await verifyCallerIdentity(req.headers);
+      if (!caller.authenticated || !caller.userId) {
+        res.status(401).json({ ok: false, code: 'UNAUTHORIZED', error: 'Authentication required.' });
+        return;
+      }
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const accountNameHeader = req.headers['x-user-name'];
+      const emailHeader = req.headers['x-user-email'];
+      const result = await createPendingPayment({
+        userId: caller.userId,
+        amountUsd: body.amount ?? body.amountUsd ?? body.amount_usd,
+        currency: body.currency ?? 'USD',
+        method: body.method ?? 'KHQR',
+        accountName: Array.isArray(accountNameHeader) ? accountNameHeader[0] : accountNameHeader,
+        email: Array.isArray(emailHeader) ? emailHeader[0] : emailHeader,
+      });
+      if (!result.ok) {
+        res.status(result.status).json({
+          ok: false,
+          code: result.code,
+          error: result.error,
+        });
+        return;
+      }
+      res.status(201).json(result);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        code: 'PAYMENT_INITIATE_FAILED',
+        error: err instanceof Error ? err.message : 'Unable to initiate payment.',
+      });
     }
-    const body = (req.body ?? {}) as Record<string, unknown>;
-    const accountNameHeader = req.headers['x-user-name'];
-    const emailHeader = req.headers['x-user-email'];
-    const result = await createPendingPayment({
-      userId: caller.userId,
-      amountUsd: body.amountUsd ?? body.amount_usd,
-      method: body.method,
-      accountName: Array.isArray(accountNameHeader) ? accountNameHeader[0] : accountNameHeader,
-      email: Array.isArray(emailHeader) ? emailHeader[0] : emailHeader,
-    });
-    if (!result.ok) {
-      res.status(result.status).json({ error: result.error });
-      return;
+  }
+
+  app.post('/api/payments/initiate', handleInitiatePayment);
+  app.post('/api/payments/create', handleInitiatePayment);
+
+  app.get('/api/payments/status/:tranId', async (req, res) => {
+    try {
+      const caller = await verifyCallerIdentity(req.headers);
+      if (!caller.authenticated || !caller.userId) {
+        res.status(401).json({ ok: false, code: 'UNAUTHORIZED', error: 'Authentication required.' });
+        return;
+      }
+      const tranId = String(req.params.tranId || '').trim();
+      if (!tranId) {
+        res.status(400).json({ ok: false, code: 'INVALID_TRAN_ID', error: 'tranId is required.' });
+        return;
+      }
+      const result = await getPaymentStatusForOwner({
+        userId: caller.userId,
+        tranId,
+      });
+      res.status(result.status).json({
+        ...result,
+        paymentStatus: result.paymentStatus ?? 'PENDING',
+        alreadyProcessed: Boolean(result.alreadyProcessed),
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        code: 'PAYMENT_STATUS_ERROR',
+        error: err instanceof Error ? err.message : 'Unable to check payment status.',
+      });
     }
-    res.status(201).json(result);
   });
 
   app.post('/api/payments/webhook', async (req, res) => {
-    const rawBody = (req as express.Request & { rawBody?: Buffer }).rawBody;
-    const signatureHeader = req.headers['x-webhook-signature'];
-    const signature = Array.isArray(signatureHeader) ? signatureHeader[0] : signatureHeader;
-    if (!rawBody || !verifyWebhookSignature(rawBody, signature)) {
-      res.status(401).json({ ok: false, code: 'INVALID_SIGNATURE', error: 'Invalid webhook signature.' });
-      return;
+    try {
+      const rawBody = (req as express.Request & { rawBody?: Buffer }).rawBody;
+      const signatureHeader = req.headers['x-webhook-signature'];
+      const signature = Array.isArray(signatureHeader) ? signatureHeader[0] : signatureHeader;
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const tranId = String(
+        body.tran_id ?? body.tranId ?? body.unique_payment_id ?? body.uniquePaymentId ?? ''
+      ).trim();
+
+      const hasValidSignature = Boolean(
+        hasConfiguredWebhookSecret() && rawBody && verifyWebhookSignature(rawBody, signature)
+      );
+
+      if (hasValidSignature) {
+        // Signed server-to-server webhook path
+        const result = await processVerifiedPaymentWebhook(body);
+        res.status(result.status).json({
+          ...result,
+          alreadyProcessed: Boolean(result.alreadyProcessed),
+        });
+        return;
+      }
+
+      if (signature && hasConfiguredWebhookSecret()) {
+        res.status(401).json({
+          ok: false,
+          code: 'INVALID_SIGNATURE',
+          error: 'Invalid webhook signature.',
+        });
+        return;
+      }
+
+      if (isLiveGatewayConfigured()) {
+        // Unsigned gateway callback: NEVER trust client status/amount; always re-verify
+        // directly against ABA PayWay check-transaction-2 or Bakong check_transaction_by_md5.
+        if (!tranId) {
+          res.status(400).json({
+            ok: false,
+            code: 'INVALID_PAYLOAD',
+            error: 'tran_id is required.',
+          });
+          return;
+        }
+        const result = await verifyAndSettlePayment({
+          tranId,
+          allowGatewayQuery: true,
+        });
+        res.status(result.status).json({
+          ...result,
+          alreadyProcessed: Boolean(result.alreadyProcessed),
+        });
+        return;
+      }
+
+      if (isExplicitLiveProvider()) {
+        const readiness = getGatewayReadiness();
+        res.status(503).json({
+          ok: false,
+          code: 'GATEWAY_NOT_CONFIGURED',
+          provider: readiness.provider,
+          missingEnvVars: readiness.missingEnvVars,
+          error:
+            readiness.message ||
+            `${readiness.provider} verification credentials are not configured on the server.`,
+        });
+        return;
+      }
+
+      res.status(401).json({
+        ok: false,
+        code: 'INVALID_SIGNATURE',
+        error: 'Invalid or missing webhook signature.',
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        code: 'WEBHOOK_ERROR',
+        error: err instanceof Error ? err.message : 'Unable to process payment webhook.',
+      });
     }
-    const result = await processVerifiedPaymentWebhook((req.body ?? {}) as Record<string, unknown>);
-    res.status(result.status).json(result);
   });
 
   app.post('/api/payments/:uniquePaymentId/verify-sandbox', async (req, res) => {
@@ -1530,6 +1661,66 @@ async function startServer() {
       }
     }
   });
+
+  // ---------------------------------------------------------------------------
+  // Scoped JSON-only 404 handler for unknown /api/* routes (never returns HTML)
+  // ---------------------------------------------------------------------------
+  app.use('/api', (req, res) => {
+    res.status(404).json({
+      ok: false,
+      code: 'API_NOT_FOUND',
+      error: `API route not found: ${req.method} ${req.originalUrl}`,
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Global JSON error handler (malformed JSON SyntaxError, payload limits, 500s)
+  // ---------------------------------------------------------------------------
+  app.use(
+    (
+      err: Error & { status?: number; statusCode?: number; type?: string },
+      req: express.Request,
+      res: express.Response,
+      next: express.NextFunction
+    ) => {
+      if (res.headersSent) {
+        next(err);
+        return;
+      }
+
+      const isJsonSyntaxError =
+        err instanceof SyntaxError &&
+        (err.status === 400 || err.statusCode === 400 || err.type === 'entity.parse.failed');
+
+      const status = isJsonSyntaxError
+        ? 400
+        : err.type === 'entity.too.large'
+          ? 413
+          : Number(err.status || err.statusCode) || 500;
+
+      const isApiRoute = req.originalUrl.startsWith('/api');
+      if (isApiRoute || isJsonSyntaxError) {
+        res.status(status).json({
+          ok: false,
+          code: isJsonSyntaxError
+            ? 'MALFORMED_JSON'
+            : status === 413
+              ? 'PAYLOAD_TOO_LARGE'
+              : 'INTERNAL_ERROR',
+          error: isJsonSyntaxError
+            ? 'Malformed JSON request body.'
+            : status === 413
+              ? 'Request payload exceeds size limit.'
+              : status >= 500
+                ? 'Internal server error.'
+                : err.message || 'Request failed.',
+        });
+        return;
+      }
+
+      next(err);
+    }
+  );
 
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');

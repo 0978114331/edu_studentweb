@@ -44,7 +44,20 @@
     "verifiedSuccess": "Payment verified! +{credits} Credit added to your wallet.",
     "duplicateBlocked": "Duplicate webhook blocked — credits were already issued for this payment.",
     "invalidAmount": "Please enter a valid USD amount between $1 and $10,000.",
-    "createFailed": "Could not initiate payment. Please try again."
+    "createFailed": "Could not initiate payment. Please try again.",
+    "showQrButton": "Show KHQR",
+    "modalTitle": "Scan KHQR to Pay",
+    "modalSubtitle": "Open ABA Mobile, Bakong, or any KHQR banking app and scan the code below.",
+    "modalChecking": "Checking payment status every 3s...",
+    "modalExpiresIn": "Expires in {time}",
+    "modalExpired": "QR code expired. Please initiate a new payment.",
+    "modalTranId": "Transaction ID",
+    "modalPaidTitle": "Payment Confirmed!",
+    "modalClose": "Close",
+    "openCheckout": "Open Gateway Checkout",
+    "modalConfigTitle": "Gateway awaiting configuration",
+    "modalConfigBody": "Live KHQR verification is paused until the required server credentials are configured. Do not transfer real funds yet.",
+    "modalMissingVars": "Missing configuration: {vars}"
   },
   "account": {
     "title": "Account",

@@ -63,6 +63,7 @@ import EverydayToolDialog, {
   type EverydayToolId,
 } from '@/components/everyday-tools/EverydayToolDialog';
 import InvoiceModal from '@/components/InvoiceModal';
+import KhqrPaymentModal from '@/components/KhqrPaymentModal';
 
 type DashboardTab = 'topup' | 'account' | 'free' | 'pro' | 'settings';
 
@@ -206,6 +207,7 @@ export default function DashboardPage() {
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('KHQR');
   const [creatingPayment, setCreatingPayment] = useState(false);
   const [latestPendingPayment, setLatestPendingPayment] = useState<PendingPayment | null>(null);
+  const [activeKhqrPayment, setActiveKhqrPayment] = useState<PendingPayment | null>(null);
   const [verifyingPaymentId, setVerifyingPaymentId] = useState<string | null>(null);
 
   // Pro tool usage loading
@@ -353,6 +355,31 @@ export default function DashboardPage() {
     [effectiveTopUpAmount, creditPerUsd]
   );
 
+  const handleKhqrPaid = useCallback(
+    (result: { balance?: number; credit?: number; creditsAdded?: number }) => {
+      if (typeof result.balance === 'number') setBalanceUsd(result.balance);
+      if (typeof result.credit === 'number') setCredit(result.credit);
+      setLatestPendingPayment(null);
+      setPendingPayments((prev) =>
+        activeKhqrPayment
+          ? prev.filter(
+              (p) =>
+                p.uniquePaymentId !== activeKhqrPayment.uniquePaymentId &&
+                p.tran_id !== activeKhqrPayment.tran_id
+            )
+          : prev
+      );
+      showToast({
+        title: formatTemplate(dict.topup.verifiedSuccess, {
+          credits: (result.creditsAdded ?? activeKhqrPayment?.credits ?? 0).toLocaleString(),
+        }),
+        variant: 'success',
+      });
+      void loadWallet(1);
+    },
+    [activeKhqrPayment, dict.topup.verifiedSuccess, loadWallet, showToast]
+  );
+
   if (loading) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50 dark:bg-[#0B1220]">
@@ -482,6 +509,7 @@ export default function DashboardPage() {
         method: paymentMethod,
       });
       setLatestPendingPayment(res.payment);
+      setActiveKhqrPayment(res.payment);
       setSandboxAvailable(res.sandboxAvailable);
       setBalanceUsd(res.balance);
       setCredit(res.credit);
@@ -523,6 +551,7 @@ export default function DashboardPage() {
           variant: 'success',
         });
         setLatestPendingPayment(null);
+        setActiveKhqrPayment(null);
       } else {
         showToast({ title: res.message, variant: 'info' });
       }
@@ -940,25 +969,36 @@ export default function DashboardPage() {
                           </div>
                         </div>
 
-                        {sandboxAvailable && (
+                        <div className="flex flex-wrap items-center gap-2">
                           <button
                             type="button"
-                            disabled={verifyingPaymentId === payment.uniquePaymentId}
-                            onClick={() => handleVerifySandbox(payment.uniquePaymentId)}
-                            className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white transition hover:bg-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-400/50 disabled:opacity-60"
+                            onClick={() => setActiveKhqrPayment(payment)}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-[#E1232E] px-3.5 py-2 text-xs font-bold text-white transition hover:bg-[#c81e28] focus:outline-none focus:ring-2 focus:ring-[#E1232E]/50"
                           >
-                            {verifyingPaymentId === payment.uniquePaymentId ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            ) : (
-                              <CheckCircle2 className="h-3.5 w-3.5" />
-                            )}
-                            <span>
-                              {verifyingPaymentId === payment.uniquePaymentId
-                                ? dict.topup.verifying
-                                : dict.topup.verifySandbox}
-                            </span>
+                            <QrCode className="h-3.5 w-3.5" />
+                            <span>{dict.topup.showQrButton}</span>
                           </button>
-                        )}
+
+                          {sandboxAvailable && (
+                            <button
+                              type="button"
+                              disabled={verifyingPaymentId === payment.uniquePaymentId}
+                              onClick={() => handleVerifySandbox(payment.uniquePaymentId)}
+                              className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white transition hover:bg-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-400/50 disabled:opacity-60"
+                            >
+                              {verifyingPaymentId === payment.uniquePaymentId ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                              )}
+                              <span>
+                                {verifyingPaymentId === payment.uniquePaymentId
+                                  ? dict.topup.verifying
+                                  : dict.topup.verifySandbox}
+                              </span>
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
                   ))}
@@ -1580,6 +1620,17 @@ export default function DashboardPage() {
         customerName={displayedName}
         customerEmail={userEmail}
         onClose={() => setActiveInvoice(null)}
+      />
+      <KhqrPaymentModal
+        payment={activeKhqrPayment}
+        authHeaders={authHeaders}
+        sandboxAvailable={sandboxAvailable}
+        verifyingSandbox={Boolean(
+          activeKhqrPayment && verifyingPaymentId === activeKhqrPayment.uniquePaymentId
+        )}
+        onVerifySandbox={handleVerifySandbox}
+        onPaid={handleKhqrPaid}
+        onClose={() => setActiveKhqrPayment(null)}
       />
     </div>
   );
