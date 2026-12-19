@@ -76,6 +76,7 @@ import {
   getGatewayReadiness,
   isExplicitLiveProvider,
   isLiveGatewayConfigured,
+  resolvePayWayReturnUrl,
 } from './server/paymentGateway.ts';
 import { createRateLimiter, extractClientIp } from './server/rateLimit.ts';
 import { getCachedPublicSiteStats } from './server/statsStore.ts';
@@ -156,6 +157,9 @@ async function startServer() {
       paymentProvider: gatewayReadiness.provider,
       paymentGatewayConfigured: gatewayReadiness.configured,
       paymentMissingEnvVars: gatewayReadiness.missingEnvVars,
+      paymentGatewayMessage: gatewayReadiness.message,
+      paywayCallbackPath: '/api/payments/payway/callback',
+      paywayReturnUrlConfigured: Boolean(resolvePayWayReturnUrl()),
       webhookSecretConfigured: hasConfiguredWebhookSecret(),
       googleClientConfigured: Boolean((process.env.VITE_GOOGLE_CLIENT_ID || '').trim()),
     });
@@ -1408,6 +1412,72 @@ async function startServer() {
       });
     }
   });
+
+  // Dedicated ABA PayWay return_url callback route.
+  // NEVER trusts client/callback status or amount — always re-verifies server-to-server
+  // against PayWay /api/payment-gateway/v1/payments/check-transaction-2 before crediting.
+  async function handlePayWayCallback(req: express.Request, res: express.Response) {
+    try {
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const query = (req.query && typeof req.query === 'object' ? req.query : {}) as Record<string, unknown>;
+      const tranId = String(
+        body.tran_id ?? body.tranId ?? query.tran_id ?? query.tranId ?? ''
+      ).trim();
+
+      if (!tranId) {
+        res.status(400).json({
+          ok: false,
+          code: 'INVALID_PAYLOAD',
+          error: 'tran_id is required on PayWay callback.',
+        });
+        return;
+      }
+
+      const readiness = getGatewayReadiness();
+      if (readiness.provider === 'payway' && !readiness.configured) {
+        res.status(503).json({
+          ok: false,
+          code: 'GATEWAY_NOT_CONFIGURED',
+          provider: 'payway',
+          missingEnvVars: readiness.missingEnvVars,
+          error: readiness.message || 'ABA PayWay credentials are not configured on the server.',
+        });
+        return;
+      }
+
+      const result = await verifyAndSettlePayment({
+        tranId,
+        allowGatewayQuery: true,
+      });
+
+      if (req.method === 'GET') {
+        const accept = String(req.headers.accept || '');
+        if (accept.includes('text/html') && !accept.includes('application/json')) {
+          const target = `/dashboard?tab=topup&tran_id=${encodeURIComponent(tranId)}&status=${encodeURIComponent(result.paymentStatus || 'PENDING')}`;
+          res.redirect(302, target);
+          return;
+        }
+      }
+
+      res.status(result.status).json({
+        ...result,
+        alreadyProcessed: Boolean(result.alreadyProcessed),
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        code: 'PAYWAY_CALLBACK_ERROR',
+        error: err instanceof Error ? err.message : 'Unable to process PayWay callback.',
+      });
+    }
+  }
+
+  app.post(
+    '/api/payments/payway/callback',
+    express.urlencoded({ extended: false, limit: '1mb' }),
+    handlePayWayCallback
+  );
+  app.get('/api/payments/payway/callback', handlePayWayCallback);
 
   app.post('/api/payments/:uniquePaymentId/verify-sandbox', async (req, res) => {
     const caller = await verifyCallerIdentity(req.headers);

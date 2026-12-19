@@ -72,14 +72,14 @@ export default function AuthPage({ mode }: AuthShellProps) {
 
   const isSignup = mode === 'signup';
   const isKm = lang === 'km';
-  const googleClientId = (
-    (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_GOOGLE_CLIENT_ID ?? ''
-  ).trim();
+  const googleClientId = (import.meta.env.VITE_GOOGLE_CLIENT_ID ?? '').trim();
+  const hasValidGoogleClientId = /\.apps\.googleusercontent\.com$/i.test(googleClientId);
   const isAiStudioPreviewHost =
     typeof window !== 'undefined' && /^ais-(dev|pre)-/i.test(window.location.hostname);
   const useDirectGoogleGis = Boolean(
-    isSupabaseConfigured && googleClientId && !isAiStudioPreviewHost && !gisFailed
+    isSupabaseConfigured && hasValidGoogleClientId && !isAiStudioPreviewHost && !gisFailed
   );
+  const canUseGoogleSignIn = Boolean(isSupabaseConfigured || hasValidGoogleClientId);
 
   useEffect(() => {
     if (passwordRecovery) {
@@ -636,8 +636,8 @@ export default function AuthPage({ mode }: AuthShellProps) {
                       type="button"
                       data-testid="auth-google-btn"
                       onClick={handleGoogle}
-                      disabled={googleLoading || !googleClientId}
-                      aria-disabled={!googleClientId}
+                      disabled={googleLoading || !canUseGoogleSignIn}
+                      aria-disabled={!canUseGoogleSignIn}
                       className="btn-outline w-full min-h-[44px] disabled:cursor-not-allowed disabled:opacity-55"
                     >
                       {googleLoading ? (
@@ -652,11 +652,11 @@ export default function AuthPage({ mode }: AuthShellProps) {
                       )}
                       <span>{t('auth.googleEdu')}</span>
                     </button>
-                    {!googleClientId && (
+                    {!canUseGoogleSignIn && (
                       <p className="mt-1.5 text-center text-[11px] text-slate-400 dark:text-slate-500">
                         {isKm
-                          ? 'ការចូលជាមួយ Google ត្រូវបានផ្អាកបណ្តោះអាសន្នរហូតដល់កំណត់ VITE_GOOGLE_CLIENT_ID។'
-                          : 'Google Sign-In is temporarily unavailable until VITE_GOOGLE_CLIENT_ID is configured.'}
+                          ? 'ការចូលជាមួយ Google ត្រូវការ VITE_GOOGLE_CLIENT_ID (*.apps.googleusercontent.com)។'
+                          : 'Google Sign-In requires a valid VITE_GOOGLE_CLIENT_ID (*.apps.googleusercontent.com).'}
                       </p>
                     )}
                   </div>

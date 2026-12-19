@@ -17,11 +17,13 @@ import {
   verifyWebhookSignature,
 } from './walletStore.ts';
 import {
+  buildPayWayPurchasePayload,
   computeCrc16Ccitt,
   computePayWayHash,
   formatPayWayReqTime,
   generateDynamicKhqr,
   getGatewayReadiness,
+  resolvePayWayReturnUrl,
 } from './paymentGateway.ts';
 
 describe('walletStore', () => {
@@ -409,6 +411,60 @@ describe('walletStore', () => {
         if (v === undefined) delete process.env[k];
         else process.env[k] = v;
       }
+    }
+  });
+
+  it('builds exact ABA PayWay v1 24-field HMAC-SHA512 Base64 hash, Base64 return_url, and guards against /payments/purchase return URL', () => {
+    const savedAppUrl = process.env.APP_URL;
+    try {
+      process.env.APP_URL = 'https://edu.example.com';
+
+      // Rejects mistakenly pointing return_url to PayWay's purchase endpoint
+      assert.equal(
+        resolvePayWayReturnUrl('https://checkout-sandbox.payway.com.kh/api/payment-gateway/v1/payments/purchase'),
+        'https://edu.example.com/api/payments/payway/callback'
+      );
+      // Preserves valid merchant backend callback URL
+      assert.equal(
+        resolvePayWayReturnUrl('https://edu.example.com/api/payments/payway/callback'),
+        'https://edu.example.com/api/payments/payway/callback'
+      );
+
+      const itemsBase64 = Buffer.from(
+        JSON.stringify([{ name: 'EDU Credit Top-Up', quantity: 1, price: 5 }]),
+        'utf8'
+      ).toString('base64');
+      const returnUrlPlain = 'https://edu.example.com/api/payments/payway/callback';
+      const expectedReturnUrlB64 = Buffer.from(returnUrlPlain, 'utf8').toString('base64');
+
+      const built = buildPayWayPurchasePayload({
+        reqTime: '20261219120000',
+        merchantId: 'ec123456',
+        apiKey: 'sandbox-api-key',
+        tranId: 'EDU5TEST001',
+        amount: '5.00',
+        itemsBase64,
+        firstname: 'Sopheak',
+        email: 'sopheak@example.com',
+        paymentOption: 'abapay_khqr',
+        returnUrlPlain,
+        currency: 'USD',
+        lifetimeMinutes: 10,
+      });
+
+      assert.equal(built.fields.return_url, expectedReturnUrlB64);
+      assert.equal(built.fields.type, 'purchase');
+      assert.equal(built.fields.payment_option, 'abapay_khqr');
+      assert.equal(built.fields.amount, '5.00');
+      assert.equal(built.fields.currency, 'USD');
+
+      const expectedHashInput =
+        `20261219120000ec123456EDU5TEST0015.00${itemsBase64}Sopheaksopheak@example.compurchaseabapay_khqr${expectedReturnUrlB64}USD10`;
+      assert.equal(built.hashInput, expectedHashInput);
+      assert.equal(built.hash, computePayWayHash(expectedHashInput, 'sandbox-api-key'));
+    } finally {
+      if (savedAppUrl === undefined) delete process.env.APP_URL;
+      else process.env.APP_URL = savedAppUrl;
     }
   });
 });

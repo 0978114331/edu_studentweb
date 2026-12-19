@@ -136,13 +136,17 @@ export function getGatewayReadiness(): GatewayReadiness {
     if (!cfg.paywayMerchantId) missingEnvVars.push('PAYWAY_MERCHANT_ID');
     if (!cfg.paywayApiKey) missingEnvVars.push('PAYWAY_API_KEY');
     const configured = missingEnvVars.length === 0;
+    const rawReturnUrl = cfg.paywayReturnUrl;
+    const returnUrlMisconfigured = /\/payments\/purchase(\/|$|\?)/i.test(rawReturnUrl);
     return {
       provider: 'payway',
       explicitProvider,
       configured,
       missingEnvVars,
       message: configured
-        ? null
+        ? returnUrlMisconfigured
+          ? 'PAYWAY_RETURN_URL should point to your backend /api/payments/payway/callback route, not PayWay /payments/purchase.'
+          : null
         : `ABA PayWay is awaiting configuration (${missingEnvVars.join(', ')}).`,
     };
   }
@@ -181,6 +185,141 @@ export function formatPayWayReqTime(date: Date = new Date()): string {
  */
 export function computePayWayHash(rawString: string, apiKey: string): string {
   return crypto.createHmac('sha512', apiKey).update(rawString, 'utf8').digest('base64');
+}
+
+/**
+ * Resolves the merchant callback URL for ABA PayWay return_url.
+ * Guards against accidentally pointing return_url at PayWay's own /payments/purchase endpoint.
+ */
+export function resolvePayWayReturnUrl(rawReturnUrl?: string): string {
+  const candidate = (rawReturnUrl ?? process.env.PAYWAY_RETURN_URL ?? '').trim();
+  const isValidHttp = /^https?:\/\//i.test(candidate);
+  const pointsToPayWayPurchase = /\/payments\/purchase(\/|$|\?)/i.test(candidate);
+  if (isValidHttp && !pointsToPayWayPurchase) {
+    return candidate;
+  }
+  const appUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+  if (/^https?:\/\//i.test(appUrl)) {
+    return `${appUrl}/api/payments/payway/callback`;
+  }
+  return '';
+}
+
+export interface PayWayPurchaseFields {
+  req_time: string;
+  merchant_id: string;
+  tran_id: string;
+  amount: string;
+  items: string;
+  shipping: string;
+  firstname: string;
+  lastname: string;
+  email: string;
+  phone: string;
+  type: string;
+  payment_option: string;
+  return_url: string;
+  cancel_url: string;
+  continue_success_url: string;
+  return_deeplink: string;
+  currency: string;
+  custom_fields: string;
+  return_params: string;
+  payout: string;
+  lifetime: string;
+  additional_params: string;
+  google_pay_token: string;
+  skip_success_page: string;
+  hash: string;
+}
+
+/**
+ * Builds the official ABA PayWay API v1 /payments/purchase form payload and
+ * HMAC-SHA512 Base64 hash in the exact 24-field specification order.
+ */
+export function buildPayWayPurchasePayload(params: {
+  reqTime: string;
+  merchantId: string;
+  apiKey: string;
+  tranId: string;
+  amount: string;
+  itemsBase64: string;
+  firstname: string;
+  email: string;
+  paymentOption: string;
+  returnUrlPlain: string;
+  currency: 'USD' | 'KHR';
+  lifetimeMinutes?: number;
+}): { fields: PayWayPurchaseFields; hashInput: string; hash: string } {
+  const returnUrlBase64 = params.returnUrlPlain
+    ? Buffer.from(params.returnUrlPlain, 'utf8').toString('base64')
+    : '';
+  const lifetime =
+    typeof params.lifetimeMinutes === 'number' && params.lifetimeMinutes > 0
+      ? String(Math.round(params.lifetimeMinutes))
+      : '';
+
+  const fields: Omit<PayWayPurchaseFields, 'hash'> = {
+    req_time: params.reqTime,
+    merchant_id: params.merchantId,
+    tran_id: params.tranId,
+    amount: params.amount,
+    items: params.itemsBase64,
+    shipping: '',
+    firstname: params.firstname.slice(0, 40),
+    lastname: '',
+    email: params.email.slice(0, 120),
+    phone: '',
+    type: 'purchase',
+    payment_option: params.paymentOption,
+    return_url: returnUrlBase64,
+    cancel_url: '',
+    continue_success_url: '',
+    return_deeplink: '',
+    currency: params.currency,
+    custom_fields: '',
+    return_params: '',
+    payout: '',
+    lifetime,
+    additional_params: '',
+    google_pay_token: '',
+    skip_success_page: '',
+  };
+
+  // Exact ABA PayWay v1 /api/payment-gateway/v1/payments/purchase hash field order:
+  const hashInput = [
+    fields.req_time,
+    fields.merchant_id,
+    fields.tran_id,
+    fields.amount,
+    fields.items,
+    fields.shipping,
+    fields.firstname,
+    fields.lastname,
+    fields.email,
+    fields.phone,
+    fields.type,
+    fields.payment_option,
+    fields.return_url,
+    fields.cancel_url,
+    fields.continue_success_url,
+    fields.return_deeplink,
+    fields.currency,
+    fields.custom_fields,
+    fields.return_params,
+    fields.payout,
+    fields.lifetime,
+    fields.additional_params,
+    fields.google_pay_token,
+    fields.skip_success_page,
+  ].join('');
+
+  const hash = computePayWayHash(hashInput, params.apiKey);
+  return {
+    fields: { ...fields, hash },
+    hashInput,
+    hash,
+  };
 }
 
 function tlv(id: string, value: string): string {
@@ -329,32 +468,38 @@ export async function initiateGatewayPayment(params: {
 
   if (cfg.provider === 'payway') {
     const reqTime = formatPayWayReqTime();
-    const amountStr = params.currency === 'KHR' ? String(Math.round(params.amount)) : params.amount.toFixed(2);
-    const items = Buffer.from(
-      JSON.stringify([
-        { name: 'EDU Credit Top-Up', quantity: 1, price: Number(amountStr) },
-      ])
+    const amountStr =
+      params.currency === 'KHR' ? String(Math.round(params.amount)) : params.amount.toFixed(2);
+    const itemsBase64 = Buffer.from(
+      JSON.stringify([{ name: 'EDU Credit Top-Up', quantity: 1, price: Number(amountStr) }]),
+      'utf8'
     ).toString('base64');
-    const paymentOption =
-      params.method === 'Visa' ? 'cards' : 'abapay_khqr';
-    const hashInput = `${reqTime}${cfg.paywayMerchantId}${params.tranId}${amountStr}${items}${params.currency}${paymentOption}`;
-    const hash = computePayWayHash(hashInput, cfg.paywayApiKey);
+    const paymentOption = params.method === 'Visa' ? 'cards' : 'abapay_khqr';
+    const returnUrlPlain = resolvePayWayReturnUrl(cfg.paywayReturnUrl);
+
+    const { fields } = buildPayWayPurchasePayload({
+      reqTime,
+      merchantId: cfg.paywayMerchantId,
+      apiKey: cfg.paywayApiKey,
+      tranId: params.tranId,
+      amount: amountStr,
+      itemsBase64,
+      firstname: params.userName || 'Student',
+      email: params.userEmail || '',
+      paymentOption,
+      returnUrlPlain,
+      currency: params.currency,
+      lifetimeMinutes: 10,
+    });
+
+    const form = new URLSearchParams();
+    for (const [key, value] of Object.entries(fields)) {
+      if (value !== '') {
+        form.append(key, value);
+      }
+    }
 
     try {
-      const form = new URLSearchParams({
-        req_time: reqTime,
-        merchant_id: cfg.paywayMerchantId,
-        tran_id: params.tranId,
-        amount: amountStr,
-        items,
-        currency: params.currency,
-        payment_option: paymentOption,
-        firstname: (params.userName || 'Student').slice(0, 40),
-        email: (params.userEmail || '').slice(0, 120),
-        return_url: cfg.paywayReturnUrl,
-        hash,
-      });
-
       const res = await fetch(`${cfg.paywayBaseUrl}/api/payment-gateway/v1/payments/purchase`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -365,24 +510,40 @@ export async function initiateGatewayPayment(params: {
       const contentType = res.headers.get('content-type') || '';
       if (contentType.includes('application/json')) {
         const json = (await res.json()) as Record<string, unknown>;
+        const statusObj =
+          json.status && typeof json.status === 'object'
+            ? (json.status as { code?: unknown; message?: unknown })
+            : null;
+        const statusCode = statusObj?.code !== undefined ? String(statusObj.code) : '';
+        const statusMessage =
+          typeof statusObj?.message === 'string' && statusObj.message.trim()
+            ? statusObj.message.trim()
+            : typeof json.description === 'string' && json.description.trim()
+              ? json.description.trim()
+              : null;
+        const isPayWayError = statusCode !== '' && statusCode !== '00' && statusCode !== '0';
+
         const qrString =
           typeof json.qrString === 'string' && json.qrString.trim().length > 0
             ? json.qrString.trim()
             : fallbackKhqr?.qrString ?? null;
         const checkoutUrl =
-          typeof json.abapay_deeplink === 'string'
-            ? json.abapay_deeplink
-            : typeof json.checkout_qr_url === 'string'
-              ? json.checkout_qr_url
+          typeof json.abapay_deeplink === 'string' && json.abapay_deeplink.trim()
+            ? json.abapay_deeplink.trim()
+            : typeof json.checkout_qr_url === 'string' && json.checkout_qr_url.trim()
+              ? json.checkout_qr_url.trim()
               : null;
+
         return {
           provider: 'payway',
-          configured: true,
+          configured: !isPayWayError || Boolean(qrString || checkoutUrl),
           missingEnvVars: [],
-          message: null,
-          qrString,
+          message: isPayWayError
+            ? `PayWay Sandbox responded (${statusCode}): ${statusMessage || 'Request rejected.'}`
+            : null,
+          qrString: isPayWayError ? null : qrString,
           checkoutUrl,
-          qrMd5: qrString ? computeKhqrMd5(qrString) : null,
+          qrMd5: !isPayWayError && qrString ? computeKhqrMd5(qrString) : null,
           raw: json,
         };
       }
@@ -390,18 +551,21 @@ export async function initiateGatewayPayment(params: {
         provider: 'payway',
         configured: true,
         missingEnvVars: [],
-        message: null,
+        message: readiness.message,
         qrString: fallbackKhqr?.qrString ?? null,
-        checkoutUrl: `${cfg.paywayBaseUrl}/api/payment-gateway/v1/payments/purchase`,
+        checkoutUrl: null,
         qrMd5: fallbackKhqr?.qrMd5 ?? null,
         raw: { status: res.status },
       };
-    } catch {
+    } catch (err) {
       return {
         provider: 'payway',
         configured: true,
         missingEnvVars: [],
-        message: 'Unable to reach PayWay purchase endpoint right now.',
+        message:
+          err instanceof Error
+            ? `Unable to reach PayWay purchase endpoint: ${err.message}`
+            : 'Unable to reach PayWay purchase endpoint right now.',
         qrString: fallbackKhqr?.qrString ?? null,
         checkoutUrl: null,
         qrMd5: fallbackKhqr?.qrMd5 ?? null,

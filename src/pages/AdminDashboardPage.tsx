@@ -2960,13 +2960,13 @@ export default function AdminDashboardPage() {
                     <div className="flex justify-between py-2 border-b border-slate-100 dark:border-slate-800">
                       <span>{lang === 'km' ? 'ឈ្មោះ EDU ពេលចូល Google' : 'Google EDU Branded Login'}</span>
                       <span className="font-semibold text-slate-700 dark:text-slate-200">
-                        {(import.meta as { env?: Record<string, string | undefined> }).env?.VITE_GOOGLE_CLIENT_ID
+                        {/\.apps\.googleusercontent\.com$/i.test((import.meta.env.VITE_GOOGLE_CLIENT_ID ?? '').trim())
                           ? lang === 'km'
                             ? 'បើកដំណើរការផ្ទាល់ (EDU)'
                             : 'Direct GIS Active (EDU)'
                           : lang === 'km'
-                            ? 'កំណត់ VITE_GOOGLE_CLIENT_ID'
-                            : 'Set VITE_GOOGLE_CLIENT_ID'}
+                            ? 'កំណត់ VITE_GOOGLE_CLIENT_ID (*.apps.googleusercontent.com)'
+                            : 'Set OAuth Client ID (*.apps.googleusercontent.com)'}
                       </span>
                     </div>
                     <div className="flex justify-between py-2">
