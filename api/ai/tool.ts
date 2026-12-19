@@ -2,13 +2,13 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { getToolSystemInstruction, mapGeminiError } from '../_lib/aiPrompts';
 import {
   hasBinaryPdfAttachment,
+  hasCodingIntent,
   resolvePreferredEngine,
   resolveProviderOrder,
 } from '../_lib/aiRouter';
 import { isAnthropicConfigured, runAnthropicPrompt } from '../_lib/anthropic';
 import { isGeminiConfigured, runToolPrompt } from '../_lib/gemini';
 import {
-  buildResilientProviderOrder,
   collaborateMeetingReportSynthesis,
   runResilientTextEngines,
 } from '../_lib/multiAiCollab';
@@ -96,11 +96,13 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       return;
     }
 
+    const isCoding = hasCodingIntent(input, slug);
     const order = resolveProviderOrder({
       slug,
       settings: perm.settings,
       configured: { gemini: geminiReady, openai: openAiReady, anthropic: anthropicReady },
       hasPdf,
+      isCoding,
     });
 
     if (order.length === 0) {
@@ -156,6 +158,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       slug,
       settings: perm.settings,
       hasPdf,
+      isCoding,
     });
 
     if (slug === 'ai-voice-report' && !hasAttachments && perm.settings.autoFailover !== false) {
@@ -176,13 +179,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       return;
     }
 
-    const finalOrder =
-      perm.settings.autoFailover === false
-        ? order.slice(0, 1)
-        : buildResilientProviderOrder(preferredEngine, status);
-
     const result = await runResilientTextEngines({
-      order: finalOrder.length > 0 ? finalOrder : order,
+      order,
       systemInstruction,
       input,
       runners,

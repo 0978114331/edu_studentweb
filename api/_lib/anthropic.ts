@@ -18,10 +18,12 @@ export function isAnthropicConfigured(): boolean {
   return Boolean(key && key !== 'undefined' && key !== 'null');
 }
 
-const DEFAULT_CLAUDE_MODELS = [
+export const DEFAULT_CLAUDE_MODELS = [
+  'claude-sonnet-4-5-20250929',
   'claude-sonnet-4-20250514',
-  'claude-3-5-sonnet-latest',
-  'claude-3-5-haiku-latest',
+  'claude-3-7-sonnet-20250219',
+  'claude-haiku-4-5-20251001',
+  'claude-3-5-haiku-20241022',
 ] as const;
 
 type AnthropicContentBlock =
@@ -223,6 +225,16 @@ function parseAnthropicError(status: number, bodyText: string): AnthropicRequest
       'ANTHROPIC_RATE_LIMIT'
     );
   }
+  if (status === 529 || upper.includes('OVERLOADED')) {
+    return new AnthropicRequestError(
+      'Claude API is temporarily busy. Please try again in a moment.',
+      503,
+      'ANTHROPIC_OVERLOADED'
+    );
+  }
+  if (status === 400 && (upper.includes('MODEL') || upper.includes('MAX_TOKENS'))) {
+    return new AnthropicRequestError(msg, 400, 'ANTHROPIC_MODEL_NOT_FOUND');
+  }
   return new AnthropicRequestError(msg, status >= 400 ? status : 500, 'ANTHROPIC_ERROR');
 }
 
@@ -230,6 +242,7 @@ function isRetryableClaudeError(err: AnthropicRequestError): boolean {
   return (
     err.code === 'ANTHROPIC_MODEL_NOT_FOUND' ||
     err.code === 'ANTHROPIC_RATE_LIMIT' ||
+    err.code === 'ANTHROPIC_OVERLOADED' ||
     err.code === 'ANTHROPIC_EMPTY' ||
     err.code === 'ANTHROPIC_TIMEOUT' ||
     err.status === 429 ||
@@ -266,12 +279,12 @@ export async function runAnthropicPrompt(params: {
         },
         body: JSON.stringify({
           model,
-          max_tokens: params.maxTokens ?? 4096,
-          temperature: 0.25,
+          max_tokens: params.maxTokens ?? 8192,
+          temperature: 0.2,
           system: params.systemInstruction,
           messages: [{ role: 'user', content }],
         }),
-        signal: AbortSignal.timeout(20_000),
+        signal: AbortSignal.timeout(45_000),
       });
 
       if (!res.ok) {
@@ -335,12 +348,12 @@ export async function runAnthropicConversation(params: {
         },
         body: JSON.stringify({
           model,
-          max_tokens: params.maxTokens ?? 4096,
-          temperature: 0.25,
+          max_tokens: params.maxTokens ?? 8192,
+          temperature: 0.2,
           system: params.systemInstruction,
           messages: formatted,
         }),
-        signal: AbortSignal.timeout(20_000),
+        signal: AbortSignal.timeout(45_000),
       });
 
       if (!res.ok) {
@@ -396,7 +409,10 @@ export async function* streamAnthropicConversation(params: {
   for (const model of candidateModels) {
     let yieldedAny = false;
     let pendingWhitespace = '';
+    let connectTimer: ReturnType<typeof setTimeout> | undefined;
     try {
+      const connectController = new AbortController();
+      connectTimer = setTimeout(() => connectController.abort(), 22_000);
       const res = await fetch('https://api.anthropic.com/v1/messages', {
         method: 'POST',
         headers: {
@@ -406,14 +422,16 @@ export async function* streamAnthropicConversation(params: {
         },
         body: JSON.stringify({
           model,
-          max_tokens: params.maxTokens ?? 4096,
-          temperature: 0.25,
+          max_tokens: params.maxTokens ?? 8192,
+          temperature: 0.2,
           system: params.systemInstruction,
           messages: formatted,
           stream: true,
         }),
-        signal: AbortSignal.timeout(18_000),
+        signal: connectController.signal,
       });
+      clearTimeout(connectTimer);
+      connectTimer = undefined;
 
       if (!res.ok) {
         const errText = await res.text().catch(() => '');
@@ -434,60 +452,93 @@ export async function* streamAnthropicConversation(params: {
       let buffer = '';
       let streamDone = false;
 
+      const parseSseLine = (rawLine: string): { delta?: string; done?: boolean } => {
+        const line = rawLine.trim();
+        if (!line.startsWith('data:')) return {};
+        const dataStr = line.slice(5).trim();
+        if (!dataStr || dataStr === '[DONE]') return {};
+
+        try {
+          const parsed = JSON.parse(dataStr) as {
+            type?: string;
+            delta?: { type?: string; text?: string };
+            error?: { message?: string; type?: string };
+          };
+          if (parsed.type === 'message_stop') {
+            return { done: true };
+          }
+          if (parsed.type === 'error' && parsed.error?.message) {
+            throw new AnthropicRequestError(
+              parsed.error.message,
+              502,
+              parsed.error.type === 'overloaded_error' ? 'ANTHROPIC_OVERLOADED' : 'ANTHROPIC_ERROR'
+            );
+          }
+          if (
+            parsed.type === 'content_block_delta' &&
+            parsed.delta?.type === 'text_delta' &&
+            typeof parsed.delta.text === 'string' &&
+            parsed.delta.text.length > 0
+          ) {
+            return { delta: parsed.delta.text };
+          }
+        } catch (innerErr) {
+          if (innerErr instanceof AnthropicRequestError) {
+            throw innerErr;
+          }
+        }
+        return {};
+      };
+
       while (!streamDone) {
         const { done, value } = await withReadTimeout(
           reader.read(),
-          18_000,
+          25_000,
           `Anthropic stream (${model})`
         );
-        if (done) break;
+        if (done) {
+          if (buffer.trim()) {
+            const { delta } = parseSseLine(buffer);
+            if (delta) {
+              if (!yieldedAny) {
+                if (delta.trim()) {
+                  yieldedAny = true;
+                  const firstChunk = pendingWhitespace + delta;
+                  pendingWhitespace = '';
+                  yield firstChunk;
+                } else {
+                  pendingWhitespace += delta;
+                }
+              } else {
+                yield delta;
+              }
+            }
+          }
+          break;
+        }
         buffer += decoder.decode(value, { stream: true });
 
         const lines = buffer.split(/\r?\n/);
         buffer = lines.pop() ?? '';
 
         for (const rawLine of lines) {
-          const line = rawLine.trim();
-          if (!line.startsWith('data:')) continue;
-          const dataStr = line.slice(5).trim();
-          if (!dataStr || dataStr === '[DONE]') continue;
-
-          try {
-            const parsed = JSON.parse(dataStr) as {
-              type?: string;
-              delta?: { type?: string; text?: string };
-              error?: { message?: string; type?: string };
-            };
-            if (parsed.type === 'message_stop') {
-              streamDone = true;
-              break;
-            }
-            if (parsed.type === 'error' && parsed.error?.message) {
-              throw new AnthropicRequestError(parsed.error.message, 502, 'ANTHROPIC_ERROR');
-            }
-            if (
-              parsed.type === 'content_block_delta' &&
-              parsed.delta?.type === 'text_delta' &&
-              typeof parsed.delta.text === 'string' &&
-              parsed.delta.text.length > 0
-            ) {
-              const delta = parsed.delta.text;
-              if (!yieldedAny) {
-                if (!delta.trim()) {
-                  pendingWhitespace += delta;
-                  continue;
-                }
-                yieldedAny = true;
-                const firstChunk = pendingWhitespace + delta;
-                pendingWhitespace = '';
-                yield firstChunk;
-              } else {
-                yield delta;
+          const { delta, done: isStop } = parseSseLine(rawLine);
+          if (isStop) {
+            streamDone = true;
+            break;
+          }
+          if (delta) {
+            if (!yieldedAny) {
+              if (!delta.trim()) {
+                pendingWhitespace += delta;
+                continue;
               }
-            }
-          } catch (innerErr) {
-            if (innerErr instanceof AnthropicRequestError) {
-              throw innerErr;
+              yieldedAny = true;
+              const firstChunk = pendingWhitespace + delta;
+              pendingWhitespace = '';
+              yield firstChunk;
+            } else {
+              yield delta;
             }
           }
         }
@@ -498,6 +549,7 @@ export async function* streamAnthropicConversation(params: {
       }
       lastErr = new AnthropicRequestError(`Anthropic (${model}) returned an empty stream.`, 502, 'ANTHROPIC_EMPTY');
     } catch (err) {
+      if (connectTimer) clearTimeout(connectTimer);
       lastErr = err;
       if (yieldedAny) {
         throw err;

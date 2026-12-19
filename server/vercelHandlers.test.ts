@@ -252,3 +252,101 @@ test('Vercel /api/stats handler responds on GET cleanly and rejects POST with 40
   assert.equal(wrong.status, 405);
 });
 
+test('Vercel /api/ai/chat and /api/ai/tool execute cleanly when only Claude (Anthropic) is configured', async () => {
+  const prevGemini = process.env.GEMINI_API_KEY;
+  const prevOpenAi = process.env.OPENAI_API_KEY;
+  const prevAnthropic = process.env.ANTHROPIC_API_KEY;
+  const origFetch = globalThis.fetch;
+
+  delete process.env.GEMINI_API_KEY;
+  delete process.env.OPENAI_API_KEY;
+  process.env.ANTHROPIC_API_KEY = 'sk-ant-test-mock';
+
+  try {
+    // 1. Test /api/ai/chat SSE stream with Claude-only response
+    globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
+      const target = String(url);
+      if (target.startsWith('http://127.0.0.1:')) {
+        return origFetch(target, init);
+      }
+      assert.match(target, /api\.anthropic\.com\/v1\/messages/);
+      const ssePayload = [
+        'event: content_block_delta',
+        'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"```html\\n<div>Card</div>\\n```"}}',
+        '',
+        'event: message_stop',
+        'data: {"type":"message_stop"}',
+        '',
+      ].join('\n');
+      return new Response(ssePayload, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+      });
+    }) as typeof fetch;
+
+    const chatServer = http.createServer((req, res) => {
+      chatHandler(req, res).catch((err) => {
+        res.statusCode = 500;
+        res.end(String(err));
+      });
+    });
+    await new Promise<void>((resolve) => chatServer.listen(0, '127.0.0.1', resolve));
+    const chatAddr = chatServer.address();
+    const chatPort = typeof chatAddr === 'object' && chatAddr ? chatAddr.port : 0;
+
+    try {
+      const chatRes = await origFetch(`http://127.0.0.1:${chatPort}/`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Connection: 'close' },
+        body: JSON.stringify({
+          messages: [{ role: 'user', content: 'Write an HTML card' }],
+          lang: 'km',
+        }),
+      });
+      assert.equal(chatRes.status, 200);
+      const sseBody = await chatRes.text();
+      assert.match(sseBody, /"engine":"anthropic"/);
+      assert.match(sseBody, /<div>Card<\/div>/);
+      assert.match(sseBody, /"done":true/);
+    } finally {
+      chatServer.closeAllConnections?.();
+      await new Promise<void>((resolve) => chatServer.close(() => resolve()));
+    }
+
+    // 2. Test /api/ai/tool JSON execution with Claude-only response
+    globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
+      const target = String(url);
+      if (target.startsWith('http://127.0.0.1:')) {
+        return origFetch(target, init);
+      }
+      assert.match(target, /api\.anthropic\.com\/v1\/messages/);
+      return new Response(
+        JSON.stringify({
+          model: 'claude-sonnet-4-5-20250929',
+          content: [{ type: 'text', text: 'Complete runnable code from Claude.' }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    const toolRes = await invokeHandler(toolHandler, 'POST', {
+      slug: 'ai-programming',
+      input: 'Build a counter button in React',
+      lang: 'en',
+    });
+    assert.equal(toolRes.status, 200);
+    const toolBody = toolRes.json as { output: string; engine: string };
+    assert.equal(toolBody.engine, 'anthropic');
+    assert.equal(toolBody.output, 'Complete runnable code from Claude.');
+  } finally {
+    globalThis.fetch = origFetch;
+    if (prevGemini === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevGemini;
+    if (prevOpenAi === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = prevOpenAi;
+    if (prevAnthropic === undefined) delete process.env.ANTHROPIC_API_KEY;
+    else process.env.ANTHROPIC_API_KEY = prevAnthropic;
+  }
+});
+
+

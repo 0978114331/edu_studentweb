@@ -292,6 +292,7 @@ export default function AdminDashboardPage() {
       supabase.from('ai_tools').select('*').order('created_at', { ascending: false }),
       supabase.from('resources').select('*').order('created_at', { ascending: false }),
       supabase.from('profiles').select('*').order('created_at', { ascending: false }),
+      supabase.rpc('get_admin_users'),
       supabase.from('purchases').select('*').order('created_at', { ascending: false }),
       supabase.from('testimonials').select('*').order('created_at', { ascending: false }),
       supabase.from('usage_logs').select('*').order('created_at', { ascending: false }).limit(2000),
@@ -301,7 +302,7 @@ export default function AdminDashboardPage() {
         .eq('section', 'admin')
         .eq('key', 'tool_settings')
         .maybeSingle(),
-    ]).then(async ([toolsRes, resRes, usersRes, purRes, testRes, usageRes, settingsRes]) => {
+    ]).then(async ([toolsRes, resRes, usersRes, adminUsersRpcRes, purRes, testRes, usageRes, settingsRes]) => {
       let loadedTools = (toolsRes.data as AITool[]) ?? [];
       const remoteSettings = parseAdminSettingsFromJson(
         (settingsRes.data as { value_en?: string | null } | null)?.value_en ??
@@ -334,7 +335,11 @@ export default function AdminDashboardPage() {
       }
       setTools(loadedTools);
       setResources((resRes.data as Resource[]) ?? []);
-      setUsers((usersRes.data as Profile[]) ?? []);
+      const loadedUsers =
+        !adminUsersRpcRes.error && Array.isArray(adminUsersRpcRes.data) && adminUsersRpcRes.data.length > 0
+          ? (adminUsersRpcRes.data as Profile[])
+          : ((usersRes.data as Profile[]) ?? []);
+      setUsers(loadedUsers);
       setPurchases((purRes.data as Purchase[]) ?? []);
       setTestimonials((testRes.data as Testimonial[]) ?? []);
       setUsageLogs((usageRes.data as UsageLog[]) ?? []);
@@ -2202,17 +2207,29 @@ export default function AdminDashboardPage() {
                 </div>
 
                 <div className="relative mb-4">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
+                    type="search"
+                    data-testid="admin-user-search-input"
                     value={userSearch}
                     onChange={(e) => setUserSearch(e.target.value)}
                     placeholder={
                       lang === 'km'
-                        ? 'ស្វែងរកអ្នកប្រើតាមឈ្មោះ តួនាទី ឬផែនការ...'
-                        : 'Filter users by name, role, or plan...'
+                        ? 'ស្វែងរកអ្នកប្រើតាម Email ឈ្មោះ ID ឬតួនាទី...'
+                        : 'Search users by email, name, ID, role, or plan...'
                     }
-                    className="input !pl-10"
+                    className="input !pl-10 !pr-10"
                   />
+                  {userSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setUserSearch('')}
+                      aria-label={lang === 'km' ? 'សម្អាតការស្វែងរក' : 'Clear user search'}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
                 {(() => {
                   const filteredUsers = users.filter((u) => {
@@ -2223,13 +2240,27 @@ export default function AdminDashboardPage() {
                     const qLower = userSearch.trim().toLowerCase();
                     if (!qLower) return true;
                     return (
+                      (u.email ?? '').toLowerCase().includes(qLower) ||
                       (u.full_name ?? '').toLowerCase().includes(qLower) ||
+                      u.id.toLowerCase().includes(qLower) ||
                       u.role.toLowerCase().includes(qLower) ||
                       u.plan.toLowerCase().includes(qLower)
                     );
                   });
                   return (
                     <div className="card overflow-hidden">
+                      <div className="px-3.5 py-2 bg-slate-50/70 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs text-slate-500">
+                        <span>
+                          {lang === 'km'
+                            ? `បង្ហាញ ${filteredUsers.length} នៃអ្នកប្រើសរុប ${users.length}`
+                            : `Showing ${filteredUsers.length} of ${users.length} users`}
+                        </span>
+                        {userSearch.trim() && (
+                          <span className="font-mono text-[11px] text-brand-600 dark:text-brand-400 truncate max-w-[220px]">
+                            "{userSearch.trim()}"
+                          </span>
+                        )}
+                      </div>
                       <div
                         data-testid="admin-users-scrollbox"
                         className="max-h-[460px] overflow-y-auto overflow-x-auto"
@@ -2245,189 +2276,215 @@ export default function AdminDashboardPage() {
                             </tr>
                           </thead>
                           <tbody>
-                            {filteredUsers.map((u) => {
-                              const userInfo = userCohortAnalysis.perUser.get(u.id);
-                              const daysLeft = computeDaysRemaining(u.pro_expires_at);
-                              const hasCap = typeof u.pro_daily_limit === 'number' && u.pro_daily_limit > 0;
-                              return (
-                                <tr key={u.id} className="border-t border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900/30">
-                                  <td className="p-3">
-                                    <div className="font-medium">{u.full_name || '—'}</div>
-                                    <div className="text-xs text-slate-400 tabular-nums">
-                                      {u.id.slice(0, 8)}... · {userInfo?.usageCount ?? 0} {lang === 'km' ? 'ដង' : 'runs'}
-                                    </div>
-                                  </td>
-                                  <td className="p-3">
-                                    {u.plan === 'pro' ? <span className="badge-pro">{t('common.pro')}</span> : <span className="badge-free">{t('common.free')}</span>}
-                                  </td>
-                                  <td className="p-3 text-xs tabular-nums">
-                                    <div className="font-semibold text-slate-700 dark:text-slate-200">
-                                      {u.plan === 'pro'
-                                        ? u.pro_expires_at
-                                          ? daysLeft !== null && daysLeft > 0
-                                            ? lang === 'km'
-                                              ? `នៅសល់ ${daysLeft} ថ្ងៃ`
-                                              : `${daysLeft}d left`
-                                            : lang === 'km'
-                                              ? 'ផុតកំណត់'
-                                              : 'Expired'
-                                          : lang === 'km'
-                                            ? 'អចិន្ត្រៃយ៍'
-                                            : 'No expiry'
-                                        : '—'}
-                                    </div>
-                                    <div className="text-slate-400">
-                                      {u.plan === 'pro'
-                                        ? hasCap
-                                          ? lang === 'km'
-                                            ? `កម្រិត៖ ${u.pro_daily_limit}/ថ្ងៃ`
-                                            : `Cap: ${u.pro_daily_limit}/day`
-                                          : lang === 'km'
-                                            ? 'ឥតដែនកំណត់'
-                                            : 'Unlimited'
-                                        : lang === 'km'
-                                          ? 'គម្រោងឥតគិតថ្លៃ'
-                                          : 'Free tier'}
-                                    </div>
-                                  </td>
-                                  <td className="p-3">
-                                    <span
-                                      className={`badge capitalize ${
-                                        u.role === 'admin'
-                                          ? 'bg-accent-100 text-accent-700 dark:bg-accent-900/40 dark:text-accent-300'
-                                          : u.role === 'teacher'
-                                            ? 'bg-brand-100 text-brand-700 dark:bg-brand-900/40 dark:text-brand-300'
-                                            : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
-                                      }`}
-                                    >
-                                      {translateRoleLabel(u.role, lang)}
-                                    </span>
-                                  </td>
-                                  <td className="p-3">
-                                    <div className="flex items-center gap-1.5 flex-wrap">
-                                      <button
-                                        type="button"
-                                        data-testid={`edit-user-${u.id}`}
-                                        onClick={() => {
-                                          setEditingUser(u);
-                                          setShowUserModal(true);
-                                        }}
-                                        className="btn-ghost !p-2"
-                                        aria-label={`${t('common.edit')} ${u.full_name || u.id}`}
-                                      >
-                                        <Pencil className="w-4 h-4" />
-                                      </button>
-                                      {u.plan === 'free' ? (
-                                        <button onClick={() => updateUserPlan(u.id, 'pro')} className="btn-ghost !py-1 !px-2 text-xs whitespace-nowrap">
-                                          {t('admin.makePro')}
-                                        </button>
-                                      ) : (
-                                        <button onClick={() => updateUserPlan(u.id, 'free')} className="btn-ghost !py-1 !px-2 text-xs whitespace-nowrap">
-                                          {t('admin.makeFree')}
-                                        </button>
+                            {filteredUsers.length === 0 ? (
+                              <tr>
+                                <td colSpan={5} className="p-8 text-center text-sm text-slate-500">
+                                  {lang === 'km'
+                                    ? 'រកមិនឃើញអ្នកប្រើដែលត្រូវនឹង Email ឬឈ្មោះនេះទេ។'
+                                    : 'No users matched that email, name, or ID.'}
+                                </td>
+                              </tr>
+                            ) : (
+                              filteredUsers.map((u) => {
+                                const userInfo = userCohortAnalysis.perUser.get(u.id);
+                                const daysLeft = computeDaysRemaining(u.pro_expires_at);
+                                const hasCap = typeof u.pro_daily_limit === 'number' && u.pro_daily_limit > 0;
+                                return (
+                                  <tr key={u.id} className="border-t border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900/30">
+                                    <td className="p-3">
+                                      <div className="font-medium text-slate-900 dark:text-slate-100">{u.full_name || '—'}</div>
+                                      {u.email && (
+                                        <div className="text-xs font-medium text-brand-600 dark:text-brand-400 truncate max-w-[240px]">
+                                          {u.email}
+                                        </div>
                                       )}
-                                      <button
-                                        type="button"
-                                        onClick={() => extendUserPro(u, '1m')}
-                                        className="btn-outline !py-1 !px-2 text-[11px] whitespace-nowrap"
-                                        title={lang === 'km' ? 'បន្ថែម ១ ខែ Pro' : 'Grant or extend +1 Month Pro'}
+                                      <div className="text-[11px] text-slate-400 tabular-nums">
+                                        {u.id.slice(0, 8)}... · {userInfo?.usageCount ?? 0} {lang === 'km' ? 'ដង' : 'runs'}
+                                      </div>
+                                    </td>
+                                    <td className="p-3">
+                                      {u.plan === 'pro' ? <span className="badge-pro">{t('common.pro')}</span> : <span className="badge-free">{t('common.free')}</span>}
+                                    </td>
+                                    <td className="p-3 text-xs tabular-nums">
+                                      <div className="font-semibold text-slate-700 dark:text-slate-200">
+                                        {u.plan === 'pro'
+                                          ? u.pro_expires_at
+                                            ? daysLeft !== null && daysLeft > 0
+                                              ? lang === 'km'
+                                                ? `នៅសល់ ${daysLeft} ថ្ងៃ`
+                                                : `${daysLeft}d left`
+                                              : lang === 'km'
+                                                ? 'ផុតកំណត់'
+                                                : 'Expired'
+                                            : lang === 'km'
+                                              ? 'អចិន្ត្រៃយ៍'
+                                              : 'No expiry'
+                                          : '—'}
+                                      </div>
+                                      <div className="text-slate-400">
+                                        {u.plan === 'pro'
+                                          ? hasCap
+                                            ? lang === 'km'
+                                              ? `កម្រិត៖ ${u.pro_daily_limit}/ថ្ងៃ`
+                                              : `Cap: ${u.pro_daily_limit}/day`
+                                            : lang === 'km'
+                                              ? 'ឥតដែនកំណត់'
+                                              : 'Unlimited'
+                                          : lang === 'km'
+                                            ? 'គម្រោងឥតគិតថ្លៃ'
+                                            : 'Free tier'}
+                                      </div>
+                                    </td>
+                                    <td className="p-3">
+                                      <span
+                                        className={`badge capitalize ${
+                                          u.role === 'admin'
+                                            ? 'bg-accent-100 text-accent-700 dark:bg-accent-900/40 dark:text-accent-300'
+                                            : u.role === 'teacher'
+                                              ? 'bg-brand-100 text-brand-700 dark:bg-brand-900/40 dark:text-brand-300'
+                                              : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                                        }`}
                                       >
-                                        +1M
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => extendUserPro(u, '1y')}
-                                        className="btn-outline !py-1 !px-2 text-[11px] whitespace-nowrap"
-                                        title={lang === 'km' ? 'បន្ថែម ១ ឆ្នាំ Pro' : 'Grant or extend +1 Year Pro'}
-                                      >
-                                        +1Y
-                                      </button>
-                                      <select
-                                        aria-label={`${lang === 'km' ? 'ប្តូរតួនាទីសម្រាប់' : 'Change role for'} ${u.full_name || u.id}`}
-                                        value={u.role}
-                                        onChange={(e) => updateUserRole(u.id, e.target.value as Role)}
-                                        className="input !w-auto !py-1 !px-2 text-xs"
-                                      >
-                                        <option value="user">{translateRoleLabel('user', lang)}</option>
-                                        <option value="teacher">{translateRoleLabel('teacher', lang)}</option>
-                                        <option value="admin">{translateRoleLabel('admin', lang)}</option>
-                                      </select>
-                                    </div>
-                                  </td>
-                                </tr>
-                              );
-                            })}
+                                        {translateRoleLabel(u.role, lang)}
+                                      </span>
+                                    </td>
+                                    <td className="p-3">
+                                      <div className="flex items-center gap-1.5 flex-wrap">
+                                        <button
+                                          type="button"
+                                          data-testid={`edit-user-${u.id}`}
+                                          onClick={() => {
+                                            setEditingUser(u);
+                                            setShowUserModal(true);
+                                          }}
+                                          className="btn-ghost !p-2"
+                                          aria-label={`${t('common.edit')} ${u.full_name || u.email || u.id}`}
+                                        >
+                                          <Pencil className="w-4 h-4" />
+                                        </button>
+                                        {u.plan === 'free' ? (
+                                          <button onClick={() => updateUserPlan(u.id, 'pro')} className="btn-ghost !py-1 !px-2 text-xs whitespace-nowrap">
+                                            {t('admin.makePro')}
+                                          </button>
+                                        ) : (
+                                          <button onClick={() => updateUserPlan(u.id, 'free')} className="btn-ghost !py-1 !px-2 text-xs whitespace-nowrap">
+                                            {t('admin.makeFree')}
+                                          </button>
+                                        )}
+                                        <button
+                                          type="button"
+                                          onClick={() => extendUserPro(u, '1m')}
+                                          className="btn-outline !py-1 !px-2 text-[11px] whitespace-nowrap"
+                                          title={lang === 'km' ? 'បន្ថែម ១ ខែ Pro' : 'Grant or extend +1 Month Pro'}
+                                        >
+                                          +1M
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => extendUserPro(u, '1y')}
+                                          className="btn-outline !py-1 !px-2 text-[11px] whitespace-nowrap"
+                                          title={lang === 'km' ? 'បន្ថែម ១ ឆ្នាំ Pro' : 'Grant or extend +1 Year Pro'}
+                                        >
+                                          +1Y
+                                        </button>
+                                        <select
+                                          aria-label={`${lang === 'km' ? 'ប្តូរតួនាទីសម្រាប់' : 'Change role for'} ${u.full_name || u.email || u.id}`}
+                                          value={u.role}
+                                          onChange={(e) => updateUserRole(u.id, e.target.value as Role)}
+                                          className="input !w-auto !py-1 !px-2 text-xs"
+                                        >
+                                          <option value="user">{translateRoleLabel('user', lang)}</option>
+                                          <option value="teacher">{translateRoleLabel('teacher', lang)}</option>
+                                          <option value="admin">{translateRoleLabel('admin', lang)}</option>
+                                        </select>
+                                      </div>
+                                    </td>
+                                  </tr>
+                                );
+                              })
+                            )}
                           </tbody>
                         </table>
 
                         {/* Mobile Stacked User List */}
                         <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
-                          {filteredUsers.map((u) => {
-                            const userInfo = userCohortAnalysis.perUser.get(u.id);
-                            const daysLeft = computeDaysRemaining(u.pro_expires_at);
-                            return (
-                              <div key={u.id} className="p-3.5 space-y-2.5">
-                                <div className="flex items-start justify-between gap-2">
-                                  <div className="min-w-0">
-                                    <div className="font-semibold text-sm truncate">{u.full_name || '—'}</div>
-                                    <div className="text-xs text-slate-400 tabular-nums mt-0.5">
-                                      {userInfo?.usageCount ?? 0} {lang === 'km' ? 'ដង' : 'runs'} ·{' '}
-                                      {u.plan === 'pro'
-                                        ? daysLeft !== null && daysLeft > 0
-                                          ? `${daysLeft}d`
-                                          : lang === 'km'
-                                            ? 'Pro'
+                          {filteredUsers.length === 0 ? (
+                            <div className="p-6 text-center text-sm text-slate-500">
+                              {lang === 'km'
+                                ? 'រកមិនឃើញអ្នកប្រើដែលត្រូវនឹង Email ឬឈ្មោះនេះទេ។'
+                                : 'No users matched that email, name, or ID.'}
+                            </div>
+                          ) : (
+                            filteredUsers.map((u) => {
+                              const userInfo = userCohortAnalysis.perUser.get(u.id);
+                              const daysLeft = computeDaysRemaining(u.pro_expires_at);
+                              return (
+                                <div key={u.id} className="p-3.5 space-y-2.5">
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div className="min-w-0">
+                                      <div className="font-semibold text-sm truncate">{u.full_name || '—'}</div>
+                                      {u.email && (
+                                        <div className="text-xs font-medium text-brand-600 dark:text-brand-400 truncate mt-0.5">
+                                          {u.email}
+                                        </div>
+                                      )}
+                                      <div className="text-xs text-slate-400 tabular-nums mt-0.5">
+                                        {userInfo?.usageCount ?? 0} {lang === 'km' ? 'ដង' : 'runs'} ·{' '}
+                                        {u.plan === 'pro'
+                                          ? daysLeft !== null && daysLeft > 0
+                                            ? `${daysLeft}d`
                                             : 'Pro'
-                                        : 'Free'}
+                                          : 'Free'}
+                                      </div>
+                                    </div>
+                                    <div className="flex items-center gap-1.5 shrink-0">
+                                      {u.plan === 'pro' ? <span className="badge-pro">{t('common.pro')}</span> : <span className="badge-free">{t('common.free')}</span>}
+                                      <span className="badge bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 capitalize">
+                                        {translateRoleLabel(u.role, lang)}
+                                      </span>
                                     </div>
                                   </div>
-                                  <div className="flex items-center gap-1.5 shrink-0">
-                                    {u.plan === 'pro' ? <span className="badge-pro">{t('common.pro')}</span> : <span className="badge-free">{t('common.free')}</span>}
-                                    <span className="badge bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 capitalize">
-                                      {translateRoleLabel(u.role, lang)}
-                                    </span>
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingUser(u);
+                                        setShowUserModal(true);
+                                      }}
+                                      className="btn-outline !py-1.5 !px-2.5 text-xs"
+                                    >
+                                      <Pencil className="w-3.5 h-3.5" />
+                                      {t('common.edit')}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => extendUserPro(u, '1m')}
+                                      className="btn-outline !py-1.5 !px-2.5 text-xs"
+                                    >
+                                      +1M
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => extendUserPro(u, '1y')}
+                                      className="btn-outline !py-1.5 !px-2.5 text-xs"
+                                    >
+                                      +1Y
+                                    </button>
+                                    <select
+                                      aria-label={`${lang === 'km' ? 'ប្តូរតួនាទីសម្រាប់' : 'Change role for'} ${u.full_name || u.email || u.id}`}
+                                      value={u.role}
+                                      onChange={(e) => updateUserRole(u.id, e.target.value as Role)}
+                                      className="input !w-auto !py-1.5 !px-2 text-xs"
+                                    >
+                                      <option value="user">{translateRoleLabel('user', lang)}</option>
+                                      <option value="teacher">{translateRoleLabel('teacher', lang)}</option>
+                                      <option value="admin">{translateRoleLabel('admin', lang)}</option>
+                                    </select>
                                   </div>
                                 </div>
-                                <div className="flex items-center gap-1.5 flex-wrap">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setEditingUser(u);
-                                      setShowUserModal(true);
-                                    }}
-                                    className="btn-outline !py-1.5 !px-2.5 text-xs"
-                                  >
-                                    <Pencil className="w-3.5 h-3.5" />
-                                    {t('common.edit')}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => extendUserPro(u, '1m')}
-                                    className="btn-outline !py-1.5 !px-2.5 text-xs"
-                                  >
-                                    +1M
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => extendUserPro(u, '1y')}
-                                    className="btn-outline !py-1.5 !px-2.5 text-xs"
-                                  >
-                                    +1Y
-                                  </button>
-                                  <select
-                                    aria-label={`${lang === 'km' ? 'ប្តូរតួនាទីសម្រាប់' : 'Change role for'} ${u.full_name || u.id}`}
-                                    value={u.role}
-                                    onChange={(e) => updateUserRole(u.id, e.target.value as Role)}
-                                    className="input !w-auto !py-1.5 !px-2 text-xs"
-                                  >
-                                    <option value="user">{translateRoleLabel('user', lang)}</option>
-                                    <option value="teacher">{translateRoleLabel('teacher', lang)}</option>
-                                    <option value="admin">{translateRoleLabel('admin', lang)}</option>
-                                  </select>
-                                </div>
-                              </div>
-                            );
-                          })}
+                              );
+                            })
+                          )}
                         </div>
                       </div>
                     </div>
@@ -3107,6 +3164,7 @@ export default function AdminDashboardPage() {
             onClose={() => setInvoicePurchase(null)}
             purchase={invoicePurchase}
             customerName={matchedUser?.full_name}
+            customerEmail={matchedUser?.email}
             itemName={matchedTool ? translateTool(matchedTool, lang).name : undefined}
           />
         );
@@ -4234,6 +4292,12 @@ function EditUserModal({
   return (
     <ModalShell title={lang === 'km' ? 'កែប្រែព័ត៌មានអ្នកប្រើប្រាស់' : 'Edit User Profile'} onClose={onClose}>
       <form onSubmit={handleSubmit} className="space-y-3">
+        {user.email && (
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/50 px-3 py-2 text-xs">
+            <div className="text-[11px] font-semibold text-slate-500">{lang === 'km' ? 'អ៊ីមែលគណនី' : 'Account Email'}</div>
+            <div className="font-semibold text-brand-600 dark:text-brand-400 break-all">{user.email}</div>
+          </div>
+        )}
         <Field label={t('common.name')}>
           <input
             value={fullName}
@@ -4543,5 +4607,76 @@ BEGIN
     'revenue', v_revenue,
     'cached_at', now()
   );
+END;
+$$;
+
+-- Profile Email Sync & Admin Email User Search RPC
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS email text;
+CREATE INDEX IF NOT EXISTS idx_profiles_email_lower ON public.profiles (lower(email));
+
+UPDATE public.profiles p
+SET email = lower(u.email)
+FROM auth.users u
+WHERE p.id = u.id
+  AND u.email IS NOT NULL
+  AND (p.email IS NULL OR btrim(p.email) = '');
+
+CREATE OR REPLACE FUNCTION public.handle_new_user()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER SET search_path = public
+AS $$
+BEGIN
+  INSERT INTO public.profiles (id, email, full_name, avatar_url)
+  VALUES (
+    NEW.id,
+    lower(NEW.email),
+    NEW.raw_user_meta_data->>'full_name',
+    NEW.raw_user_meta_data->>'avatar_url'
+  )
+  ON CONFLICT (id) DO UPDATE SET
+    email = COALESCE(EXCLUDED.email, public.profiles.email),
+    full_name = COALESCE(NULLIF(EXCLUDED.full_name, ''), public.profiles.full_name),
+    avatar_url = COALESCE(NULLIF(EXCLUDED.avatar_url, ''), public.profiles.avatar_url);
+  RETURN NEW;
+END;
+$$;
+
+DROP FUNCTION IF EXISTS public.get_admin_users();
+CREATE OR REPLACE FUNCTION public.get_admin_users()
+RETURNS TABLE (
+  id uuid,
+  email text,
+  full_name text,
+  avatar_url text,
+  plan text,
+  role text,
+  pro_expires_at timestamptz,
+  pro_daily_limit integer,
+  created_at timestamptz
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF NOT public.is_admin() THEN
+    RAISE EXCEPTION 'Access denied: admin only';
+  END IF;
+
+  RETURN QUERY
+  SELECT
+    p.id,
+    COALESCE(NULLIF(lower(p.email), ''), lower(u.email)) AS email,
+    p.full_name,
+    p.avatar_url,
+    p.plan,
+    p.role,
+    p.pro_expires_at,
+    p.pro_daily_limit,
+    p.created_at
+  FROM public.profiles p
+  LEFT JOIN auth.users u ON u.id = p.id
+  ORDER BY p.created_at DESC;
 END;
 $$;`;

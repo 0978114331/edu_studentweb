@@ -208,6 +208,7 @@ function isRetryableOpenAiModelError(err: OpenAiRequestError): boolean {
     err.code === 'OPENAI_ORG_VERIFICATION_REQUIRED' ||
     err.code === 'OPENAI_RATE_LIMIT' ||
     err.code === 'OPENAI_EMPTY' ||
+    err.code === 'OPENAI_TIMEOUT' ||
     err.status === 429 ||
     err.status >= 500
   );
@@ -228,7 +229,10 @@ export async function* streamOpenAiChat(params: {
   for (const model of candidateModels) {
     let yieldedAny = false;
     let pendingWhitespace = '';
+    let connectTimer: ReturnType<typeof setTimeout> | undefined;
     try {
+      const connectController = new AbortController();
+      connectTimer = setTimeout(() => connectController.abort(), 22_000);
       const response = await fetch('https://api.openai.com/v1/chat/completions', {
         method: 'POST',
         headers: {
@@ -241,8 +245,10 @@ export async function* streamOpenAiChat(params: {
           stream: true,
           temperature: 0.3,
         }),
-        signal: AbortSignal.timeout(18_000),
+        signal: connectController.signal,
       });
+      clearTimeout(connectTimer);
+      connectTimer = undefined;
 
       if (!response.ok) {
         const errText = await response.text().catch(() => '');
@@ -263,47 +269,75 @@ export async function* streamOpenAiChat(params: {
       let buffer = '';
       let streamDone = false;
 
+      const parseSseLine = (rawLine: string): { delta?: string; done?: boolean } => {
+        const line = rawLine.trim();
+        if (!line || !line.startsWith('data:')) return {};
+        const dataStr = line.slice(5).trim();
+        if (dataStr === '[DONE]') return { done: true };
+        try {
+          const parsed = JSON.parse(dataStr) as {
+            choices?: Array<{ delta?: { content?: string } }>;
+          };
+          const delta = parsed.choices?.[0]?.delta?.content;
+          if (typeof delta === 'string' && delta.length > 0) {
+            return { delta };
+          }
+        } catch {
+          // Ignore partial chunk JSON
+        }
+        return {};
+      };
+
       while (!streamDone) {
         const { done, value } = await withReadTimeout(
           reader.read(),
-          18_000,
+          25_000,
           `OpenAI stream (${model})`
         );
-        if (done) break;
+        if (done) {
+          if (buffer.trim()) {
+            const { delta } = parseSseLine(buffer);
+            if (delta) {
+              if (!yieldedAny) {
+                if (delta.trim()) {
+                  yieldedAny = true;
+                  const firstChunk = pendingWhitespace + delta;
+                  pendingWhitespace = '';
+                  yield firstChunk;
+                } else {
+                  pendingWhitespace += delta;
+                }
+              } else {
+                yield delta;
+              }
+            }
+          }
+          break;
+        }
         buffer += decoder.decode(value, { stream: true });
 
         const lines = buffer.split(/\r?\n/);
         buffer = lines.pop() ?? '';
 
         for (const rawLine of lines) {
-          const line = rawLine.trim();
-          if (!line || !line.startsWith('data:')) continue;
-          const dataStr = line.slice(5).trim();
-          if (dataStr === '[DONE]') {
+          const { delta, done: isDone } = parseSseLine(rawLine);
+          if (isDone) {
             streamDone = true;
             break;
           }
-          try {
-            const parsed = JSON.parse(dataStr) as {
-              choices?: Array<{ delta?: { content?: string } }>;
-            };
-            const delta = parsed.choices?.[0]?.delta?.content;
-            if (typeof delta === 'string' && delta.length > 0) {
-              if (!yieldedAny) {
-                if (!delta.trim()) {
-                  pendingWhitespace += delta;
-                  continue;
-                }
-                yieldedAny = true;
-                const firstChunk = pendingWhitespace + delta;
-                pendingWhitespace = '';
-                yield firstChunk;
-              } else {
-                yield delta;
+          if (delta) {
+            if (!yieldedAny) {
+              if (!delta.trim()) {
+                pendingWhitespace += delta;
+                continue;
               }
+              yieldedAny = true;
+              const firstChunk = pendingWhitespace + delta;
+              pendingWhitespace = '';
+              yield firstChunk;
+            } else {
+              yield delta;
             }
-          } catch {
-            // Ignore partial chunk JSON
           }
         }
       }
@@ -313,6 +347,7 @@ export async function* streamOpenAiChat(params: {
       }
       lastErr = new OpenAiRequestError(`OpenAI (${model}) returned an empty stream.`, 502, 'OPENAI_EMPTY');
     } catch (err) {
+      if (connectTimer) clearTimeout(connectTimer);
       lastErr = err;
       if (yieldedAny) {
         throw err;
@@ -355,7 +390,7 @@ export async function runOpenAiPrompt(params: {
           messages: payloadMessages,
           temperature: 0.3,
         }),
-        signal: AbortSignal.timeout(20_000),
+        signal: AbortSignal.timeout(45_000),
       });
 
       if (!response.ok) {

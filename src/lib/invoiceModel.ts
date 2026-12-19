@@ -242,27 +242,41 @@ export function buildInvoiceHtmlDocument(
 <html lang="${isKm ? 'km' : 'en'}">
 <head>
 <meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>${escapeInvoiceHtml(data.invoiceNo)}</title>
 <style>
   * { box-sizing: border-box; }
-  body { font-family: 'Kantumruy Pro', 'Plus Jakarta Sans', Arial, sans-serif; background: #f8fafc; color: #0f172a; margin: 0; padding: 32px 16px; }
-  .sheet { max-width: 780px; margin: 0 auto; background: #ffffff; border-radius: 14px; overflow: hidden; box-shadow: 0 20px 50px rgba(15, 23, 42, 0.12); display: grid; grid-template-columns: 14px 1fr; }
+  body { font-family: 'Kantumruy Pro', 'Plus Jakarta Sans', Arial, sans-serif; background: #f8fafc; color: #0f172a; margin: 0; padding: 28px 14px; }
+  .sheet { max-width: 780px; margin: 0 auto; background: #ffffff; border-radius: 14px; overflow: hidden; box-shadow: 0 20px 50px rgba(15, 23, 42, 0.12); display: grid; grid-template-columns: 12px 1fr; }
   .edge { background: linear-gradient(180deg, #0ea5e9 0%, #2563eb 100%); }
-  .inner { display: flex; flex-direction: column; }
-  .top { padding: 28px 32px 20px; display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; }
+  .inner { display: flex; flex-direction: column; min-width: 0; }
+  .top { padding: 28px 32px 20px; display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; flex-wrap: wrap; }
   .brand { font-size: 22px; font-weight: 800; color: #0f172a; letter-spacing: -0.02em; }
   .inv-title { font-size: 30px; font-weight: 900; color: #0f172a; letter-spacing: 0.04em; text-align: right; }
-  .billed { padding: 0 32px 20px; display: flex; justify-content: space-between; gap: 20px; font-size: 13px; }
+  .billed { padding: 0 32px 20px; display: flex; justify-content: space-between; gap: 20px; font-size: 13px; flex-wrap: wrap; }
+  .table-wrap { padding: 0 32px; overflow-x: auto; }
   table { width: 100%; border-collapse: collapse; }
   thead th { background: #1e3a5f; color: #ffffff; padding: 12px 16px; font-size: 12px; font-weight: 700; text-align: left; }
   thead th.right { text-align: right; }
   tbody td { padding: 16px; border-bottom: 1px solid #e2e8f0; vertical-align: top; font-size: 13px; }
-  .summary { padding: 22px 32px; display: flex; justify-content: space-between; align-items: flex-end; gap: 24px; }
+  .summary { padding: 22px 32px; display: flex; justify-content: space-between; align-items: flex-end; gap: 24px; flex-wrap: wrap; }
   .totals { min-width: 250px; }
   .status-pill { background: #0ea5e9; color: #ffffff; padding: 8px 14px; border-radius: 8px; display: flex; justify-content: space-between; font-size: 13px; font-weight: 700; margin: 8px 0; }
   .grand { display: flex; justify-content: space-between; font-size: 18px; font-weight: 900; color: #1e3a5f; padding-top: 6px; border-top: 2px solid #cbd5e1; }
   .footer { background: #1e3a5f; color: #e2e8f0; padding: 20px 32px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; font-size: 11px; line-height: 1.5; }
   .footer h4 { margin: 0 0 6px; color: #ffffff; font-size: 12px; font-weight: 800; }
+  @media (max-width: 600px) {
+    body { padding: 12px 8px; }
+    .sheet { grid-template-columns: 8px 1fr; border-radius: 12px; }
+    .top, .billed, .table-wrap, .summary, .footer { padding-left: 16px; padding-right: 16px; }
+    .inv-title { text-align: left; font-size: 24px; }
+    .totals { width: 100%; min-width: 0; }
+    .footer { grid-template-columns: 1fr; gap: 12px; }
+  }
+  @media print {
+    body { background: #ffffff; padding: 0; }
+    .sheet { box-shadow: none; max-width: 100%; }
+  }
 </style>
 </head>
 <body>

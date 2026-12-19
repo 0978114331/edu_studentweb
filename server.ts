@@ -13,6 +13,7 @@ import {
 } from './server/aiPrompts.ts';
 import {
   hasBinaryPdfAttachment,
+  hasCodingIntent,
   resolveImageProviderOrder,
   resolvePreferredEngine,
   resolveProviderOrder,
@@ -32,7 +33,6 @@ import {
   virtualTryOnGemini,
 } from './server/gemini.ts';
 import {
-  buildResilientProviderOrder,
   collaborateMeetingReportSynthesis,
   collaborateTranscriptRepair,
   runResilientTextEngines,
@@ -238,11 +238,13 @@ async function startServer() {
 
     const hasPdf = hasBinaryPdfAttachment(messages);
     const activeSlug = safeToolContext?.slug ?? targetSlug ?? undefined;
+    const isCoding = hasCodingIntent(messages, activeSlug);
     const providerOrder = resolveProviderOrder({
       slug: activeSlug,
       settings: perm.settings,
       configured: { gemini: geminiReady, openai: openAiReady, anthropic: anthropicReady },
       hasPdf,
+      isCoding,
     });
 
     if (providerOrder.length === 0) {
@@ -264,6 +266,7 @@ async function startServer() {
       slug: activeSlug,
       settings: perm.settings,
       hasPdf,
+      isCoding,
     });
     const systemInstruction = safeToolContext?.slug
       ? getToolSystemInstruction(
@@ -425,7 +428,7 @@ async function startServer() {
                 res.write(
                   `data: ${JSON.stringify({
                     engine: 'anthropic',
-                    model: 'claude-sonnet-4-20250514',
+                    model: 'claude-sonnet-4-5',
                     enginesUsed: ['anthropic'],
                     ...(firstAttempted !== 'anthropic' ? { fallbackFrom: firstAttempted } : {}),
                   })}\n\n`
@@ -508,15 +511,17 @@ async function startServer() {
         throw new Error('GEMINI_API_KEY_MISSING');
       }
 
+      const isCoding = hasCodingIntent(safeInput, safeSlug);
       const order = resolveProviderOrder({
         slug: safeSlug,
         settings: perm.settings,
         configured: { gemini: geminiReady, openai: openAiReady, anthropic: anthropicReady },
         hasPdf,
+        isCoding,
       });
 
       if (order.length === 0) {
-        res.status(503).json({
+        res.status(hasPdf ? 400 : 503).json({
           error: hasPdf
             ? 'PDF attachments require Gemini or Claude to be configured and enabled in Admin Settings.'
             : 'No AI engine is currently enabled. Please enable Gemini, OpenAI, or Claude in Admin Settings.',
@@ -567,6 +572,7 @@ async function startServer() {
         slug: safeSlug,
         settings: perm.settings,
         hasPdf,
+        isCoding,
       });
 
       if (safeSlug === 'ai-voice-report' && !hasAttachments && perm.settings.autoFailover !== false) {
@@ -587,13 +593,8 @@ async function startServer() {
         return;
       }
 
-      const finalOrder =
-        perm.settings.autoFailover === false
-          ? order.slice(0, 1)
-          : buildResilientProviderOrder(preferredEngine, status);
-
       const result = await runResilientTextEngines({
-        order: finalOrder.length > 0 ? finalOrder : order,
+        order,
         systemInstruction,
         input: safeInput,
         runners,

@@ -2,6 +2,12 @@ import type { AdminPlatformSettings } from '../src/lib/toolPermissions.ts';
 
 export type AiEngine = 'openai' | 'gemini' | 'anthropic';
 
+const CLAUDE_PRIMARY_TEXT_TOOLS = new Set([
+  'ai-programming',
+  'ai-coding-helper',
+  'code-runner',
+]);
+
 const OPENAI_PRIMARY_TEXT_TOOLS = new Set([
   'ai-math-solver',
   'ai-presentation',
@@ -13,10 +19,43 @@ const OPENAI_IMAGE_TOOLS = new Set([
   'ai-logo-generator',
 ]);
 
-export function getEnginePreference(slug?: string): AiEngine {
-  if (!slug) return 'gemini';
-  if (OPENAI_PRIMARY_TEXT_TOOLS.has(slug) || OPENAI_IMAGE_TOOLS.has(slug)) {
+const CODING_INTENT_RE =
+  /(?:```|<!doctype|<html|<script|<style|\b(?:html|css|javascript|typescript|tsx|jsx|python|java|c\+\+|cpp|php|sql|react|vue|node\.js|tailwind|bootstrap|regex|algorithm|function|class|component|navbar|card|responsive|api|bug|debug|refactor|compile|syntax|code)\b|សរសេរកូដ|កូដ|កម្មវិធី|វេបសាយ|បង្កើតកាត|ហ្វាំងសិន)/i;
+
+export function hasCodingIntent(messagesOrText: unknown, slug?: string): boolean {
+  if (slug && CLAUDE_PRIMARY_TEXT_TOOLS.has(slug)) return true;
+  if (typeof messagesOrText === 'string') {
+    return CODING_INTENT_RE.test(messagesOrText);
+  }
+  if (!Array.isArray(messagesOrText)) return false;
+  for (let i = messagesOrText.length - 1; i >= 0; i--) {
+    const item = messagesOrText[i] as { role?: unknown; content?: unknown; attachments?: unknown } | null;
+    if (item && item.role === 'user') {
+      if (typeof item.content === 'string' && CODING_INTENT_RE.test(item.content)) {
+        return true;
+      }
+      if (Array.isArray(item.attachments)) {
+        for (const att of item.attachments) {
+          if (att && typeof att === 'object' && (att as { kind?: unknown }).kind === 'text') {
+            return true;
+          }
+        }
+      }
+      break;
+    }
+  }
+  return false;
+}
+
+export function getEnginePreference(slug?: string, isCoding = false): AiEngine {
+  if (slug && CLAUDE_PRIMARY_TEXT_TOOLS.has(slug)) {
+    return 'anthropic';
+  }
+  if (slug && (OPENAI_PRIMARY_TEXT_TOOLS.has(slug) || OPENAI_IMAGE_TOOLS.has(slug))) {
     return 'openai';
+  }
+  if (isCoding && (!slug || slug === 'ai-chat')) {
+    return 'anthropic';
   }
   return 'gemini';
 }
@@ -44,8 +83,9 @@ export function resolvePreferredEngine(params: {
   slug?: string;
   settings?: Partial<AdminPlatformSettings> | null;
   hasPdf?: boolean;
+  isCoding?: boolean;
 }): AiEngine {
-  const { slug, settings, hasPdf } = params;
+  const { slug, settings, hasPdf, isCoding } = params;
   const toolOverride = slug ? settings?.toolAiEngines?.[slug] : undefined;
   let preferred: AiEngine;
 
@@ -54,7 +94,7 @@ export function resolvePreferredEngine(params: {
   } else if (settings?.defaultAiEngine && settings.defaultAiEngine !== 'auto') {
     preferred = settings.defaultAiEngine;
   } else {
-    preferred = getEnginePreference(slug);
+    preferred = getEnginePreference(slug, isCoding);
   }
 
   if (hasPdf && preferred === 'openai') {
@@ -68,9 +108,10 @@ export function resolveProviderOrder(params: {
   settings?: Partial<AdminPlatformSettings> | null;
   configured: Record<AiEngine, boolean>;
   hasPdf?: boolean;
+  isCoding?: boolean;
   capableEngines?: AiEngine[];
 }): AiEngine[] {
-  const { slug, settings, configured, hasPdf } = params;
+  const { slug, settings, configured, hasPdf, isCoding } = params;
   const enabledEngines = settings?.enabledEngines ?? {
     gemini: true,
     openai: true,
@@ -83,19 +124,28 @@ export function resolveProviderOrder(params: {
   const isEligible = (engine: AiEngine) =>
     Boolean(configured[engine] && enabledEngines[engine] !== false && capable.includes(engine));
 
-  const preferred = resolvePreferredEngine({ slug, settings, hasPdf });
+  const preferred = resolvePreferredEngine({ slug, settings, hasPdf, isCoding });
+  const codingRequest = Boolean(isCoding || (slug && CLAUDE_PRIMARY_TEXT_TOOLS.has(slug)));
   const fallbackPool: AiEngine[] =
     preferred === 'openai'
-      ? ['openai', 'gemini', 'anthropic']
+      ? codingRequest
+        ? ['openai', 'anthropic', 'gemini']
+        : ['openai', 'gemini', 'anthropic']
       : preferred === 'anthropic'
         ? ['anthropic', 'gemini', 'openai']
-        : ['gemini', 'openai', 'anthropic'];
+        : codingRequest
+          ? ['gemini', 'anthropic', 'openai']
+          : ['gemini', 'openai', 'anthropic'];
 
+  const eligible = fallbackPool.filter(isEligible);
   if (!autoFailover) {
-    return isEligible(preferred) ? [preferred] : [];
+    if (isEligible(preferred)) return [preferred];
+    // Even if autoFailover is off, if the preferred engine is disabled or unconfigured,
+    // use the single available enabled engine instead of failing with NO_AI_ENGINE_ENABLED.
+    return eligible.length > 0 ? [eligible[0]] : [];
   }
 
-  return fallbackPool.filter(isEligible);
+  return eligible;
 }
 
 export function resolveImageProviderOrder(params: {
@@ -125,8 +175,10 @@ export function resolveImageProviderOrder(params: {
   const ordered: Array<'openai' | 'gemini'> =
     preferred === 'gemini' ? ['gemini', 'openai'] : ['openai', 'gemini'];
 
+  const eligible = ordered.filter(isEligible);
   if (!autoFailover) {
-    return isEligible(preferred) ? [preferred] : [];
+    if (isEligible(preferred)) return [preferred];
+    return eligible.length > 0 ? [eligible[0]] : [];
   }
-  return ordered.filter(isEligible);
+  return eligible;
 }

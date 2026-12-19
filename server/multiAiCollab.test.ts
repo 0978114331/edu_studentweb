@@ -7,6 +7,7 @@ import {
   runResilientTextEngines,
 } from './multiAiCollab.ts';
 import {
+  hasCodingIntent,
   resolveImageProviderOrder,
   resolvePreferredEngine,
   resolveProviderOrder,
@@ -179,4 +180,56 @@ test('resolveProviderOrder respects per-tool overrides, enabled engines, PDF exc
     ['gemini', 'openai']
   );
 });
+
+test('resolveProviderOrder keeps Claude-only active even when autoFailover is off and ranks Claude primary for coding', () => {
+  const configured = { gemini: true, openai: true, anthropic: true };
+
+  // When OpenAI and Gemini are disabled, Claude MUST still execute even if autoFailover is false and default is gemini
+  const claudeOnlyStrict = resolveProviderOrder({
+    slug: 'ai-chat',
+    configured,
+    settings: {
+      enabledEngines: { gemini: false, openai: false, anthropic: true },
+      defaultAiEngine: 'gemini',
+      autoFailover: false,
+    },
+  });
+  assert.deepEqual(claudeOnlyStrict, ['anthropic']);
+
+  // Coding tools and coding chat prompts route to Claude first under 'auto'
+  assert.equal(
+    hasCodingIntent([{ role: 'user', content: 'សរសេរកូដ HTML និង CSS បង្កើតកាតប្រវត្តិរូបស្អាតមួយ' }], 'ai-chat'),
+    true
+  );
+  assert.equal(
+    hasCodingIntent([{ role: 'user', content: 'What is the capital of Cambodia?' }], 'ai-chat'),
+    false
+  );
+
+  const codingChatOrder = resolveProviderOrder({
+    slug: 'ai-chat',
+    configured,
+    isCoding: true,
+    settings: {
+      enabledEngines: { gemini: true, openai: true, anthropic: true },
+      defaultAiEngine: 'auto',
+      autoFailover: true,
+    },
+  });
+  assert.deepEqual(codingChatOrder, ['anthropic', 'gemini', 'openai']);
+
+  // When primary engine is forced to gemini on a coding request, Claude ranks second before OpenAI
+  const codingFallbackOrder = resolveProviderOrder({
+    slug: 'ai-programming',
+    configured,
+    isCoding: true,
+    settings: {
+      enabledEngines: { gemini: true, openai: true, anthropic: true },
+      defaultAiEngine: 'gemini',
+      autoFailover: true,
+    },
+  });
+  assert.deepEqual(codingFallbackOrder, ['gemini', 'anthropic', 'openai']);
+});
+
 

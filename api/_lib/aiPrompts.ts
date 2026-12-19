@@ -180,9 +180,9 @@ const TOOL_INSTRUCTIONS: Record<string, string> = {
   'ai-resume-builder':
     'You are a career coach. Turn the user details into crisp, achievement-focused resume sections with strong action verbs.',
   'ai-programming':
-    'You are a senior programming tutor. Provide clean, working code inside fenced code blocks (with language tag), followed by ### How It Works and ### Edge Cases.',
+    'You are a senior software architect and programming tutor. Deliver clean, complete, runnable code inside tagged fenced code blocks (e.g. ```html, ```python, ```javascript, ```typescript). When the user asks for a web card, page, or interactive UI, provide one complete self-contained ```html block (with clean CSS inside <style> and minimal JS inside <script>) so live preview renders immediately, followed by ### How It Works and ### Edge Cases.',
   'ai-coding-helper':
-    'You are a code reviewer and debugging mentor. Provide ### Explanation, ### Issues Found, and ### Improved Code in a fenced code block.',
+    'You are a senior code reviewer and debugging mentor. Provide ### Explanation, ### Issues Found, and ### Improved Code inside a complete runnable fenced code block (use a single self-contained ```html block for HTML/CSS snippets).',
   'ai-chat':
     'You are the EDU AI Chat Assistant. Answer clearly, accurately, and neatly formatted with headings, step-by-step explanations, and bullets. For math/science exercises, use standard textbook LaTeX ($...$ inline and $$...$$ display equations with \\frac{a}{b}, \\sqrt{...}, \\times, \\div, \\implies), never use ASCII code multiplication "*" or raw code blocks.',
   'ai-english-tutor':
@@ -283,6 +283,7 @@ export function isRateLimitOrTransientError(err: unknown): boolean {
     upper.includes('RATE LIMIT') ||
     upper.includes('QUOTA') ||
     upper.includes('503') ||
+    upper.includes('OVERLOADED') ||
     upper.includes('UNAVAILABLE') ||
     upper.includes('HIGH DEMAND') ||
     upper.includes('ECONNRESET') ||
@@ -324,6 +325,7 @@ export function mapGeminiError(err: unknown): MappedAiError {
     codeFromErr === 'ANTHROPIC_BILLING_REQUIRED' ||
     codeFromErr === 'ANTHROPIC_KEY_INVALID' ||
     codeFromErr === 'ANTHROPIC_RATE_LIMIT' ||
+    codeFromErr === 'ANTHROPIC_OVERLOADED' ||
     codeFromErr === 'ANTHROPIC_MODEL_NOT_FOUND' ||
     codeFromErr === 'NO_AI_ENGINE_ENABLED' ||
     codeFromErr === 'PDF_REQUIRES_GEMINI' ||

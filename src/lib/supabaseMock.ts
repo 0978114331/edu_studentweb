@@ -186,9 +186,9 @@ function createInitialDb(): MockDatabase {
   ];
 
   const profiles: Profile[] = [
-    { id: 'user-student-1', full_name: 'Sopheap Ly', avatar_url: null, plan: 'free', role: 'user', created_at: baseTime },
-    { id: 'user-teacher-1', full_name: 'Mr. Khouv Chvea', avatar_url: null, plan: 'pro', role: 'teacher', created_at: baseTime },
-    { id: 'user-admin-1', full_name: 'EDU Admin', avatar_url: null, plan: 'pro', role: 'admin', created_at: baseTime },
+    { id: 'user-student-1', email: 'student@edu.app', full_name: 'Sopheap Ly', avatar_url: null, plan: 'free', role: 'user', created_at: baseTime },
+    { id: 'user-teacher-1', email: 'teacher@edu.app', full_name: 'Mr. Khouv Chvea', avatar_url: null, plan: 'pro', role: 'teacher', created_at: baseTime },
+    { id: 'user-admin-1', email: 'admin@edu.app', full_name: 'EDU Admin', avatar_url: null, plan: 'pro', role: 'admin', created_at: baseTime },
   ];
 
   const dayOffsetIso = (daysAgo: number) =>
@@ -266,12 +266,23 @@ function loadDb(): MockDatabase {
         changed = true;
       }
       if (Array.isArray(parsed.profiles)) {
+        const userEmailById = new Map(
+          (parsed.users ?? []).map((u) => [u.id, u.email.toLowerCase()])
+        );
         parsed.profiles = parsed.profiles.map((p) => {
-          if (isSubscriptionExpired(p)) {
-            changed = true;
-            return { ...p, plan: 'free' };
+          let nextProfile = p;
+          if (!p.email) {
+            const matchedEmail = userEmailById.get(p.id);
+            if (matchedEmail) {
+              changed = true;
+              nextProfile = { ...nextProfile, email: matchedEmail };
+            }
           }
-          return p;
+          if (isSubscriptionExpired(nextProfile)) {
+            changed = true;
+            return { ...nextProfile, plan: 'free' };
+          }
+          return nextProfile;
         });
       }
       if (missingTools.length > 0 || missingContent.length > 0 || changed) {
@@ -624,6 +635,21 @@ export function createMockSupabaseClient() {
         saveDb(db);
         return { data: true, error: null };
       }
+      if (fnName === 'get_admin_users') {
+        const session = loadSession();
+        const profile = db.profiles.find((p) => p.id === session?.user?.id);
+        if (profile?.role !== 'admin') {
+          return { data: null, error: { message: 'Access denied' } };
+        }
+        const emailById = new Map(db.users.map((u) => [u.id, u.email.toLowerCase()]));
+        const enriched = [...db.profiles]
+          .sort((a, b) => String(b.created_at ?? '').localeCompare(String(a.created_at ?? '')))
+          .map((p) => ({
+            ...p,
+            email: p.email ?? emailById.get(p.id) ?? null,
+          }));
+        return { data: enriched, error: null };
+      }
       return { data: null, error: { message: `Unknown RPC: ${fnName}` } };
     },
     auth: {
@@ -655,6 +681,7 @@ export function createMockSupabaseClient() {
           db.users.push(user);
           db.profiles.push({
             id: user.id,
+            email: normalized,
             full_name: normalized.split('@')[0],
             avatar_url: null,
             plan: 'free',
@@ -687,6 +714,7 @@ export function createMockSupabaseClient() {
         db.users.push(user);
         db.profiles.push({
           id: user.id,
+          email: normalized,
           full_name: fullName,
           avatar_url: null,
           plan: 'free',

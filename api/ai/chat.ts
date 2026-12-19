@@ -7,6 +7,7 @@ import {
 } from '../_lib/aiPrompts';
 import {
   hasBinaryPdfAttachment,
+  hasCodingIntent,
   resolvePreferredEngine,
   resolveProviderOrder,
 } from '../_lib/aiRouter';
@@ -116,11 +117,13 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
     const hasPdf = hasBinaryPdfAttachment(messages);
     const activeSlug = safeToolContext?.slug ?? targetSlug ?? undefined;
+    const isCoding = hasCodingIntent(messages, activeSlug);
     const providerOrder = resolveProviderOrder({
       slug: activeSlug,
       settings: perm.settings,
       configured: { gemini: geminiReady, openai: openAiReady, anthropic: anthropicReady },
       hasPdf,
+      isCoding,
     });
 
     if (providerOrder.length === 0) {
@@ -142,6 +145,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       slug: activeSlug,
       settings: perm.settings,
       hasPdf,
+      isCoding,
     });
     const systemInstruction = safeToolContext?.slug
       ? getToolSystemInstruction(
@@ -303,7 +307,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
               res.write(
                 `data: ${JSON.stringify({
                   engine: 'anthropic',
-                  model: 'claude-sonnet-4-20250514',
+                  model: 'claude-sonnet-4-5',
                   enginesUsed: ['anthropic'],
                   ...(firstAttempted !== 'anthropic' ? { fallbackFrom: firstAttempted } : {}),
                 })}\n\n`

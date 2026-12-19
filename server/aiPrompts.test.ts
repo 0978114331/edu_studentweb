@@ -176,13 +176,15 @@ test('isRateLimitOrTransientError recognizes 429, quota, and 503 errors', () => 
 });
 
 
-test('getEnginePreference routes Math, Presentation, and Image tools to OpenAI and others to Gemini', () => {
+test('getEnginePreference routes coding to Claude, Math/Presentation/Image to OpenAI, and others to Gemini', () => {
   assert.equal(getEnginePreference('ai-math-solver'), 'openai');
   assert.equal(getEnginePreference('ai-presentation'), 'openai');
   assert.equal(getEnginePreference('ai-image-generator'), 'openai');
   assert.equal(getEnginePreference('ai-logo-generator'), 'openai');
   assert.equal(getEnginePreference('ai-writing'), 'gemini');
-  assert.equal(getEnginePreference('ai-programming'), 'gemini');
+  assert.equal(getEnginePreference('ai-programming'), 'anthropic');
+  assert.equal(getEnginePreference('ai-coding-helper'), 'anthropic');
+  assert.equal(getEnginePreference('ai-chat', true), 'anthropic');
   assert.equal(getEnginePreference(undefined), 'gemini');
 
   assert.equal(isImageGenerationTool('ai-image-generator'), true);
@@ -396,5 +398,20 @@ test('system prompts enforce Zero-Thai script guard and containsThaiScript detec
   assert.equal(containsThaiScript('សួស្តី'), false);
   assert.equal(containsThaiScript('Hello EDU'), false);
   assert.equal(containsThaiScript('สวัสดี'), true);
+});
+
+test('mapGeminiError preserves Anthropic overloaded/billing codes cleanly', async () => {
+  const { AnthropicRequestError } = await import('./anthropic.ts');
+  const overloaded = mapGeminiError(
+    new AnthropicRequestError('Anthropic servers overloaded', 529, 'ANTHROPIC_OVERLOADED')
+  );
+  assert.equal(overloaded.status, 529);
+  assert.equal(overloaded.code, 'ANTHROPIC_OVERLOADED');
+
+  const billing = mapGeminiError(
+    new AnthropicRequestError('Credits exhausted', 402, 'ANTHROPIC_BILLING_REQUIRED')
+  );
+  assert.equal(billing.status, 402);
+  assert.equal(billing.code, 'ANTHROPIC_BILLING_REQUIRED');
 });
 

@@ -31,4 +31,14 @@ test('formatFriendlyAiError translates rate-limit and busy messages for Khmer an
 
   const custom = formatFriendlyAiError('Custom error', true);
   assert.equal(custom, 'Custom error');
+
+  const noEngineKm = formatFriendlyAiError('All configured AI engines are currently disabled in Admin.', true);
+  assert.match(noEngineKm, /Admin/);
+
+  const claudeBusyKm = formatFriendlyAiError('ANTHROPIC_OVERLOADED', true);
+  assert.match(claudeBusyKm, /Claude/);
+
+  const claudeKeyEn = formatFriendlyAiError('ANTHROPIC_API_KEY_MISSING', false);
+  assert.match(claudeKeyEn, /ANTHROPIC_API_KEY/);
 });
+

@@ -172,10 +172,50 @@ export function formatFriendlyAiError(rawMessage: string, isKm: boolean): string
       : rawMessage;
   }
 
-  if (upper.includes('PDF ATTACHMENTS REQUIRE GEMINI')) {
+  if (
+    upper.includes('NO_AI_ENGINE_ENABLED') ||
+    upper.includes('NO AI ENGINE IS CURRENTLY ENABLED')
+  ) {
     return isKm
-      ? 'ការអានឯកសារ PDF ផ្ទាល់តម្រូវឱ្យមាន GEMINI_API_KEY។ បើប្រើតែ OpenAI សូម Copy អត្ថបទ ឬថតរូបភាព (Screenshot) ភ្ជាប់ជំនួស។'
-      : rawMessage;
+      ? 'មិនទាន់មានម៉ាស៊ីន AI ណាមួយត្រូវបានបើកដំណើរការទេ។ សូមចូលទៅកាន់ Admin Dashboard > ការកំណត់ AI ដើម្បីបើក Gemini, OpenAI ឬ Claude។'
+      : 'No AI engine is currently enabled. Please enable Gemini, OpenAI, or Claude in Admin Settings.';
+  }
+
+  if (
+    upper.includes('PDF_REQUIRES_VISION_ENGINE') ||
+    upper.includes('PDF ATTACHMENTS REQUIRE GEMINI')
+  ) {
+    return isKm
+      ? 'ការអានឯកសារ PDF ផ្ទាល់តម្រូវឱ្យបើកប្រើ Gemini ឬ Claude ក្នុង Admin Settings។ បើប្រើតែ OpenAI សូម Copy អត្ថបទ ឬថតរូបភាព (Screenshot) ភ្ជាប់ជំនួស។'
+      : 'PDF attachments require Gemini or Claude to be configured and enabled in Admin Settings.';
+  }
+
+  if (upper.includes('ANTHROPIC_OVERLOADED') || upper.includes('CLAUDE API IS TEMPORARILY BUSY')) {
+    return isKm
+      ? 'ម៉ាស៊ីនមេ Claude កំពុងមមាញឹកបណ្តោះអាសន្ន។ សូមរង់ចាំបន្តិច រួចចុច «ព្យាយាមម្តងទៀត»។'
+      : 'Claude API is temporarily busy. Please wait a moment and try again.';
+  }
+
+  if (upper.includes('ANTHROPIC_API_KEY') || upper.includes('ANTHROPIC_KEY_INVALID')) {
+    return isKm
+      ? 'មិនទាន់បានភ្ជាប់ ANTHROPIC_API_KEY ឬ Claude API Key មិនត្រឹមត្រូវ។ សូមពិនិត្យ Environment Variables នៅលើម៉ាស៊ីនមេ រួច Deploy ឡើងវិញ។'
+      : 'ANTHROPIC_API_KEY is missing or invalid. Please check your server Environment Variables and redeploy.';
+  }
+
+  if (upper.includes('ANTHROPIC_BILLING_REQUIRED') || upper.includes('CREDIT BALANCE')) {
+    return isKm
+      ? 'គណនី Claude (Anthropic) API Key ត្រូវការបន្ថែម Credits ជាមុនសិននៅ console.anthropic.com ទើបអាចដំណើរការបាន។'
+      : 'Your Anthropic Claude API account needs billing credits at console.anthropic.com to run this request.';
+  }
+
+  if (
+    upper.includes('RETURNED AN EMPTY') ||
+    upper.includes('RETURNED NO TEXT') ||
+    upper.includes('EMPTY STREAM')
+  ) {
+    return isKm
+      ? 'ម៉ាស៊ីន AI មិនបានផ្ញើចម្លើយត្រឡប់មកវិញទេ។ សូមចុច «ព្យាយាមម្តងទៀត» ឬពិនិត្យ API Key របស់ម៉ាស៊ីនដែលបានបើក។'
+      : 'The AI engine returned an empty response. Please click Retry or verify the active engine API key.';
   }
 
   if (
@@ -195,8 +235,8 @@ export function formatFriendlyAiError(rawMessage: string, isKm: boolean): string
 
   if (upper.includes('BILLING') || upper.includes('CREDITS')) {
     return isKm
-      ? 'គណនី OpenAI API Key របស់អ្នកត្រូវការបន្ថែម Credits នៅលើ platform.openai.com > Billing ជាមុនសិន ទើបអាចបង្កើតរូបភាព ឬប្រើ OpenAI បាន (ហើយត្រូវចាំ ២-៥ នាទី ឬបង្កើត Key ថ្មីបើទើបបង់លុយ)។'
-      : 'Your OpenAI API key needs billing credits added at platform.openai.com/settings/organization/billing before image requests can run.';
+      ? 'គណនី API Key ត្រូវការបន្ថែម Credits នៅលើ Billing Dashboard ជាមុនសិន ទើបអាចដំណើរការបាន។'
+      : 'Your AI API key needs billing credits added before requests can run.';
   }
 
   if (upper.includes('OPENAI_API_KEY') || upper.includes('OPENAI KEY')) {
@@ -207,7 +247,7 @@ export function formatFriendlyAiError(rawMessage: string, isKm: boolean): string
 
   if (upper.includes('NOT CONFIGURED') || upper.includes('GEMINI_API_KEY')) {
     return isKm
-      ? 'មិនទាន់បានភ្ជាប់ API Key ទេ។ សូមបញ្ចូល GEMINI_API_KEY ឬ OPENAI_API_KEY ក្នុង Settings > Secrets (ឬ Vercel Environment Variables) រួច Deploy ឡើងវិញ។'
+      ? 'មិនទាន់បានភ្ជាប់ API Key ទេ។ សូមបញ្ចូល GEMINI_API_KEY, OPENAI_API_KEY ឬ ANTHROPIC_API_KEY ក្នុង Environment Variables រួច Deploy ឡើងវិញ។'
       : rawMessage;
   }
 
@@ -217,8 +257,8 @@ export function formatFriendlyAiError(rawMessage: string, isKm: boolean): string
     upper.includes('GATEWAY TIMEOUT')
   ) {
     return isKm
-      ? 'ការភ្ជាប់បម្លែងសំឡេងចំណាយពេលយូរពេក (Timeout)។ សូមសាកល្បងនិយាយខ្លីៗ ឬចុច «បំប្លែងសំឡេងជាអក្សរ» ម្តងទៀត។'
-      : 'Voice transcription timed out over the network. Please try a shorter clip or click Transcribe Audio again.';
+      ? 'ការភ្ជាប់ទៅ AI ចំណាយពេលយូរពេក (Timeout)។ សូមសាកល្បងសួរខ្លីៗជាងនេះ ឬចុច «ព្យាយាមម្តងទៀត»។'
+      : 'The AI request timed out over the network. Please try a shorter prompt or click Retry.';
   }
 
   if (

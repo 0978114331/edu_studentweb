@@ -104,6 +104,12 @@ export async function getAuthoritativeAdminSettings(forceRefresh = false): Promi
       const rows = (await res.json()) as Array<{ value_en?: string }>;
       if (Array.isArray(rows) && rows[0]?.value_en) {
         const parsed = parseAdminSettingsFromJson(rows[0].value_en);
+        const localMs = Date.parse(local.updatedAt || '');
+        const remoteMs = Date.parse(parsed.updatedAt || '');
+        if (Number.isFinite(localMs) && (!Number.isFinite(remoteMs) || localMs > remoteMs)) {
+          cachedSettings = local;
+          return local;
+        }
         cachedSettings = parsed;
         return parsed;
       }

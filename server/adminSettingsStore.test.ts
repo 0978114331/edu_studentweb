@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import {
   checkAndConsumeServerQuota,
   checkToolPermissionOnServer,
+  getAuthoritativeAdminSettings,
   getPublicSettingsForCaller,
   isCallerAuthorizedAdmin,
   resetServerStoreForTests,
   saveLocalAdminSettings,
 } from './adminSettingsStore';
+import { DEFAULT_CLAUDE_MODELS } from './anthropic';
 
 const prevSupaUrl = process.env.VITE_SUPABASE_URL;
 const prevSupaAnon = process.env.VITE_SUPABASE_ANON_KEY;
@@ -105,3 +107,48 @@ test('checkAndConsumeServerQuota enforces configured per-user daily limits clean
   }
   resetServerStoreForTests();
 });
+
+test('DEFAULT_CLAUDE_MODELS excludes retired models and prefers current Claude 4.5 / 4 Sonnet models', () => {
+  assert.ok(!DEFAULT_CLAUDE_MODELS.includes('claude-3-5-sonnet-latest' as never));
+  assert.equal(DEFAULT_CLAUDE_MODELS[0], 'claude-sonnet-4-5-20250929');
+});
+
+test('getAuthoritativeAdminSettings keeps newer local settings when Supabase returns older updatedAt', async () => {
+  resetServerStoreForTests();
+  const origFetch = globalThis.fetch;
+  try {
+    saveLocalAdminSettings({
+      enabledEngines: { gemini: false, openai: false, anthropic: true },
+      defaultAiEngine: 'anthropic',
+      updatedAt: '2026-12-19T10:00:00.000Z',
+    });
+
+    process.env.VITE_SUPABASE_URL = 'https://example.supabase.co';
+    process.env.VITE_SUPABASE_ANON_KEY = 'anon-test-key';
+
+    globalThis.fetch = (async () => {
+      return new Response(
+        JSON.stringify([
+          {
+            value_en: JSON.stringify({
+              enabledEngines: { gemini: true, openai: true, anthropic: true },
+              defaultAiEngine: 'gemini',
+              updatedAt: '2026-12-18T10:00:00.000Z',
+            }),
+          },
+        ]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    const resolved = await getAuthoritativeAdminSettings(true);
+    assert.deepEqual(resolved.enabledEngines, { gemini: false, openai: false, anthropic: true });
+    assert.equal(resolved.defaultAiEngine, 'anthropic');
+  } finally {
+    globalThis.fetch = origFetch;
+    delete process.env.VITE_SUPABASE_URL;
+    delete process.env.VITE_SUPABASE_ANON_KEY;
+    resetServerStoreForTests();
+  }
+});
+

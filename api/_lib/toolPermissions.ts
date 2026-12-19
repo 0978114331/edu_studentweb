@@ -254,8 +254,17 @@ async function resolveCallerRole(req: IncomingMessage): Promise<string | null> {
     }
   }
 
-  if (token === 'mock-access-token-user-admin-1') return 'admin';
-  if (token.startsWith('mock-access-token-')) return 'user';
+  if (token.startsWith('mock-access-token-')) {
+    const rawCode = req.headers['x-admin-code'];
+    const adminCodeHeader = Array.isArray(rawCode) ? rawCode[0] : rawCode;
+    const configuredAdminCode = (process.env.ADMIN_ACCESS_CODE || 'EDU-ADMIN-2026').trim();
+    const hasValidAdminCode =
+      typeof adminCodeHeader === 'string' &&
+      configuredAdminCode.length > 0 &&
+      adminCodeHeader.trim() === configuredAdminCode;
+    if (token === 'mock-access-token-user-admin-1' || hasValidAdminCode) return 'admin';
+    return 'user';
+  }
   return null;
 }
 
