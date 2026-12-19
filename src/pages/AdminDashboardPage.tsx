@@ -4390,13 +4390,23 @@ VALUES
 ON CONFLICT (slug) DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS edu_user_memories (
-  id text PRIMARY KEY,
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
   tool_slug text NOT NULL,
   messages jsonb NOT NULL DEFAULT '[]'::jsonb,
   updated_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (user_id, tool_slug)
 );
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'edu_user_memories' AND column_name = 'id' AND data_type = 'text'
+  ) THEN
+    ALTER TABLE public.edu_user_memories ALTER COLUMN id SET DEFAULT gen_random_uuid()::text;
+  END IF;
+END $$;
+CREATE INDEX IF NOT EXISTS idx_edu_user_memories_user_tool ON edu_user_memories(user_id, tool_slug);
 ALTER TABLE edu_user_memories ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "edu_user_memories_select_own" ON edu_user_memories;
 CREATE POLICY "edu_user_memories_select_own" ON edu_user_memories FOR SELECT TO authenticated USING (auth.uid() = user_id);

@@ -65,6 +65,7 @@ export async function runResilientTextEngines(params: {
   fallbackFrom?: CollabEngine;
 }> {
   let lastError: unknown;
+  let lastFailedEngine: CollabEngine | undefined;
   let firstAttempted: CollabEngine | undefined;
 
   for (const engine of params.order) {
@@ -76,7 +77,8 @@ export async function runResilientTextEngines(params: {
       const out = await fn(params.systemInstruction, params.input);
       const trimmed = out.text?.trim() ?? '';
       if (!trimmed) {
-        lastError = new Error(`${engine} returned an empty response.`);
+        lastFailedEngine = engine;
+        lastError = Object.assign(new Error(`${engine} returned an empty response.`), { engine });
         continue;
       }
       return {
@@ -86,11 +88,26 @@ export async function runResilientTextEngines(params: {
         fallbackFrom: firstAttempted && firstAttempted !== engine ? firstAttempted : undefined,
       };
     } catch (err) {
+      lastFailedEngine = engine;
+      if (err instanceof Error) {
+        try {
+          (err as Error & { engine?: CollabEngine }).engine ??= engine;
+        } catch {
+          // Ignore non-extensible error instances
+        }
+      }
       lastError = err;
     }
   }
 
-  throw lastError ?? new Error('No AI text engine succeeded.');
+  if (lastError instanceof Error && lastFailedEngine) {
+    try {
+      (lastError as Error & { engine?: CollabEngine }).engine ??= lastFailedEngine;
+    } catch {
+      // Ignore
+    }
+  }
+  throw lastError ?? Object.assign(new Error('No AI text engine succeeded.'), { engine: lastFailedEngine });
 }
 
 export async function collaborateTranscriptRepair(params: {

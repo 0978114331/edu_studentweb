@@ -44,6 +44,7 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
 }
 
 export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  let singleEngineHint: 'openai' | 'gemini' | 'anthropic' | undefined;
   try {
     if (req.method === 'OPTIONS') {
       res.statusCode = 204;
@@ -104,6 +105,9 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       hasPdf,
       isCoding,
     });
+    if (order.length === 1) {
+      singleEngineHint = order[0];
+    }
 
     if (order.length === 0) {
       sendJson(res, hasPdf ? 400 : 503, {
@@ -193,9 +197,16 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       ...(result.fallbackFrom ? { fallbackFrom: result.fallbackFrom } : {}),
     });
   } catch (err) {
-    const mapped = mapGeminiError(err);
+    const mapped = mapGeminiError(
+      err,
+      (err as { engine?: 'openai' | 'gemini' | 'anthropic' } | null)?.engine ?? singleEngineHint
+    );
     if (!res.headersSent) {
-      sendJson(res, mapped.status, { error: mapped.message, code: mapped.code });
+      sendJson(res, mapped.status, {
+        error: mapped.message,
+        code: mapped.code,
+        ...(mapped.engine ? { engine: mapped.engine } : {}),
+      });
     } else if (!res.writableEnded) {
       res.end();
     }

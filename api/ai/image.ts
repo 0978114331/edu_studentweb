@@ -221,6 +221,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         : undefined;
 
     let lastErr: unknown;
+    let lastFailedProvider: ImageProvider | undefined;
     const enginesTried: ImageProvider[] = [];
 
     for (const provider of providers) {
@@ -239,15 +240,30 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         });
         return;
       } catch (err) {
+        lastFailedProvider = provider;
+        if (err instanceof Error) {
+          try {
+            (err as Error & { engine?: ImageProvider }).engine ??= provider;
+          } catch {
+            // Ignore
+          }
+        }
         lastErr = err;
       }
     }
 
-    throw lastErr;
+    throw (
+      lastErr ??
+      Object.assign(new Error('Image generation failed.'), { engine: lastFailedProvider })
+    );
   } catch (err) {
     const mapped = mapGeminiError(err);
     if (!res.headersSent) {
-      sendJson(res, mapped.status, { error: mapped.message, code: mapped.code });
+      sendJson(res, mapped.status, {
+        error: mapped.message,
+        code: mapped.code,
+        ...(mapped.engine ? { engine: mapped.engine } : {}),
+      });
     } else if (!res.writableEnded) {
       res.end();
     }

@@ -413,5 +413,39 @@ test('mapGeminiError preserves Anthropic overloaded/billing codes cleanly', asyn
   );
   assert.equal(billing.status, 402);
   assert.equal(billing.code, 'ANTHROPIC_BILLING_REQUIRED');
+  assert.equal(billing.engine, 'anthropic');
+  assert.match(billing.message, /Claude/i);
+});
+
+test('mapGeminiError attributes 429, 503, empty response, and invalid key to explicit engine hints', () => {
+  const claudeQuota = mapGeminiError(
+    Object.assign(new Error('Rate limit reached'), { status: 429 }),
+    'anthropic'
+  );
+  assert.equal(claudeQuota.status, 429);
+  assert.equal(claudeQuota.engine, 'anthropic');
+  assert.match(claudeQuota.message, /Claude/i);
+
+  const openAiBusy = mapGeminiError(
+    Object.assign(new Error('Service temporarily unavailable'), { status: 503 }),
+    'openai'
+  );
+  assert.equal(openAiBusy.status, 503);
+  assert.equal(openAiBusy.engine, 'openai');
+  assert.match(openAiBusy.message, /OpenAI/i);
+
+  const geminiInvalid = mapGeminiError(
+    Object.assign(new Error('API_KEY_INVALID'), { status: 400 }),
+    'gemini'
+  );
+  assert.equal(geminiInvalid.status, 400);
+  assert.equal(geminiInvalid.engine, 'gemini');
+  assert.match(geminiInvalid.message, /Gemini/i);
+
+  const claudeEmpty = mapGeminiError(new Error('anthropic returned no text.'), 'anthropic');
+  assert.equal(claudeEmpty.status, 502);
+  assert.equal(claudeEmpty.code, 'ANTHROPIC_EMPTY');
+  assert.equal(claudeEmpty.engine, 'anthropic');
+  assert.match(claudeEmpty.message, /Claude/i);
 });
 

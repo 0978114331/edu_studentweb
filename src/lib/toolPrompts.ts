@@ -134,10 +134,74 @@ export function getToolStarterPrompts(slug: string, isKm: boolean): string[] {
   }
 }
 
-export function formatFriendlyAiError(rawMessage: string, isKm: boolean): string {
-  const upper = rawMessage.toUpperCase();
+function detectAiProviderFromError(
+  upper: string,
+  meta?: unknown
+): 'anthropic' | 'openai' | 'gemini' | undefined {
+  const metaCode =
+    meta && typeof meta === 'object' && 'code' in meta && typeof (meta as { code?: unknown }).code === 'string'
+      ? (meta as { code: string }).code.toUpperCase()
+      : '';
+  const metaEngine =
+    meta && typeof meta === 'object' && 'engine' in meta && typeof (meta as { engine?: unknown }).engine === 'string'
+      ? (meta as { engine: string }).engine.toLowerCase()
+      : '';
 
   if (
+    metaEngine === 'anthropic' ||
+    metaCode.startsWith('ANTHROPIC_') ||
+    upper.includes('ANTHROPIC') ||
+    upper.includes('CLAUDE')
+  ) {
+    return 'anthropic';
+  }
+  if (
+    metaEngine === 'openai' ||
+    metaCode.startsWith('OPENAI_') ||
+    upper.includes('OPENAI')
+  ) {
+    return 'openai';
+  }
+  if (
+    metaEngine === 'gemini' ||
+    metaCode.startsWith('GEMINI_') ||
+    upper.includes('GEMINI')
+  ) {
+    return 'gemini';
+  }
+  return undefined;
+}
+
+export function formatFriendlyAiError(
+  rawMessage: string,
+  isKm: boolean,
+  meta?: { code?: string; engine?: string } | unknown
+): string {
+  const upper = rawMessage.toUpperCase();
+  const metaCode =
+    meta && typeof meta === 'object' && 'code' in meta && typeof (meta as { code?: unknown }).code === 'string'
+      ? (meta as { code: string }).code.toUpperCase()
+      : '';
+  const provider = detectAiProviderFromError(`${upper} ${metaCode}`, meta);
+  const providerKm =
+    provider === 'anthropic'
+      ? 'Claude (Cloud)'
+      : provider === 'openai'
+        ? 'OpenAI'
+        : provider === 'gemini'
+          ? 'Gemini'
+          : '';
+  const providerEn =
+    provider === 'anthropic'
+      ? 'Claude (Anthropic)'
+      : provider === 'openai'
+        ? 'OpenAI'
+        : provider === 'gemini'
+          ? 'Gemini'
+          : '';
+
+  if (
+    metaCode === 'TOOL_DISABLED' ||
     upper.includes('TOOL_DISABLED') ||
     upper.includes('CURRENTLY DISABLED BY THE ADMINISTRATOR')
   ) {
@@ -146,13 +210,18 @@ export function formatFriendlyAiError(rawMessage: string, isKm: boolean): string
       : 'This AI tool is currently disabled by the administrator.';
   }
 
-  if (upper.includes('DAILY_LIMIT_REACHED') || upper.includes('DAILY USAGE LIMIT')) {
+  if (
+    metaCode === 'DAILY_LIMIT_REACHED' ||
+    upper.includes('DAILY_LIMIT_REACHED') ||
+    upper.includes('DAILY USAGE LIMIT')
+  ) {
     return isKm
       ? 'អ្នកបានប្រើប្រាស់ដល់កម្រិតកំណត់ប្រចាំថ្ងៃហើយ។ សូមព្យាយាមម្តងទៀតនៅថ្ងៃស្អែក ឬទាក់ទងអ្នកគ្រប់គ្រង។'
       : 'You have reached your configured daily usage limit for today.';
   }
 
   if (
+    metaCode === 'OPENAI_ORG_VERIFICATION_REQUIRED' ||
     upper.includes('VERIFY ORGANIZATION') ||
     upper.includes('ORGANIZATION VERIFICATION') ||
     upper.includes('MUST BE VERIFIED') ||
@@ -173,6 +242,7 @@ export function formatFriendlyAiError(rawMessage: string, isKm: boolean): string
   }
 
   if (
+    metaCode === 'NO_AI_ENGINE_ENABLED' ||
     upper.includes('NO_AI_ENGINE_ENABLED') ||
     upper.includes('NO AI ENGINE IS CURRENTLY ENABLED')
   ) {
@@ -182,6 +252,7 @@ export function formatFriendlyAiError(rawMessage: string, isKm: boolean): string
   }
 
   if (
+    metaCode === 'PDF_REQUIRES_VISION_ENGINE' ||
     upper.includes('PDF_REQUIRES_VISION_ENGINE') ||
     upper.includes('PDF ATTACHMENTS REQUIRE GEMINI')
   ) {
@@ -190,35 +261,74 @@ export function formatFriendlyAiError(rawMessage: string, isKm: boolean): string
       : 'PDF attachments require Gemini or Claude to be configured and enabled in Admin Settings.';
   }
 
-  if (upper.includes('ANTHROPIC_OVERLOADED') || upper.includes('CLAUDE API IS TEMPORARILY BUSY')) {
+  if (
+    metaCode === 'ANTHROPIC_OVERLOADED' ||
+    upper.includes('ANTHROPIC_OVERLOADED') ||
+    upper.includes('CLAUDE API IS TEMPORARILY BUSY') ||
+    (provider === 'anthropic' && (upper.includes('OVERLOADED') || upper.includes('HIGH DEMAND') || upper.includes('TEMPORARILY BUSY')))
+  ) {
     return isKm
-      ? 'ម៉ាស៊ីនមេ Claude កំពុងមមាញឹកបណ្តោះអាសន្ន។ សូមរង់ចាំបន្តិច រួចចុច «ព្យាយាមម្តងទៀត»។'
-      : 'Claude API is temporarily busy. Please wait a moment and try again.';
-  }
-
-  if (upper.includes('ANTHROPIC_API_KEY') || upper.includes('ANTHROPIC_KEY_INVALID')) {
-    return isKm
-      ? 'មិនទាន់បានភ្ជាប់ ANTHROPIC_API_KEY ឬ Claude API Key មិនត្រឹមត្រូវ។ សូមពិនិត្យ Environment Variables នៅលើម៉ាស៊ីនមេ រួច Deploy ឡើងវិញ។'
-      : 'ANTHROPIC_API_KEY is missing or invalid. Please check your server Environment Variables and redeploy.';
-  }
-
-  if (upper.includes('ANTHROPIC_BILLING_REQUIRED') || upper.includes('CREDIT BALANCE')) {
-    return isKm
-      ? 'គណនី Claude (Anthropic) API Key ត្រូវការបន្ថែម Credits ជាមុនសិននៅ console.anthropic.com ទើបអាចដំណើរការបាន។'
-      : 'Your Anthropic Claude API account needs billing credits at console.anthropic.com to run this request.';
+      ? 'ម៉ាស៊ីនមេ «Claude (Cloud)» កំពុងមមាញឹកបណ្តោះអាសន្ន។ សូមរង់ចាំបន្តិច រួចចុច «ព្យាយាមម្តងទៀត»។'
+      : 'Claude (Anthropic) API is temporarily busy. Please wait a moment and try again.';
   }
 
   if (
+    metaCode === 'ANTHROPIC_API_KEY_MISSING' ||
+    metaCode === 'ANTHROPIC_KEY_INVALID' ||
+    upper.includes('ANTHROPIC_API_KEY') ||
+    upper.includes('ANTHROPIC_KEY_INVALID') ||
+    (provider === 'anthropic' && (upper.includes('KEY') || upper.includes('PERMISSION_DENIED')))
+  ) {
+    return isKm
+      ? 'មិនទាន់បានភ្ជាប់ ANTHROPIC_API_KEY ឬ API Key របស់ «Claude (Cloud)» មិនត្រឹមត្រូវ។ សូមពិនិត្យ Settings > Secrets ឬ Environment Variables នៅលើម៉ាស៊ីនមេ រួច Deploy ឡើងវិញ។'
+      : 'ANTHROPIC_API_KEY is missing or invalid for Claude (Anthropic). Please check Settings > Secrets or server Environment Variables and redeploy.';
+  }
+
+  if (
+    metaCode === 'ANTHROPIC_BILLING_REQUIRED' ||
+    upper.includes('ANTHROPIC_BILLING_REQUIRED') ||
+    upper.includes('CREDIT BALANCE') ||
+    (provider === 'anthropic' && (upper.includes('BILLING') || upper.includes('CREDITS')))
+  ) {
+    return isKm
+      ? 'គណនី «Claude (Cloud)» (Anthropic) ត្រូវការបន្ថែម Credits ជាមុនសិននៅ console.anthropic.com (Plans & Billing) ទើបអាចដំណើរការបាន។'
+      : 'Your Claude (Anthropic) API account needs billing credits at console.anthropic.com to run this request.';
+  }
+
+  if (
+    metaCode === 'OPENAI_BILLING_REQUIRED' ||
+    upper.includes('OPENAI_BILLING_REQUIRED') ||
+    (provider === 'openai' && (upper.includes('BILLING') || upper.includes('CREDITS') || upper.includes('INSUFFICIENT_QUOTA')))
+  ) {
+    return isKm
+      ? 'គណនី «OpenAI» ត្រូវការបន្ថែម Credits ជាមុនសិននៅ platform.openai.com/settings/organization/billing ទើបអាចដំណើរការបាន។'
+      : 'Your OpenAI API account needs billing credits at platform.openai.com to run this request.';
+  }
+
+  if (
+    metaCode === 'EMPTY_RESPONSE' ||
+    metaCode === 'ANTHROPIC_EMPTY' ||
+    metaCode === 'OPENAI_EMPTY' ||
+    metaCode === 'GEMINI_EMPTY' ||
     upper.includes('RETURNED AN EMPTY') ||
     upper.includes('RETURNED NO TEXT') ||
-    upper.includes('EMPTY STREAM')
+    upper.includes('EMPTY STREAM') ||
+    upper === 'EMPTY_RESPONSE'
   ) {
+    if (provider) {
+      return isKm
+        ? `ម៉ាស៊ីន «${providerKm}» មិនបានផ្ញើចម្លើយត្រឡប់មកវិញទេ។ សូមចុច «ព្យាយាមម្តងទៀត» ឬពិនិត្យ API Key និង Credits របស់ ${providerKm}។`
+        : `${providerEn} returned an empty response. Please click Retry or verify your ${providerEn} API key and credits.`;
+    }
     return isKm
       ? 'ម៉ាស៊ីន AI មិនបានផ្ញើចម្លើយត្រឡប់មកវិញទេ។ សូមចុច «ព្យាយាមម្តងទៀត» ឬពិនិត្យ API Key របស់ម៉ាស៊ីនដែលបានបើក។'
       : 'The AI engine returned an empty response. Please click Retry or verify the active engine API key.';
   }
 
   if (
+    metaCode === 'ANTHROPIC_RATE_LIMIT' ||
+    metaCode === 'OPENAI_RATE_LIMIT' ||
+    metaCode === 'RESOURCE_EXHAUSTED' ||
     upper.includes('RATE LIMIT') ||
     upper.includes('QUOTA') ||
     upper.includes('RESOURCE_EXHAUSTED')
@@ -228,55 +338,99 @@ export function formatFriendlyAiError(rawMessage: string, isKm: boolean): string
     const waitKm = secMatch ? `ប្រហែល ${secMatch[1]} វិនាទី` : 'ប្រហែល ១ នាទី';
 
     if (isKm) {
-      return `កូតាប្រើប្រាស់ AI ដល់កម្រិតបណ្តោះអាសន្នហើយ (Rate Limit / Quota)។ សូមរង់ចាំ ${waitKm} រួចចុច «ព្យាយាមម្តងទៀត» ឬពិនិត្យ Billing/Quota នៅក្នុង Settings > Secrets។`;
+      return provider
+        ? `កូតាប្រើប្រាស់របស់ «${providerKm}» ដល់កម្រិតបណ្តោះអាសន្នហើយ (Rate Limit / Quota)។ សូមរង់ចាំ ${waitKm} រួចចុច «ព្យាយាមម្តងទៀត» ឬពិនិត្យ Billing/Quota របស់ ${providerKm} នៅក្នុង Settings > Secrets។`
+        : `កូតាប្រើប្រាស់ AI ដល់កម្រិតបណ្តោះអាសន្នហើយ (Rate Limit / Quota)។ សូមរង់ចាំ ${waitKm} រួចចុច «ព្យាយាមម្តងទៀត» ឬពិនិត្យ Billing/Quota នៅក្នុង Settings > Secrets។`;
     }
-    return `AI rate limit or quota reached. Please wait ${waitEn} and click Retry, or check billing/quota in Settings > Secrets.`;
+    return provider
+      ? `${providerEn} rate limit or quota reached. Please wait ${waitEn} and click Retry, or check ${providerEn} billing/quota in Settings > Secrets.`
+      : `AI rate limit or quota reached. Please wait ${waitEn} and click Retry, or check billing/quota in Settings > Secrets.`;
   }
 
   if (upper.includes('BILLING') || upper.includes('CREDITS')) {
     return isKm
-      ? 'គណនី API Key ត្រូវការបន្ថែម Credits នៅលើ Billing Dashboard ជាមុនសិន ទើបអាចដំណើរការបាន។'
-      : 'Your AI API key needs billing credits added before requests can run.';
+      ? provider
+        ? `គណនី «${providerKm}» ត្រូវការបន្ថែម Credits នៅលើ Billing Dashboard ជាមុនសិន ទើបអាចដំណើរការបាន។`
+        : 'គណនី API Key ត្រូវការបន្ថែម Credits នៅលើ Billing Dashboard ជាមុនសិន ទើបអាចដំណើរការបាន។'
+      : provider
+        ? `Your ${providerEn} API key needs billing credits added before requests can run.`
+        : 'Your AI API key needs billing credits added before requests can run.';
   }
 
-  if (upper.includes('OPENAI_API_KEY') || upper.includes('OPENAI KEY')) {
+  if (
+    metaCode === 'OPENAI_API_KEY_MISSING' ||
+    metaCode === 'OPENAI_KEY_INVALID' ||
+    upper.includes('OPENAI_API_KEY') ||
+    upper.includes('OPENAI KEY') ||
+    (provider === 'openai' && (upper.includes('KEY') || upper.includes('PERMISSION_DENIED')))
+  ) {
     return isKm
-      ? 'មិនទាន់បានភ្ជាប់ OPENAI_API_KEY ឬ Key មិនត្រឹមត្រូវ។ សូមពិនិត្យក្នុង Settings > Secrets (AI Studio) ឬ Environment Variables (Vercel) រួច Deploy ឡើងវិញ។'
-      : 'OPENAI_API_KEY is missing or invalid. Please check Settings > Secrets or Vercel Environment Variables and redeploy.';
+      ? 'មិនទាន់បានភ្ជាប់ OPENAI_API_KEY ឬ Key របស់ «OpenAI» មិនត្រឹមត្រូវ។ សូមពិនិត្យក្នុង Settings > Secrets (AI Studio) ឬ Environment Variables (Vercel) រួច Deploy ឡើងវិញ។'
+      : 'OPENAI_API_KEY is missing or invalid for OpenAI. Please check Settings > Secrets or Vercel Environment Variables and redeploy.';
   }
 
-  if (upper.includes('NOT CONFIGURED') || upper.includes('GEMINI_API_KEY')) {
+  if (
+    metaCode === 'GEMINI_API_KEY_MISSING' ||
+    metaCode === 'API_KEY_INVALID' ||
+    upper.includes('NOT CONFIGURED') ||
+    upper.includes('GEMINI_API_KEY') ||
+    (provider === 'gemini' && (upper.includes('KEY') || upper.includes('PERMISSION_DENIED')))
+  ) {
+    if (provider === 'gemini') {
+      return isKm
+        ? 'API Key របស់ «Gemini» មិនទាន់បានភ្ជាប់ ឬមិនត្រឹមត្រូវ។ សូមពិនិត្យ GEMINI_API_KEY ក្នុង Settings > Secrets ឬ Environment Variables។'
+        : rawMessage;
+    }
     return isKm
       ? 'មិនទាន់បានភ្ជាប់ API Key ទេ។ សូមបញ្ចូល GEMINI_API_KEY, OPENAI_API_KEY ឬ ANTHROPIC_API_KEY ក្នុង Environment Variables រួច Deploy ឡើងវិញ។'
       : rawMessage;
   }
 
   if (
+    metaCode.endsWith('_TIMEOUT') ||
     upper.includes('504') ||
     upper.includes('TIMED OUT') ||
     upper.includes('GATEWAY TIMEOUT')
   ) {
     return isKm
-      ? 'ការភ្ជាប់ទៅ AI ចំណាយពេលយូរពេក (Timeout)។ សូមសាកល្បងសួរខ្លីៗជាងនេះ ឬចុច «ព្យាយាមម្តងទៀត»។'
-      : 'The AI request timed out over the network. Please try a shorter prompt or click Retry.';
+      ? provider
+        ? `ការភ្ជាប់ទៅ «${providerKm}» ចំណាយពេលយូរពេក (Timeout)។ សូមសាកល្បងសួរខ្លីៗជាងនេះ ឬចុច «ព្យាយាមម្តងទៀត»។`
+        : 'ការភ្ជាប់ទៅ AI ចំណាយពេលយូរពេក (Timeout)។ សូមសាកល្បងសួរខ្លីៗជាងនេះ ឬចុច «ព្យាយាមម្តងទៀត»។'
+      : provider
+        ? `The ${providerEn} request timed out over the network. Please try a shorter prompt or click Retry.`
+        : 'The AI request timed out over the network. Please try a shorter prompt or click Retry.';
   }
 
   if (
+    metaCode === 'SERVICE_UNAVAILABLE' ||
     upper.includes('HIGH DEMAND') ||
     upper.includes('TEMPORARILY BUSY') ||
     upper.includes('SERVICE_UNAVAILABLE') ||
+    upper.includes('OVERLOADED') ||
     upper.includes('HTTP 503') ||
     upper.includes('(503)')
   ) {
     return isKm
-      ? 'ម៉ាស៊ីនមេ AI កំពុងមានអ្នកប្រើច្រើនបណ្តោះអាសន្ន។ សូមរង់ចាំបន្តិច រួចចុច «ព្យាយាមម្តងទៀត»។'
-      : rawMessage;
+      ? provider
+        ? `ម៉ាស៊ីនមេ «${providerKm}» កំពុងមានអ្នកប្រើច្រើនបណ្តោះអាសន្ន។ សូមរង់ចាំបន្តិច រួចចុច «ព្យាយាមម្តងទៀត»។`
+        : 'ម៉ាស៊ីនមេ AI កំពុងមានអ្នកប្រើច្រើនបណ្តោះអាសន្ន។ សូមរង់ចាំបន្តិច រួចចុច «ព្យាយាមម្តងទៀត»។'
+      : provider
+        ? `${providerEn} server is temporarily busy due to high demand. Please wait a moment and try again.`
+        : rawMessage;
   }
 
   if (upper.includes('REQUEST FAILED (500)') || upper.includes('INTERNAL_ERROR') || upper.includes('(500)')) {
     return isKm
-      ? 'ម៉ាស៊ីនមេ AI ជួបបញ្ហាបណ្តោះអាសន្ន (500)។ សូមចុច «ព្យាយាមម្តងទៀត» ឬពិនិត្យការភ្ជាប់ API Keys នៅលើម៉ាស៊ីនមេ។'
-      : 'The AI server encountered a temporary error (500). Please click Retry or verify your server API configuration.';
+      ? provider
+        ? `ម៉ាស៊ីនមេ «${providerKm}» ជួបបញ្ហាបណ្តោះអាសន្ន (500)។ សូមចុច «ព្យាយាមម្តងទៀត» ឬពិនិត្យ API Key របស់ ${providerKm}។`
+        : 'ម៉ាស៊ីនមេ AI ជួបបញ្ហាបណ្តោះអាសន្ន (500)។ សូមចុច «ព្យាយាមម្តងទៀត» ឬពិនិត្យការភ្ជាប់ API Keys នៅលើម៉ាស៊ីនមេ។'
+      : provider
+        ? `${providerEn} encountered a temporary server error (500). Please click Retry or verify your ${providerEn} API key.`
+        : 'The AI server encountered a temporary error (500). Please click Retry or verify your server API configuration.';
+  }
+
+  if (provider && !upper.includes('CLAUDE') && !upper.includes('ANTHROPIC') && !upper.includes('OPENAI') && !upper.includes('GEMINI')) {
+    return `[${isKm ? providerKm : providerEn}] ${rawMessage}`;
   }
 
   return rawMessage;

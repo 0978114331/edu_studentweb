@@ -1,4 +1,7 @@
 import type { VoiceDraftState } from './voiceReportParser';
+import { loadToolMemory, saveToolMemory, type StoredMemoryMessage } from './userMemory';
+
+const VOICE_CLOUD_META_SLUG = 'ai-voice-report-meta';
 
 export interface VoiceRecordingMeta {
   id: string;
@@ -133,6 +136,16 @@ export async function saveVoiceRecordingToHistory(
   const nextMeta = upsertVoiceHistoryMeta(currentMeta, stripAudioBlob(normalized));
   writeMetaFallback(nextMeta, safeUser);
 
+  if (safeUser !== 'guest') {
+    const cloudPayload: StoredMemoryMessage[] = nextMeta.slice(0, 15).map((m) => ({
+      id: m.id,
+      role: 'assistant',
+      content: JSON.stringify(m),
+      createdAt: m.updatedAt || m.createdAt || new Date().toISOString(),
+    }));
+    void saveToolMemory(safeUser, VOICE_CLOUD_META_SLUG, cloudPayload);
+  }
+
   const db = await openVoiceHistoryDb();
   if (!db) return nextMeta;
 
@@ -153,8 +166,35 @@ export async function saveVoiceRecordingToHistory(
 export async function listVoiceRecordingHistory(userId?: string): Promise<VoiceRecordingMeta[]> {
   const safeUser = (userId || 'guest').trim() || 'guest';
   const fallback = readMetaFallback(safeUser);
+  const cloudItems: VoiceRecordingMeta[] = [];
+  if (safeUser !== 'guest') {
+    try {
+      const rows = await loadToolMemory(safeUser, VOICE_CLOUD_META_SLUG);
+      for (const row of rows) {
+        if (!row.content) continue;
+        try {
+          const parsed = JSON.parse(row.content) as VoiceRecordingMeta;
+          if (parsed && typeof parsed.id === 'string') {
+            cloudItems.push(parsed);
+          }
+        } catch {
+          // ignore malformed entry
+        }
+      }
+    } catch {
+      // ignore cloud read failures
+    }
+  }
+
   const db = await openVoiceHistoryDb();
-  if (!db) return fallback;
+  if (!db) {
+    const mergedOffline = new Map<string, VoiceRecordingMeta>();
+    for (const c of cloudItems) mergedOffline.set(c.id, c);
+    for (const m of fallback) mergedOffline.set(m.id, m);
+    const out = sortVoiceHistoryNewestFirst(Array.from(mergedOffline.values()));
+    if (out.length > 0) writeMetaFallback(out, safeUser);
+    return out;
+  }
 
   const records = await new Promise<VoiceRecordingMeta[] | null>((resolve) => {
     try {
@@ -175,12 +215,10 @@ export async function listVoiceRecordingHistory(userId?: string): Promise<VoiceR
   });
   db.close();
 
-  if (!records) return fallback;
-
-  // Merge any metadata-only entries that failed IndexedDB write cleanly
   const mergedMap = new Map<string, VoiceRecordingMeta>();
+  for (const c of cloudItems) mergedMap.set(c.id, c);
   for (const m of fallback) mergedMap.set(m.id, m);
-  for (const r of records) mergedMap.set(r.id, r);
+  for (const r of records ?? []) mergedMap.set(r.id, r);
   const merged = sortVoiceHistoryNewestFirst(Array.from(mergedMap.values()));
   writeMetaFallback(merged, safeUser);
   return merged;
@@ -219,6 +257,16 @@ export async function deleteVoiceRecordingFromHistory(
   const safeUser = (userId || 'guest').trim() || 'guest';
   const nextMeta = removeVoiceHistoryMeta(readMetaFallback(safeUser), id);
   writeMetaFallback(nextMeta, safeUser);
+
+  if (safeUser !== 'guest') {
+    const cloudPayload: StoredMemoryMessage[] = nextMeta.slice(0, 15).map((m) => ({
+      id: m.id,
+      role: 'assistant',
+      content: JSON.stringify(m),
+      createdAt: m.updatedAt || m.createdAt || new Date().toISOString(),
+    }));
+    void saveToolMemory(safeUser, VOICE_CLOUD_META_SLUG, cloudPayload);
+  }
 
   const db = await openVoiceHistoryDb();
   if (db) {

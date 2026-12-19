@@ -360,6 +360,7 @@ async function startServer() {
       }
 
       let lastErr: unknown;
+      let lastFailedProvider: CollabEngine | undefined;
       let firstAttempted: CollabEngine | undefined;
 
       for (const provider of providerOrder) {
@@ -447,8 +448,17 @@ async function startServer() {
             res.end();
             return;
           }
-          lastErr = new Error(`${provider} returned no text.`);
+          lastFailedProvider = provider;
+          lastErr = Object.assign(new Error(`${provider} returned no text.`), { engine: provider });
         } catch (err) {
+          lastFailedProvider = provider;
+          if (err instanceof Error) {
+            try {
+              (err as Error & { engine?: CollabEngine }).engine ??= provider;
+            } catch {
+              // Ignore
+            }
+          }
           lastErr = err;
           if (yieldedForProvider) {
             throw err;
@@ -456,10 +466,22 @@ async function startServer() {
         }
       }
 
-      throw lastErr ?? new Error('All configured AI providers failed.');
+      throw (
+        lastErr ??
+        Object.assign(new Error('All configured AI providers failed.'), {
+          engine: lastFailedProvider ?? (providerOrder.length === 1 ? providerOrder[0] : undefined),
+        })
+      );
     } catch (err) {
-      const mapped = mapGeminiError(err);
-      res.write(`data: ${JSON.stringify({ error: mapped.message, code: mapped.code })}\n\n`);
+      const fallbackHint = providerOrder.length === 1 ? providerOrder[0] : undefined;
+      const mapped = mapGeminiError(err, fallbackHint);
+      res.write(
+        `data: ${JSON.stringify({
+          error: mapped.message,
+          code: mapped.code,
+          ...(mapped.engine ? { engine: mapped.engine } : {}),
+        })}\n\n`
+      );
       res.end();
     }
   });
@@ -506,6 +528,7 @@ async function startServer() {
     const openAiReady = isOpenAiConfigured();
     const anthropicReady = isAnthropicConfigured();
 
+    let singleEngineHint: CollabEngine | undefined;
     try {
       if (!geminiReady && !openAiReady && !anthropicReady) {
         throw new Error('GEMINI_API_KEY_MISSING');
@@ -519,6 +542,7 @@ async function startServer() {
         hasPdf,
         isCoding,
       });
+      if (order.length === 1) singleEngineHint = order[0];
 
       if (order.length === 0) {
         res.status(hasPdf ? 400 : 503).json({
@@ -607,8 +631,12 @@ async function startServer() {
         ...(result.fallbackFrom ? { fallbackFrom: result.fallbackFrom } : {}),
       });
     } catch (err) {
-      const mapped = mapGeminiError(err);
-      res.status(mapped.status).json({ error: mapped.message, code: mapped.code });
+      const mapped = mapGeminiError(err, singleEngineHint);
+      res.status(mapped.status).json({
+        error: mapped.message,
+        code: mapped.code,
+        ...(mapped.engine ? { engine: mapped.engine } : {}),
+      });
     }
   });
 
@@ -788,13 +816,25 @@ async function startServer() {
           });
           return;
         } catch (err) {
+          if (err instanceof Error) {
+            try {
+              (err as Error & { engine?: 'openai' | 'gemini' }).engine ??= provider;
+            } catch {
+              // Ignore read-only error objects
+            }
+          }
           lastErr = err;
         }
       }
       throw lastErr;
     } catch (err) {
-      const mapped = mapGeminiError(err);
-      res.status(mapped.status).json({ error: mapped.message, code: mapped.code });
+      const fallbackImageHint = providers.length === 1 ? providers[0] : undefined;
+      const mapped = mapGeminiError(err, fallbackImageHint);
+      res.status(mapped.status).json({
+        error: mapped.message,
+        code: mapped.code,
+        ...(mapped.engine ? { engine: mapped.engine } : {}),
+      });
     }
   });
 
@@ -876,6 +916,7 @@ async function startServer() {
       let secondaryText = '';
       let secondaryEngine: CollabEngine | undefined;
       let firstError: unknown;
+      let firstErrorProvider: 'gemini' | 'openai' | undefined;
 
       if (mode === 'dictation') {
         const dictationOrder = asrOrder.length > 0 ? asrOrder : [preferredAsr];
@@ -898,7 +939,10 @@ async function startServer() {
               break;
             }
           } catch (err) {
-            if (!firstError) firstError = err;
+            if (!firstError) {
+              firstError = err;
+              firstErrorProvider = engine === 'openai' ? 'openai' : 'gemini';
+            }
           }
         }
       } else if (activeGemini && activeOpenAi && allowFailover) {
@@ -918,8 +962,13 @@ async function startServer() {
         const gText = gOutcome.status === 'fulfilled' ? cleanBilingualTranscript(gOutcome.value.text) : '';
         const oText = oOutcome.status === 'fulfilled' ? cleanBilingualTranscript(oOutcome.value.text) : '';
 
-        if (gOutcome.status === 'rejected') firstError = gOutcome.reason;
-        else if (oOutcome.status === 'rejected') firstError = oOutcome.reason;
+        if (gOutcome.status === 'rejected') {
+          firstError = gOutcome.reason;
+          firstErrorProvider = 'gemini';
+        } else if (oOutcome.status === 'rejected') {
+          firstError = oOutcome.reason;
+          firstErrorProvider = 'openai';
+        }
 
         const prefersGemini =
           (preferredAsr === 'gemini' || Boolean(lang?.startsWith('km'))) && /[\u1780-\u17FF]/.test(gText);
@@ -959,6 +1008,7 @@ async function startServer() {
           primaryEngine = 'openai';
         } catch (err) {
           firstError = err;
+          firstErrorProvider = 'openai';
         }
       } else if (activeGemini) {
         try {
@@ -971,6 +1021,7 @@ async function startServer() {
           primaryEngine = 'gemini';
         } catch (err) {
           firstError = err;
+          firstErrorProvider = 'gemini';
         }
       } else if (activeOpenAi) {
         try {
@@ -983,11 +1034,21 @@ async function startServer() {
           primaryEngine = 'openai';
         } catch (err) {
           firstError = err;
+          firstErrorProvider = 'openai';
         }
       }
 
       if (!primaryText) {
-        if (firstError) throw firstError;
+        if (firstError) {
+          if (firstError instanceof Error && firstErrorProvider) {
+            try {
+              (firstError as Error & { engine?: 'gemini' | 'openai' }).engine ??= firstErrorProvider;
+            } catch {
+              // Ignore
+            }
+          }
+          throw firstError;
+        }
         res.json({
           text: '',
           detectedLang: 'en',
@@ -1058,7 +1119,11 @@ async function startServer() {
       });
     } catch (err) {
       const mapped = mapGeminiError(err);
-      res.status(mapped.status).json({ error: mapped.message, code: mapped.code });
+      res.status(mapped.status).json({
+        error: mapped.message,
+        code: mapped.code,
+        ...(mapped.engine ? { engine: mapped.engine } : {}),
+      });
     }
   });
 

@@ -342,7 +342,7 @@ export interface StudioHistoryItem {
 }
 
 export const STUDIO_HISTORY_STORAGE_PREFIX = 'edu_photo_studio_history_v1';
-export const MAX_STUDIO_HISTORY_ITEMS = 8;
+export const MAX_STUDIO_HISTORY_ITEMS = 12;
 
 export function buildStudioHistoryStorageKey(userIdOrEmail?: string | null): string {
   const normalized = (userIdOrEmail || 'guest').trim().toLowerCase() || 'guest';

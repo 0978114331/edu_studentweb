@@ -40,5 +40,37 @@ test('formatFriendlyAiError translates rate-limit and busy messages for Khmer an
 
   const claudeKeyEn = formatFriendlyAiError('ANTHROPIC_API_KEY_MISSING', false);
   assert.match(claudeKeyEn, /ANTHROPIC_API_KEY/);
+
+  const claudeBillingKm = formatFriendlyAiError(
+    'Your Anthropic API account needs billing credits to run this request.',
+    true,
+    { code: 'ANTHROPIC_BILLING_REQUIRED', engine: 'anthropic' }
+  );
+  assert.match(claudeBillingKm, /Claude \(Cloud\)/);
+  assert.match(claudeBillingKm, /console\.anthropic\.com/);
+
+  const openAiQuotaKm = formatFriendlyAiError('AI quota exceeded. Retry in ~10s.', true, {
+    engine: 'openai',
+  });
+  assert.match(openAiQuotaKm, /OpenAI/);
+  assert.match(openAiQuotaKm, /10 វិនាទី/);
+
+  const geminiBusyEn = formatFriendlyAiError('Service overloaded', false, {
+    code: 'SERVICE_UNAVAILABLE',
+    engine: 'gemini',
+  });
+  assert.match(geminiBusyEn, /Gemini/);
+
+  const claudeEmptyKm = formatFriendlyAiError('anthropic returned no text.', true, {
+    code: 'ANTHROPIC_EMPTY',
+    engine: 'anthropic',
+  });
+  assert.match(claudeEmptyKm, /Claude \(Cloud\)/);
+
+  const genericEmptyClaude = formatFriendlyAiError('EMPTY_RESPONSE', true, {
+    code: 'EMPTY_RESPONSE',
+    engine: 'anthropic',
+  });
+  assert.match(genericEmptyClaude, /Claude \(Cloud\)/);
 });
 

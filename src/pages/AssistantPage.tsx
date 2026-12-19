@@ -302,6 +302,7 @@ export default function AssistantPage() {
     const controller = new AbortController();
     abortRef.current = controller;
     let receivedAnyText = false;
+    let streamMetaEngine: string | undefined;
 
     const apiPayload: AiChatMessage[] = nextHistory.map((m) => ({
       role: m.role,
@@ -319,6 +320,9 @@ export default function AssistantPage() {
         messages: apiPayload,
         lang,
         signal: controller.signal,
+        onMeta: (meta) => {
+          streamMetaEngine = meta.engine;
+        },
         onChunk: (chunk) => {
           receivedAnyText = true;
           setMessages((prev) => {
@@ -338,9 +342,10 @@ export default function AssistantPage() {
       if (!receivedAnyText) {
         setMessages(nextHistory);
         setError(
-          isKm
-            ? 'មិនមានចម្លើយពី AI ទេ។ សូមព្យាយាមម្តងទៀត។'
-            : 'The AI returned an empty response. Please try again.'
+          formatFriendlyAiError('EMPTY_RESPONSE', isKm, {
+            code: 'EMPTY_RESPONSE',
+            engine: streamMetaEngine,
+          })
         );
         setLastFailedTurn({ prompt: content, attachments: attached });
       }
@@ -354,7 +359,7 @@ export default function AssistantPage() {
           setMessages(nextHistory);
         }
         const raw = err instanceof Error ? err.message : 'Unable to reach AI service.';
-        setError(formatFriendlyAiError(raw, isKm));
+        setError(formatFriendlyAiError(raw, isKm, err));
         setLastFailedTurn({ prompt: content, attachments: attached });
       }
     } finally {

@@ -1,6 +1,7 @@
 export interface SseEventPayload {
   text?: string;
   error?: string;
+  code?: string;
   done?: boolean;
   engine?: string;
   model?: string;

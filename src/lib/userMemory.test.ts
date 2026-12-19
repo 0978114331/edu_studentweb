@@ -37,3 +37,42 @@ test('normalizeToolMemoryMessages filters empty streaming slots and bounds image
   assert.equal(img2?.imageUrl, 'data:image/png;base64,BBB');
   assert.equal(img3?.imageUrl, 'data:image/png;base64,CCC');
 });
+
+test('saveToolMemory and loadToolMemory persist photo-studio-history up to 12 images per user account', async () => {
+  const { loadToolMemory, saveToolMemory, listAccountToolMemories } = await import('./userMemory');
+  const { createMockSupabaseClient } = await import('./supabaseMock');
+
+  const items: StoredMemoryMessage[] = Array.from({ length: 10 }, (_, idx) => ({
+    id: `studio-${idx + 1}`,
+    role: 'assistant',
+    content: JSON.stringify({ sizeId: '4x6', bgColor: '#1d4ed8', label: `Photo ${idx + 1}` }),
+    imageUrl: `data:image/jpeg;base64,IMG${idx + 1}`,
+    createdAt: `2026-12-19T00:00:${String(idx).padStart(2, '0')}Z`,
+  }));
+
+  await saveToolMemory('user-sync-test', 'photo-studio-history', items);
+  const loaded = await loadToolMemory('user-sync-test', 'photo-studio-history');
+  assert.equal(loaded.length, 10);
+  assert.equal(loaded.filter((m) => Boolean(m.imageUrl)).length, 10);
+
+  const summary = await listAccountToolMemories('user-sync-test');
+  const studioEntry = summary.find((s) => s.toolSlug === 'photo-studio-history');
+  assert.ok(studioEntry);
+  assert.equal(studioEntry.messages.length, 10);
+
+  // Verify mock auth + get_admin_users returns profile emails cleanly
+  const mockClient = createMockSupabaseClient();
+  const signInRes = await mockClient.auth.signInWithPassword({
+    email: 'admin@edu.app',
+    password: 'password123',
+  });
+  assert.equal(signInRes.error, null);
+  const adminUsersRes = await mockClient.rpc('get_admin_users');
+  assert.equal(adminUsersRes.error, null);
+  assert.ok(
+    Array.isArray(adminUsersRes.data) &&
+      (adminUsersRes.data as Array<{ email?: string }>).some((u) => u.email === 'student@edu.app')
+  );
+  await mockClient.auth.signOut();
+});
+

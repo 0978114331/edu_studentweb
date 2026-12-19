@@ -60,6 +60,7 @@ import {
   resolveBodyShapePreset,
   resolveGenderSamplePortraits,
   resolveNodeCardDefaultThumbnails,
+  saveUserStudioHistory,
   shouldChargeStudioAction,
   type AttirePresetId,
   type BodyShapeId,
@@ -121,7 +122,7 @@ async function assetUrlToJpegDataUrl(url: string): Promise<string | undefined> {
 }
 
 export default function PhotoStudioPage() {
-  const { session, profile } = useAuth();
+  const { session, profile, loading: authLoading } = useAuth();
   const { lang, t } = useLang();
   const { content, refresh: refreshSiteContent } = useSiteContent();
   const isKm = lang === 'km';
@@ -249,7 +250,8 @@ export default function PhotoStudioPage() {
 
     let cancelled = false;
     loadToolMemory(userId, 'photo-studio-history').then((remoteRows) => {
-      if (cancelled || !Array.isArray(remoteRows) || remoteRows.length === 0) return;
+      if (cancelled || !Array.isArray(remoteRows)) return;
+      if (remoteRows.length === 0) return;
       const byId = new Map<string, StudioHistoryItem>();
       for (const local of localItems) {
         byId.set(local.id, local);
@@ -276,6 +278,7 @@ export default function PhotoStudioPage() {
       const merged = Array.from(byId.values())
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
         .slice(0, 12);
+      saveUserStudioHistory(userHistoryKey, merged);
       setStudioHistory(merged);
     });
 
@@ -501,15 +504,12 @@ export default function PhotoStudioPage() {
   const canStartStudioAction = useCallback((): boolean => {
     setQuotaError(null);
     if (!session?.user) {
-      if (studioTool?.is_pro && studioTool?.usage_limit_free === 0) {
-        setQuotaError(
-          isKm
-            ? 'មុខងារ 4×6 Photo Studio ត្រូវបានកំណត់ជាគម្រោង Pro។ សូមចូលគណនី ឬអាប់ដេតទៅ Pro។'
-            : '4×6 Photo Studio requires Pro access. Please sign in or upgrade.'
-        );
-        return false;
-      }
-      return true;
+      setQuotaError(
+        isKm
+          ? 'សូមចូលគណនី (Sign In) ឬបង្កើតគណនីថ្មីជាមុនសិន ដើម្បីប្រើប្រាស់ 4×6 Photo Studio។'
+          : 'Please sign in or create an account before using the 4×6 Photo Studio.'
+      );
+      return false;
     }
 
     if (!shouldChargeStudioAction(hasChargedCurrentPhotoRef.current, quotaState.isUnlimited)) {
@@ -537,8 +537,6 @@ export default function PhotoStudioPage() {
     quotaState.isUnlimited,
     quotaState.reachedLimit,
     session?.user,
-    studioTool?.is_pro,
-    studioTool?.usage_limit_free,
   ]);
 
   const recordStudioUsageSuccess = useCallback(async (): Promise<void> => {
@@ -674,16 +672,16 @@ export default function PhotoStudioPage() {
     [isKm, runFreeBgCutout]
   );
 
-  // Load default student sample portrait automatically (and auto-cut background for free)
+  // Load default student sample portrait automatically (and auto-cut background for free) once signed in
   useEffect(() => {
-    if (!sourceImg) {
+    if (!authLoading && session?.user && !sourceImg) {
       loadImageUrl(DEFAULT_SAMPLE_PORTRAIT_URL, 'sample-man', {
         resetCharge: true,
         autoRemoveBg: true,
         isUserUpload: false,
       });
     }
-  }, [sourceImg, loadImageUrl]);
+  }, [authLoading, session?.user, sourceImg, loadImageUrl]);
 
   const selectedTemplate = useMemo(
     () => studioCatalog.outfits.find((o) => o.id === selectedTemplateId),
@@ -986,7 +984,7 @@ export default function PhotoStudioPage() {
         return;
       }
       const msg = err instanceof Error ? err.message : 'Studio synthesis failed.';
-      setTryOnError(formatFriendlyAiError(msg, isKm));
+      setTryOnError(formatFriendlyAiError(msg, isKm, err));
     } finally {
       if (abortControllerRef.current === controller) {
         abortControllerRef.current = null;
@@ -1049,7 +1047,7 @@ export default function PhotoStudioPage() {
         return;
       }
       const msg = err instanceof Error ? err.message : 'Studio photo retouch failed.';
-      setBgError(formatFriendlyAiError(msg, isKm));
+      setBgError(formatFriendlyAiError(msg, isKm, err));
     } finally {
       if (abortControllerRef.current === controller) {
         abortControllerRef.current = null;
@@ -1464,6 +1462,9 @@ export default function PhotoStudioPage() {
     if (!(await checkAndRecordStudioUsage())) return;
     const dataUrl = buildSingleExportDataUrl(format);
     if (!dataUrl) return;
+    if (hasUploadedPhoto || aiResultReady) {
+      void saveResultToUserHistory(dataUrl, activePreset.dimensionsCm);
+    }
     const filename = `${sourceName}-${activePreset.id}.${format === 'png' ? 'png' : 'jpg'}`;
     const res = await downloadImageFile({
       url: dataUrl,
@@ -1519,6 +1520,9 @@ export default function PhotoStudioPage() {
     }
 
     const dataUrl = embedDpiInDataUrl(sheet.toDataURL('image/jpeg', 0.96), 300);
+    if (hasUploadedPhoto || aiResultReady) {
+      void saveResultToUserHistory(single.toDataURL('image/jpeg', 0.9), `${activePreset.dimensionsCm} (4R)`);
+    }
     const filename = `${sourceName}-${activePreset.id}-4R-sheet.jpg`;
     const res = await downloadImageFile({
       url: dataUrl,
@@ -1577,6 +1581,9 @@ export default function PhotoStudioPage() {
     );
 
     const dataUrl = embedDpiInDataUrl(sheet.toDataURL('image/jpeg', 0.96), 300);
+    if (hasUploadedPhoto || aiResultReady) {
+      void saveResultToUserHistory(single.toDataURL('image/jpeg', 0.9), `${activePreset.dimensionsCm} (8-Up)`);
+    }
     const filename = `${sourceName}-${activePreset.id}-8up-A4-sheet.jpg`;
     const res = await downloadImageFile({
       url: dataUrl,
@@ -1662,6 +1669,72 @@ export default function PhotoStudioPage() {
             <Link to="/tools" className="btn-primary mt-6 inline-flex text-sm">
               {isKm ? 'ត្រឡប់ទៅឧបករណ៍ AI' : 'Back to AI Tools'}
             </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (authLoading) {
+    return (
+      <div className="min-h-screen bg-white dark:bg-slate-950 pb-24 md:pb-14">
+        <FloatingWorkspaceBar
+          visible={floatingBarVisible}
+          onBack={() => navigate('/tools')}
+          backLabel={isKm ? 'ត្រឡប់' : 'Back'}
+          backAriaLabel={isKm ? 'ត្រឡប់ទៅឧបករណ៍ AI' : 'Back to AI Tools'}
+        />
+        <div className="pt-20 max-w-3xl mx-auto px-4 w-full">
+          <div className="h-10 w-48 rounded-xl bg-slate-200 dark:bg-slate-800 animate-pulse mb-8" />
+          <div className="h-64 rounded-3xl bg-slate-100 dark:bg-slate-900 animate-pulse" />
+        </div>
+      </div>
+    );
+  }
+
+  if (!session?.user) {
+    return (
+      <div className="min-h-screen bg-white dark:bg-slate-950 pb-24 md:pb-14">
+        <FloatingWorkspaceBar
+          visible={floatingBarVisible}
+          onBack={() => navigate('/tools')}
+          backLabel={isKm ? 'ត្រឡប់' : 'Back'}
+          backAriaLabel={isKm ? 'ត្រឡប់ទៅឧបករណ៍ AI' : 'Back to AI Tools'}
+        />
+        <div className="section pt-24 pb-16">
+          <div
+            data-testid="photo-studio-auth-guard"
+            className="max-w-xl mx-auto rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center shadow-soft"
+          >
+            <div className="w-14 h-14 rounded-2xl bg-brand-50 dark:bg-brand-950/50 text-brand-600 dark:text-brand-400 grid place-items-center mx-auto mb-4">
+              <Lock className="w-7 h-7" />
+            </div>
+            <h1 className="text-xl font-extrabold text-slate-900 dark:text-slate-100">
+              {isKm ? 'សូមចូលគណនីជាមុនសិន' : 'Sign In Required for 4×6 Photo Studio'}
+            </h1>
+            <p className="text-sm text-slate-500 dark:text-slate-400 mt-2 leading-relaxed">
+              {isKm
+                ? 'ដើម្បីបង្កើតរូបថត 4×6 AI កាត់ផ្ទៃខាងក្រោយ ប្តូរឈុត និងរក្សាទុកប្រវត្តិរូបភាពក្នុងគណនីរបស់អ្នក សូមចូលគណនី (Sign In) ឬបង្កើតគណនីថ្មីជាមុនសិន។'
+                : 'Please sign in or create an account to edit 4×6 ID photos, swap outfits, and save your photo history securely to your account.'}
+            </p>
+            <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+              <Link
+                to="/login"
+                state={{ from: '/photo-studio' }}
+                data-testid="photo-studio-signin-link"
+                className="btn-primary inline-flex text-sm"
+              >
+                {isKm ? 'ចូលគណនី (Sign In)' : 'Sign In'}
+              </Link>
+              <Link
+                to="/signup"
+                state={{ from: '/photo-studio' }}
+                data-testid="photo-studio-signup-link"
+                className="btn-outline inline-flex text-sm"
+              >
+                {isKm ? 'បង្កើតគណនីថ្មី' : 'Create Account'}
+              </Link>
+            </div>
           </div>
         </div>
       </div>
@@ -2883,9 +2956,13 @@ export default function PhotoStudioPage() {
                 </h3>
               </div>
               <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                {isKm
-                  ? 'រក្សាទុកតាមគណនី · ចុចដើម្បីទាញព្រីនឡើងវិញឥតគិតថ្លៃ'
-                  : 'Saved per account · Tap any photo to reload & print free'}
+                {session?.user?.email
+                  ? isKm
+                    ? `រក្សាទុកតាមគណនី ${session.user.email} · ប្រើបានគ្រប់ឧបករណ៍`
+                    : `Synced to ${session.user.email} · Available on all devices`
+                  : isKm
+                    ? 'រក្សាទុកលើឧបករណ៍នេះ (ចូលគណនីដើម្បីរក្សាទុកតាម Email)'
+                    : 'Saved locally (Sign in to sync across devices by Email)'}
               </span>
             </div>
 

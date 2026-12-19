@@ -148,7 +148,7 @@ const MATH_QUICK_SYMBOLS = ['²', '√(', '∫', 'π', '÷', '×', '±', '≥', 
 export default function ToolDetailPage() {
   const { slug } = useParams<{ slug: string }>();
   const navigate = useNavigate();
-  const { session, profile } = useAuth();
+  const { session, profile, loading: authLoading } = useAuth();
   const { t, lang } = useLang();
   const isKm = lang === 'km';
   const { canAccessTool, getQuotaParamsForTool } = useToolPermissions();
@@ -724,6 +724,7 @@ export default function ToolDetailPage() {
         if (tool.slug === 'ai-voice-report') {
           setVoiceDraft((prev) => ({ ...prev, reportMarkdown: '' }));
         }
+        let streamMetaEngine: string | undefined;
         await streamAssistantChat({
           messages: apiPayload,
           lang,
@@ -734,6 +735,7 @@ export default function ToolDetailPage() {
           },
           signal: controller.signal,
           onMeta: (meta) => {
+            streamMetaEngine = meta.engine;
             setMessages((prev) => {
               const updated = [...prev];
               const lastIdx = updated.length - 1;
@@ -774,9 +776,10 @@ export default function ToolDetailPage() {
         if (!receivedAnyText) {
           setMessages(nextHistory);
           setError(
-            isKm
-              ? 'មិនមានចម្លើយពី AI ទេ។ សូមព្យាយាមម្តងទៀត។'
-              : 'The AI returned an empty response. Please try again.'
+            formatFriendlyAiError('EMPTY_RESPONSE', isKm, {
+              code: 'EMPTY_RESPONSE',
+              engine: streamMetaEngine,
+            })
           );
           setLastFailedTurn({ prompt: content, attachments: attached });
           return null;
@@ -801,7 +804,7 @@ export default function ToolDetailPage() {
           setMessages(nextHistory);
         }
         const raw = err instanceof Error ? err.message : 'Unable to reach AI service.';
-        setError(formatFriendlyAiError(raw, isKm));
+        setError(formatFriendlyAiError(raw, isKm, err));
         setLastFailedTurn({ prompt: content, attachments: attached });
       }
       return null;
@@ -1161,7 +1164,7 @@ export default function ToolDetailPage() {
       return cleanTranscript;
     } catch (err) {
       const raw = err instanceof Error ? err.message : 'Unable to transcribe audio.';
-      setError(formatFriendlyAiError(raw, isKm));
+      setError(formatFriendlyAiError(raw, isKm, err));
       return '';
     } finally {
       setVoiceProcessing(false);
@@ -1250,7 +1253,7 @@ export default function ToolDetailPage() {
           livePcmErrorCountRef.current += 1;
           if (livePcmErrorCountRef.current >= 2) {
             const raw = err instanceof Error ? err.message : 'Unable to transcribe live audio.';
-            setError(formatFriendlyAiError(raw, isKm));
+            setError(formatFriendlyAiError(raw, isKm, err));
           }
         }
       }
@@ -2012,6 +2015,64 @@ export default function ToolDetailPage() {
           <Link to="/tools" className="btn-primary mt-6 inline-flex text-sm">
             {t('tool.backToTools')}
           </Link>
+        </div>
+      </div>
+    );
+  }
+
+  if (tool.slug === 'ai-voice-report' && authLoading) {
+    return (
+      <div className="pt-20 max-w-3xl mx-auto px-4 w-full">
+        <div className="h-10 w-48 rounded-xl bg-slate-200 dark:bg-slate-800 animate-pulse mb-8" />
+        <div className="h-64 rounded-3xl bg-slate-100 dark:bg-slate-900 animate-pulse" />
+      </div>
+    );
+  }
+
+  if (tool.slug === 'ai-voice-report' && !session?.user) {
+    return (
+      <div className="min-h-screen bg-white dark:bg-slate-950 pb-24 md:pb-14">
+        <FloatingWorkspaceBar
+          visible={floatingBarVisible && !keyboardOpen}
+          onBack={() => navigate('/tools')}
+          backLabel={isKm ? 'ត្រឡប់' : 'Back'}
+          backAriaLabel={t('tool.backToTools')}
+        />
+        <div className="pt-24 pb-20 max-w-xl mx-auto px-4">
+          <div
+            data-testid="voice-report-auth-guard"
+            className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center shadow-soft"
+          >
+            <div className="w-14 h-14 rounded-2xl bg-brand-50 dark:bg-brand-950/50 text-brand-600 dark:text-brand-400 grid place-items-center mx-auto mb-4">
+              <Lock className="w-7 h-7" />
+            </div>
+            <h1 className="text-xl font-extrabold text-slate-900 dark:text-slate-100">
+              {isKm ? 'សូមចូលគណនីជាមុនសិន' : 'Sign In Required for Voice Report'}
+            </h1>
+            <p className="text-sm text-slate-500 dark:text-slate-400 mt-2 leading-relaxed">
+              {isKm
+                ? 'ដើម្បីថតសំឡេង បំប្លែងសំឡេងជាអត្ថបទ និងបង្កើតរបាយការណ៍ប្រជុំដោយ AI សូមចូលគណនី (Sign In) ឬបង្កើតគណនីថ្មីជាមុនសិន។'
+                : 'Please sign in or create an account to record speech, transcribe audio, and generate AI voice reports saved to your account.'}
+            </p>
+            <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+              <Link
+                to="/login"
+                state={{ from: '/tools/ai-voice-report' }}
+                data-testid="voice-report-signin-link"
+                className="btn-primary inline-flex text-sm"
+              >
+                {isKm ? 'ចូលគណនី (Sign In)' : 'Sign In'}
+              </Link>
+              <Link
+                to="/signup"
+                state={{ from: '/tools/ai-voice-report' }}
+                data-testid="voice-report-signup-link"
+                className="btn-outline inline-flex text-sm"
+              >
+                {isKm ? 'បង្កើតគណនីថ្មី' : 'Create Account'}
+              </Link>
+            </div>
+          </div>
         </div>
       </div>
     );

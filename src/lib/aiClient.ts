@@ -1,6 +1,18 @@
 import { parseSseBuffer } from '@/lib/sseParser';
 import { supabase } from '@/lib/supabase';
 
+export class AiClientError extends Error {
+  code?: string;
+  engine?: string;
+
+  constructor(message: string, opts?: { code?: string; engine?: string }) {
+    super(message);
+    this.name = 'AiClientError';
+    this.code = opts?.code;
+    this.engine = opts?.engine;
+  }
+}
+
 async function buildAiRequestHeaders(): Promise<Record<string, string>> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   try {
@@ -71,9 +83,13 @@ export async function streamAssistantChat(params: {
 
     if (!response.ok) {
       let message = `Request failed (${response.status})`;
+      let code: string | undefined;
+      let engine: string | undefined;
       try {
-        const errBody = (await response.json()) as { error?: string };
+        const errBody = (await response.json()) as { error?: string; code?: string; engine?: string };
         if (errBody?.error) message = errBody.error;
+        if (errBody?.code) code = errBody.code;
+        if (errBody?.engine) engine = errBody.engine;
       } catch {
         // Keep status-based message
       }
@@ -81,14 +97,21 @@ export async function streamAssistantChat(params: {
         await new Promise((r) => setTimeout(r, 350));
         continue;
       }
-      throw new Error(message);
+      throw new AiClientError(message, { code, engine });
     }
 
     const contentType = response.headers.get('content-type') ?? '';
     if (!contentType.includes('text/event-stream')) {
       if (contentType.includes('application/json')) {
-        const jsonBody = (await response.json().catch(() => ({}))) as { error?: string };
-        throw new Error(jsonBody.error || 'AI service returned an unexpected JSON response.');
+        const jsonBody = (await response.json().catch(() => ({}))) as {
+          error?: string;
+          code?: string;
+          engine?: string;
+        };
+        throw new AiClientError(
+          jsonBody.error || 'AI service returned an unexpected JSON response.',
+          { code: jsonBody.code, engine: jsonBody.engine }
+        );
       }
       throw new Error('AI API endpoint is unavailable on this preview. Please refresh or check that the app server is running.');
     }
@@ -101,11 +124,18 @@ export async function streamAssistantChat(params: {
     const decoder = new TextDecoder();
     let buffer = '';
     let receivedRealText = false;
+    let streamEngine: string | undefined;
 
     const processEvents = (events: ReturnType<typeof parseSseBuffer>['events']) => {
       for (const evt of events) {
+        if (evt.engine) {
+          streamEngine = evt.engine;
+        }
         if (evt.error) {
-          throw new Error(evt.error);
+          throw new AiClientError(evt.error, {
+            code: evt.code,
+            engine: evt.engine ?? streamEngine,
+          });
         }
         if (evt.engine || evt.model || evt.enginesUsed) {
           params.onMeta?.({
@@ -153,7 +183,9 @@ export async function streamAssistantChat(params: {
       continue;
     }
 
-    throw new Error('The AI service returned an empty stream. Please try again.');
+    throw new AiClientError('The AI service returned an empty stream. Please try again.', {
+      engine: streamEngine,
+    });
   }
 }
 
@@ -237,14 +269,20 @@ export async function runAiToolDetailed(params: {
     model?: string;
     enginesUsed?: string[];
     error?: string;
+    code?: string;
   };
 
   if (!response.ok) {
-    throw new Error(payload.error || `Request failed (${response.status})`);
+    throw new AiClientError(payload.error || `Request failed (${response.status})`, {
+      code: payload.code,
+      engine: payload.engine,
+    });
   }
 
   if (!payload.output) {
-    throw new Error('The AI service returned an empty response.');
+    throw new AiClientError('The AI service returned an empty response.', {
+      engine: payload.engine,
+    });
   }
 
   return {
@@ -300,14 +338,20 @@ export async function generateAiImage(params: {
     model?: string;
     engine?: string;
     error?: string;
+    code?: string;
   };
 
   if (!response.ok) {
-    throw new Error(payload.error || `Request failed (${response.status})`);
+    throw new AiClientError(payload.error || `Request failed (${response.status})`, {
+      code: payload.code,
+      engine: payload.engine,
+    });
   }
 
   if (!payload.imageDataUrl) {
-    throw new Error('The image generation service did not return an image.');
+    throw new AiClientError('The image generation service did not return an image.', {
+      engine: payload.engine,
+    });
   }
 
   return {
@@ -362,14 +406,20 @@ export async function runVirtualTryOn(params: {
     engine?: string;
     fallbackFrom?: string;
     error?: string;
+    code?: string;
   };
 
   if (!response.ok) {
-    throw new Error(payload.error || `Request failed (${response.status})`);
+    throw new AiClientError(payload.error || `Request failed (${response.status})`, {
+      code: payload.code,
+      engine: payload.engine,
+    });
   }
 
   if (!payload.imageDataUrl) {
-    throw new Error('Studio AI editor returned an empty image.');
+    throw new AiClientError('Studio AI editor returned an empty image.', {
+      engine: payload.engine,
+    });
   }
 
   return {
@@ -434,10 +484,14 @@ export async function transcribeVoiceAudio(params: {
         enginesUsed?: string[];
         detectedLang?: 'en' | 'km' | 'bilingual';
         error?: string;
+        code?: string;
       };
 
       if (!response.ok) {
-        throw new Error(payload.error || `Voice transcription failed (${response.status})`);
+        throw new AiClientError(
+          payload.error || `Voice transcription failed (${response.status})`,
+          { code: payload.code, engine: payload.engine }
+        );
       }
 
       return {

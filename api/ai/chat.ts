@@ -239,6 +239,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
 
     let lastErr: unknown;
+    let lastFailedProvider: CollabEngine | undefined;
     let firstAttempted: CollabEngine | undefined;
 
     for (const provider of providerOrder) {
@@ -326,8 +327,17 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           res.end();
           return;
         }
-        lastErr = new Error(`${provider} returned no text.`);
+        lastFailedProvider = provider;
+        lastErr = Object.assign(new Error(`${provider} returned no text.`), { engine: provider });
       } catch (err) {
+        lastFailedProvider = provider;
+        if (err instanceof Error) {
+          try {
+            (err as Error & { engine?: CollabEngine }).engine ??= provider;
+          } catch {
+            // Ignore
+          }
+        }
         lastErr = err;
         if (yieldedForProvider) {
           throw err;
@@ -335,13 +345,28 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       }
     }
 
-    throw lastErr ?? new Error('All configured AI providers failed.');
+    throw (
+      lastErr ??
+      Object.assign(new Error('All configured AI providers failed.'), {
+        engine: lastFailedProvider ?? (providerOrder.length === 1 ? providerOrder[0] : undefined),
+      })
+    );
   } catch (err) {
     const mapped = mapGeminiError(err);
     if (!res.headersSent) {
-      sendJson(res, mapped.status, { error: mapped.message, code: mapped.code });
+      sendJson(res, mapped.status, {
+        error: mapped.message,
+        code: mapped.code,
+        ...(mapped.engine ? { engine: mapped.engine } : {}),
+      });
     } else if (!res.writableEnded) {
-      res.write(`data: ${JSON.stringify({ error: mapped.message, code: mapped.code })}\n\n`);
+      res.write(
+        `data: ${JSON.stringify({
+          error: mapped.message,
+          code: mapped.code,
+          ...(mapped.engine ? { engine: mapped.engine } : {}),
+        })}\n\n`
+      );
       res.end();
     }
   }

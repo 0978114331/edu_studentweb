@@ -138,6 +138,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     let secondaryText = '';
     let secondaryEngine: CollabEngine | undefined;
     let firstError: unknown;
+    let firstErrorProvider: 'gemini' | 'openai' | undefined;
 
     if (mode === 'dictation') {
       const dictationOrder = asrOrder.length > 0 ? asrOrder : [preferredAsr];
@@ -160,7 +161,10 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
             break;
           }
         } catch (err) {
-          if (!firstError) firstError = err;
+          if (!firstError) {
+            firstError = err;
+            firstErrorProvider = engine === 'openai' ? 'openai' : 'gemini';
+          }
         }
       }
     } else if (activeGemini && activeOpenAi && allowFailover) {
@@ -180,8 +184,13 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       const gText = gOutcome.status === 'fulfilled' ? cleanBilingualTranscript(gOutcome.value.text) : '';
       const oText = oOutcome.status === 'fulfilled' ? cleanBilingualTranscript(oOutcome.value.text) : '';
 
-      if (gOutcome.status === 'rejected') firstError = gOutcome.reason;
-      else if (oOutcome.status === 'rejected') firstError = oOutcome.reason;
+      if (gOutcome.status === 'rejected') {
+        firstError = gOutcome.reason;
+        firstErrorProvider = 'gemini';
+      } else if (oOutcome.status === 'rejected') {
+        firstError = oOutcome.reason;
+        firstErrorProvider = 'openai';
+      }
 
       const prefersGemini =
         (preferredAsr === 'gemini' || Boolean(lang?.startsWith('km'))) && /[\u1780-\u17FF]/.test(gText);
@@ -221,6 +230,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         primaryEngine = 'openai';
       } catch (err) {
         firstError = err;
+        firstErrorProvider = 'openai';
       }
     } else if (activeGemini) {
       try {
@@ -233,6 +243,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         primaryEngine = 'gemini';
       } catch (err) {
         firstError = err;
+        firstErrorProvider = 'gemini';
       }
     } else if (activeOpenAi) {
       try {
@@ -245,11 +256,21 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         primaryEngine = 'openai';
       } catch (err) {
         firstError = err;
+        firstErrorProvider = 'openai';
       }
     }
 
     if (!primaryText) {
-      if (firstError) throw firstError;
+      if (firstError) {
+        if (firstError instanceof Error && firstErrorProvider) {
+          try {
+            (firstError as Error & { engine?: 'gemini' | 'openai' }).engine ??= firstErrorProvider;
+          } catch {
+            // Ignore
+          }
+        }
+        throw firstError;
+      }
       sendJson(res, 200, {
         text: '',
         detectedLang: 'en',
@@ -321,7 +342,11 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   } catch (err) {
     const mapped = mapGeminiError(err);
     if (!res.headersSent) {
-      sendJson(res, mapped.status, { error: mapped.message, code: mapped.code });
+      sendJson(res, mapped.status, {
+        error: mapped.message,
+        code: mapped.code,
+        ...(mapped.engine ? { engine: mapped.engine } : {}),
+      });
     } else if (!res.writableEnded) {
       res.end();
     }

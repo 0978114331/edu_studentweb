@@ -221,7 +221,8 @@ export default function CourseDetailPage() {
     } catch (err) {
       const msg = formatFriendlyAiError(
         err instanceof Error ? err.message : 'Unable to reach AI Helper right now.',
-        isKm
+        isKm,
+        err
       );
       setInlineAiMessages((prev) =>
         prev.map((m) => (m.id === botId ? { ...m, content: msg } : m))

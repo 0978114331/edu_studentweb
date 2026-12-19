@@ -20,10 +20,13 @@ export interface GeminiContentItem {
   parts: GeminiPart[];
 }
 
+export type AiProviderId = 'gemini' | 'openai' | 'anthropic';
+
 export interface MappedAiError {
   status: number;
   code: string;
   message: string;
+  engine?: AiProviderId;
 }
 
 const MAX_HISTORY_MESSAGES = 16;
@@ -287,7 +290,47 @@ export function isRateLimitOrTransientError(err: unknown): boolean {
   );
 }
 
-export function mapGeminiError(err: unknown): MappedAiError {
+function getAiProviderDisplayName(engine: AiProviderId): string {
+  if (engine === 'anthropic') return 'Claude (Anthropic)';
+  if (engine === 'openai') return 'OpenAI';
+  return 'Gemini';
+}
+
+function inferErrorEngine(
+  codeFromErr: string,
+  upper: string,
+  errName: string,
+  errEngine?: unknown,
+  providerHint?: AiProviderId
+): AiProviderId | undefined {
+  if (
+    codeFromErr.startsWith('OPENAI_') ||
+    errName === 'OpenAiRequestError' ||
+    upper.includes('OPENAI')
+  ) {
+    return 'openai';
+  }
+  if (
+    codeFromErr.startsWith('ANTHROPIC_') ||
+    errName === 'AnthropicRequestError' ||
+    upper.includes('ANTHROPIC') ||
+    upper.includes('CLAUDE')
+  ) {
+    return 'anthropic';
+  }
+  if (errEngine === 'openai' || errEngine === 'anthropic' || errEngine === 'gemini') {
+    return errEngine;
+  }
+  if (providerHint) {
+    return providerHint;
+  }
+  if (codeFromErr.startsWith('GEMINI_') || upper.includes('GEMINI')) {
+    return 'gemini';
+  }
+  return undefined;
+}
+
+export function mapGeminiError(err: unknown, providerHint?: AiProviderId): MappedAiError {
   const rawMessage =
     err instanceof Error
       ? err.message
@@ -308,7 +351,15 @@ export function mapGeminiError(err: unknown): MappedAiError {
       ? (err as { code: string }).code
       : '';
 
+  const errName = err instanceof Error ? err.name : '';
+  const errEngine =
+    typeof err === 'object' && err !== null && 'engine' in err
+      ? (err as { engine?: unknown }).engine
+      : undefined;
+
   const upper = `${cleanMessage} ${unwrapped.statusText ?? ''} ${codeFromErr}`.toUpperCase();
+  const detectedEngine = inferErrorEngine(codeFromErr, upper, errName, errEngine, providerHint);
+  const engineField = detectedEngine ? { engine: detectedEngine } : {};
 
   if (
     codeFromErr === 'OPENAI_API_KEY_MISSING' ||
@@ -328,10 +379,17 @@ export function mapGeminiError(err: unknown): MappedAiError {
     codeFromErr === 'PDF_REQUIRES_VISION_ENGINE' ||
     codeFromErr === 'BAD_IMAGE'
   ) {
+    let attributed = cleanMessage;
+    if (codeFromErr.startsWith('ANTHROPIC_') && !/(claude|anthropic)/i.test(cleanMessage)) {
+      attributed = cleanMessage ? `Claude (Anthropic): ${cleanMessage}` : 'Claude (Anthropic) request failed.';
+    } else if (codeFromErr.startsWith('OPENAI_') && !/openai/i.test(cleanMessage)) {
+      attributed = cleanMessage ? `OpenAI: ${cleanMessage}` : 'OpenAI request failed.';
+    }
     return {
       status: statusFromErr && statusFromErr >= 400 ? statusFromErr : 500,
       code: codeFromErr,
-      message: cleanMessage,
+      message: attributed,
+      ...engineField,
     };
   }
 
@@ -340,14 +398,22 @@ export function mapGeminiError(err: unknown): MappedAiError {
       status: statusFromErr && statusFromErr >= 400 ? statusFromErr : 500,
       code: codeFromErr || 'OPENAI_ERROR',
       message: cleanMessage || 'OpenAI request failed.',
+      engine: 'openai',
     };
   }
 
   if (codeFromErr.startsWith('ANTHROPIC_') || (upper.includes('ANTHROPIC') && statusFromErr)) {
+    const attributedMsg =
+      cleanMessage && /(claude|anthropic)/i.test(cleanMessage)
+        ? cleanMessage
+        : cleanMessage
+          ? `Claude (Anthropic): ${cleanMessage}`
+          : 'Claude (Anthropic) request failed.';
     return {
       status: statusFromErr && statusFromErr >= 400 ? statusFromErr : 500,
       code: codeFromErr || 'ANTHROPIC_ERROR',
-      message: cleanMessage || 'Anthropic request failed.',
+      message: attributedMsg,
+      engine: 'anthropic',
     };
   }
 
@@ -360,34 +426,77 @@ export function mapGeminiError(err: unknown): MappedAiError {
     };
   }
 
+  if (
+    detectedEngine &&
+    (upper.includes('RETURNED AN EMPTY') || upper.includes('RETURNED NO TEXT'))
+  ) {
+    const label = getAiProviderDisplayName(detectedEngine);
+    const code =
+      detectedEngine === 'anthropic'
+        ? 'ANTHROPIC_EMPTY'
+        : detectedEngine === 'openai'
+          ? 'OPENAI_EMPTY'
+          : 'GEMINI_EMPTY';
+    return {
+      status: 502,
+      code,
+      message: `${label} returned an empty response. Please click Retry or verify its API key and billing credits.`,
+      engine: detectedEngine,
+    };
+  }
+
   if (statusFromErr === 400 || upper.includes('API_KEY_INVALID') || upper.includes('INVALID ARGUMENT')) {
     if (upper.includes('API_KEY') || upper.includes('KEY')) {
+      if (detectedEngine === 'anthropic') {
+        return {
+          status: 400,
+          code: 'ANTHROPIC_KEY_INVALID',
+          message:
+            'The configured Claude (Anthropic) API key appears invalid. Please verify ANTHROPIC_API_KEY in Settings > Secrets.',
+          engine: 'anthropic',
+        };
+      }
+      if (detectedEngine === 'openai') {
+        return {
+          status: 400,
+          code: 'OPENAI_KEY_INVALID',
+          message:
+            'The configured OpenAI API key appears invalid. Please verify OPENAI_API_KEY in Settings > Secrets.',
+          engine: 'openai',
+        };
+      }
       return {
         status: 400,
         code: 'API_KEY_INVALID',
         message: 'The configured Gemini API key appears invalid. Please verify GEMINI_API_KEY in Settings > Secrets.',
+        ...engineField,
       };
     }
     return {
       status: 400,
       code: 'BAD_REQUEST',
       message: cleanMessage,
+      ...engineField,
     };
   }
 
   if (statusFromErr === 403 || upper.includes('PERMISSION_DENIED')) {
+    const label = detectedEngine ? getAiProviderDisplayName(detectedEngine) : 'Gemini';
     return {
       status: 403,
       code: 'PERMISSION_DENIED',
-      message: 'Gemini API access was denied. Please check your API key in Settings > Secrets.',
+      message: `${label} API access was denied. Please check your API key in Settings > Secrets.`,
+      ...engineField,
     };
   }
 
   if (statusFromErr === 404 || upper.includes('NOT_FOUND')) {
+    const label = detectedEngine ? getAiProviderDisplayName(detectedEngine) : 'AI';
     return {
       status: 404,
       code: 'NOT_FOUND',
-      message: 'The requested AI model was not found or is unavailable.',
+      message: `The requested ${label} model was not found or is unavailable.`,
+      ...engineField,
     };
   }
 
@@ -396,23 +505,59 @@ export function mapGeminiError(err: unknown): MappedAiError {
     const waitHint = retrySec
       ? `Please wait ~${retrySec}s and click Retry`
       : 'Please wait a short moment and click Retry';
+    if (detectedEngine === 'anthropic') {
+      return {
+        status: 429,
+        code: 'ANTHROPIC_RATE_LIMIT',
+        message: `Claude (Anthropic) rate limit or quota exceeded. ${waitHint}, or check your Claude billing/quota at console.anthropic.com.`,
+        engine: 'anthropic',
+      };
+    }
+    if (detectedEngine === 'openai') {
+      return {
+        status: 429,
+        code: 'OPENAI_RATE_LIMIT',
+        message: `OpenAI rate limit or quota exceeded. ${waitHint}, or check your OpenAI billing/quota in Settings > Secrets.`,
+        engine: 'openai',
+      };
+    }
     return {
       status: 429,
       code: 'RESOURCE_EXHAUSTED',
       message: `AI rate limit or quota exceeded. ${waitHint}, or check your Gemini API billing/quota in Settings > Secrets.`,
+      ...engineField,
+    };
+  }
+
+  if (statusFromErr === 504 || (detectedEngine && upper.includes('TIMED OUT'))) {
+    const label = detectedEngine ? getAiProviderDisplayName(detectedEngine) : 'AI';
+    return {
+      status: 504,
+      code:
+        detectedEngine === 'anthropic'
+          ? 'ANTHROPIC_TIMEOUT'
+          : detectedEngine === 'openai'
+            ? 'OPENAI_TIMEOUT'
+            : 'GEMINI_TIMEOUT',
+      message: `${label} request timed out. Please try again.`,
+      ...engineField,
     };
   }
 
   if (
     statusFromErr === 503 ||
+    statusFromErr === 529 ||
     upper.includes('UNAVAILABLE') ||
+    upper.includes('OVERLOADED') ||
     upper.includes('HIGH DEMAND') ||
     upper.includes('SERVICE UNAVAILABLE')
   ) {
+    const label = detectedEngine ? getAiProviderDisplayName(detectedEngine) : 'The AI';
     return {
       status: 503,
-      code: 'SERVICE_UNAVAILABLE',
-      message: 'The AI server is temporarily busy due to high demand. Please wait a few seconds and click Retry.',
+      code: detectedEngine === 'anthropic' ? 'ANTHROPIC_OVERLOADED' : 'SERVICE_UNAVAILABLE',
+      message: `${label} server is temporarily busy due to high demand. Please wait a few seconds and click Retry.`,
+      ...engineField,
     };
   }
 
@@ -420,6 +565,7 @@ export function mapGeminiError(err: unknown): MappedAiError {
     status: statusFromErr && statusFromErr >= 400 && statusFromErr < 600 ? statusFromErr : 500,
     code: 'AI_REQUEST_FAILED',
     message: cleanMessage || 'Failed to generate AI response. Please try again.',
+    ...engineField,
   };
 }
 

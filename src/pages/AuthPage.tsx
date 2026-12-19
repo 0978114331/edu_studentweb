@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   ArrowLeft,
   ArrowRight,
@@ -50,6 +50,12 @@ export default function AuthPage({ mode }: AuthShellProps) {
   } = useAuth();
   const { t, lang } = useLang();
   const navigate = useNavigate();
+  const location = useLocation();
+  const rawFrom = (location.state as { from?: unknown } | null)?.from;
+  const redirectTarget =
+    typeof rawFrom === 'string' && rawFrom.startsWith('/') && !rawFrom.startsWith('//')
+      ? rawFrom
+      : '/dashboard';
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -105,7 +111,7 @@ export default function AuthPage({ mode }: AuthShellProps) {
           if (res.error) {
             setError(res.error);
           } else {
-            navigate('/dashboard');
+            navigate(redirectTarget);
           }
         },
         ux_mode: 'popup',
@@ -149,14 +155,25 @@ export default function AuthPage({ mode }: AuthShellProps) {
       cancelled = true;
       script.removeEventListener('load', mountGis);
     };
-  }, [useDirectGoogleGis, googleClientId, view, navigate, signInWithGoogleCredential, t]);
+  }, [
+    useDirectGoogleGis,
+    googleClientId,
+    view,
+    navigate,
+    redirectTarget,
+    signInWithGoogleCredential,
+    t,
+  ]);
 
   function switchAuthTab(nextMode: 'login' | 'signup') {
     setError(null);
     setInfo(null);
     setView('auth');
     if (nextMode !== mode) {
-      navigate(nextMode === 'signup' ? '/signup' : '/login', { replace: true });
+      navigate(nextMode === 'signup' ? '/signup' : '/login', {
+        replace: true,
+        state: location.state,
+      });
     }
   }
 
@@ -176,7 +193,7 @@ export default function AuthPage({ mode }: AuthShellProps) {
     if (result.error) {
       setError(result.error);
     } else {
-      navigate('/dashboard');
+      navigate(redirectTarget);
     }
   }
 
@@ -188,7 +205,7 @@ export default function AuthPage({ mode }: AuthShellProps) {
     if (result.error) {
       setError(result.error);
     } else if (!isSupabaseConfigured) {
-      navigate('/dashboard');
+      navigate(redirectTarget);
     }
   }
 
@@ -608,6 +625,61 @@ export default function AuthPage({ mode }: AuthShellProps) {
                     )}
                     <span>{t('auth.googleEdu')}</span>
                   </button>
+                )}
+
+                {!isSupabaseConfigured && (
+                  <div
+                    data-testid="local-demo-accounts"
+                    className="mt-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 p-3 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                        {isKm ? 'គណនីតេស្ត Local Preview' : 'Local Preview Test Accounts'}
+                      </span>
+                      <span className="text-[10px] font-mono text-slate-400">
+                        pw: password123
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {[
+                        { label: 'Admin', mail: 'admin@edu.app', roleKm: 'Admin' },
+                        { label: 'Teacher', mail: 'teacher@edu.app', roleKm: 'គ្រូបង្រៀន' },
+                        { label: 'Student', mail: 'student@edu.app', roleKm: 'សិស្ស' },
+                      ].map((acc) => (
+                        <button
+                          key={acc.mail}
+                          type="button"
+                          disabled={loading}
+                          onClick={async () => {
+                            setError(null);
+                            setEmail(acc.mail);
+                            setPassword('password123');
+                            setLoading(true);
+                            const res = await signIn(acc.mail, 'password123');
+                            setLoading(false);
+                            if (res.error) {
+                              setError(res.error);
+                            } else {
+                              navigate(redirectTarget);
+                            }
+                          }}
+                          className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-brand-400 dark:hover:border-brand-500 px-2 py-2 text-left transition"
+                        >
+                          <div className="text-[11px] font-bold text-slate-800 dark:text-slate-100">
+                            {isKm ? acc.roleKm : acc.label}
+                          </div>
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                            {acc.mail}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                      {isKm
+                        ? 'ចុចប៊ូតុងខាងលើដើម្បីចូលតេស្តភ្លាម ឬបញ្ចូល Email ណាមួយ + លេខសម្ងាត់យ៉ាងតិច ៦ តួអក្សរ។ (Admin Code: EDU-ADMIN-2026)'
+                        : 'Tap a role above for instant sign-in, or enter any valid email + 6+ char password to auto-create a local account. (Admin Code: EDU-ADMIN-2026)'}
+                    </p>
+                  </div>
                 )}
               </>
             )}

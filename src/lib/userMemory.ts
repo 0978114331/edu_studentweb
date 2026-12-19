@@ -163,6 +163,17 @@ export async function loadToolMemory(
   return readLocalCache(userId, toolSlug);
 }
 
+function generateRecordUuid(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
 export async function saveToolMemory(
   userId: string | undefined,
   toolSlug: string,
@@ -174,15 +185,30 @@ export async function saveToolMemory(
   writeLocalCache(userId, toolSlug, normalized);
 
   try {
-    await supabase.from('edu_user_memories').upsert(
+    const updatedAt = new Date().toISOString();
+    const { error } = await supabase.from('edu_user_memories').upsert(
       {
         user_id: userId,
         tool_slug: toolSlug,
         messages: normalized,
-        updated_at: new Date().toISOString(),
+        updated_at: updatedAt,
       },
       { onConflict: 'user_id,tool_slug' }
     );
+
+    // Compatibility fallback if remote edu_user_memories.id was created without DEFAULT
+    if (error && /column\s+"?id"?|not-null/i.test(String(error.message ?? ''))) {
+      await supabase.from('edu_user_memories').upsert(
+        {
+          id: generateRecordUuid(),
+          user_id: userId,
+          tool_slug: toolSlug,
+          messages: normalized,
+          updated_at: updatedAt,
+        },
+        { onConflict: 'user_id,tool_slug' }
+      );
+    }
   } catch {
     // keep local cache intact even if cloud table hasn't been migrated yet
   }
@@ -224,7 +250,12 @@ export async function listAccountToolMemories(
       if (!k || !k.startsWith(prefix)) continue;
       const toolSlug = k.slice(prefix.length);
       if (!toolSlug) continue;
-      const messages = normalizeToolMemoryMessages(readLocalCache(userId, toolSlug));
+      const maxImages = toolSlug === 'photo-studio-history' ? 12 : MAX_MEMORY_IMAGES;
+      const messages = normalizeToolMemoryMessages(
+        readLocalCache(userId, toolSlug),
+        MAX_MEMORY_MESSAGES,
+        maxImages
+      );
       if (messages.length === 0) continue;
       const updatedAt =
         messages[messages.length - 1]?.createdAt || new Date().toISOString();
@@ -245,8 +276,14 @@ export async function listAccountToolMemories(
         updated_at?: string;
       }>) {
         if (!row.tool_slug || !Array.isArray(row.messages)) continue;
-        const messages = normalizeToolMemoryMessages(row.messages);
+        const maxImages = row.tool_slug === 'photo-studio-history' ? 12 : MAX_MEMORY_IMAGES;
+        const messages = normalizeToolMemoryMessages(
+          row.messages,
+          MAX_MEMORY_MESSAGES,
+          maxImages
+        );
         if (messages.length === 0) continue;
+        writeLocalCache(userId, row.tool_slug, messages);
         bySlug.set(row.tool_slug, {
           toolSlug: row.tool_slug,
           messages,

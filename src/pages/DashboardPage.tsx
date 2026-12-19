@@ -18,6 +18,11 @@ import {
   X,
   Shield,
   Receipt,
+  Camera,
+  Download,
+  Mail,
+  History,
+  MessageSquare,
 } from 'lucide-react';
 import type { AITool, Purchase } from '@/lib/supabase';
 import { supabase } from '@/lib/supabase';
@@ -37,6 +42,17 @@ import { computeDaysRemaining } from '@/lib/subscriptionEngine';
 import InvoiceModal from '@/components/InvoiceModal';
 import StudioTemplatesManagerCard from '@/components/StudioTemplatesManagerCard';
 import { useToolPermissions } from '@/lib/useToolPermissions';
+import {
+  listAccountToolMemories,
+  loadToolMemory,
+  type AccountToolMemorySummary,
+} from '@/lib/userMemory';
+import {
+  loadUserStudioHistory,
+  saveUserStudioHistory,
+  type StudioHistoryItem,
+} from '@/lib/photoStudio';
+import { downloadImageFile } from '@/lib/downloadImage';
 
 export default function DashboardPage() {
   const { session, profile, loading } = useAuth();
@@ -52,6 +68,8 @@ export default function DashboardPage() {
     today: 0,
   });
   const [certCourseTitle, setCertCourseTitle] = useState<string | null>(null);
+  const [savedPhotos, setSavedPhotos] = useState<StudioHistoryItem[]>([]);
+  const [savedMemories, setSavedMemories] = useState<AccountToolMemorySummary[]>([]);
   const isKm = lang === 'km';
   const isAdmin = isAdminRole(profile?.role);
   const { canAccessTool } = useToolPermissions();
@@ -118,6 +136,48 @@ export default function DashboardPage() {
       .then(({ data }) => {
         setPurchases((data ?? []) as Purchase[]);
       });
+
+    const localStudio = loadUserStudioHistory(uid);
+    setSavedPhotos(localStudio);
+    void loadToolMemory(uid, 'photo-studio-history').then((rows) => {
+      if (!Array.isArray(rows) || rows.length === 0) return;
+      const byId = new Map<string, StudioHistoryItem>();
+      for (const l of localStudio) byId.set(l.id, l);
+      for (const row of rows) {
+        if (!row.imageUrl) continue;
+        let meta: { sizeId?: StudioHistoryItem['sizeId']; bgColor?: string; label?: string } = {};
+        try {
+          meta = JSON.parse(row.content || '{}');
+        } catch {
+          meta = {};
+        }
+        if (!byId.has(row.id)) {
+          byId.set(row.id, {
+            id: row.id,
+            imageDataUrl: row.imageUrl,
+            sizeId: meta.sizeId || '4x6',
+            bgColor: meta.bgColor || '#1d4ed8',
+            label: meta.label || '4 × 6 cm',
+            createdAt: row.createdAt || new Date().toISOString(),
+          });
+        }
+      }
+      const merged = Array.from(byId.values())
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .slice(0, 12);
+      saveUserStudioHistory(uid, merged);
+      setSavedPhotos(merged);
+    });
+
+    void listAccountToolMemories(uid).then((all) => {
+      setSavedMemories(
+        all.filter(
+          (item) =>
+            item.toolSlug !== 'photo-studio-history' &&
+            item.toolSlug !== 'ai-voice-report-meta'
+        )
+      );
+    });
   }, [session]);
 
   if (loading) {
@@ -159,6 +219,16 @@ export default function DashboardPage() {
             <h1 className="text-2xl sm:text-3xl font-extrabold">
               {c('dashboard', 'welcome', t('dashboard.welcome'))}, {profile?.full_name || (isKm ? 'សិស្ស' : 'Student')}!
             </h1>
+            {session.user.email && (
+              <div className="mt-1.5 inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                <Mail className="w-3.5 h-3.5 text-brand-500" />
+                <span className="font-medium text-slate-700 dark:text-slate-300">{session.user.email}</span>
+                <span>·</span>
+                <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                  {isKm ? 'រក្សាទុកទិន្នន័យលើ Cloud គ្រប់ឧបករណ៍' : 'Cloud synced across devices'}
+                </span>
+              </div>
+            )}
           </div>
           <div className="flex items-center gap-2 flex-wrap">
             {isAdmin && (
@@ -274,6 +344,145 @@ export default function DashboardPage() {
             </Link>
           </div>
         )}
+
+        {/* Synced 4x6 Photos & AI Creations (Recovered Automatically via Email Sign-In) */}
+        <section className="mb-8" data-testid="dashboard-synced-creations">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+            <div>
+              <h2 className="text-xl font-bold flex items-center gap-2">
+                <Camera className="w-5 h-5 text-brand-600" />
+                {isKm
+                  ? 'រូបភាព 4x6 និងប្រវត្តិ AI តាមគណនី Email'
+                  : 'Saved 4x6 Photos & AI History'}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                {isKm
+                  ? 'រូបភាព 4x6 និងប្រវត្តិ AI ទាំងអស់ត្រូវបានរក្សាទុកតាមគណនី Email របស់អ្នក — បើប្តូរទូរស័ព្ទ ឬបើកលើកុំព្យូទ័រ គ្រាន់តែចូល Email ដដែល។'
+                  : 'All your 4x6 ID photos and AI tool histories stay attached to your Email across any phone or computer.'}
+              </p>
+            </div>
+            <Link to="/photo-studio" className="btn-outline !py-1.5 !px-3 text-xs">
+              <Camera className="w-3.5 h-3.5" />
+              {isKm ? 'បើកស្ទូឌីយោ 4x6' : 'Open 4x6 Studio'}
+            </Link>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <div className="lg:col-span-7 card p-4 sm:p-5">
+              <div className="flex items-center justify-between gap-2 mb-3">
+                <span className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  {isKm ? 'រូបថត 4x6 AI ដែលបានរក្សាទុក' : 'Saved 4x6 ID Photos'} ({savedPhotos.length})
+                </span>
+                <Link to="/photo-studio" className="text-xs font-bold text-brand-600 hover:underline">
+                  {isKm ? 'បង្កើតថ្មី' : 'Create New'}
+                </Link>
+              </div>
+              {savedPhotos.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-800 py-6 px-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                  {isKm
+                    ? 'មិនទាន់មានរូបថត 4x6 ទេ — ក្រោយបង្កើត ឬដោនឡូតក្នុងស្ទូឌីយោ រូបភាពនឹងបង្ហាញនៅទីនេះដោយស្វ័យប្រវត្តិ។'
+                    : 'No saved 4x6 photos yet — created or downloaded studio photos automatically sync to your account.'}
+                </div>
+              ) : (
+                <div className="grid grid-cols-3 sm:grid-cols-4 gap-3">
+                  {savedPhotos.slice(0, 8).map((photo) => (
+                    <div
+                      key={photo.id}
+                      className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden flex flex-col"
+                    >
+                      <Link
+                        to="/photo-studio"
+                        className="aspect-[3/4] w-full overflow-hidden bg-slate-100 dark:bg-slate-800 block"
+                      >
+                        <img
+                          src={photo.imageDataUrl}
+                          alt={photo.label}
+                          className="w-full h-full object-cover object-top"
+                        />
+                      </Link>
+                      <div className="p-2 flex items-center justify-between gap-1">
+                        <span className="text-[10px] font-semibold truncate text-slate-700 dark:text-slate-300">
+                          {photo.label}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void downloadImageFile({
+                              url: photo.imageDataUrl,
+                              filename: `edu-studio-${photo.sizeId}-${photo.id.slice(-4)}.jpg`,
+                              title: photo.label,
+                            })
+                          }
+                          aria-label={`Download ${photo.label}`}
+                          className="p-1 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-brand-600 dark:text-brand-400 shrink-0"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="lg:col-span-5 card p-4 sm:p-5">
+              <div className="flex items-center justify-between gap-2 mb-3">
+                <span className="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                  <History className="w-3.5 h-3.5 text-brand-500" />
+                  {isKm ? 'ប្រវត្តិ AI ចុងក្រោយ' : 'Synced AI Sessions'} ({savedMemories.length})
+                </span>
+                <Link to="/assistant" className="text-xs font-bold text-brand-600 hover:underline">
+                  {isKm ? 'ជំនួយការ AI' : 'Open Tutor'}
+                </Link>
+              </div>
+              {savedMemories.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-800 py-6 px-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                  {isKm
+                    ? 'ការសន្ទនា AI នីមួយៗនឹងត្រូវរក្សាទុកដោយស្វ័យប្រវត្តិតាម Email ដើម្បីងាយរកវិញពេលប្តូរឧបករណ៍។'
+                    : 'Your AI Tutor and tool sessions save here automatically by Email across devices.'}
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {savedMemories.slice(0, 5).map((mem) => {
+                    const lastMsg = mem.messages[mem.messages.length - 1];
+                    const href = mem.toolSlug === 'ai-tutor' ? '/assistant' : `/tools/${mem.toolSlug}`;
+                    const displayTool =
+                      mem.toolSlug === 'ai-tutor'
+                        ? isKm
+                          ? 'ជំនួយការសិក្សា AI ២៤/៧'
+                          : 'AI Tutor Assistant'
+                        : mem.toolSlug
+                            .split('-')
+                            .map((w) => (w === 'ai' ? 'AI' : w.charAt(0).toUpperCase() + w.slice(1)))
+                            .join(' ');
+                    return (
+                      <Link
+                        key={mem.toolSlug}
+                        to={href}
+                        className="flex items-center justify-between gap-2.5 p-2.5 rounded-xl border border-slate-100 dark:border-slate-800 hover:border-brand-300 dark:hover:border-brand-700 bg-slate-50/70 dark:bg-slate-800/40 transition"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-100">
+                            <MessageSquare className="w-3.5 h-3.5 text-brand-500 shrink-0" />
+                            <span className="truncate">{displayTool}</span>
+                          </div>
+                          {lastMsg?.content && (
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                              {lastMsg.content.slice(0, 72)}
+                            </p>
+                          )}
+                        </div>
+                        <span className="text-[10px] font-semibold text-brand-600 dark:text-brand-400 shrink-0">
+                          {mem.messages.length} msg
+                        </span>
+                      </Link>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
 
         {/* Enrolled Courses Progress + Certificate */}
         <section className="mb-8">
