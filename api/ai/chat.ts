@@ -5,8 +5,16 @@ import {
   getToolSystemInstruction,
   mapGeminiError,
 } from '../_lib/aiPrompts';
-import { getEnginePreference, hasBinaryPdfAttachment } from '../_lib/aiRouter';
-import { isAnthropicConfigured, runAnthropicConversation, runAnthropicPrompt } from '../_lib/anthropic';
+import {
+  hasBinaryPdfAttachment,
+  resolvePreferredEngine,
+  resolveProviderOrder,
+} from '../_lib/aiRouter';
+import {
+  isAnthropicConfigured,
+  runAnthropicPrompt,
+  streamAnthropicConversation,
+} from '../_lib/anthropic';
 import { isGeminiConfigured, runToolPrompt, streamChatReply } from '../_lib/gemini';
 import { collaborateMeetingReportSynthesis, type CollabEngine } from '../_lib/multiAiCollab';
 import { isOpenAiConfigured, runOpenAiPrompt, streamOpenAiChat } from '../_lib/openai';
@@ -107,15 +115,34 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
 
     const hasPdf = hasBinaryPdfAttachment(messages);
-    if (hasPdf && !geminiReady) {
-      sendJson(res, 400, {
-        error: 'PDF attachments require GEMINI_API_KEY in server secrets.',
-        code: 'PDF_REQUIRES_GEMINI',
-      });
+    const activeSlug = safeToolContext?.slug ?? targetSlug ?? undefined;
+    const providerOrder = resolveProviderOrder({
+      slug: activeSlug,
+      settings: perm.settings,
+      configured: { gemini: geminiReady, openai: openAiReady, anthropic: anthropicReady },
+      hasPdf,
+    });
+
+    if (providerOrder.length === 0) {
+      if (hasPdf) {
+        sendJson(res, 400, {
+          error: 'PDF attachments require Gemini or Claude to be configured and enabled in Admin Settings.',
+          code: 'PDF_REQUIRES_VISION_ENGINE',
+        });
+      } else {
+        sendJson(res, 503, {
+          error: 'No AI engine is currently enabled. Please enable Gemini, OpenAI, or Claude in Admin Settings.',
+          code: 'NO_AI_ENGINE_ENABLED',
+        });
+      }
       return;
     }
 
-    const preferOpenAi = getEnginePreference(safeToolContext?.slug) === 'openai' && !hasPdf;
+    const preferredEngine = resolvePreferredEngine({
+      slug: activeSlug,
+      settings: perm.settings,
+      hasPdf,
+    });
     const systemInstruction = safeToolContext?.slug
       ? getToolSystemInstruction(
           safeToolContext.slug,
@@ -131,12 +158,23 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
 
-    const availableTextCount = [geminiReady, openAiReady && !hasPdf, anthropicReady && !hasPdf].filter(
+    const enabledEngines = perm.settings.enabledEngines;
+    const collabStatus = {
+      gemini: geminiReady && enabledEngines.gemini !== false,
+      openai: openAiReady && !hasPdf && enabledEngines.openai !== false,
+      anthropic: anthropicReady && enabledEngines.anthropic !== false,
+    };
+    const availableTextCount = [collabStatus.gemini, collabStatus.openai, collabStatus.anthropic].filter(
       Boolean
     ).length;
 
-    // Collaborative multi-AI pipeline for Meeting Voice Report when 2+ engines are active
-    if (safeToolContext?.slug === 'ai-voice-report' && !hasPdf && availableTextCount >= 2 && Array.isArray(messages)) {
+    if (
+      safeToolContext?.slug === 'ai-voice-report' &&
+      !hasPdf &&
+      perm.settings.autoFailover !== false &&
+      availableTextCount >= 2 &&
+      Array.isArray(messages)
+    ) {
       try {
         const lastUserMsg = [...messages]
           .reverse()
@@ -148,12 +186,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           const collab = await collaborateMeetingReportSynthesis({
             input: userText,
             systemInstruction,
-            preferredEngine: preferOpenAi ? 'openai' : 'gemini',
-            status: {
-              gemini: geminiReady,
-              openai: openAiReady,
-              anthropic: anthropicReady,
-            },
+            preferredEngine,
+            status: collabStatus,
             runners: {
               gemini: async (sys, input) => ({
                 text: await runToolPrompt({
@@ -180,32 +214,25 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
             },
           });
 
-          res.write(
-            `data: ${JSON.stringify({
-              engine: collab.primaryEngine,
-              model: collab.model,
-              enginesUsed: collab.enginesUsed,
-              ...(collab.fallbackFrom ? { fallbackFrom: collab.fallbackFrom } : {}),
-            })}\n\n`
-          );
-          res.write(`data: ${JSON.stringify({ text: collab.text })}\n\n`);
-          res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
-          res.end();
-          return;
+          if (collab.text?.trim()) {
+            res.write(
+              `data: ${JSON.stringify({
+                engine: collab.primaryEngine,
+                model: collab.model,
+                enginesUsed: collab.enginesUsed,
+                ...(collab.fallbackFrom ? { fallbackFrom: collab.fallbackFrom } : {}),
+              })}\n\n`
+            );
+            res.write(`data: ${JSON.stringify({ text: collab.text })}\n\n`);
+            res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+            res.end();
+            return;
+          }
         }
       } catch {
         // Fall through seamlessly to normal streaming failover loop
       }
     }
-
-    const baseOrder: CollabEngine[] = preferOpenAi
-      ? ['openai', 'gemini', 'anthropic']
-      : ['gemini', 'openai', 'anthropic'];
-    const providerOrder = baseOrder.filter((p) => {
-      if (p === 'gemini') return geminiReady;
-      if (p === 'openai') return openAiReady && !hasPdf;
-      return anthropicReady && !hasPdf;
-    });
 
     let lastErr: unknown;
     let firstAttempted: CollabEngine | undefined;
@@ -213,6 +240,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     for (const provider of providerOrder) {
       if (!firstAttempted) firstAttempted = provider;
       let yieldedForProvider = false;
+      let pendingWhitespace = '';
       try {
         if (provider === 'openai') {
           for await (const chunk of streamOpenAiChat({
@@ -221,6 +249,10 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
             model: 'gpt-4o',
           })) {
             if (!yieldedForProvider) {
+              if (!chunk.trim()) {
+                pendingWhitespace += chunk;
+                continue;
+              }
               res.write(
                 `data: ${JSON.stringify({
                   engine: 'openai',
@@ -230,12 +262,19 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
                 })}\n\n`
               );
               yieldedForProvider = true;
+              res.write(`data: ${JSON.stringify({ text: pendingWhitespace + chunk })}\n\n`);
+              pendingWhitespace = '';
+            } else {
+              res.write(`data: ${JSON.stringify({ text: chunk })}\n\n`);
             }
-            res.write(`data: ${JSON.stringify({ text: chunk })}\n\n`);
           }
         } else if (provider === 'gemini') {
           for await (const chunk of streamChatReply(messages, lang, safeToolContext)) {
             if (!yieldedForProvider) {
+              if (!chunk.trim()) {
+                pendingWhitespace += chunk;
+                continue;
+              }
               res.write(
                 `data: ${JSON.stringify({
                   engine: 'gemini',
@@ -245,24 +284,37 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
                 })}\n\n`
               );
               yieldedForProvider = true;
+              res.write(`data: ${JSON.stringify({ text: pendingWhitespace + chunk })}\n\n`);
+              pendingWhitespace = '';
+            } else {
+              res.write(`data: ${JSON.stringify({ text: chunk })}\n\n`);
             }
-            res.write(`data: ${JSON.stringify({ text: chunk })}\n\n`);
           }
         } else {
-          const claude = await runAnthropicConversation({
+          for await (const chunk of streamAnthropicConversation({
             messages,
             systemInstruction,
-          });
-          res.write(
-            `data: ${JSON.stringify({
-              engine: 'anthropic',
-              model: claude.model,
-              enginesUsed: ['anthropic'],
-              ...(firstAttempted !== 'anthropic' ? { fallbackFrom: firstAttempted } : {}),
-            })}\n\n`
-          );
-          yieldedForProvider = true;
-          res.write(`data: ${JSON.stringify({ text: claude.text })}\n\n`);
+          })) {
+            if (!yieldedForProvider) {
+              if (!chunk.trim()) {
+                pendingWhitespace += chunk;
+                continue;
+              }
+              res.write(
+                `data: ${JSON.stringify({
+                  engine: 'anthropic',
+                  model: 'claude-sonnet-4-20250514',
+                  enginesUsed: ['anthropic'],
+                  ...(firstAttempted !== 'anthropic' ? { fallbackFrom: firstAttempted } : {}),
+                })}\n\n`
+              );
+              yieldedForProvider = true;
+              res.write(`data: ${JSON.stringify({ text: pendingWhitespace + chunk })}\n\n`);
+              pendingWhitespace = '';
+            } else {
+              res.write(`data: ${JSON.stringify({ text: chunk })}\n\n`);
+            }
+          }
         }
 
         if (yieldedForProvider) {
@@ -270,6 +322,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           res.end();
           return;
         }
+        lastErr = new Error(`${provider} returned no text.`);
       } catch (err) {
         lastErr = err;
         if (yieldedForProvider) {

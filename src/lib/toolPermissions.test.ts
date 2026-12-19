@@ -80,6 +80,10 @@ test('parseAdminSettingsFromJson round-trips serialized settings cleanly', () =>
       defaultDailyLimit: 10,
       toolDailyLimits: { 'photo-studio': 3 },
       userDailyLimits: { 'u-1': 15 },
+      enabledEngines: { gemini: true, openai: false, anthropic: true },
+      defaultAiEngine: 'anthropic',
+      autoFailover: false,
+      toolAiEngines: { 'ai-math-solver': 'openai', 'ai-writing': 'anthropic' },
     })
   );
   assert.deepEqual(parsed.disabledTools, ['ai-voice-report']);
@@ -88,4 +92,30 @@ test('parseAdminSettingsFromJson round-trips serialized settings cleanly', () =>
   assert.equal(parsed.defaultDailyLimit, 10);
   assert.equal(parsed.toolDailyLimits['photo-studio'], 3);
   assert.equal(parsed.userDailyLimits['u-1'], 15);
+  assert.deepEqual(parsed.enabledEngines, { gemini: true, openai: false, anthropic: true });
+  assert.equal(parsed.defaultAiEngine, 'anthropic');
+  assert.equal(parsed.autoFailover, false);
+  assert.deepEqual(parsed.toolAiEngines, { 'ai-math-solver': 'openai', 'ai-writing': 'anthropic' });
 });
+
+test('normalizeAdminToolSettings keeps at least one AI engine enabled and sanitizes engine overrides', () => {
+  const normalized = normalizeAdminToolSettings({
+    enabledEngines: { gemini: false, openai: false, anthropic: false },
+    defaultAiEngine: 'invalid' as 'auto',
+    toolAiEngines: {
+      'ai-chat': 'anthropic',
+      'ai-translator': 'unknown' as 'default',
+      'ai-writing': 'default',
+    },
+  });
+
+  assert.equal(
+    normalized.enabledEngines.gemini ||
+      normalized.enabledEngines.openai ||
+      normalized.enabledEngines.anthropic,
+    true
+  );
+  assert.equal(normalized.defaultAiEngine, 'auto');
+  assert.deepEqual(normalized.toolAiEngines, { 'ai-chat': 'anthropic' });
+});
+

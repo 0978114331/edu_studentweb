@@ -581,12 +581,32 @@ export function createMockSupabaseClient() {
       const db = loadDb();
       if (fnName === 'get_site_stats') {
         const completed = db.purchases.filter((p) => p.status === 'completed');
+        let courses = 0;
+        let lessons = 0;
+        try {
+          const rawLms = localStorage.getItem('edu_lms_state_v1');
+          if (rawLms) {
+            const parsedLms = JSON.parse(rawLms) as { courses?: Array<{ lessons?: unknown[] }> };
+            if (Array.isArray(parsedLms?.courses)) {
+              courses = parsedLms.courses.length;
+              lessons = parsedLms.courses.reduce(
+                (sum, c) => sum + (Array.isArray(c.lessons) ? c.lessons.length : 0),
+                0
+              );
+            }
+          }
+        } catch {
+          // ignore localStorage read errors
+        }
         const stats: SiteStats = {
           tools: db.ai_tools.length,
           resources: db.resources.length,
+          courses,
+          lessons,
           students: db.profiles.length,
           purchases: completed.length,
           revenue: completed.reduce((sum, p) => sum + Number(p.amount), 0),
+          cached_at: now(),
         };
         return { data: stats, error: null };
       }

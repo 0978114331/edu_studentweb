@@ -106,9 +106,12 @@ export interface Testimonial {
 export interface SiteStats {
   tools: number;
   resources: number;
+  courses?: number;
+  lessons?: number;
   students: number;
   purchases: number;
   revenue: number;
+  cached_at?: string;
 }
 
 export interface SiteContentRow {

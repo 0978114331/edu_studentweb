@@ -65,7 +65,7 @@ export function loadLocalAdminSettings(): AdminPlatformSettings {
   return cachedSettings;
 }
 
-export function saveLocalAdminSettings(next: AdminPlatformSettings): AdminPlatformSettings {
+export function saveLocalAdminSettings(next: Partial<AdminPlatformSettings>): AdminPlatformSettings {
   const normalized = normalizeAdminToolSettings({
     ...next,
     updatedAt: next.updatedAt || new Date().toISOString(),

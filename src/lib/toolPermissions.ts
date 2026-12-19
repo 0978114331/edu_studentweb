@@ -1,3 +1,8 @@
+export type AiEngineId = 'gemini' | 'openai' | 'anthropic';
+export type GlobalAiEngineSetting = 'auto' | AiEngineId;
+export type ToolAiEngineSetting = 'default' | AiEngineId;
+export type EnabledAiEnginesMap = Record<AiEngineId, boolean>;
+
 export interface AdminPlatformSettings {
   disabledTools: string[];
   deletedTools?: string[];
@@ -5,8 +10,18 @@ export interface AdminPlatformSettings {
   defaultDailyLimit: number | null;
   toolDailyLimits: Record<string, number | null>;
   userDailyLimits: Record<string, number | null>;
+  enabledEngines: EnabledAiEnginesMap;
+  defaultAiEngine: GlobalAiEngineSetting;
+  autoFailover: boolean;
+  toolAiEngines: Record<string, ToolAiEngineSetting>;
   updatedAt: string;
 }
+
+export const DEFAULT_ENABLED_AI_ENGINES: EnabledAiEnginesMap = {
+  gemini: true,
+  openai: true,
+  anthropic: true,
+};
 
 export const DEFAULT_ADMIN_PLATFORM_SETTINGS: AdminPlatformSettings = {
   disabledTools: [],
@@ -15,8 +30,50 @@ export const DEFAULT_ADMIN_PLATFORM_SETTINGS: AdminPlatformSettings = {
   defaultDailyLimit: null,
   toolDailyLimits: {},
   userDailyLimits: {},
+  enabledEngines: { ...DEFAULT_ENABLED_AI_ENGINES },
+  defaultAiEngine: 'auto',
+  autoFailover: true,
+  toolAiEngines: {},
   updatedAt: '',
 };
+
+function isValidAiEngineId(value: unknown): value is AiEngineId {
+  return value === 'gemini' || value === 'openai' || value === 'anthropic';
+}
+
+function normalizeEnabledEngines(raw: unknown): EnabledAiEnginesMap {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ...DEFAULT_ENABLED_AI_ENGINES };
+  }
+  const obj = raw as Record<string, unknown>;
+  const normalized: EnabledAiEnginesMap = {
+    gemini: typeof obj.gemini === 'boolean' ? obj.gemini : true,
+    openai: typeof obj.openai === 'boolean' ? obj.openai : true,
+    anthropic: typeof obj.anthropic === 'boolean' ? obj.anthropic : true,
+  };
+  if (!normalized.gemini && !normalized.openai && !normalized.anthropic) {
+    normalized.gemini = true;
+  }
+  return normalized;
+}
+
+function normalizeDefaultAiEngine(raw: unknown): GlobalAiEngineSetting {
+  if (raw === 'auto' || isValidAiEngineId(raw)) return raw;
+  return 'auto';
+}
+
+function normalizeToolAiEngines(raw: unknown): Record<string, ToolAiEngineSetting> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const result: Record<string, ToolAiEngineSetting> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    const cleanKey = key.trim();
+    if (!cleanKey) continue;
+    if (isValidAiEngineId(value)) {
+      result[cleanKey] = value;
+    }
+  }
+  return result;
+}
 
 function normalizePositiveLimit(value: unknown): number | null {
   if (value === null || value === undefined || value === '') return null;
@@ -55,7 +112,13 @@ function normalizeSlugList(raw: unknown): string[] {
 
 export function normalizeAdminToolSettings(raw: unknown): AdminPlatformSettings {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    return { ...DEFAULT_ADMIN_PLATFORM_SETTINGS };
+    return {
+      ...DEFAULT_ADMIN_PLATFORM_SETTINGS,
+      enabledEngines: { ...DEFAULT_ENABLED_AI_ENGINES },
+      toolDailyLimits: {},
+      userDailyLimits: {},
+      toolAiEngines: {},
+    };
   }
   const obj = raw as Record<string, unknown>;
 
@@ -66,18 +129,22 @@ export function normalizeAdminToolSettings(raw: unknown): AdminPlatformSettings 
     defaultDailyLimit: normalizePositiveLimit(obj.defaultDailyLimit),
     toolDailyLimits: normalizeLimitRecord(obj.toolDailyLimits),
     userDailyLimits: normalizeLimitRecord(obj.userDailyLimits),
+    enabledEngines: normalizeEnabledEngines(obj.enabledEngines),
+    defaultAiEngine: normalizeDefaultAiEngine(obj.defaultAiEngine),
+    autoFailover: typeof obj.autoFailover === 'boolean' ? obj.autoFailover : true,
+    toolAiEngines: normalizeToolAiEngines(obj.toolAiEngines),
     updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : '',
   };
 }
 
 export function parseAdminSettingsFromJson(rawJson: string | null | undefined): AdminPlatformSettings {
   if (!rawJson || !rawJson.trim()) {
-    return { ...DEFAULT_ADMIN_PLATFORM_SETTINGS };
+    return normalizeAdminToolSettings(null);
   }
   try {
     return normalizeAdminToolSettings(JSON.parse(rawJson));
   } catch {
-    return { ...DEFAULT_ADMIN_PLATFORM_SETTINGS };
+    return normalizeAdminToolSettings(null);
   }
 }
 

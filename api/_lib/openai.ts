@@ -190,6 +190,29 @@ export function parseOpenAiErrorPayload(status: number, bodyText: string): OpenA
   return new OpenAiRequestError(msg, status >= 400 ? status : 500, normalizedCode);
 }
 
+function withReadTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    promise.finally(() => {
+      if (timer) clearTimeout(timer);
+    }),
+    new Promise<T>((_, reject) => {
+      timer = setTimeout(() => reject(new OpenAiRequestError(`${label} timed out.`, 504, 'OPENAI_TIMEOUT')), ms);
+    }),
+  ]);
+}
+
+function isRetryableOpenAiModelError(err: OpenAiRequestError): boolean {
+  return (
+    err.code === 'OPENAI_MODEL_NOT_FOUND' ||
+    err.code === 'OPENAI_ORG_VERIFICATION_REQUIRED' ||
+    err.code === 'OPENAI_RATE_LIMIT' ||
+    err.code === 'OPENAI_EMPTY' ||
+    err.status === 429 ||
+    err.status >= 500
+  );
+}
+
 export async function* streamOpenAiChat(params: {
   messages: unknown;
   systemInstruction: string;
@@ -203,65 +226,101 @@ export async function* streamOpenAiChat(params: {
 
   let lastErr: unknown;
   for (const model of candidateModels) {
-    const response = await fetch('https://api.openai.com/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model,
-        messages: payloadMessages,
-        stream: true,
-        temperature: 0.3,
-      }),
-    });
+    let yieldedAny = false;
+    let pendingWhitespace = '';
+    try {
+      const response = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          messages: payloadMessages,
+          stream: true,
+          temperature: 0.3,
+        }),
+        signal: AbortSignal.timeout(18_000),
+      });
 
-    if (!response.ok) {
-      const errText = await response.text().catch(() => '');
-      const parsedErr = parseOpenAiErrorPayload(response.status, errText);
-      lastErr = parsedErr;
-      if (parsedErr.code === 'OPENAI_MODEL_NOT_FOUND' || parsedErr.code === 'OPENAI_ORG_VERIFICATION_REQUIRED') {
-        continue;
+      if (!response.ok) {
+        const errText = await response.text().catch(() => '');
+        const parsedErr = parseOpenAiErrorPayload(response.status, errText);
+        lastErr = parsedErr;
+        if (isRetryableOpenAiModelError(parsedErr)) {
+          continue;
+        }
+        throw parsedErr;
       }
-      throw parsedErr;
-    }
 
-    const reader = response.body?.getReader();
-    if (!reader) {
-      throw new OpenAiRequestError('OpenAI stream unavailable', 502, 'OPENAI_STREAM_UNAVAILABLE');
-    }
+      const reader = response.body?.getReader();
+      if (!reader) {
+        throw new OpenAiRequestError('OpenAI stream unavailable', 502, 'OPENAI_STREAM_UNAVAILABLE');
+      }
 
-    const decoder = new TextDecoder();
-    let buffer = '';
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let streamDone = false;
 
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
+      while (!streamDone) {
+        const { done, value } = await withReadTimeout(
+          reader.read(),
+          18_000,
+          `OpenAI stream (${model})`
+        );
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
 
-      const lines = buffer.split(/\r?\n/);
-      buffer = lines.pop() ?? '';
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() ?? '';
 
-      for (const rawLine of lines) {
-        const line = rawLine.trim();
-        if (!line || !line.startsWith('data:')) continue;
-        const dataStr = line.slice(5).trim();
-        if (dataStr === '[DONE]') return;
-        try {
-          const parsed = JSON.parse(dataStr) as {
-            choices?: Array<{ delta?: { content?: string } }>;
-          };
-          const delta = parsed.choices?.[0]?.delta?.content;
-          if (typeof delta === 'string' && delta.length > 0) {
-            yield delta;
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line || !line.startsWith('data:')) continue;
+          const dataStr = line.slice(5).trim();
+          if (dataStr === '[DONE]') {
+            streamDone = true;
+            break;
           }
-        } catch {
-          // Ignore partial chunk JSON
+          try {
+            const parsed = JSON.parse(dataStr) as {
+              choices?: Array<{ delta?: { content?: string } }>;
+            };
+            const delta = parsed.choices?.[0]?.delta?.content;
+            if (typeof delta === 'string' && delta.length > 0) {
+              if (!yieldedAny) {
+                if (!delta.trim()) {
+                  pendingWhitespace += delta;
+                  continue;
+                }
+                yieldedAny = true;
+                const firstChunk = pendingWhitespace + delta;
+                pendingWhitespace = '';
+                yield firstChunk;
+              } else {
+                yield delta;
+              }
+            }
+          } catch {
+            // Ignore partial chunk JSON
+          }
         }
       }
+
+      if (yieldedAny) {
+        return;
+      }
+      lastErr = new OpenAiRequestError(`OpenAI (${model}) returned an empty stream.`, 502, 'OPENAI_EMPTY');
+    } catch (err) {
+      lastErr = err;
+      if (yieldedAny) {
+        throw err;
+      }
+      if (err instanceof OpenAiRequestError && !isRetryableOpenAiModelError(err)) {
+        throw err;
+      }
     }
-    return;
   }
 
   throw lastErr ?? new OpenAiRequestError('OpenAI chat request failed.', 502, 'OPENAI_ERROR');
@@ -284,37 +343,46 @@ export async function runOpenAiPrompt(params: {
 
   let lastErr: unknown;
   for (const model of candidateModels) {
-    const response = await fetch('https://api.openai.com/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model,
-        messages: payloadMessages,
-        temperature: 0.3,
-      }),
-    });
+    try {
+      const response = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          messages: payloadMessages,
+          temperature: 0.3,
+        }),
+        signal: AbortSignal.timeout(20_000),
+      });
 
-    if (!response.ok) {
-      const errText = await response.text().catch(() => '');
-      const parsedErr = parseOpenAiErrorPayload(response.status, errText);
-      lastErr = parsedErr;
-      if (parsedErr.code === 'OPENAI_MODEL_NOT_FOUND' || parsedErr.code === 'OPENAI_ORG_VERIFICATION_REQUIRED') {
+      if (!response.ok) {
+        const errText = await response.text().catch(() => '');
+        const parsedErr = parseOpenAiErrorPayload(response.status, errText);
+        lastErr = parsedErr;
+        if (isRetryableOpenAiModelError(parsedErr)) {
+          continue;
+        }
+        throw parsedErr;
+      }
+
+      const payload = (await response.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      const text = payload.choices?.[0]?.message?.content?.trim();
+      if (!text) {
+        lastErr = new OpenAiRequestError('OpenAI returned an empty response.', 502, 'OPENAI_EMPTY');
         continue;
       }
-      throw parsedErr;
+      return text;
+    } catch (err) {
+      lastErr = err;
+      if (err instanceof OpenAiRequestError && !isRetryableOpenAiModelError(err)) {
+        throw err;
+      }
     }
-
-    const payload = (await response.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-    };
-    const text = payload.choices?.[0]?.message?.content?.trim();
-    if (!text) {
-      throw new OpenAiRequestError('OpenAI returned an empty response.', 502, 'OPENAI_EMPTY');
-    }
-    return text;
   }
 
   throw lastErr ?? new OpenAiRequestError('OpenAI prompt request failed.', 502, 'OPENAI_ERROR');

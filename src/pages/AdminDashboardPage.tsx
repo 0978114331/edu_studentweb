@@ -73,6 +73,9 @@ import {
   normalizeAdminToolSettings,
   parseAdminSettingsFromJson,
   type AdminPlatformSettings,
+  type AiEngineId,
+  type GlobalAiEngineSetting,
+  type ToolAiEngineSetting,
 } from '@/lib/toolPermissions';
 import { useAuth } from '@/context/AuthContext';
 import { useLang } from '@/context/LanguageContext';
@@ -1278,6 +1281,162 @@ export default function AdminDashboardPage() {
                   </div>
                 )}
 
+                {/* AI Engine & Auto-Failover Controls */}
+                <div
+                  data-testid="admin-ai-engine-controls"
+                  className="card p-4 mb-4 space-y-4"
+                >
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                        <Cpu className="w-4 h-4 text-brand-500 shrink-0" />
+                        <span>
+                          {lang === 'km'
+                            ? 'ការគ្រប់គ្រងប្រព័ន្ធ AI & Auto-Failover (OpenAI · Gemini · Claude)'
+                            : 'AI Engine Routing & Auto-Failover (OpenAI · Gemini · Claude)'}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                        {lang === 'km'
+                          ? 'បើក ឬបិទ AI Key តាមតម្រូវការ និងកំណត់ឱ្យប្រព័ន្ធប្តូរគ្នាដោយស្វ័យប្រវត្តិ (Auto-Failover) ពេលមានបញ្ហា Quota ឬ Error។'
+                          : 'Enable or disable paid AI keys individually, set the global default engine, and let Auto-Failover switch engines seamlessly if any key errors or hits limits.'}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        <span>{lang === 'km' ? 'AI លំនាំដើមទូទាំងប្រព័ន្ធ៖' : 'Global Default:'}</span>
+                        <select
+                          aria-label="Global Default AI Engine"
+                          data-testid="admin-default-ai-engine-select"
+                          disabled={toolSettingsSaving}
+                          value={toolSettings.defaultAiEngine}
+                          onChange={(e) => {
+                            const val = e.target.value as GlobalAiEngineSetting;
+                            void saveToolSettings({
+                              ...toolSettings,
+                              defaultAiEngine: val,
+                            });
+                          }}
+                          className="input !w-auto !py-1.5 !px-2.5 text-xs font-semibold"
+                        >
+                          <option value="auto">{lang === 'km' ? 'ស្វ័យប្រវត្តិ (Smart Routing)' : 'Auto (Smart Routing)'}</option>
+                          <option value="gemini">Gemini</option>
+                          <option value="openai">OpenAI (GPT-4o)</option>
+                          <option value="anthropic">Claude (Anthropic)</option>
+                        </select>
+                      </label>
+                      <button
+                        type="button"
+                        disabled={toolSettingsSaving}
+                        data-testid="admin-toggle-auto-failover"
+                        onClick={() =>
+                          void saveToolSettings({
+                            ...toolSettings,
+                            autoFailover: !toolSettings.autoFailover,
+                          })
+                        }
+                        className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition whitespace-nowrap ${
+                          toolSettings.autoFailover
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800'
+                            : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+                        }`}
+                      >
+                        {toolSettings.autoFailover
+                          ? lang === 'km'
+                            ? 'Auto-Failover: បើក'
+                            : 'Auto-Failover: ON'
+                          : lang === 'km'
+                            ? 'Auto-Failover: បិទ'
+                            : 'Auto-Failover: OFF'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    {([
+                      {
+                        id: 'gemini' as AiEngineId,
+                        label: 'Google Gemini',
+                        configured: healthStatus?.geminiConfigured,
+                      },
+                      {
+                        id: 'openai' as AiEngineId,
+                        label: 'OpenAI (GPT-4o)',
+                        configured: healthStatus?.openAiConfigured,
+                      },
+                      {
+                        id: 'anthropic' as AiEngineId,
+                        label: 'Anthropic Claude',
+                        configured: healthStatus?.anthropicConfigured,
+                      },
+                    ]).map((eng) => {
+                      const isEnabled = toolSettings.enabledEngines[eng.id] !== false;
+                      const enabledCount = Object.values(toolSettings.enabledEngines).filter(Boolean).length;
+                      return (
+                        <div
+                          key={eng.id}
+                          className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 px-3 py-2.5"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                              {eng.label}
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {eng.configured === undefined
+                                ? lang === 'km'
+                                  ? 'កំពុងពិនិត្យ Key...'
+                                  : 'Checking key...'
+                                : eng.configured
+                                  ? lang === 'km'
+                                    ? 'មាន API Key លើ Server'
+                                    : 'Server Key Ready'
+                                  : lang === 'km'
+                                    ? 'មិនទាន់មាន Key'
+                                    : 'Key Not Set'}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={toolSettingsSaving}
+                            data-testid={`admin-toggle-engine-${eng.id}`}
+                            onClick={() => {
+                              if (isEnabled && enabledCount <= 1) {
+                                setToolSettingsNotice(
+                                  lang === 'km'
+                                    ? 'ត្រូវបើកប្រព័ន្ធ AI យ៉ាងតិច ១'
+                                    : 'At least 1 AI engine must remain enabled.'
+                                );
+                                setTimeout(() => setToolSettingsNotice(null), 2500);
+                                return;
+                              }
+                              void saveToolSettings({
+                                ...toolSettings,
+                                enabledEngines: {
+                                  ...toolSettings.enabledEngines,
+                                  [eng.id]: !isEnabled,
+                                },
+                              });
+                            }}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition shrink-0 ${
+                              isEnabled
+                                ? 'bg-brand-600 text-white shadow-xs'
+                                : 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                            }`}
+                          >
+                            {isEnabled
+                              ? lang === 'km'
+                                ? 'បើកប្រើ'
+                                : 'Enabled'
+                              : lang === 'km'
+                                ? 'បានបិទ'
+                                : 'Disabled'}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 {(() => {
                   const deletedSet = new Set(toolSettings.deletedTools ?? []);
                   const activeTools = tools.filter(
@@ -1404,6 +1563,7 @@ export default function AdminDashboardPage() {
                               <th className="p-3">{t('common.category')}</th>
                               <th className="p-3">{t('common.plan')}</th>
                               <th className="p-3">{lang === 'km' ? 'ស្ថានភាព / កម្រិតថ្ងៃ' : 'Access / Daily Cap'}</th>
+                              <th className="p-3">{lang === 'km' ? 'ប្រព័ន្ធ AI' : 'AI Engine'}</th>
                               <th className="p-3">{t('common.price')}</th>
                               <th className="p-3">{t('common.actions')}</th>
                             </tr>
@@ -1483,6 +1643,33 @@ export default function AdminDashboardPage() {
                                       />
                                     </div>
                                   </td>
+                                  <td className="p-3">
+                                    <select
+                                      aria-label={`${trTool.name} AI Engine`}
+                                      data-testid={`admin-tool-engine-${tool.slug}`}
+                                      disabled={toolSettingsSaving}
+                                      value={toolSettings.toolAiEngines[tool.slug] ?? 'default'}
+                                      onChange={(e) => {
+                                        const val = e.target.value as ToolAiEngineSetting;
+                                        const nextMap = { ...toolSettings.toolAiEngines };
+                                        if (val === 'default') {
+                                          delete nextMap[tool.slug];
+                                        } else {
+                                          nextMap[tool.slug] = val;
+                                        }
+                                        void saveToolSettings({
+                                          ...toolSettings,
+                                          toolAiEngines: nextMap,
+                                        });
+                                      }}
+                                      className="input !w-28 !py-1 !px-2 text-xs"
+                                    >
+                                      <option value="default">{lang === 'km' ? 'តាមទូទៅ (Auto)' : 'Default'}</option>
+                                      <option value="gemini">Gemini</option>
+                                      <option value="openai">OpenAI</option>
+                                      <option value="anthropic">Claude</option>
+                                    </select>
+                                  </td>
                                   <td className="p-3 font-semibold tabular-nums">${Number(tool.price).toFixed(2)}</td>
                                   <td className="p-3">
                                     <div className="flex items-center gap-1">
@@ -1549,60 +1736,86 @@ export default function AdminDashboardPage() {
                                     </button>
                                   </div>
                                 </div>
-                                <div className="flex items-center justify-between gap-2 pl-12">
-                                  <button
-                                    type="button"
-                                    data-testid={`admin-mobile-toggle-tool-${tool.slug}`}
-                                    onClick={() => {
-                                      const nextDisabled = isDisabled
-                                        ? toolSettings.disabledTools.filter((s) => s !== tool.slug)
-                                        : [...toolSettings.disabledTools, tool.slug];
-                                      void saveToolSettings({
-                                        ...toolSettings,
-                                        disabledTools: nextDisabled,
-                                      });
-                                    }}
-                                    className={`px-3 py-1.5 rounded-full text-[11px] font-bold transition whitespace-nowrap ${
-                                      isDisabled
-                                        ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
-                                        : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                                    }`}
-                                  >
-                                    {isDisabled
-                                      ? lang === 'km'
-                                        ? 'បានបិទ'
-                                        : 'Disabled'
-                                      : lang === 'km'
-                                        ? 'បើកដំណើរការ'
-                                        : 'Enabled'}
-                                  </button>
-                                  <input
-                                    type="number"
-                                    min={1}
-                                    key={`mobile-${tool.slug}-${toolCap ?? 'none'}`}
-                                    defaultValue={toolCap ?? ''}
-                                    placeholder={lang === 'km' ? 'គ្មានកម្រិត' : 'Auto'}
-                                    onBlur={(e) => {
-                                      const raw = e.target.value.trim();
-                                      const parsed = Number(raw);
-                                      const nextVal = raw && Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : null;
-                                      if (nextVal === toolCap) return;
-                                      const nextLimits = { ...toolSettings.toolDailyLimits };
-                                      if (nextVal === null) {
-                                        delete nextLimits[tool.slug];
-                                      } else {
-                                        nextLimits[tool.slug] = nextVal;
-                                      }
-                                      void saveToolSettings({
-                                        ...toolSettings,
-                                        toolDailyLimits: nextLimits,
-                                      });
-                                    }}
-                                    aria-label={`${trTool.name} daily limit mobile`}
-                                    className="input !w-24 !py-1 !px-2 text-xs tabular-nums"
-                                  />
+                                  <div className="flex flex-wrap items-center justify-between gap-2 pl-12">
+                                    <button
+                                      type="button"
+                                      data-testid={`admin-mobile-toggle-tool-${tool.slug}`}
+                                      onClick={() => {
+                                        const nextDisabled = isDisabled
+                                          ? toolSettings.disabledTools.filter((s) => s !== tool.slug)
+                                          : [...toolSettings.disabledTools, tool.slug];
+                                        void saveToolSettings({
+                                          ...toolSettings,
+                                          disabledTools: nextDisabled,
+                                        });
+                                      }}
+                                      className={`px-3 py-1.5 rounded-full text-[11px] font-bold transition whitespace-nowrap ${
+                                        isDisabled
+                                          ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                                          : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                      }`}
+                                    >
+                                      {isDisabled
+                                        ? lang === 'km'
+                                          ? 'បានបិទ'
+                                          : 'Disabled'
+                                        : lang === 'km'
+                                          ? 'បើកដំណើរការ'
+                                          : 'Enabled'}
+                                    </button>
+                                    <div className="flex items-center gap-1.5">
+                                      <select
+                                        aria-label={`${trTool.name} AI Engine mobile`}
+                                        disabled={toolSettingsSaving}
+                                        value={toolSettings.toolAiEngines[tool.slug] ?? 'default'}
+                                        onChange={(e) => {
+                                          const val = e.target.value as ToolAiEngineSetting;
+                                          const nextMap = { ...toolSettings.toolAiEngines };
+                                          if (val === 'default') {
+                                            delete nextMap[tool.slug];
+                                          } else {
+                                            nextMap[tool.slug] = val;
+                                          }
+                                          void saveToolSettings({
+                                            ...toolSettings,
+                                            toolAiEngines: nextMap,
+                                          });
+                                        }}
+                                        className="input !w-24 !py-1 !px-2 text-xs"
+                                      >
+                                        <option value="default">{lang === 'km' ? 'Auto' : 'Default'}</option>
+                                        <option value="gemini">Gemini</option>
+                                        <option value="openai">OpenAI</option>
+                                        <option value="anthropic">Claude</option>
+                                      </select>
+                                      <input
+                                        type="number"
+                                        min={1}
+                                        key={`mobile-${tool.slug}-${toolCap ?? 'none'}`}
+                                        defaultValue={toolCap ?? ''}
+                                        placeholder={lang === 'km' ? 'គ្មានកម្រិត' : 'Auto'}
+                                        onBlur={(e) => {
+                                          const raw = e.target.value.trim();
+                                          const parsed = Number(raw);
+                                          const nextVal = raw && Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : null;
+                                          if (nextVal === toolCap) return;
+                                          const nextLimits = { ...toolSettings.toolDailyLimits };
+                                          if (nextVal === null) {
+                                            delete nextLimits[tool.slug];
+                                          } else {
+                                            nextLimits[tool.slug] = nextVal;
+                                          }
+                                          void saveToolSettings({
+                                            ...toolSettings,
+                                            toolDailyLimits: nextLimits,
+                                          });
+                                        }}
+                                        aria-label={`${trTool.name} daily limit mobile`}
+                                        className="input !w-20 !py-1 !px-2 text-xs tabular-nums"
+                                      />
+                                    </div>
+                                  </div>
                                 </div>
-                              </div>
                             );
                           })}
                         </div>
@@ -2575,38 +2788,72 @@ export default function AdminDashboardPage() {
                     <div className="flex justify-between py-2 border-b border-slate-100 dark:border-slate-800">
                       <span>{lang === 'km' ? 'ប្រព័ន្ធ Gemini' : 'Gemini Engine'}</span>
                       <span className="font-semibold">
-                        {healthStatus?.geminiConfigured
+                        {(healthStatus?.geminiConfigured
                           ? lang === 'km'
-                            ? 'បានកំណត់រចនាសម្ព័ន្ធ'
+                            ? 'មាន Key'
                             : 'Configured'
                           : lang === 'km'
                             ? 'មិនទាន់កំណត់'
-                            : 'Not configured'}
+                            : 'Not configured') +
+                          ' · ' +
+                          (toolSettings.enabledEngines.gemini !== false
+                            ? lang === 'km'
+                              ? 'បើកប្រើ'
+                              : 'Enabled'
+                            : lang === 'km'
+                              ? 'បានបិទ'
+                              : 'Disabled')}
                       </span>
                     </div>
                     <div className="flex justify-between py-2 border-b border-slate-100 dark:border-slate-800">
                       <span>{lang === 'km' ? 'ប្រព័ន្ធ OpenAI' : 'OpenAI Engine'}</span>
                       <span className="font-semibold">
-                        {healthStatus?.openAiConfigured
+                        {(healthStatus?.openAiConfigured
                           ? lang === 'km'
-                            ? 'បានកំណត់រចនាសម្ព័ន្ធ'
+                            ? 'មាន Key'
                             : 'Configured'
                           : lang === 'km'
                             ? 'មិនទាន់កំណត់'
-                            : 'Not configured'}
+                            : 'Not configured') +
+                          ' · ' +
+                          (toolSettings.enabledEngines.openai !== false
+                            ? lang === 'km'
+                              ? 'បើកប្រើ'
+                              : 'Enabled'
+                            : lang === 'km'
+                              ? 'បានបិទ'
+                              : 'Disabled')}
                       </span>
                     </div>
                     <div className="flex justify-between py-2 border-b border-slate-100 dark:border-slate-800">
                       <span>{lang === 'km' ? 'ប្រព័ន្ធ Claude (Anthropic)' : 'Claude Engine (Anthropic)'}</span>
                       <span className="font-semibold">
-                        {healthStatus?.anthropicConfigured
+                        {(healthStatus?.anthropicConfigured
                           ? lang === 'km'
-                            ? 'បានកំណត់រចនាសម្ព័ន្ធ'
+                            ? 'មាន Key'
                             : 'Configured'
                           : lang === 'km'
                             ? 'មិនទាន់កំណត់'
-                            : 'Not configured'}
+                            : 'Not configured') +
+                          ' · ' +
+                          (toolSettings.enabledEngines.anthropic !== false
+                            ? lang === 'km'
+                              ? 'បើកប្រើ'
+                              : 'Enabled'
+                            : lang === 'km'
+                              ? 'បានបិទ'
+                              : 'Disabled')}
                       </span>
+                    </div>
+                    <div className="flex justify-between py-2 border-b border-slate-100 dark:border-slate-800">
+                      <span>{lang === 'km' ? 'គោលការណ៍ប្តូរ AI ស្វ័យប្រវត្តិ' : 'Auto-Failover & Default'}</span>
+                      <button
+                        type="button"
+                        onClick={() => setTab('tools')}
+                        className="font-semibold text-brand-600 dark:text-brand-400 hover:underline"
+                      >
+                        {`${toolSettings.defaultAiEngine.toUpperCase()} · ${toolSettings.autoFailover ? 'Failover ON' : 'Failover OFF'}`}
+                      </button>
                     </div>
                     <div className="flex justify-between py-2">
                       <span>{lang === 'km' ? 'ការគាំទ្រ PWA Offline' : 'PWA Service Worker Support'}</span>
@@ -4206,4 +4453,95 @@ INSERT INTO site_content (section, key, value_en, value_km) VALUES
 ('invoice', 'supportContact', 'Khouvchvea123@gmail.com · +855 97 8114 331', 'Khouvchvea123@gmail.com · +855 97 8114 331'),
 ('invoice', 'terms', 'Instant digital activation upon payment. Valid through the expiry date stated.', 'បើកដំណើរការភ្លាមៗបន្ទាប់ពីបង់ប្រាក់ និងមានសុពលភាពដល់ថ្ងៃផុតកំណត់ខាងលើ។'),
 ('photo_studio', 'customTemplates', '[]', '[]')
-ON CONFLICT (section, key) DO NOTHING;`;
+ON CONFLICT (section, key) DO NOTHING;
+
+-- High-traffic performance indexes & cached public stats
+CREATE INDEX IF NOT EXISTS idx_profiles_created_at ON public.profiles (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_profiles_role_plan ON public.profiles (role, plan);
+CREATE INDEX IF NOT EXISTS idx_ai_tools_created_at ON public.ai_tools (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_resources_created_at ON public.resources (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_edu_courses_created_at ON public.edu_courses (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_usage_logs_tool_created ON public.usage_logs (tool_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_purchases_completed_status ON public.purchases (status, amount) WHERE status = 'completed';
+
+CREATE TABLE IF NOT EXISTS public.site_stats_cache (
+  id integer PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+  tools integer NOT NULL DEFAULT 0,
+  resources integer NOT NULL DEFAULT 0,
+  courses integer NOT NULL DEFAULT 0,
+  lessons integer NOT NULL DEFAULT 0,
+  students integer NOT NULL DEFAULT 0,
+  purchases integer NOT NULL DEFAULT 0,
+  revenue numeric NOT NULL DEFAULT 0,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE public.site_stats_cache ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "site_stats_cache_public_read" ON public.site_stats_cache;
+CREATE POLICY "site_stats_cache_public_read" ON public.site_stats_cache FOR SELECT TO anon, authenticated USING (true);
+
+CREATE OR REPLACE FUNCTION public.get_site_stats()
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  cached_row public.site_stats_cache%ROWTYPE;
+  v_tools integer;
+  v_resources integer;
+  v_courses integer;
+  v_lessons integer;
+  v_students integer;
+  v_purchases integer;
+  v_revenue numeric;
+BEGIN
+  SELECT * INTO cached_row FROM public.site_stats_cache WHERE id = 1;
+  IF FOUND AND cached_row.updated_at > now() - interval '30 seconds' THEN
+    RETURN jsonb_build_object(
+      'tools', cached_row.tools,
+      'resources', cached_row.resources,
+      'courses', cached_row.courses,
+      'lessons', cached_row.lessons,
+      'students', cached_row.students,
+      'purchases', cached_row.purchases,
+      'revenue', cached_row.revenue,
+      'cached_at', cached_row.updated_at
+    );
+  END IF;
+
+  SELECT count(*)::integer INTO v_tools FROM public.ai_tools;
+  SELECT count(*)::integer INTO v_resources FROM public.resources;
+  SELECT
+    count(*)::integer,
+    coalesce(sum(CASE WHEN jsonb_typeof(lessons) = 'array' THEN jsonb_array_length(lessons) ELSE 0 END), 0)::integer
+  INTO v_courses, v_lessons
+  FROM public.edu_courses;
+  SELECT count(*)::integer INTO v_students FROM public.profiles;
+  SELECT count(*)::integer, coalesce(sum(amount), 0)
+  INTO v_purchases, v_revenue
+  FROM public.purchases WHERE status = 'completed';
+
+  INSERT INTO public.site_stats_cache (id, tools, resources, courses, lessons, students, purchases, revenue, updated_at)
+  VALUES (1, v_tools, v_resources, v_courses, v_lessons, v_students, v_purchases, v_revenue, now())
+  ON CONFLICT (id) DO UPDATE SET
+    tools = EXCLUDED.tools,
+    resources = EXCLUDED.resources,
+    courses = EXCLUDED.courses,
+    lessons = EXCLUDED.lessons,
+    students = EXCLUDED.students,
+    purchases = EXCLUDED.purchases,
+    revenue = EXCLUDED.revenue,
+    updated_at = EXCLUDED.updated_at;
+
+  RETURN jsonb_build_object(
+    'tools', v_tools,
+    'resources', v_resources,
+    'courses', v_courses,
+    'lessons', v_lessons,
+    'students', v_students,
+    'purchases', v_purchases,
+    'revenue', v_revenue,
+    'cached_at', now()
+  );
+END;
+$$;`;

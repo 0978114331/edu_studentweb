@@ -34,6 +34,7 @@ import {
 } from 'lucide-react';
 import mascotAiTutorImg from '@/assets/images/mascot_ai_tutor_1796999803142.jpg';
 import HeroAiTutorCard from '@/components/HeroAiTutorCard';
+import CountUpNumber from '@/components/CountUpNumber';
 import SubjectMarqueeStrip, { type MarqueeExtraItem } from '@/components/SubjectMarqueeStrip';
 import UserAvatar from '@/components/UserAvatar';
 import { TESTIMONIALS as FALLBACK_CREATORS, getToolIcon } from '@/data/catalog';
@@ -44,7 +45,41 @@ import { supabase, type AITool, type Testimonial, type SiteStats } from '@/lib/s
 import { useLang } from '@/context/LanguageContext';
 import { useSiteContent } from '@/context/SiteContentContext';
 import { useAuth } from '@/context/AuthContext';
+import { useEducation } from '@/context/EducationContext';
 import { useToolPermissions } from '@/lib/useToolPermissions';
+
+const STATS_SESSION_CACHE_KEY = 'edu_public_stats_cache_v1';
+const STATS_SESSION_TTL_MS = 45_000;
+
+function readCachedStatsFromSession(): SiteStats | null {
+  try {
+    const raw = sessionStorage.getItem(STATS_SESSION_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { savedAt?: number; stats?: SiteStats };
+    if (
+      parsed &&
+      typeof parsed.savedAt === 'number' &&
+      Date.now() - parsed.savedAt < STATS_SESSION_TTL_MS &&
+      parsed.stats
+    ) {
+      return parsed.stats;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function writeCachedStatsToSession(nextStats: SiteStats): void {
+  try {
+    sessionStorage.setItem(
+      STATS_SESSION_CACHE_KEY,
+      JSON.stringify({ savedAt: Date.now(), stats: nextStats })
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
 
 const PAYMENTS = ['ABA Pay', 'KHQR', 'Visa', 'MasterCard', 'PayPal', 'Stripe'];
 
@@ -61,6 +96,7 @@ export default function LandingPage() {
   const { lang, t } = useLang();
   const { get: c } = useSiteContent();
   const { profile } = useAuth();
+  const { courses } = useEducation();
   const { settings, isVisibleInCatalog } = useToolPermissions();
   const [query, setQuery] = useState('');
   const [contactForm, setContactForm] = useState({ name: '', email: '', message: '' });
@@ -69,23 +105,32 @@ export default function LandingPage() {
   const [creators, setCreators] = useState<Testimonial[]>(
     FALLBACK_CREATORS as unknown as Testimonial[]
   );
-  const [stats, setStats] = useState<SiteStats>({
-    tools: 17,
-    resources: 8,
-    students: 1200,
-    purchases: 0,
-    revenue: 0,
+  const [stats, setStats] = useState<SiteStats>(() => {
+    const cached = readCachedStatsFromSession();
+    return (
+      cached ?? {
+        tools: BUILT_IN_CATALOG_TOOLS.length,
+        resources: 8,
+        courses: 0,
+        lessons: 0,
+        students: 0,
+        purchases: 0,
+        revenue: 0,
+      }
+    );
   });
   const navigate = useNavigate();
   const isKm = lang === 'km';
 
   useEffect(() => {
+    let active = true;
+
     supabase
       .from('testimonials')
       .select('*')
       .order('created_at', { ascending: false })
       .then(({ data }) => {
-        if (data && data.length > 0) setCreators(data as Testimonial[]);
+        if (active && data && data.length > 0) setCreators(data as Testimonial[]);
       });
 
     supabase
@@ -93,17 +138,48 @@ export default function LandingPage() {
       .select('*')
       .order('rating', { ascending: false })
       .then(({ data }) => {
-        if (data) setRemoteTools(data as AITool[]);
+        if (active && data) setRemoteTools(data as AITool[]);
       });
 
-    supabase
-      .rpc('get_site_stats')
-      .then(({ data }) => {
-        if (data) {
-          const parsed = data as SiteStats;
-          setStats({ ...parsed, tools: Math.max(parsed.tools ?? 0, 17) });
+    const loadLiveStats = async () => {
+      try {
+        const res = await fetch('/api/stats');
+        if (res.ok) {
+          const payload = (await res.json()) as {
+            configured?: boolean;
+            stats?: SiteStats | null;
+          };
+          if (payload.configured && payload.stats) {
+            const normalized: SiteStats = {
+              ...payload.stats,
+              tools: Math.max(Number(payload.stats.tools ?? 0), BUILT_IN_CATALOG_TOOLS.length),
+            };
+            if (active) setStats(normalized);
+            writeCachedStatsToSession(normalized);
+            return;
+          }
         }
-      });
+      } catch {
+        // Fallback cleanly to client Supabase RPC
+      }
+
+      const { data } = await supabase.rpc('get_site_stats');
+      if (active && data && typeof data === 'object') {
+        const parsed = data as SiteStats;
+        const normalized: SiteStats = {
+          ...parsed,
+          tools: Math.max(Number(parsed.tools ?? 0), BUILT_IN_CATALOG_TOOLS.length),
+        };
+        setStats(normalized);
+        writeCachedStatsToSession(normalized);
+      }
+    };
+
+    void loadLiveStats();
+
+    return () => {
+      active = false;
+    };
   }, []);
 
   function handleSearch(e: React.FormEvent) {
@@ -627,6 +703,25 @@ export default function LandingPage() {
             </div>
           </div>
 
+          <div className="mt-8 lg:mt-10 animate-edu-reveal [animation-delay:160ms]">
+            <ProofBannerStrip
+              title={c('banner', 'title', isKm ? 'រៀនជាមួយ EDU អភិវឌ្ឍជំនាញជារៀងរាល់ថ្ងៃ' : 'Learn with EDU. Grow Every Day.')}
+              subtitle={c('banner', 'subtitle', t('hero.slogan'))}
+              learnersCount={Math.max(0, Number(stats.students ?? 0))}
+              lessonsAndToolsCount={
+                Math.max(Number(stats.tools ?? 0), allCatalogToolsMap.size) +
+                Math.max(
+                  Number(stats.lessons ?? 0),
+                  courses.reduce(
+                    (sum, item) => sum + (Array.isArray(item.lessons) ? item.lessons.length : 0),
+                    0
+                  )
+                ) +
+                Math.max(0, Number(stats.resources ?? 0))
+              }
+              isKm={isKm}
+            />
+          </div>
         </div>
       </section>
 
@@ -852,42 +947,89 @@ export default function LandingPage() {
         </div>
       </section>
 
-      {/* Bottom Proof Banner Strip — matches desktop EDU banner */}
-      <section className="section pb-12">
-        <div className="rounded-3xl bg-gradient-to-r from-[#1D63D8] via-[#2475F5] to-[#1D4ED8] text-white p-7 sm:p-9 shadow-xl flex flex-col md:flex-row items-center justify-between gap-6">
-          <div>
-            <h2 className="text-xl sm:text-2xl font-extrabold">
-              {c('banner', 'title', isKm ? 'រៀនជាមួយ EDU អភិវឌ្ឍជំនាញជារៀងរាល់ថ្ងៃ' : 'Learn with EDU. Grow Every Day.')}
-            </h2>
-            <p className="text-sm text-blue-100 mt-1">
-              {c('banner', 'subtitle', t('hero.slogan'))}
-            </p>
+      {/* Mobile Proof Banner Strip (desktop displays inside Hero directly below CTAs) */}
+      <section className="md:hidden section pb-12">
+        <ProofBannerStrip
+          title={c('banner', 'title', isKm ? 'រៀនជាមួយ EDU អភិវឌ្ឍជំនាញជារៀងរាល់ថ្ងៃ' : 'Learn with EDU. Grow Every Day.')}
+          subtitle={c('banner', 'subtitle', t('hero.slogan'))}
+          learnersCount={Math.max(0, Number(stats.students ?? 0))}
+          lessonsAndToolsCount={
+            Math.max(Number(stats.tools ?? 0), allCatalogToolsMap.size) +
+            Math.max(
+              Number(stats.lessons ?? 0),
+              courses.reduce(
+                (sum, item) => sum + (Array.isArray(item.lessons) ? item.lessons.length : 0),
+                0
+              )
+            ) +
+            Math.max(0, Number(stats.resources ?? 0))
+          }
+          isKm={isKm}
+        />
+      </section>
+    </div>
+  );
+}
+
+function ProofBannerStrip({
+  title,
+  subtitle,
+  learnersCount,
+  lessonsAndToolsCount,
+  isKm,
+}: {
+  title: string;
+  subtitle: string;
+  learnersCount: number;
+  lessonsAndToolsCount: number;
+  isKm: boolean;
+}) {
+  return (
+    <div
+      data-testid="hero-proof-banner"
+      className="relative overflow-hidden rounded-3xl bg-gradient-to-r from-[#1D63D8] via-[#2563EB] to-[#1E40AF] dark:from-[#0f1f44] dark:via-[#142c66] dark:to-[#0d1b3d] text-white border border-blue-400/25 dark:border-brand-400/25 p-6 sm:p-7 lg:px-9 shadow-xl shadow-brand-600/20 dark:shadow-black/50 flex flex-col lg:flex-row items-center justify-between gap-6"
+    >
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute -right-12 -top-12 w-52 h-52 rounded-full bg-white/10 dark:bg-brand-400/10 blur-2xl"
+      />
+      <div className="relative z-10 text-center lg:text-left">
+        <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight text-white">
+          {title}
+        </h2>
+        <p className="text-sm text-blue-100 dark:text-brand-200 mt-1">
+          {subtitle}
+        </p>
+      </div>
+      <div className="relative z-10 grid grid-cols-3 gap-3 sm:gap-5 w-full lg:w-auto text-center">
+        <div className="rounded-2xl bg-white/10 dark:bg-white/[0.06] border border-white/15 dark:border-white/10 backdrop-blur-sm px-3 py-3 sm:px-5">
+          <div className="text-xl sm:text-3xl font-extrabold tabular-nums flex items-center justify-center gap-1.5 text-white">
+            <Users className="w-5 h-5 text-blue-200 dark:text-brand-300 hidden sm:block shrink-0" />
+            <CountUpNumber target={learnersCount} />
           </div>
-          <div className="grid grid-cols-3 gap-6 sm:gap-10 text-center">
-            <div>
-              <div className="text-2xl sm:text-3xl font-extrabold tabular-nums flex items-center justify-center gap-1.5">
-                <Users className="w-5 h-5 text-blue-200 hidden sm:block" />
-                {stats.students >= 1000 ? `${Math.round(stats.students / 1000)}K+` : '100K+'}
-              </div>
-              <div className="text-xs text-blue-100 mt-0.5">{isKm ? 'អ្នកប្រើប្រាស់' : 'Learners'}</div>
-            </div>
-            <div>
-              <div className="text-2xl sm:text-3xl font-extrabold tabular-nums flex items-center justify-center gap-1.5">
-                <BookOpen className="w-5 h-5 text-blue-200 hidden sm:block" />
-                1K+
-              </div>
-              <div className="text-xs text-blue-100 mt-0.5">{isKm ? 'មេរៀន & ឧបករណ៍' : 'Lessons & Tools'}</div>
-            </div>
-            <div>
-              <div className="text-2xl sm:text-3xl font-extrabold tabular-nums flex items-center justify-center gap-1.5">
-                <Zap className="w-5 h-5 text-blue-200 hidden sm:block" />
-                24/7
-              </div>
-              <div className="text-xs text-blue-100 mt-0.5">{isKm ? 'មានប៉ូលជំនួយ AI' : 'AI Support'}</div>
-            </div>
+          <div className="text-[11px] sm:text-xs text-blue-100 dark:text-brand-200 mt-0.5 font-medium">
+            {isKm ? 'អ្នកប្រើប្រាស់' : 'Learners'}
           </div>
         </div>
-      </section>
+        <div className="rounded-2xl bg-white/10 dark:bg-white/[0.06] border border-white/15 dark:border-white/10 backdrop-blur-sm px-3 py-3 sm:px-5">
+          <div className="text-xl sm:text-3xl font-extrabold tabular-nums flex items-center justify-center gap-1.5 text-white">
+            <BookOpen className="w-5 h-5 text-blue-200 dark:text-brand-300 hidden sm:block shrink-0" />
+            <CountUpNumber target={lessonsAndToolsCount} />
+          </div>
+          <div className="text-[11px] sm:text-xs text-blue-100 dark:text-brand-200 mt-0.5 font-medium">
+            {isKm ? 'មេរៀន & ឧបករណ៍' : 'Lessons & Tools'}
+          </div>
+        </div>
+        <div className="rounded-2xl bg-white/10 dark:bg-white/[0.06] border border-white/15 dark:border-white/10 backdrop-blur-sm px-3 py-3 sm:px-5">
+          <div className="text-xl sm:text-3xl font-extrabold tabular-nums flex items-center justify-center gap-1.5 text-white">
+            <Zap className="w-5 h-5 text-blue-200 dark:text-brand-300 hidden sm:block shrink-0" />
+            24/7
+          </div>
+          <div className="text-[11px] sm:text-xs text-blue-100 dark:text-brand-200 mt-0.5 font-medium">
+            {isKm ? 'មានប៉ូលជំនួយ AI' : 'AI Support'}
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

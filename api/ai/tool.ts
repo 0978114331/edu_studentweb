@@ -1,6 +1,10 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { getToolSystemInstruction, mapGeminiError } from '../_lib/aiPrompts';
-import { getEnginePreference, hasBinaryPdfAttachment } from '../_lib/aiRouter';
+import {
+  hasBinaryPdfAttachment,
+  resolvePreferredEngine,
+  resolveProviderOrder,
+} from '../_lib/aiRouter';
 import { isAnthropicConfigured, runAnthropicPrompt } from '../_lib/anthropic';
 import { isGeminiConfigured, runToolPrompt } from '../_lib/gemini';
 import {
@@ -82,7 +86,6 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     const lang = typeof body.lang === 'string' ? body.lang : undefined;
 
     const hasPdf = hasBinaryPdfAttachment([{ attachments: body.attachments }]);
-    const preferOpenAi = getEnginePreference(slug) === 'openai' && !hasPdf;
     const geminiReady = isGeminiConfigured();
     const openAiReady = isOpenAiConfigured();
     const anthropicReady = isAnthropicConfigured();
@@ -93,11 +96,29 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       return;
     }
 
+    const order = resolveProviderOrder({
+      slug,
+      settings: perm.settings,
+      configured: { gemini: geminiReady, openai: openAiReady, anthropic: anthropicReady },
+      hasPdf,
+    });
+
+    if (order.length === 0) {
+      sendJson(res, hasPdf ? 400 : 503, {
+        error: hasPdf
+          ? 'PDF attachments require Gemini or Claude to be configured and enabled in Admin Settings.'
+          : 'No AI engine is currently enabled. Please enable Gemini, OpenAI, or Claude in Admin Settings.',
+        code: hasPdf ? 'PDF_REQUIRES_VISION_ENGINE' : 'NO_AI_ENGINE_ENABLED',
+      });
+      return;
+    }
+
+    const enabled = perm.settings.enabledEngines;
     const systemInstruction = getToolSystemInstruction(slug, name, description, lang);
     const status = {
-      gemini: geminiReady,
-      openai: openAiReady && !hasPdf,
-      anthropic: anthropicReady && !hasPdf,
+      gemini: geminiReady && enabled.gemini !== false,
+      openai: openAiReady && !hasPdf && enabled.openai !== false,
+      anthropic: anthropicReady && enabled.anthropic !== false,
     };
 
     const runners = {
@@ -122,14 +143,22 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         model: 'gemini-4-hydrogen',
       }),
       anthropic: async (sys: string, textInput: string) => {
-        const out = await runAnthropicPrompt({ input: textInput, systemInstruction: sys });
+        const out = await runAnthropicPrompt({
+          input: textInput,
+          attachments: body.attachments,
+          systemInstruction: sys,
+        });
         return { text: out.text, model: out.model };
       },
     };
 
-    const preferredEngine = preferOpenAi ? 'openai' : 'gemini';
+    const preferredEngine = resolvePreferredEngine({
+      slug,
+      settings: perm.settings,
+      hasPdf,
+    });
 
-    if (slug === 'ai-voice-report' && !hasAttachments) {
+    if (slug === 'ai-voice-report' && !hasAttachments && perm.settings.autoFailover !== false) {
       const collab = await collaborateMeetingReportSynthesis({
         input,
         systemInstruction,
@@ -147,9 +176,13 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       return;
     }
 
-    const order = buildResilientProviderOrder(preferredEngine, status);
+    const finalOrder =
+      perm.settings.autoFailover === false
+        ? order.slice(0, 1)
+        : buildResilientProviderOrder(preferredEngine, status);
+
     const result = await runResilientTextEngines({
-      order,
+      order: finalOrder.length > 0 ? finalOrder : order,
       systemInstruction,
       input,
       runners,

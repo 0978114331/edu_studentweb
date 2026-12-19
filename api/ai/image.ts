@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { mapGeminiError } from '../_lib/aiPrompts';
+import { resolveImageProviderOrder } from '../_lib/aiRouter';
 import {
   generateGeminiImage,
   isGeminiConfigured,
@@ -44,14 +45,6 @@ const VALID_IMAGE_SIZES = new Set(['1024x1024', '1536x1024', '1024x1536']);
 
 type ImageProvider = 'openai' | 'gemini';
 
-function resolveProviderOrder(
-  geminiReady: boolean,
-  openAiReady: boolean
-): ImageProvider[] {
-  const list: ImageProvider[] = ['openai', 'gemini'];
-  return list.filter((p) => (p === 'gemini' ? geminiReady : openAiReady));
-}
-
 export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
   try {
     if (req.method === 'OPTIONS') {
@@ -86,7 +79,11 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       return;
     }
 
-    const providers = resolveProviderOrder(geminiReady, openAiReady);
+    const providers = resolveImageProviderOrder({
+      slug: targetSlug ?? undefined,
+      settings: perm.settings,
+      configured: { gemini: geminiReady, openai: openAiReady },
+    });
 
     if (mode === 'tryon' || mode === 'retouch') {
       const personDataUrl = typeof body.personDataUrl === 'string' ? body.personDataUrl.trim() : '';
@@ -194,10 +191,13 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       return;
     }
 
-    if (!geminiReady && !openAiReady) {
+    if (providers.length === 0) {
+      const hasKeys = geminiReady || openAiReady;
       sendJson(res, 503, {
-        error: 'Image generation service is not configured yet.',
-        code: 'GEMINI_API_KEY_MISSING',
+        error: hasKeys
+          ? 'No image AI engine is currently enabled in Admin Settings.'
+          : 'Image generation service is not configured yet.',
+        code: hasKeys ? 'NO_AI_ENGINE_ENABLED' : 'GEMINI_API_KEY_MISSING',
       });
       return;
     }

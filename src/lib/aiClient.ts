@@ -39,104 +39,121 @@ export async function streamAssistantChat(params: {
   onChunk: (text: string) => void;
   onMeta?: (meta: { engine?: string; model?: string; fallbackFrom?: string; enginesUsed?: string[] }) => void;
 }): Promise<void> {
-  const headers = await buildAiRequestHeaders();
-  const response = await fetch('/api/ai/chat', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      messages: params.messages.map((m) => ({
-        role: m.role,
-        content: m.content,
-        attachments: m.attachments?.map(({ name, mimeType, kind, data }) => ({
-          name,
-          mimeType,
-          kind,
-          data,
+  const maxAttempts = 2;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const headers = await buildAiRequestHeaders();
+    const response = await fetch('/api/ai/chat', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        messages: params.messages.map((m) => ({
+          role: m.role,
+          content: m.content,
+          attachments: m.attachments?.map(({ name, mimeType, kind, data }) => ({
+            name,
+            mimeType,
+            kind,
+            data,
+          })),
         })),
-      })),
-      lang: params.lang,
-      toolContext: params.toolContext
-        ? {
-            slug: params.toolContext.slug,
-            name: params.toolContext.name,
-            description: params.toolContext.description ?? undefined,
-          }
-        : undefined,
-    }),
-    signal: params.signal,
-  });
+        lang: params.lang,
+        toolContext: params.toolContext
+          ? {
+              slug: params.toolContext.slug,
+              name: params.toolContext.name,
+              description: params.toolContext.description ?? undefined,
+            }
+          : undefined,
+      }),
+      signal: params.signal,
+    });
 
-  if (!response.ok) {
-    let message = `Request failed (${response.status})`;
+    if (!response.ok) {
+      let message = `Request failed (${response.status})`;
+      try {
+        const errBody = (await response.json()) as { error?: string };
+        if (errBody?.error) message = errBody.error;
+      } catch {
+        // Keep status-based message
+      }
+      if (attempt < maxAttempts && !params.signal?.aborted && response.status >= 500) {
+        await new Promise((r) => setTimeout(r, 350));
+        continue;
+      }
+      throw new Error(message);
+    }
+
+    const contentType = response.headers.get('content-type') ?? '';
+    if (!contentType.includes('text/event-stream')) {
+      if (contentType.includes('application/json')) {
+        const jsonBody = (await response.json().catch(() => ({}))) as { error?: string };
+        throw new Error(jsonBody.error || 'AI service returned an unexpected JSON response.');
+      }
+      throw new Error('AI API endpoint is unavailable on this preview. Please refresh or check that the app server is running.');
+    }
+
+    const reader = response.body?.getReader();
+    if (!reader) {
+      throw new Error('Streaming is not supported by this browser.');
+    }
+
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let receivedRealText = false;
+
+    const processEvents = (events: ReturnType<typeof parseSseBuffer>['events']) => {
+      for (const evt of events) {
+        if (evt.error) {
+          throw new Error(evt.error);
+        }
+        if (evt.engine || evt.model || evt.enginesUsed) {
+          params.onMeta?.({
+            engine: evt.engine,
+            model: evt.model,
+            fallbackFrom: evt.fallbackFrom,
+            enginesUsed: Array.isArray(evt.enginesUsed) ? evt.enginesUsed : undefined,
+          });
+        }
+        if (evt.text) {
+          if (evt.text.trim()) receivedRealText = true;
+          params.onChunk(evt.text);
+        }
+      }
+    };
+
     try {
-      const errBody = (await response.json()) as { error?: string };
-      if (errBody?.error) message = errBody.error;
-    } catch {
-      // Keep status-based message
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const { events, remainder } = parseSseBuffer(buffer);
+        buffer = remainder;
+        processEvents(events);
+      }
+
+      if (buffer.trim()) {
+        const { events } = parseSseBuffer(buffer + '\n\n');
+        processEvents(events);
+      }
+    } catch (err) {
+      if (!receivedRealText && attempt < maxAttempts && !params.signal?.aborted) {
+        await new Promise((r) => setTimeout(r, 350));
+        continue;
+      }
+      throw err;
     }
-    throw new Error(message);
-  }
 
-  const contentType = response.headers.get('content-type') ?? '';
-  if (!contentType.includes('text/event-stream')) {
-    if (contentType.includes('application/json')) {
-      const jsonBody = (await response.json().catch(() => ({}))) as { error?: string };
-      throw new Error(jsonBody.error || 'AI service returned an unexpected JSON response.');
+    if (receivedRealText) {
+      return;
     }
-    throw new Error('AI API endpoint is unavailable on this preview. Please refresh or check that the app server is running.');
-  }
 
-  const reader = response.body?.getReader();
-  if (!reader) {
-    throw new Error('Streaming is not supported by this browser.');
-  }
-
-  const decoder = new TextDecoder();
-  let buffer = '';
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const { events, remainder } = parseSseBuffer(buffer);
-    buffer = remainder;
-
-    for (const evt of events) {
-      if (evt.error) {
-        throw new Error(evt.error);
-      }
-      if (evt.engine || evt.model || evt.enginesUsed) {
-        params.onMeta?.({
-          engine: evt.engine,
-          model: evt.model,
-          fallbackFrom: evt.fallbackFrom,
-          enginesUsed: Array.isArray(evt.enginesUsed) ? evt.enginesUsed : undefined,
-        });
-      }
-      if (evt.text) {
-        params.onChunk(evt.text);
-      }
+    if (attempt < maxAttempts && !params.signal?.aborted) {
+      await new Promise((r) => setTimeout(r, 350));
+      continue;
     }
-  }
 
-  if (buffer.trim()) {
-    const { events } = parseSseBuffer(buffer + '\n\n');
-    for (const evt of events) {
-      if (evt.error) {
-        throw new Error(evt.error);
-      }
-      if (evt.engine || evt.model || evt.enginesUsed) {
-        params.onMeta?.({
-          engine: evt.engine,
-          model: evt.model,
-          fallbackFrom: evt.fallbackFrom,
-          enginesUsed: Array.isArray(evt.enginesUsed) ? evt.enginesUsed : undefined,
-        });
-      }
-      if (evt.text) {
-        params.onChunk(evt.text);
-      }
-    }
+    throw new Error('The AI service returned an empty stream. Please try again.');
   }
 }
 

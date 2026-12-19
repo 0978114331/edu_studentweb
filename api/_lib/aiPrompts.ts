@@ -320,7 +320,14 @@ export function mapGeminiError(err: unknown): MappedAiError {
     codeFromErr === 'OPENAI_RATE_LIMIT' ||
     codeFromErr === 'OPENAI_ORG_VERIFICATION_REQUIRED' ||
     codeFromErr === 'OPENAI_MODEL_NOT_FOUND' ||
+    codeFromErr === 'ANTHROPIC_API_KEY_MISSING' ||
+    codeFromErr === 'ANTHROPIC_BILLING_REQUIRED' ||
+    codeFromErr === 'ANTHROPIC_KEY_INVALID' ||
+    codeFromErr === 'ANTHROPIC_RATE_LIMIT' ||
+    codeFromErr === 'ANTHROPIC_MODEL_NOT_FOUND' ||
+    codeFromErr === 'NO_AI_ENGINE_ENABLED' ||
     codeFromErr === 'PDF_REQUIRES_GEMINI' ||
+    codeFromErr === 'PDF_REQUIRES_VISION_ENGINE' ||
     codeFromErr === 'BAD_IMAGE'
   ) {
     return {
@@ -335,6 +342,14 @@ export function mapGeminiError(err: unknown): MappedAiError {
       status: statusFromErr && statusFromErr >= 400 ? statusFromErr : 500,
       code: codeFromErr || 'OPENAI_ERROR',
       message: cleanMessage || 'OpenAI request failed.',
+    };
+  }
+
+  if (codeFromErr.startsWith('ANTHROPIC_') || (upper.includes('ANTHROPIC') && statusFromErr)) {
+    return {
+      status: statusFromErr && statusFromErr >= 400 ? statusFromErr : 500,
+      code: codeFromErr || 'ANTHROPIC_ERROR',
+      message: cleanMessage || 'Anthropic request failed.',
     };
   }
 

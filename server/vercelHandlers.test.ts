@@ -6,8 +6,11 @@ import * as chatMod from '../api/ai/chat';
 import * as toolMod from '../api/ai/tool';
 import * as imageMod from '../api/ai/image';
 import * as transcribeMod from '../api/ai/transcribe';
+import * as statsMod from '../api/stats';
 import * as serverPrompts from './aiPrompts.ts';
 import * as apiPrompts from '../api/_lib/aiPrompts';
+import * as serverRouter from './aiRouter.ts';
+import * as apiRouter from '../api/_lib/aiRouter';
 
 type NodeHandler = (req: http.IncomingMessage, res: http.ServerResponse) => Promise<void>;
 
@@ -29,6 +32,7 @@ const chatHandler = resolveHandler(chatMod);
 const toolHandler = resolveHandler(toolMod);
 const imageHandler = resolveHandler(imageMod);
 const transcribeHandler = resolveHandler(transcribeMod);
+const statsHandler = resolveHandler(statsMod);
 
 async function invokeHandler(
   handler: NodeHandler,
@@ -223,4 +227,28 @@ test('Server and Vercel AI prompt helpers produce identical outputs', () => {
     apiPrompts.mapGeminiError(new Error('GEMINI_API_KEY_MISSING')),
     serverPrompts.mapGeminiError(new Error('GEMINI_API_KEY_MISSING'))
   );
+  assert.deepEqual(
+    apiRouter.resolveProviderOrder({
+      slug: 'ai-writing',
+      configured: { gemini: true, openai: true, anthropic: true },
+      settings: { defaultAiEngine: 'anthropic', autoFailover: true },
+    }),
+    serverRouter.resolveProviderOrder({
+      slug: 'ai-writing',
+      configured: { gemini: true, openai: true, anthropic: true },
+      settings: { defaultAiEngine: 'anthropic', autoFailover: true },
+    })
+  );
 });
+
+test('Vercel /api/stats handler responds on GET cleanly and rejects POST with 405', async () => {
+  const ok = await invokeHandler(statsHandler, 'GET');
+  assert.equal(ok.status, 200);
+  const body = ok.json as { configured: boolean; stats: unknown; cached: boolean };
+  assert.equal(typeof body.configured, 'boolean');
+  assert.equal(typeof body.cached, 'boolean');
+
+  const wrong = await invokeHandler(statsHandler, 'POST');
+  assert.equal(wrong.status, 405);
+});
+

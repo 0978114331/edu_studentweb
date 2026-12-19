@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { mapGeminiError } from '../_lib/aiPrompts';
+import { resolveProviderOrder } from '../_lib/aiRouter';
 import { isAnthropicConfigured, runAnthropicPrompt } from '../_lib/anthropic';
 import { isGeminiConfigured, runToolPrompt, transcribeAudioWithGemini } from '../_lib/gemini';
 import { collaborateTranscriptRepair, type CollabEngine } from '../_lib/multiAiCollab';
@@ -94,14 +95,30 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     const geminiReady = isGeminiConfigured();
     const openAiReady = isOpenAiConfigured();
     const anthropicReady = isAnthropicConfigured();
+    const enabledEngines = perm.settings.enabledEngines;
+    const activeGemini = geminiReady && enabledEngines.gemini !== false;
+    const activeOpenAi = openAiReady && enabledEngines.openai !== false;
+    const activeAnthropic = anthropicReady && enabledEngines.anthropic !== false;
+    const allowFailover = perm.settings.autoFailover !== false;
 
-    if (!geminiReady && !openAiReady) {
+    if (!activeGemini && !activeOpenAi) {
+      const anyConfigured = geminiReady || openAiReady;
       sendJson(res, 503, {
-        error: 'AI voice transcription requires GEMINI_API_KEY or OPENAI_API_KEY in server secrets.',
-        code: 'GEMINI_API_KEY_MISSING',
+        error: anyConfigured
+          ? 'No voice transcription AI engine (Gemini or OpenAI) is enabled in Admin Settings.'
+          : 'AI voice transcription requires GEMINI_API_KEY or OPENAI_API_KEY in server secrets.',
+        code: anyConfigured ? 'NO_AI_ENGINE_ENABLED' : 'GEMINI_API_KEY_MISSING',
       });
       return;
     }
+
+    const asrOrder = resolveProviderOrder({
+      slug: targetSlug ?? undefined,
+      settings: perm.settings,
+      configured: { gemini: geminiReady, openai: openAiReady, anthropic: false },
+      capableEngines: ['gemini', 'openai'],
+    });
+    const preferredAsr = asrOrder[0] === 'openai' ? 'openai' : 'gemini';
 
     const startedAt = Date.now();
     const withBudgetTimeout = <T>(promise: Promise<T>, ms: number, label: string): Promise<T> => {
@@ -117,41 +134,36 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     };
 
     let primaryText = '';
-    let primaryEngine: CollabEngine = openAiReady && mode === 'meeting' ? 'openai' : 'gemini';
+    let primaryEngine: CollabEngine = preferredAsr;
     let secondaryText = '';
     let secondaryEngine: CollabEngine | undefined;
     let firstError: unknown;
 
     if (mode === 'dictation') {
-      // Low-latency live streaming dictation (~1–2s): fast Gemini audio pass with OpenAI failover on errors
-      let geminiSucceeded = false;
-      if (geminiReady) {
+      const dictationOrder = asrOrder.length > 0 ? asrOrder : [preferredAsr];
+      for (const engine of dictationOrder) {
         try {
-          const gRes = await transcribeAudioWithGemini({
-            audioBase64,
-            mimeType,
-            lang,
-            fast: true,
-          });
-          geminiSucceeded = true;
-          primaryText = cleanBilingualTranscript(gRes.text);
-          primaryEngine = 'gemini';
-        } catch (err) {
-          firstError = err;
-        }
-      }
-
-      if (!primaryText && openAiReady && !geminiSucceeded) {
-        try {
-          const oRes = await transcribeAudioWithOpenAi({ audioBase64, mimeType, lang });
-          primaryText = cleanBilingualTranscript(oRes.text);
-          primaryEngine = 'openai';
+          if (engine === 'gemini' && activeGemini) {
+            const gRes = await transcribeAudioWithGemini({
+              audioBase64,
+              mimeType,
+              lang,
+              fast: true,
+            });
+            primaryText = cleanBilingualTranscript(gRes.text);
+            primaryEngine = 'gemini';
+            break;
+          } else if (engine === 'openai' && activeOpenAi) {
+            const oRes = await transcribeAudioWithOpenAi({ audioBase64, mimeType, lang });
+            primaryText = cleanBilingualTranscript(oRes.text);
+            primaryEngine = 'openai';
+            break;
+          }
         } catch (err) {
           if (!firstError) firstError = err;
         }
       }
-    } else if (geminiReady && openAiReady) {
-      // Run Gemini + OpenAI Whisper in parallel (capped at 9.5s) instead of sequential chaining
+    } else if (activeGemini && activeOpenAi && allowFailover) {
       const [gOutcome, oOutcome] = await Promise.allSettled([
         withBudgetTimeout(
           transcribeAudioWithGemini({ audioBase64, mimeType, lang, fast: true }),
@@ -171,8 +183,16 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       if (gOutcome.status === 'rejected') firstError = gOutcome.reason;
       else if (oOutcome.status === 'rejected') firstError = oOutcome.reason;
 
-      const prefersGemini = Boolean(lang?.startsWith('km')) && /[\u1780-\u17FF]/.test(gText);
+      const prefersGemini =
+        (preferredAsr === 'gemini' || Boolean(lang?.startsWith('km'))) && /[\u1780-\u17FF]/.test(gText);
       if (prefersGemini && gText) {
+        primaryText = gText;
+        primaryEngine = 'gemini';
+        if (oText && oText !== gText) {
+          secondaryText = oText;
+          secondaryEngine = 'openai';
+        }
+      } else if (preferredAsr === 'gemini' && gText) {
         primaryText = gText;
         primaryEngine = 'gemini';
         if (oText && oText !== gText) {
@@ -190,7 +210,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         primaryText = gText;
         primaryEngine = 'gemini';
       }
-    } else if (openAiReady) {
+    } else if (preferredAsr === 'openai' && activeOpenAi) {
       try {
         const oRes = await withBudgetTimeout(
           transcribeAudioWithOpenAi({ audioBase64, mimeType, lang }),
@@ -202,7 +222,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       } catch (err) {
         firstError = err;
       }
-    } else if (geminiReady) {
+    } else if (activeGemini) {
       try {
         const gRes = await withBudgetTimeout(
           transcribeAudioWithGemini({ audioBase64, mimeType, lang, fast: false }),
@@ -211,6 +231,18 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         );
         primaryText = cleanBilingualTranscript(gRes.text);
         primaryEngine = 'gemini';
+      } catch (err) {
+        firstError = err;
+      }
+    } else if (activeOpenAi) {
+      try {
+        const oRes = await withBudgetTimeout(
+          transcribeAudioWithOpenAi({ audioBase64, mimeType, lang }),
+          9500,
+          'OpenAI Whisper ASR'
+        );
+        primaryText = cleanBilingualTranscript(oRes.text);
+        primaryEngine = 'openai';
       } catch (err) {
         firstError = err;
       }
@@ -235,8 +267,9 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     if (
       mode === 'meeting' &&
       collaborative &&
+      allowFailover &&
       remainingBudgetMs >= 3500 &&
-      (anthropicReady || openAiReady || geminiReady)
+      (activeAnthropic || activeOpenAi || activeGemini)
     ) {
       try {
         const repaired = await withBudgetTimeout(
@@ -246,7 +279,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
             secondaryTranscript: secondaryText || undefined,
             secondaryEngine,
             lang,
-            status: { gemini: geminiReady, openai: openAiReady, anthropic: anthropicReady },
+            status: { gemini: activeGemini, openai: activeOpenAi, anthropic: activeAnthropic },
             cleanFallback: cleanBilingualTranscript,
             runners: {
               anthropic: async (sys, input) => {

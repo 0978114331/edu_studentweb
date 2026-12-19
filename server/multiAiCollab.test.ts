@@ -6,6 +6,11 @@ import {
   collaborateTranscriptRepair,
   runResilientTextEngines,
 } from './multiAiCollab.ts';
+import {
+  resolveImageProviderOrder,
+  resolvePreferredEngine,
+  resolveProviderOrder,
+} from './aiRouter.ts';
 import { cleanBilingualTranscript } from '../src/lib/transcriptClean.ts';
 
 test('buildResilientProviderOrder prioritizes preferred engine and preserves remaining configured engines', () => {
@@ -111,3 +116,67 @@ test('collaborateMeetingReportSynthesis drafts on primary engine and refines on 
   assert.deepEqual(result.enginesUsed, ['gemini', 'anthropic']);
   assert.ok(result.text.includes('Verified and refined bilingual meeting summary.'));
 });
+
+test('resolveProviderOrder respects per-tool overrides, enabled engines, PDF exclusions, and autoFailover', () => {
+  const configured = { gemini: true, openai: true, anthropic: true };
+
+  // Tool override puts Claude first, keeps auto-failover pool intact
+  const claudeFirst = resolveProviderOrder({
+    slug: 'ai-writing',
+    configured,
+    settings: {
+      enabledEngines: { gemini: true, openai: true, anthropic: true },
+      defaultAiEngine: 'gemini',
+      autoFailover: true,
+      toolAiEngines: { 'ai-writing': 'anthropic' },
+    },
+  });
+  assert.deepEqual(claudeFirst, ['anthropic', 'gemini', 'openai']);
+
+  // PDF attachments skip OpenAI automatically and fall back from Gemini -> Claude
+  const pdfOrder = resolveProviderOrder({
+    slug: 'ai-math-solver',
+    configured,
+    hasPdf: true,
+    settings: {
+      enabledEngines: { gemini: true, openai: true, anthropic: true },
+      defaultAiEngine: 'openai',
+      autoFailover: true,
+    },
+  });
+  assert.deepEqual(pdfOrder, ['gemini', 'anthropic']);
+
+  // Disabling autoFailover restricts execution to preferred engine only
+  const strictOrder = resolveProviderOrder({
+    slug: 'ai-chat',
+    configured,
+    settings: {
+      enabledEngines: { gemini: true, openai: true, anthropic: true },
+      defaultAiEngine: 'openai',
+      autoFailover: false,
+    },
+  });
+  assert.deepEqual(strictOrder, ['openai']);
+  assert.equal(
+    resolvePreferredEngine({
+      slug: 'ai-chat',
+      settings: { defaultAiEngine: 'openai', toolAiEngines: { 'ai-chat': 'anthropic' } },
+    }),
+    'anthropic'
+  );
+
+  // Image engine failover respects enabledEngines & toolAiEngines
+  assert.deepEqual(
+    resolveImageProviderOrder({
+      slug: 'photo-studio',
+      configured: { gemini: true, openai: true },
+      settings: {
+        enabledEngines: { gemini: true, openai: true, anthropic: true },
+        toolAiEngines: { 'photo-studio': 'gemini' },
+        autoFailover: true,
+      },
+    }),
+    ['gemini', 'openai']
+  );
+});
+

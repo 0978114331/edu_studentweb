@@ -17,7 +17,12 @@ import {
   type GroundingChunkLike,
 } from './aiPrompts.ts';
 
-const MODEL_CANDIDATES = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-2.5-flash'] as const;
+const MODEL_CANDIDATES = [
+  'gemini-4-hydrogen',
+  'gemini-3.5-flash-lite',
+  'gemini-2.5-flash',
+  'gemini-2.0-flash',
+] as const;
 const TRANSCRIBE_MODEL_CANDIDATES = [
   'gemini-3.5-flash-lite',
   'gemini-4-hydrogen',
@@ -67,7 +72,7 @@ export interface ToolChatContext {
 
 function getClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) {
+  if (!apiKey || apiKey === 'undefined' || apiKey === 'null') {
     throw new Error('GEMINI_API_KEY_MISSING');
   }
   return new GoogleGenAI({
@@ -85,7 +90,7 @@ let cachedLiveAi: { key: string; client: GoogleGenAI } | null = null;
 // Live API (BidiGenerateContent) requires v1beta; @google/genai 3.x defaults to v1.
 function getLiveClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) {
+  if (!apiKey || apiKey === 'undefined' || apiKey === 'null') {
     throw new Error('GEMINI_API_KEY_MISSING');
   }
   if (!cachedLiveAi || cachedLiveAi.key !== apiKey) {
@@ -199,6 +204,7 @@ export async function* streamChatReply(
   const toolVariants: Array<typeof toolsConfig> = toolsConfig ? [toolsConfig, undefined] : [undefined];
 
   let yieldedAny = false;
+  let pendingWhitespace = '';
   let accumulatedText = '';
   let latestChunks: GroundingChunkLike[] | undefined;
   let blockReason: string | undefined;
@@ -210,17 +216,28 @@ export async function* streamChatReply(
     for (let mIdx = 0; mIdx < MODEL_CANDIDATES.length; mIdx++) {
       const model = MODEL_CANDIDATES[mIdx];
       try {
-        const stream = await ai.models.generateContentStream({
-          model,
-          contents,
-          config: {
-            systemInstruction,
-            ...(activeTools ? { tools: activeTools } : {}),
-          },
-        });
+        const stream = await withTimeout(
+          ai.models.generateContentStream({
+            model,
+            contents,
+            config: {
+              systemInstruction,
+              ...(activeTools ? { tools: activeTools } : {}),
+            },
+          }),
+          15_000,
+          `Gemini stream init (${model})`
+        );
 
-        for await (const chunk of stream) {
-          const c = chunk as GenerateContentResponse;
+        const iterator = stream[Symbol.asyncIterator]();
+        while (true) {
+          const step = await withTimeout(
+            iterator.next(),
+            18_000,
+            `Gemini stream chunk (${model})`
+          );
+          if (step.done) break;
+          const c = step.value as GenerateContentResponse;
           if (c.promptFeedback?.blockReason) {
             blockReason = String(c.promptFeedback.blockReason);
           }
@@ -231,33 +248,43 @@ export async function* streamChatReply(
             latestChunks = chunks;
           }
           const text = extractResponseText(c);
-          if (text) {
+          if (!text) continue;
+
+          if (!yieldedAny) {
+            if (!text.trim()) {
+              pendingWhitespace += text;
+              continue;
+            }
             yieldedAny = true;
+            const firstChunk = pendingWhitespace + text;
+            pendingWhitespace = '';
+            accumulatedText += firstChunk;
+            yield firstChunk;
+          } else {
             accumulatedText += text;
             yield text;
           }
         }
-        lastStreamError = undefined;
-        resolvedToolsConfig = activeTools;
-        break;
+
+        if (yieldedAny) {
+          lastStreamError = undefined;
+          resolvedToolsConfig = activeTools;
+          break;
+        }
+        pendingWhitespace = '';
+        lastStreamError = new Error(`Gemini stream (${model}) completed without text.`);
       } catch (err) {
         lastStreamError = err;
-        if (yieldedAny) {
-          throw err;
-        }
-        if (!isRateLimitOrTransientError(err) && !activeTools) {
+        pendingWhitespace = '';
+        if (yieldedAny || isAuthOrConfigError(err)) {
           throw err;
         }
       }
     }
 
-    if (!lastStreamError) {
+    if (yieldedAny) {
       break;
     }
-  }
-
-  if (lastStreamError) {
-    throw lastStreamError;
   }
 
   if (yieldedAny && latestChunks) {
@@ -265,30 +292,42 @@ export async function* streamChatReply(
     if (linksBlock) {
       yield linksBlock;
     }
+    return;
   }
 
   if (!yieldedAny) {
     if (blockReason) {
       throw new Error(`The request could not be answered (${blockReason}). Please rephrase your message.`);
     }
-    const { result: fallback } = await runWithModelFallback((model) =>
-      ai.models.generateContent({
-        model,
-        contents,
-        config: {
-          systemInstruction,
-          ...(resolvedToolsConfig ? { tools: resolvedToolsConfig } : {}),
-        },
-      })
-    );
-    const fallbackText = extractResponseText(fallback).trim();
-    const fallbackChunks = fallback.candidates?.[0]?.groundingMetadata?.groundingChunks as
-      | GroundingChunkLike[]
-      | undefined;
-    if (fallbackText) {
-      const linksBlock = extractGroundingLinksMarkdown(fallbackChunks, fallbackText, lang);
-      yield `${fallbackText}${linksBlock}`;
+    try {
+      const { result: fallback } = await runWithModelFallback((model) =>
+        withTimeout(
+          ai.models.generateContent({
+            model,
+            contents,
+            config: {
+              systemInstruction,
+              ...(resolvedToolsConfig ? { tools: resolvedToolsConfig } : {}),
+            },
+          }),
+          18_000,
+          `Gemini fallback (${model})`
+        )
+      );
+      const fallbackText = extractResponseText(fallback).trim();
+      const fallbackChunks = fallback.candidates?.[0]?.groundingMetadata?.groundingChunks as
+        | GroundingChunkLike[]
+        | undefined;
+      if (fallbackText) {
+        const linksBlock = extractGroundingLinksMarkdown(fallbackChunks, fallbackText, lang);
+        yield `${fallbackText}${linksBlock}`;
+        return;
+      }
+    } catch (fallbackErr) {
+      throw lastStreamError ?? fallbackErr;
     }
+
+    throw lastStreamError ?? new Error('GEMINI_EMPTY_RESPONSE');
   }
 }
 
@@ -313,15 +352,24 @@ export async function runToolPrompt(params: {
     params.lang
   );
 
-  const { result: response } = await runWithModelFallback((model) =>
-    ai.models.generateContent({
-      model,
-      contents: { parts },
-      config: {
-        systemInstruction,
-      },
-    })
-  );
+  const { result: response } = await runWithModelFallback(async (model) => {
+    const res = await withTimeout(
+      ai.models.generateContent({
+        model,
+        contents: { parts },
+        config: {
+          systemInstruction,
+        },
+      }),
+      20_000,
+      `Gemini prompt (${model})`
+    );
+    const extracted = extractResponseText(res).trim();
+    if (!extracted) {
+      throw new Error(`GEMINI_EMPTY_RESPONSE (${model})`);
+    }
+    return res;
+  });
 
   const text = extractResponseText(response).trim();
   if (!text) {
