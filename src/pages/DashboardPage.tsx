@@ -64,6 +64,7 @@ import EverydayToolDialog, {
 } from '@/components/everyday-tools/EverydayToolDialog';
 import InvoiceModal from '@/components/InvoiceModal';
 import KhqrPaymentModal from '@/components/KhqrPaymentModal';
+import BankReceivingCard from '@/components/BankReceivingCard';
 
 type DashboardTab = 'topup' | 'account' | 'free' | 'pro' | 'settings';
 
@@ -498,7 +499,7 @@ export default function DashboardPage() {
 
   async function handleCreatePayment(e: React.FormEvent) {
     e.preventDefault();
-    if (!Number.isFinite(effectiveTopUpAmount) || effectiveTopUpAmount < 1 || effectiveTopUpAmount > 10_000) {
+    if (!Number.isFinite(effectiveTopUpAmount) || effectiveTopUpAmount < 0.01 || effectiveTopUpAmount > 10_000) {
       showToast({ title: dict.topup.invalidAmount, variant: 'error' });
       return;
     }
@@ -886,7 +887,7 @@ export default function DashboardPage() {
                       <input
                         id="custom-usd"
                         type="number"
-                        min={1}
+                        min={0.01}
                         max={10000}
                         step="0.01"
                         value={customUsd}
@@ -894,6 +895,11 @@ export default function DashboardPage() {
                         placeholder={dict.topup.customAmountPlaceholder}
                         className="w-full rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0088FF] focus:outline-none focus:ring-2 focus:ring-[#0088FF]/30 dark:border-slate-700 dark:bg-[#0B1220] dark:text-white"
                       />
+                      {effectiveTopUpAmount > 0 && effectiveTopUpAmount < 1 && (
+                        <p className="mt-2 rounded-lg border border-amber-400/35 bg-amber-50 px-3 py-1.5 text-xs text-amber-800 dark:bg-amber-500/10 dark:text-amber-200">
+                          {dict.topup.modalSubDollarWarning}
+                        </p>
+                      )}
                     </div>
                   </div>
 
@@ -935,7 +941,7 @@ export default function DashboardPage() {
 
                   <button
                     type="submit"
-                    disabled={creatingPayment || effectiveTopUpAmount < 1}
+                    disabled={creatingPayment || effectiveTopUpAmount < 0.01}
                     className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#0088FF] px-6 py-3 text-sm font-bold text-white shadow-sm shadow-[#0088FF]/30 transition hover:bg-[#0286F9] focus:outline-none focus:ring-2 focus:ring-[#0088FF]/50 disabled:cursor-not-allowed disabled:opacity-60"
                   >
                     {creatingPayment && <Loader2 className="h-4 w-4 animate-spin" />}
@@ -943,6 +949,8 @@ export default function DashboardPage() {
                   </button>
                 </div>
               </form>
+
+              <BankReceivingCard canEdit={isAdmin} />
 
               {activePendingList.length > 0 && (
                 <div className="space-y-3">

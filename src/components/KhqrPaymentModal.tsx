@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import QRCode from 'qrcode';
-import { AlertTriangle, CheckCircle2, Clock, ExternalLink, Loader2, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Clock, ExternalLink, Loader2, RefreshCw, X, XCircle } from 'lucide-react';
 import { useLang } from '@/context/LanguageContext';
 import { formatTemplate, getDashboardDict } from '@/lib/dashboardI18n';
 import { fetchPaymentStatus, type PendingPayment } from '@/lib/walletApi';
@@ -45,11 +45,15 @@ export default function KhqrPaymentModal({
     message: string | null;
     missingEnvVars: string[];
   } | null>(null);
+  const [pollError, setPollError] = useState<string | null>(null);
+  const [mismatchReason, setMismatchReason] = useState<string | null>(null);
+  const [checkingManual, setCheckingManual] = useState(false);
 
   const tranId = payment?.tran_id || payment?.uniquePaymentId || '';
   const qrString = payment?.qr_string || '';
   const expiresAtIso = payment?.expires_at || '';
   const isGatewayUnconfigured = payment?.gatewayConfigured === false || Boolean(configNotice);
+  const isSubDollarUsd = Boolean(payment && payment.currency !== 'KHR' && payment.amountUsd < 1);
 
   // Render scannable KHQR code via qrcode library
   useEffect(() => {
@@ -79,6 +83,8 @@ export default function KhqrPaymentModal({
   useEffect(() => {
     if (!payment) return;
     setStatus(payment.status === 'paid' ? 'PAID' : payment.status === 'failed' ? 'FAILED' : 'PENDING');
+    setPollError(null);
+    setMismatchReason(null);
     if (payment.gatewayConfigured === false) {
       setConfigNotice({
         message: payment.gatewayMessage ?? null,
@@ -105,6 +111,44 @@ export default function KhqrPaymentModal({
     return () => window.clearInterval(timer);
   }, [payment, expiresAtIso]);
 
+  const runStatusCheck = useCallback(
+    async (isCancelled?: () => boolean) => {
+      if (!tranId || !authHeaders.accessToken) return;
+      const res = await fetchPaymentStatus(authHeaders, tranId);
+      if (isCancelled?.()) return;
+      if (res.code === 'GATEWAY_NOT_CONFIGURED') {
+        setPollError(null);
+        setConfigNotice({
+          message: res.message ?? res.error ?? null,
+          missingEnvVars: res.missingEnvVars ?? [],
+        });
+        return;
+      }
+      if (res.paymentStatus === 'PAID') {
+        setPollError(null);
+        setMismatchReason(null);
+        setStatus('PAID');
+        onPaid({
+          balance: res.balance,
+          credit: res.credit,
+          creditsAdded: res.creditsAdded,
+        });
+      } else if (res.paymentStatus === 'EXPIRED') {
+        setPollError(null);
+        setStatus('EXPIRED');
+      } else if (res.paymentStatus === 'FAILED') {
+        setPollError(null);
+        setMismatchReason(res.mismatchReason ?? null);
+        setStatus('FAILED');
+      } else if (res.verificationError) {
+        setPollError(res.verificationError);
+      } else {
+        setPollError(null);
+      }
+    },
+    [tranId, authHeaders, onPaid]
+  );
+
   // Poll GET /api/payments/status/:tranId every 3 seconds while modal is open, PENDING, and gateway configured
   useEffect(() => {
     if (
@@ -124,29 +168,11 @@ export default function KhqrPaymentModal({
       if (cancelled || inFlight) return;
       inFlight = true;
       try {
-        const res = await fetchPaymentStatus(authHeaders, tranId);
-        if (cancelled) return;
-        if (res.code === 'GATEWAY_NOT_CONFIGURED') {
-          setConfigNotice({
-            message: res.message ?? res.error ?? null,
-            missingEnvVars: res.missingEnvVars ?? [],
-          });
-          return;
-        }
-        if (res.paymentStatus === 'PAID') {
-          setStatus('PAID');
-          onPaid({
-            balance: res.balance,
-            credit: res.credit,
-            creditsAdded: res.creditsAdded,
-          });
-        } else if (res.paymentStatus === 'EXPIRED') {
-          setStatus('EXPIRED');
-        } else if (res.paymentStatus === 'FAILED') {
-          setStatus('FAILED');
-        }
+        await runStatusCheck(() => cancelled);
       } catch {
-        // Keep polling quietly on transient network hiccups
+        if (!cancelled) {
+          setPollError(dict.topup.modalTimeoutNotice);
+        }
       } finally {
         inFlight = false;
       }
@@ -157,7 +183,19 @@ export default function KhqrPaymentModal({
       cancelled = true;
       window.clearInterval(intervalId);
     };
-  }, [payment, tranId, authHeaders, status, isGatewayUnconfigured, onPaid]);
+  }, [payment, tranId, authHeaders, status, isGatewayUnconfigured, runStatusCheck, dict.topup.modalTimeoutNotice]);
+
+  async function handleManualCheck() {
+    if (!tranId || checkingManual || isGatewayUnconfigured) return;
+    setCheckingManual(true);
+    try {
+      await runStatusCheck();
+    } catch {
+      setPollError(dict.topup.modalTimeoutNotice);
+    } finally {
+      setCheckingManual(false);
+    }
+  }
 
   useEffect(() => {
     if (!payment) return;
@@ -226,8 +264,31 @@ export default function KhqrPaymentModal({
                 {dict.topup.modalPaidTitle}
               </p>
             </div>
+          ) : status === 'FAILED' ? (
+            <div className="rounded-2xl border border-rose-500/40 bg-rose-50 p-5 dark:bg-rose-500/10">
+              <XCircle className="mx-auto h-11 w-11 text-rose-500" />
+              <p className="mt-2 text-sm font-extrabold text-rose-700 dark:text-rose-300">
+                {dict.topup.modalFailedTitle}
+              </p>
+              <p className="mt-1 text-xs leading-relaxed text-rose-700/90 dark:text-rose-200/85">
+                {dict.topup.modalMismatchBody}
+              </p>
+              {mismatchReason && (
+                <p className="mt-1.5 font-mono text-[10px] font-semibold uppercase tracking-wide text-rose-600/80 dark:text-rose-300/80">
+                  {mismatchReason.replace('_', ' ')}
+                </p>
+              )}
+            </div>
           ) : (
             <div className="flex flex-col items-center">
+              {isSubDollarUsd && !isGatewayUnconfigured && (
+                <div className="mb-3 w-full rounded-xl border border-amber-400/40 bg-amber-50 px-3 py-2 text-left text-[11px] leading-relaxed text-amber-900 dark:bg-amber-500/10 dark:text-amber-200">
+                  <span className="inline-flex items-start gap-1.5">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />
+                    <span>{dict.topup.modalSubDollarWarning}</span>
+                  </span>
+                </div>
+              )}
               {isGatewayUnconfigured ? (
                 <div className="w-full rounded-2xl border border-amber-400/40 bg-amber-50 p-4 text-left dark:bg-amber-500/10">
                   <div className="flex items-start gap-2.5">
@@ -281,9 +342,16 @@ export default function KhqrPaymentModal({
               </div>
 
               {status === 'PENDING' && !isGatewayUnconfigured && (
-                <div className="mt-2 inline-flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-                  <Loader2 className="h-3 w-3 animate-spin text-[#0088FF]" />
-                  <span>{dict.topup.modalChecking}</span>
+                <div className="mt-2 space-y-1.5">
+                  <div className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                    <Loader2 className="h-3 w-3 animate-spin text-[#0088FF]" />
+                    <span>{dict.topup.modalChecking}</span>
+                  </div>
+                  {pollError && (
+                    <p className="rounded-lg border border-amber-400/30 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800 dark:bg-amber-500/10 dark:text-amber-200">
+                      {pollError}
+                    </p>
+                  )}
                 </div>
               )}
             </div>
@@ -295,6 +363,17 @@ export default function KhqrPaymentModal({
           </div>
 
           <div className="flex flex-wrap items-center justify-center gap-2">
+            {status === 'PENDING' && !isGatewayUnconfigured && authHeaders.accessToken && (
+              <button
+                type="button"
+                disabled={checkingManual}
+                onClick={handleManualCheck}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#0088FF]/40 bg-[#0088FF]/10 px-4 py-2 text-xs font-bold text-[#0088FF] transition hover:bg-[#0088FF]/20 disabled:opacity-60"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${checkingManual ? 'animate-spin' : ''}`} />
+                {checkingManual ? dict.topup.modalCheckingNow : dict.topup.modalCheckNow}
+              </button>
+            )}
             {payment.checkout_url && status === 'PENDING' && (
               <a
                 href={payment.checkout_url}

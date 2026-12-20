@@ -15,6 +15,8 @@ export interface GatewayConfig {
   bakongAccountId: string;
   bakongMerchantName: string;
   bakongMerchantCity: string;
+  bakongAccountInformation: string;
+  bakongAcquiringBank: string;
 }
 
 export interface GatewayReadiness {
@@ -23,6 +25,157 @@ export interface GatewayReadiness {
   configured: boolean;
   missingEnvVars: string[];
   message: string | null;
+}
+
+export interface BakongDiagnostics {
+  accountIdValid: boolean;
+  accountIdIssue: string | null;
+  merchantNameAscii: boolean;
+  merchantCityAscii: boolean;
+  environment: 'production' | 'sit' | 'custom';
+  baseUrlHost: string | null;
+  currency: 'USD';
+  currencyCode: '840';
+  supportedCurrencies: Array<{ code: 'USD' | 'KHR'; numeric: '840' | '116' }>;
+  accountInformationPresent: boolean;
+  acquiringBankPresent: boolean;
+  sampleQrHasTag29Sub01: boolean;
+  sampleQrHasTag29Sub02: boolean;
+  sampleQrHasTag99: boolean;
+}
+
+// Official NBC Bakong Account ID format: <handle>@<bank_code>, max 32 chars, no spaces.
+const BAKONG_ACCOUNT_ID_REGEX = /^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+$/;
+
+export function isValidBakongAccountId(accountId: string): { valid: boolean; issue: string | null } {
+  const trimmed = accountId.trim();
+  if (!trimmed) return { valid: false, issue: 'BAKONG_ACCOUNT_ID is empty.' };
+  if (/\s/.test(trimmed)) {
+    return { valid: false, issue: 'BAKONG_ACCOUNT_ID must not contain spaces.' };
+  }
+  if (trimmed.length > 32) {
+    return { valid: false, issue: 'BAKONG_ACCOUNT_ID must be 32 characters or fewer.' };
+  }
+  if (!BAKONG_ACCOUNT_ID_REGEX.test(trimmed)) {
+    return {
+      valid: false,
+      issue:
+        'BAKONG_ACCOUNT_ID must use the Bakong format username@bank (for example: name@abaa, name@aclb, or name@bkrt), not a raw phone or bank account number.',
+    };
+  }
+  const domain = trimmed.split('@')[1] || '';
+  if (domain.length < 3 || domain.length > 12) {
+    return {
+      valid: false,
+      issue:
+        'BAKONG_ACCOUNT_ID bank suffix after "@" looks invalid (expected e.g. @abaa, @aclb, @bkrt, @wing).',
+    };
+  }
+  return { valid: true, issue: null };
+}
+
+function isAsciiPrintable(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code > 0x7e) return false;
+  }
+  return true;
+}
+
+function sanitizeKhqrAscii(value: string, fallback: string, maxLen: number): string {
+  const cleaned = value
+    .replace(/[^\x20-\x7E]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+  return cleaned || fallback.slice(0, maxLen);
+}
+
+export function parseEmvTlv(payload: string): Record<string, string> {
+  const result: Record<string, string> = {};
+  let index = 0;
+  while (index + 4 <= payload.length) {
+    const tag = payload.slice(index, index + 2);
+    const len = Number.parseInt(payload.slice(index + 2, index + 4), 10);
+    if (!Number.isFinite(len) || len < 0 || index + 4 + len > payload.length) {
+      break;
+    }
+    result[tag] = payload.slice(index + 4, index + 4 + len);
+    index += 4 + len;
+  }
+  return result;
+}
+
+export function normalizeBakongCurrency(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const upper = String(raw).trim().toUpperCase();
+  if (upper === '840' || upper === 'USD') return 'USD';
+  if (upper === '116' || upper === 'KHR') return 'KHR';
+  return upper || null;
+}
+
+export function getBakongDiagnostics(): BakongDiagnostics {
+  const cfg = getGatewayConfig();
+  const idCheck = isValidBakongAccountId(cfg.bakongAccountId);
+  const rawName = (process.env.BAKONG_MERCHANT_NAME || DEFAULT_BAKONG_MERCHANT_NAME).trim();
+  const rawCity = (process.env.BAKONG_MERCHANT_CITY || DEFAULT_BAKONG_MERCHANT_CITY).trim();
+  let environment: 'production' | 'sit' | 'custom' = 'custom';
+  let baseUrlHost: string | null = null;
+  try {
+    const parsedUrl = new URL(cfg.bakongBaseUrl);
+    baseUrlHost = parsedUrl.hostname.toLowerCase();
+    if (baseUrlHost === 'api-bakong.nbc.gov.kh') environment = 'production';
+    else if (baseUrlHost === 'sit-api-bakong.nbc.gov.kh') environment = 'sit';
+  } catch {
+    environment = 'custom';
+    baseUrlHost = null;
+  }
+
+  let sampleQrHasTag29Sub01 = false;
+  let sampleQrHasTag29Sub02 = false;
+  let sampleQrHasTag99 = false;
+  const sampleAccountId = idCheck.valid ? cfg.bakongAccountId : DEFAULT_BAKONG_ACCOUNT_ID;
+  try {
+    const sample = generateDynamicKhqr({
+      tranId: 'EDUHEALTHCHECK',
+      amount: 1,
+      currency: 'USD',
+      bakongAccountId: sampleAccountId,
+      accountInformation: cfg.bakongAccountInformation,
+      acquiringBank: cfg.bakongAcquiringBank,
+      merchantName: cfg.bakongMerchantName,
+      merchantCity: cfg.bakongMerchantCity,
+    });
+    const top = parseEmvTlv(sample.qrString);
+    const tag29 = top['29'] ? parseEmvTlv(top['29']) : {};
+    sampleQrHasTag29Sub01 = Boolean(tag29['01']);
+    sampleQrHasTag29Sub02 = Boolean(tag29['02']);
+    sampleQrHasTag99 = Boolean(top['99']);
+  } catch {
+    sampleQrHasTag29Sub01 = false;
+    sampleQrHasTag29Sub02 = false;
+    sampleQrHasTag99 = false;
+  }
+
+  return {
+    accountIdValid: idCheck.valid,
+    accountIdIssue: idCheck.issue,
+    merchantNameAscii: rawName.length > 0 && isAsciiPrintable(rawName),
+    merchantCityAscii: rawCity.length > 0 && isAsciiPrintable(rawCity),
+    environment,
+    baseUrlHost,
+    currency: 'USD',
+    currencyCode: '840',
+    supportedCurrencies: [
+      { code: 'USD', numeric: '840' },
+      { code: 'KHR', numeric: '116' },
+    ],
+    accountInformationPresent: Boolean(cfg.bakongAccountInformation),
+    acquiringBankPresent: Boolean(cfg.bakongAcquiringBank),
+    sampleQrHasTag29Sub01,
+    sampleQrHasTag29Sub02,
+    sampleQrHasTag99,
+  };
 }
 
 export interface GatewayInitiateResult {
@@ -48,7 +201,13 @@ export interface GatewayVerifyResult {
 }
 
 const DEFAULT_PAYWAY_SANDBOX_URL = 'https://checkout-sandbox.payway.com.kh';
+const DEFAULT_BAKONG_PRODUCTION_URL = 'https://api-bakong.nbc.gov.kh';
 const DEFAULT_BAKONG_SIT_URL = 'https://sit-api-bakong.nbc.gov.kh';
+export const DEFAULT_BAKONG_ACCOUNT_ID = 'abaakhppxxx@abaa';
+export const DEFAULT_BAKONG_MERCHANT_NAME = 'SOPHEAK PHY';
+export const DEFAULT_BAKONG_MERCHANT_CITY = 'Phnom Penh';
+export const DEFAULT_BAKONG_ACCOUNT_INFORMATION = '017958107';
+export const DEFAULT_BAKONG_ACQUIRING_BANK = 'ABA Bank';
 
 /**
  * Reads server-side payment gateway configuration strictly from process.env.
@@ -63,12 +222,31 @@ export function getGatewayConfig(): GatewayConfig {
   const paywayReturnUrl = (process.env.PAYWAY_RETURN_URL || '').trim();
 
   const bakongToken = (process.env.BAKONG_API_TOKEN || '').trim();
-  const bakongBaseUrl = (process.env.BAKONG_BASE_URL || DEFAULT_BAKONG_SIT_URL)
+  const useSit = (process.env.BAKONG_USE_SIT || '').trim().toLowerCase() === 'true';
+  const bakongBaseUrl = (
+    process.env.BAKONG_BASE_URL || (useSit ? DEFAULT_BAKONG_SIT_URL : DEFAULT_BAKONG_PRODUCTION_URL)
+  )
     .trim()
     .replace(/\/+$/, '');
   const bakongAccountId = (process.env.BAKONG_ACCOUNT_ID || '').trim();
-  const bakongMerchantName = (process.env.BAKONG_MERCHANT_NAME || 'EDUCATION').trim().slice(0, 25);
-  const bakongMerchantCity = (process.env.BAKONG_MERCHANT_CITY || 'Phnom Penh').trim().slice(0, 15);
+  const bakongMerchantName = (process.env.BAKONG_MERCHANT_NAME || DEFAULT_BAKONG_MERCHANT_NAME)
+    .trim()
+    .slice(0, 25);
+  const bakongMerchantCity = (process.env.BAKONG_MERCHANT_CITY || DEFAULT_BAKONG_MERCHANT_CITY)
+    .trim()
+    .slice(0, 15);
+  const bakongAccountInformation = (
+    process.env.BAKONG_ACCOUNT_INFO ||
+    process.env.BAKONG_ACCOUNT_INFORMATION ||
+    DEFAULT_BAKONG_ACCOUNT_INFORMATION
+  )
+    .trim()
+    .slice(0, 32);
+  const bakongAcquiringBank = (
+    process.env.BAKONG_ACQUIRING_BANK || DEFAULT_BAKONG_ACQUIRING_BANK
+  )
+    .trim()
+    .slice(0, 32);
 
   const explicitProvider = (process.env.PAYMENT_GATEWAY_PROVIDER || '').trim().toLowerCase();
   const hasPayWay = paywayMerchantId.length > 0 && paywayApiKey.length > 0;
@@ -99,6 +277,8 @@ export function getGatewayConfig(): GatewayConfig {
     bakongAccountId,
     bakongMerchantName,
     bakongMerchantCity,
+    bakongAccountInformation,
+    bakongAcquiringBank,
   };
 }
 
@@ -119,15 +299,20 @@ export function getGatewayReadiness(): GatewayReadiness {
     const missingEnvVars: string[] = [];
     if (!cfg.bakongAccountId) missingEnvVars.push('BAKONG_ACCOUNT_ID');
     if (!cfg.bakongToken) missingEnvVars.push('BAKONG_API_TOKEN');
-    const configured = missingEnvVars.length === 0;
+    const idCheck = cfg.bakongAccountId ? isValidBakongAccountId(cfg.bakongAccountId) : null;
+    const configured = missingEnvVars.length === 0 && Boolean(idCheck?.valid);
+    const message =
+      missingEnvVars.length > 0
+        ? `Bakong KHQR live verification is awaiting configuration (${missingEnvVars.join(', ')}).`
+        : idCheck && !idCheck.valid
+          ? idCheck.issue
+          : null;
     return {
       provider: 'bakong',
       explicitProvider,
       configured,
       missingEnvVars,
-      message: configured
-        ? null
-        : `Bakong KHQR live verification is awaiting configuration (${missingEnvVars.join(', ')}).`,
+      message,
     };
   }
 
@@ -323,7 +508,7 @@ export function buildPayWayPurchasePayload(params: {
 }
 
 function tlv(id: string, value: string): string {
-  const len = String(value.length).padStart(2, '0');
+  const len = String(Buffer.byteLength(value, 'utf8')).padStart(2, '0');
   return `${id}${len}${value}`;
 }
 
@@ -331,9 +516,10 @@ function tlv(id: string, value: string): string {
  * CRC-16/CCITT-FALSE checksum required by EMVCo / Bakong KHQR tag 63.
  */
 export function computeCrc16Ccitt(payload: string): string {
+  const bytes = Buffer.from(payload, 'utf8');
   let crc = 0xffff;
-  for (let i = 0; i < payload.length; i++) {
-    crc ^= payload.charCodeAt(i) << 8;
+  for (let i = 0; i < bytes.length; i++) {
+    crc ^= bytes[i] << 8;
     for (let bit = 0; bit < 8; bit++) {
       if ((crc & 0x8000) !== 0) {
         crc = ((crc << 1) ^ 0x1021) & 0xffff;
@@ -357,8 +543,12 @@ export function generateDynamicKhqr(params: {
   amount: number;
   currency?: 'USD' | 'KHR';
   bakongAccountId?: string;
+  accountInformation?: string;
+  acquiringBank?: string;
   merchantName?: string;
   merchantCity?: string;
+  createdAtMs?: number;
+  expiresAtMs?: number;
 }): { qrString: string; qrMd5: string } {
   const cfg = getGatewayConfig();
   const currency = params.currency === 'KHR' ? 'KHR' : 'USD';
@@ -371,17 +561,54 @@ export function generateDynamicKhqr(params: {
   const accountId = (
     params.bakongAccountId ||
     cfg.bakongAccountId ||
-    (cfg.provider === 'sandbox' ? 'education@bkrt' : '')
-  ).slice(0, 32);
+    (cfg.provider === 'sandbox' ? DEFAULT_BAKONG_ACCOUNT_ID : '')
+  )
+    .trim()
+    .slice(0, 32);
   if (!accountId) {
     throw new Error('BAKONG_ACCOUNT_ID is not configured on the server.');
   }
-  const merchantName = (params.merchantName || cfg.bakongMerchantName).slice(0, 25);
-  const merchantCity = (params.merchantCity || cfg.bakongMerchantCity).slice(0, 15);
-  const billNumber = params.tranId.slice(0, 25);
+  const idCheck = isValidBakongAccountId(accountId);
+  if (!idCheck.valid) {
+    throw new Error(idCheck.issue || 'Invalid BAKONG_ACCOUNT_ID format.');
+  }
 
-  const merchantAccountInfo = tlv('00', accountId);
+  const accountInformation = sanitizeKhqrAscii(
+    params.accountInformation || cfg.bakongAccountInformation || DEFAULT_BAKONG_ACCOUNT_INFORMATION,
+    DEFAULT_BAKONG_ACCOUNT_INFORMATION,
+    32
+  );
+  const acquiringBank = sanitizeKhqrAscii(
+    params.acquiringBank || cfg.bakongAcquiringBank || DEFAULT_BAKONG_ACQUIRING_BANK,
+    DEFAULT_BAKONG_ACQUIRING_BANK,
+    32
+  );
+  const merchantName = sanitizeKhqrAscii(
+    params.merchantName || cfg.bakongMerchantName,
+    DEFAULT_BAKONG_MERCHANT_NAME,
+    25
+  );
+  const merchantCity = sanitizeKhqrAscii(
+    params.merchantCity || cfg.bakongMerchantCity,
+    DEFAULT_BAKONG_MERCHANT_CITY,
+    15
+  );
+  const billNumber = sanitizeKhqrAscii(params.tranId, 'EDU', 25);
+
+  const createdMs = Number.isFinite(params.createdAtMs) ? Math.floor(params.createdAtMs!) : Date.now();
+  const expiresMs =
+    Number.isFinite(params.expiresAtMs) && params.expiresAtMs! > createdMs
+      ? Math.floor(params.expiresAtMs!)
+      : createdMs + 10 * 60_000;
+
+  // Tag 29 IndividualInfo: 00 = bakongAccountID, 01 = accountInformation (ABA acct), 02 = acquiringBank (ABA Bank)
+  const merchantAccountInfo =
+    tlv('00', accountId) +
+    (accountInformation ? tlv('01', accountInformation) : '') +
+    (acquiringBank ? tlv('02', acquiringBank) : '');
   const additionalData = tlv('01', billNumber) + tlv('07', 'EDU-WEB');
+  // NBC Bakong KHQR dynamic payload (010212) requires Tag 99 with creation (00) & expiration (01) Unix ms timestamps.
+  const timestampTemplate = tlv('00', String(createdMs)) + tlv('01', String(expiresMs));
 
   const withoutCrc =
     tlv('00', '01') +
@@ -394,6 +621,7 @@ export function generateDynamicKhqr(params: {
     tlv('59', merchantName) +
     tlv('60', merchantCity) +
     tlv('62', additionalData) +
+    tlv('99', timestampTemplate) +
     '6304';
 
   const crc = computeCrc16Ccitt(withoutCrc);
@@ -411,34 +639,44 @@ export async function initiateGatewayPayment(params: {
   method: string;
   userName?: string;
   userEmail?: string;
+  accountInformation?: string;
+  acquiringBank?: string;
+  merchantName?: string;
+  merchantCity?: string;
+  createdAtMs?: number;
+  expiresAtMs?: number;
 }): Promise<GatewayInitiateResult> {
   const cfg = getGatewayConfig();
   const readiness = getGatewayReadiness();
 
-  // Explicit Bakong mode without required credentials: never invent a Bakong account ID or fake QR.
+  // Explicit Bakong mode without valid credentials: never invent a Bakong account ID or emit an invalid QR.
   if (cfg.provider === 'bakong' && !readiness.configured) {
+    const validAccountId =
+      cfg.bakongAccountId && isValidBakongAccountId(cfg.bakongAccountId).valid
+        ? cfg.bakongAccountId
+        : null;
+    const partialQr = validAccountId
+      ? generateDynamicKhqr({
+          tranId: params.tranId,
+          amount: params.amount,
+          currency: params.currency,
+          bakongAccountId: validAccountId,
+          accountInformation: params.accountInformation,
+          acquiringBank: params.acquiringBank,
+          merchantName: params.merchantName,
+          merchantCity: params.merchantCity,
+          createdAtMs: params.createdAtMs,
+          expiresAtMs: params.expiresAtMs,
+        })
+      : null;
     return {
       provider: 'bakong',
       configured: false,
       missingEnvVars: readiness.missingEnvVars,
       message: readiness.message,
-      qrString: cfg.bakongAccountId
-        ? generateDynamicKhqr({
-            tranId: params.tranId,
-            amount: params.amount,
-            currency: params.currency,
-            bakongAccountId: cfg.bakongAccountId,
-          }).qrString
-        : null,
+      qrString: partialQr?.qrString ?? null,
       checkoutUrl: null,
-      qrMd5: cfg.bakongAccountId
-        ? generateDynamicKhqr({
-            tranId: params.tranId,
-            amount: params.amount,
-            currency: params.currency,
-            bakongAccountId: cfg.bakongAccountId,
-          }).qrMd5
-        : null,
+      qrMd5: partialQr?.qrMd5 ?? null,
       raw: null,
     };
   }
@@ -458,11 +696,18 @@ export async function initiateGatewayPayment(params: {
   }
 
   const fallbackKhqr =
-    cfg.bakongAccountId || cfg.provider === 'sandbox'
+    (cfg.bakongAccountId && isValidBakongAccountId(cfg.bakongAccountId).valid) ||
+    cfg.provider === 'sandbox'
       ? generateDynamicKhqr({
           tranId: params.tranId,
           amount: params.amount,
           currency: params.currency,
+          accountInformation: params.accountInformation,
+          acquiringBank: params.acquiringBank,
+          merchantName: params.merchantName,
+          merchantCity: params.merchantCity,
+          createdAtMs: params.createdAtMs,
+          expiresAtMs: params.expiresAtMs,
         })
       : null;
 
@@ -747,9 +992,22 @@ export async function checkBakongTransactionByMd5(md5: string): Promise<GatewayV
         provider: 'bakong',
         status: 'PAID',
         amount: parsedAmount !== null && Number.isFinite(parsedAmount) ? parsedAmount : null,
-        currency: json.data.currency ? String(json.data.currency).toUpperCase() : null,
+        currency: normalizeBakongCurrency(json.data.currency),
         gatewayRef: json.data.hash || json.data.externalRef || null,
         raw: json as unknown as Record<string, unknown>,
+      };
+    }
+
+    if (res.status === 401 || res.status === 403) {
+      return {
+        verified: false,
+        provider: 'bakong',
+        status: 'PENDING',
+        amount: null,
+        currency: null,
+        gatewayRef: null,
+        raw: null,
+        error: `Bakong Open API rejected server token (HTTP ${res.status}). Check BAKONG_API_TOKEN and BAKONG_BASE_URL.`,
       };
     }
 

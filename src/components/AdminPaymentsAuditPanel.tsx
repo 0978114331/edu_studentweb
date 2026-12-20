@@ -21,6 +21,7 @@ import {
   type AdminAlertRow,
   type AdminPaymentsResponse,
 } from '@/lib/walletApi';
+import BankReceivingCard from '@/components/BankReceivingCard';
 
 function useAdminPaymentsData() {
   const { session } = useAuth();
@@ -306,6 +307,11 @@ export default function AdminPaymentsAuditPanel() {
             {summary?.duplicateBlockedCount ?? 0}
           </p>
         </div>
+      </div>
+
+      {/* Editable Bank & Account Receiving Info */}
+      <div className="mt-4">
+        <BankReceivingCard canEdit defaultEditing />
       </div>
 
       {error && (

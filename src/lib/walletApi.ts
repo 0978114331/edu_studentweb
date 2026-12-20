@@ -50,6 +50,8 @@ export interface PaymentStatusResponse {
   tran_id?: string;
   message?: string;
   error?: string;
+  verificationError?: string | null;
+  mismatchReason?: 'amount_mismatch' | 'currency_mismatch' | null;
   balance?: number;
   credit?: number;
   creditsAdded?: number;
@@ -413,4 +415,41 @@ export async function markAdminAlertsReadApi(
     throw new Error(extractApiError(data, parseError, 'Failed to mark alerts read'));
   }
   return data;
+}
+
+export interface BankReceivingInfo {
+  bankName: string;
+  accountNumber: string;
+  accountHolder: string;
+  bakongAccountId: string;
+  note: string;
+  updatedAt: string;
+}
+
+export async function fetchBankReceivingInfo(): Promise<BankReceivingInfo> {
+  const { res, data, parseError } = await safeFetchJson<{ ok: true; bankInfo: BankReceivingInfo }>(
+    '/api/wallet/bank-info'
+  );
+  if (!res.ok || !data?.bankInfo) {
+    throw new Error(extractApiError(data, parseError, 'Failed to load bank details'));
+  }
+  return data.bankInfo;
+}
+
+export async function saveAdminBankReceivingInfo(
+  auth: AuthHeadersInput,
+  payload: Omit<BankReceivingInfo, 'updatedAt'>
+): Promise<BankReceivingInfo> {
+  const { res, data, parseError } = await safeFetchJson<{ ok: true; bankInfo: BankReceivingInfo }>(
+    '/api/admin/bank-info',
+    {
+      method: 'POST',
+      headers: buildHeaders(auth),
+      body: JSON.stringify(payload),
+    }
+  );
+  if (!res.ok || !data?.bankInfo) {
+    throw new Error(extractApiError(data, parseError, 'Failed to save bank details'));
+  }
+  return data.bankInfo;
 }

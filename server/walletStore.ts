@@ -3,12 +3,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import {
+  DEFAULT_BAKONG_ACCOUNT_ID,
+  DEFAULT_BAKONG_ACCOUNT_INFORMATION,
+  DEFAULT_BAKONG_ACQUIRING_BANK,
+  DEFAULT_BAKONG_MERCHANT_NAME,
   checkBakongTransactionByMd5,
   checkPayWayTransaction,
   getGatewayReadiness,
   initiateGatewayPayment,
   isExplicitLiveProvider,
   isLiveGatewayConfigured,
+  normalizeBakongCurrency,
   type PaymentGatewayProvider,
 } from './paymentGateway.ts';
 
@@ -91,11 +96,30 @@ export interface AdminAlertRecord {
   createdAt: string;
 }
 
+export interface BankReceivingInfo {
+  bankName: string;
+  accountNumber: string;
+  accountHolder: string;
+  bakongAccountId: string;
+  note: string;
+  updatedAt: string;
+}
+
+export const DEFAULT_BANK_RECEIVING_INFO: BankReceivingInfo = {
+  bankName: DEFAULT_BAKONG_ACQUIRING_BANK,
+  accountNumber: DEFAULT_BAKONG_ACCOUNT_INFORMATION,
+  accountHolder: DEFAULT_BAKONG_MERCHANT_NAME,
+  bakongAccountId: DEFAULT_BAKONG_ACCOUNT_ID,
+  note: '',
+  updatedAt: '',
+};
+
 interface WalletLedgerStore {
   users: Record<string, WalletUserRecord>;
   transactions: WalletTransactionRecord[];
   payments: PaymentRecord[];
   alerts: AdminAlertRecord[];
+  bankInfo?: BankReceivingInfo;
 }
 
 const DATA_DIR = path.resolve(process.cwd(), '.data');
@@ -342,6 +366,31 @@ function loadLedger(): WalletLedgerStore {
         transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
         payments: Array.isArray(parsed.payments) ? parsed.payments : [],
         alerts: Array.isArray(parsed.alerts) ? parsed.alerts : [],
+        bankInfo:
+          parsed.bankInfo && typeof parsed.bankInfo === 'object'
+            ? {
+                bankName:
+                  typeof parsed.bankInfo.bankName === 'string' && parsed.bankInfo.bankName.trim()
+                    ? parsed.bankInfo.bankName.trim()
+                    : DEFAULT_BANK_RECEIVING_INFO.bankName,
+                accountNumber:
+                  typeof parsed.bankInfo.accountNumber === 'string' &&
+                  parsed.bankInfo.accountNumber.trim()
+                    ? parsed.bankInfo.accountNumber.trim()
+                    : DEFAULT_BANK_RECEIVING_INFO.accountNumber,
+                accountHolder:
+                  typeof parsed.bankInfo.accountHolder === 'string'
+                    ? parsed.bankInfo.accountHolder.trim()
+                    : '',
+                bakongAccountId:
+                  typeof parsed.bankInfo.bakongAccountId === 'string'
+                    ? parsed.bankInfo.bakongAccountId.trim()
+                    : '',
+                note: typeof parsed.bankInfo.note === 'string' ? parsed.bankInfo.note.trim() : '',
+                updatedAt:
+                  typeof parsed.bankInfo.updatedAt === 'string' ? parsed.bankInfo.updatedAt : '',
+              }
+            : { ...DEFAULT_BANK_RECEIVING_INFO },
       };
       return cachedLedger;
     }
@@ -353,6 +402,7 @@ function loadLedger(): WalletLedgerStore {
     transactions: [],
     payments: [],
     alerts: [],
+    bankInfo: { ...DEFAULT_BANK_RECEIVING_INFO },
   };
   return cachedLedger;
 }
@@ -800,12 +850,12 @@ export async function createPendingPayment(params: {
   const currency: 'USD' | 'KHR' = currencyCandidate === 'KHR' ? 'KHR' : 'USD';
 
   if (currency === 'USD') {
-    if (!Number.isFinite(numericAmount) || numericAmount < 1 || numericAmount > 10_000) {
+    if (!Number.isFinite(numericAmount) || numericAmount < 0.01 || numericAmount > 10_000) {
       return {
         ok: false,
         status: 400,
         code: 'INVALID_AMOUNT',
-        error: 'Amount must be between $1 and $10,000 USD.',
+        error: 'Amount must be between $0.01 and $10,000 USD.',
       };
     }
   } else if (!Number.isFinite(numericAmount) || numericAmount < 100 || numericAmount > 40_000_000) {
@@ -840,7 +890,11 @@ export async function createPendingPayment(params: {
   const tranId = `EDU${Date.now().toString(36).toUpperCase()}${crypto.randomBytes(3).toString('hex').toUpperCase()}`.slice(0, 20);
   const nowDate = new Date();
   const now = nowDate.toISOString();
-  const expiresAt = new Date(nowDate.getTime() + 10 * 60_000).toISOString();
+  const expiresAtDate = new Date(nowDate.getTime() + 10 * 60_000);
+  const expiresAt = expiresAtDate.toISOString();
+
+  const preStore = loadLedger();
+  const bankInfo = preStore.bankInfo || DEFAULT_BANK_RECEIVING_INFO;
 
   // Call ABA PayWay Sandbox or generate EMVCo/Bakong dynamic KHQR + MD5 hash
   const gatewayInit = await initiateGatewayPayment({
@@ -850,6 +904,11 @@ export async function createPendingPayment(params: {
     method: methodCandidate,
     userName: params.accountName || undefined,
     userEmail: params.email || undefined,
+    accountInformation: bankInfo.accountNumber || DEFAULT_BAKONG_ACCOUNT_INFORMATION,
+    acquiringBank: bankInfo.bankName || DEFAULT_BAKONG_ACQUIRING_BANK,
+    merchantName: bankInfo.accountHolder || DEFAULT_BAKONG_MERCHANT_NAME,
+    createdAtMs: nowDate.getTime(),
+    expiresAtMs: expiresAtDate.getTime(),
   });
 
   return withTxLock(async () => {
@@ -972,6 +1031,8 @@ export interface WebhookProcessResult {
   missingEnvVars?: string[];
   tran_id?: string;
   message: string;
+  verificationError?: string | null;
+  mismatchReason?: 'amount_mismatch' | 'currency_mismatch' | null;
   payment?: PaymentRecord;
   balance?: number;
   credit?: number;
@@ -1025,6 +1086,7 @@ export async function verifyAndSettlePayment(params: {
   let gatewayPaidCurrency: string | undefined = params.trustedWebhookCurrency;
   let gatewayRef: string | null = params.gatewayRef ?? null;
   let rawGatewayPayload: Record<string, unknown> | null = params.webhookPayload ?? null;
+  let verificationError: string | null = null;
 
   // Step 2: If payment is still pending and a live gateway is selected, verify server-to-server.
   if (
@@ -1067,6 +1129,7 @@ export async function verifyAndSettlePayment(params: {
       rawGatewayPayload = check.raw;
     } else if (check && !check.verified) {
       gatewayVerifiedStatus = 'pending';
+      verificationError = check.error || 'Unable to verify payment with gateway right now.';
     }
   }
 
@@ -1157,7 +1220,8 @@ export async function verifyAndSettlePayment(params: {
         paymentStatus: 'PENDING',
         alreadyProcessed: false,
         tran_id: canonicalTranId,
-        message: 'Payment is still pending confirmation.',
+        message: verificationError || 'Payment is still pending confirmation.',
+        verificationError,
         payment,
         balance: user.balance,
         credit: user.credit,
@@ -1165,25 +1229,27 @@ export async function verifyAndSettlePayment(params: {
       };
     }
 
-    const expectedCurrency = (payment.currency || 'USD').toUpperCase();
-    const actualCurrency = (gatewayPaidCurrency || expectedCurrency).toUpperCase();
+    const expectedCurrency = normalizeBakongCurrency(payment.currency || 'USD') || 'USD';
+    const actualCurrency =
+      normalizeBakongCurrency(gatewayPaidCurrency || expectedCurrency) || expectedCurrency;
 
     // Strict amount & currency matching before crediting wallet
     if (gatewayVerifiedStatus === 'paid') {
       const amountMismatch =
         gatewayPaidAmount !== undefined &&
         (!Number.isFinite(gatewayPaidAmount) ||
-          Math.abs(Math.round(gatewayPaidAmount * 100) / 100 - payment.amountUsd) > 0.01);
+          Math.abs(Math.round(gatewayPaidAmount * 100) / 100 - payment.amountUsd) > 0.001);
       const currencyMismatch = actualCurrency !== expectedCurrency;
 
       if (amountMismatch || currencyMismatch) {
+        const mismatchReason = amountMismatch ? 'amount_mismatch' : 'currency_mismatch';
         payment.status = 'failed';
-        payment.webhookStatus = 'amount_mismatch';
+        payment.webhookStatus = mismatchReason;
         payment.gatewayRef = gatewayRef ?? payment.gatewayRef ?? null;
         payment.webhookVerifiedAt = now;
         payment.webhookPayload = {
           ...(rawGatewayPayload ?? {}),
-          rejectedReason: amountMismatch ? 'amount_mismatch' : 'currency_mismatch',
+          rejectedReason: mismatchReason,
         };
         const mismatchAlert: AdminAlertRecord = {
           id: crypto.randomUUID(),
@@ -1206,6 +1272,7 @@ export async function verifyAndSettlePayment(params: {
           paymentStatus: 'FAILED',
           alreadyProcessed: false,
           tran_id: canonicalTranId,
+          mismatchReason,
           message: 'Payment verification failed due to amount/currency mismatch.',
           payment,
           balance: user.balance,
@@ -1599,6 +1666,64 @@ export async function markAdminAlertsRead(alertIds?: string[]) {
       ok: true,
       unreadAlertsCount: store.alerts.filter((a) => !a.isRead).length,
     };
+  });
+}
+
+export function getBankReceivingInfo(): BankReceivingInfo {
+  const store = loadLedger();
+  const info = store.bankInfo ?? DEFAULT_BANK_RECEIVING_INFO;
+  return {
+    bankName: info.bankName || DEFAULT_BANK_RECEIVING_INFO.bankName,
+    accountNumber: info.accountNumber || DEFAULT_BANK_RECEIVING_INFO.accountNumber,
+    accountHolder: info.accountHolder || '',
+    bakongAccountId: info.bakongAccountId || '',
+    note: info.note || '',
+    updatedAt: info.updatedAt || '',
+  };
+}
+
+function sanitizeText(value: unknown, maxLen: number): string {
+  if (typeof value !== 'string') return '';
+  return value.replace(/[\r\n\t]+/g, ' ').trim().slice(0, maxLen);
+}
+
+export async function updateBankReceivingInfo(input: {
+  bankName?: unknown;
+  accountNumber?: unknown;
+  accountHolder?: unknown;
+  bakongAccountId?: unknown;
+  note?: unknown;
+}): Promise<{ ok: true; bankInfo: BankReceivingInfo } | { ok: false; status: number; error: string }> {
+  const bankName = sanitizeText(input.bankName, 80);
+  const accountNumber = sanitizeText(input.accountNumber, 48);
+  const accountHolder = sanitizeText(input.accountHolder, 100);
+  const bakongAccountId = sanitizeText(input.bakongAccountId, 80);
+  const note = sanitizeText(input.note, 240);
+
+  if (!bankName) {
+    return { ok: false, status: 400, error: 'Bank name is required.' };
+  }
+  if (!accountNumber || !/^[0-9A-Za-z\-\s]{4,48}$/.test(accountNumber)) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Please enter a valid account number (4–48 digits/letters).',
+    };
+  }
+
+  return withTxLock(async () => {
+    const store = loadLedger();
+    const updated: BankReceivingInfo = {
+      bankName,
+      accountNumber,
+      accountHolder,
+      bakongAccountId,
+      note,
+      updatedAt: new Date().toISOString(),
+    };
+    store.bankInfo = updated;
+    saveLedger(store);
+    return { ok: true, bankInfo: updated };
   });
 }
 

@@ -4,6 +4,7 @@ import {
   changeUserPasswordInStore,
   createPendingPayment,
   getAdminPaymentsAndAlerts,
+  getBankReceivingInfo,
   getPaymentStatusForOwner,
   getWalletSummary,
   isSandboxVerificationEnabled,
@@ -11,6 +12,7 @@ import {
   processVerifiedPaymentWebhook,
   resetWalletStoreForTests,
   signWebhookPayload,
+  updateBankReceivingInfo,
   updateUserPreferences,
   consumeProToolAtomically,
   verifyAndSettlePayment,
@@ -22,7 +24,11 @@ import {
   computePayWayHash,
   formatPayWayReqTime,
   generateDynamicKhqr,
+  getBakongDiagnostics,
   getGatewayReadiness,
+  isValidBakongAccountId,
+  normalizeBakongCurrency,
+  parseEmvTlv,
   resolvePayWayReturnUrl,
 } from './paymentGateway.ts';
 
@@ -223,19 +229,98 @@ describe('walletStore', () => {
     assert.ok(hash.length > 40);
     assert.match(hash, /^[A-Za-z0-9+/=]+$/);
 
+    const createdMs = 1797767000000;
+    const expiresMs = createdMs + 10 * 60_000;
     const { qrString, qrMd5 } = generateDynamicKhqr({
       tranId: 'EDU2026TEST01',
       amount: 12.5,
       currency: 'USD',
+      bakongAccountId: 'abaakhppxxx@abaa',
+      accountInformation: '017958107',
+      acquiringBank: 'ABA Bank',
+      merchantName: 'SOPHEAK PHY',
+      merchantCity: 'Phnom Penh',
+      createdAtMs: createdMs,
+      expiresAtMs: expiresMs,
     });
-    assert.ok(qrString.startsWith('000201'));
-    assert.ok(qrString.includes('5303840'));
-    assert.ok(qrString.includes('540512.50'));
+    assert.ok(qrString.startsWith('000201010212'));
+    const top = parseEmvTlv(qrString);
+    const tag29 = parseEmvTlv(top['29']);
+    assert.equal(tag29['00'], 'abaakhppxxx@abaa');
+    assert.equal(tag29['01'], '017958107');
+    assert.equal(tag29['02'], 'ABA Bank');
+    assert.equal(top['53'], '840');
+    assert.equal(top['54'], '12.50');
+    assert.equal(top['58'], 'KH');
+    assert.equal(top['59'], 'SOPHEAK PHY');
+    assert.equal(top['60'], 'Phnom Penh');
+    const tag99 = parseEmvTlv(top['99']);
+    assert.equal(tag99['00'], String(createdMs));
+    assert.equal(tag99['01'], String(expiresMs));
     const bodyWithoutCrc = qrString.slice(0, -4);
     const embeddedCrc = qrString.slice(-4);
     assert.ok(bodyWithoutCrc.endsWith('6304'));
     assert.equal(embeddedCrc, computeCrc16Ccitt(bodyWithoutCrc));
     assert.match(qrMd5, /^[0-9a-f]{32}$/);
+
+    // Verify KHR uses numeric currency code 116 and integer amount
+    const khrQr = generateDynamicKhqr({
+      tranId: 'EDU2026KHR01',
+      amount: 4000,
+      currency: 'KHR',
+      bakongAccountId: 'abaakhppxxx@abaa',
+    });
+    const khrTop = parseEmvTlv(khrQr.qrString);
+    assert.equal(khrTop['53'], '116');
+    assert.equal(khrTop['54'], '4000');
+
+    // Verify ASCII sanitization preserves clean prefix
+    const nonAscii = generateDynamicKhqr({
+      tranId: 'EDU2026TEST02',
+      amount: 1,
+      currency: 'USD',
+      merchantName: 'EDUCATION ខ្មែរ',
+    });
+    assert.equal(parseEmvTlv(nonAscii.qrString)['59'], 'EDUCATION');
+
+    // Verify currency code normalization (numeric & ISO)
+    assert.equal(normalizeBakongCurrency('840'), 'USD');
+    assert.equal(normalizeBakongCurrency('usd'), 'USD');
+    assert.equal(normalizeBakongCurrency('116'), 'KHR');
+    assert.equal(normalizeBakongCurrency('KHR'), 'KHR');
+
+    // Verify production Bakong URL default and TLV-verified Tag 29/99 diagnostics
+    const savedBase = process.env.BAKONG_BASE_URL;
+    const savedSit = process.env.BAKONG_USE_SIT;
+    try {
+      delete process.env.BAKONG_BASE_URL;
+      delete process.env.BAKONG_USE_SIT;
+      const diag = getBakongDiagnostics();
+      assert.equal(diag.environment, 'production');
+      assert.equal(diag.baseUrlHost, 'api-bakong.nbc.gov.kh');
+      assert.equal(diag.currency, 'USD');
+      assert.equal(diag.currencyCode, '840');
+      assert.equal(diag.sampleQrHasTag29Sub01, true);
+      assert.equal(diag.sampleQrHasTag29Sub02, true);
+      assert.equal(diag.sampleQrHasTag99, true);
+    } finally {
+      if (savedBase !== undefined) process.env.BAKONG_BASE_URL = savedBase;
+      if (savedSit !== undefined) process.env.BAKONG_USE_SIT = savedSit;
+    }
+
+    // Rejects raw phone/bank account numbers without @bank suffix
+    assert.equal(isValidBakongAccountId('017958107').valid, false);
+    assert.equal(isValidBakongAccountId('bad id@abaa').valid, false);
+    assert.equal(isValidBakongAccountId('abaakhppxxx@abaa').valid, true);
+    assert.equal(isValidBakongAccountId('017958107@abaa').valid, true);
+    assert.throws(() =>
+      generateDynamicKhqr({
+        tranId: 'EDU2026BAD',
+        amount: 0.01,
+        currency: 'USD',
+        bakongAccountId: '017958107',
+      })
+    );
   });
 
   it('initiates payment with PayWay-safe tran_id, <=10m expiry, rejects mismatches, and enforces owner status checks', async () => {
@@ -466,5 +551,84 @@ describe('walletStore', () => {
       if (savedAppUrl === undefined) delete process.env.APP_URL;
       else process.env.APP_URL = savedAppUrl;
     }
+  });
+
+  it('defaults receiving bank account number to 017958107, validates updates, and persists changes', async () => {
+    const initial = getBankReceivingInfo();
+    assert.equal(initial.accountNumber, '017958107');
+
+    const bad = await updateBankReceivingInfo({ bankName: '', accountNumber: '12' });
+    assert.equal(bad.ok, false);
+    if (!bad.ok) assert.equal(bad.status, 400);
+
+    const saved = await updateBankReceivingInfo({
+      bankName: 'ABA Bank',
+      accountNumber: '017958107',
+      accountHolder: 'EDU Admin',
+      bakongAccountId: 'edu@abaa',
+      note: 'Include transaction ID',
+    });
+    assert.equal(saved.ok, true);
+    if (!saved.ok) return;
+    assert.equal(saved.bankInfo.accountNumber, '017958107');
+    assert.equal(saved.bankInfo.accountHolder, 'EDU Admin');
+    assert.equal(getBankReceivingInfo().bakongAccountId, 'edu@abaa');
+  });
+
+  it('allows creating QR payments for micro USD amounts like 0.01 and 0.1 while rejecting below 0.01 and exact cent mismatches', async () => {
+    const tooSmall = await createPendingPayment({
+      userId: 'user-micro',
+      amountUsd: 0.009,
+      method: 'KHQR',
+    });
+    assert.equal(tooSmall.ok, false);
+    if (!tooSmall.ok) {
+      assert.equal(tooSmall.status, 400);
+      assert.equal(tooSmall.code, 'INVALID_AMOUNT');
+    }
+
+    const oneCent = await createPendingPayment({
+      userId: 'user-micro',
+      amountUsd: 0.01,
+      method: 'KHQR',
+    });
+    assert.equal(oneCent.ok, true);
+    if (!oneCent.ok) return;
+    assert.equal(oneCent.payment.amountUsd, 0.01);
+    assert.equal(oneCent.payment.credits, 1);
+
+    const tenCents = await createPendingPayment({
+      userId: 'user-micro',
+      amountUsd: 0.1,
+      method: 'KHQR',
+    });
+    assert.equal(tenCents.ok, true);
+    if (!tenCents.ok) return;
+    assert.equal(tenCents.payment.amountUsd, 0.1);
+    assert.equal(tenCents.payment.credits, 10);
+
+    // Ensure a $0.02 paid amount is rejected for a $0.01 payment
+    const mismatch = await verifyAndSettlePayment({
+      tranId: oneCent.payment.uniquePaymentId,
+      trustedWebhookStatus: 'paid',
+      trustedWebhookAmount: 0.02,
+      trustedWebhookCurrency: 'USD',
+      allowGatewayQuery: false,
+    });
+    assert.equal(mismatch.code, 'FAILED_RECORDED');
+    assert.equal(mismatch.paymentStatus, 'FAILED');
+    assert.equal(mismatch.creditsAdded, 0);
+
+    // Ensure an exact $0.10 payment settles and issues exactly 10 credits
+    const settled = await verifyAndSettlePayment({
+      tranId: tenCents.payment.uniquePaymentId,
+      trustedWebhookStatus: 'paid',
+      trustedWebhookAmount: 0.1,
+      trustedWebhookCurrency: 'USD',
+      allowGatewayQuery: false,
+    });
+    assert.equal(settled.ok, true);
+    assert.equal(settled.paymentStatus, 'PAID');
+    assert.equal(settled.creditsAdded, 10);
   });
 });

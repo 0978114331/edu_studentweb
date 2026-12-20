@@ -60,12 +60,14 @@ import {
   changeUserPasswordInStore,
   createPendingPayment,
   getAdminPaymentsAndAlerts,
+  getBankReceivingInfo,
   getPaymentStatusForOwner,
   getPublicToolCatalog,
   getWalletSummary,
   hasConfiguredWebhookSecret,
   markAdminAlertsRead,
   processVerifiedPaymentWebhook,
+  updateBankReceivingInfo,
   updateUserPreferences,
   consumeProToolAtomically,
   verifyAndSettlePayment,
@@ -73,6 +75,7 @@ import {
   verifyWebhookSignature,
 } from './server/walletStore.ts';
 import {
+  getBakongDiagnostics,
   getGatewayReadiness,
   isExplicitLiveProvider,
   isLiveGatewayConfigured,
@@ -148,6 +151,7 @@ async function startServer() {
     const openAiConfigured = isOpenAiConfigured();
     const anthropicConfigured = isAnthropicConfigured();
     const gatewayReadiness = getGatewayReadiness();
+    const bakongDiagnostics = getBakongDiagnostics();
     res.json({
       ok: true,
       aiConfigured: geminiConfigured || openAiConfigured || anthropicConfigured,
@@ -158,6 +162,19 @@ async function startServer() {
       paymentGatewayConfigured: gatewayReadiness.configured,
       paymentMissingEnvVars: gatewayReadiness.missingEnvVars,
       paymentGatewayMessage: gatewayReadiness.message,
+      bakongAccountIdValid: bakongDiagnostics.accountIdValid,
+      bakongMerchantNameAscii: bakongDiagnostics.merchantNameAscii,
+      bakongMerchantCityAscii: bakongDiagnostics.merchantCityAscii,
+      bakongEnvironment: bakongDiagnostics.environment,
+      bakongBaseUrlHost: bakongDiagnostics.baseUrlHost,
+      bakongCurrency: bakongDiagnostics.currency,
+      bakongCurrencyCode: bakongDiagnostics.currencyCode,
+      bakongSupportedCurrencies: bakongDiagnostics.supportedCurrencies,
+      bakongAccountInfoPresent: bakongDiagnostics.accountInformationPresent,
+      bakongAcquiringBankPresent: bakongDiagnostics.acquiringBankPresent,
+      bakongSampleQrHasTag29Sub01: bakongDiagnostics.sampleQrHasTag29Sub01,
+      bakongSampleQrHasTag29Sub02: bakongDiagnostics.sampleQrHasTag29Sub02,
+      bakongSampleQrHasTag99: bakongDiagnostics.sampleQrHasTag99,
       paywayCallbackPath: '/api/payments/payway/callback',
       paywayReturnUrlConfigured: Boolean(resolvePayWayReturnUrl()),
       webhookSecretConfigured: hasConfiguredWebhookSecret(),
@@ -1541,6 +1558,38 @@ async function startServer() {
     const result = await markAdminAlertsRead(alertIds);
     res.json(result);
   });
+
+  app.get('/api/wallet/bank-info', (_req, res) => {
+    res.json({ ok: true, bankInfo: getBankReceivingInfo() });
+  });
+
+  async function handleSaveBankInfo(req: express.Request, res: express.Response) {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(auth.status).json({
+        ok: false,
+        code: auth.status === 401 ? 'UNAUTHORIZED' : 'FORBIDDEN',
+        error: auth.error,
+      });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const result = await updateBankReceivingInfo({
+      bankName: body.bankName,
+      accountNumber: body.accountNumber,
+      accountHolder: body.accountHolder,
+      bakongAccountId: body.bakongAccountId,
+      note: body.note,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ ok: false, code: 'VALIDATION_ERROR', error: result.error });
+      return;
+    }
+    res.json({ ok: true, bankInfo: result.bankInfo });
+  }
+
+  app.post('/api/admin/bank-info', handleSaveBankInfo);
+  app.patch('/api/admin/bank-info', handleSaveBankInfo);
 
   const httpServer = createServer(app);
   const liveWss = new WebSocketServer({ noServer: true });
