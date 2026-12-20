@@ -102,11 +102,19 @@ export interface WalletSummaryResponse {
 export interface AdminPaymentRow {
   id: string;
   uniquePaymentId: string;
+  tran_id?: string;
   userId: string;
   userName: string;
   userEmail: string;
   amountUsd: number;
+  currency?: 'USD' | 'KHR';
+  provider?: 'sandbox' | 'bakong' | 'payway';
+  qrMd5?: string | null;
+  gatewayRef?: string | null;
+  expiresAt?: string | null;
+  isExpired?: boolean;
   credits: number;
+  creditsExpected?: number;
   method: PaymentMethod;
   status: 'pending' | 'paid' | 'failed';
   webhookStatus: string;
@@ -132,6 +140,7 @@ export interface AdminPaymentsResponse {
     totalRevenueUsd: number;
     totalCreditsIssued: number;
     pendingCount: number;
+    expiredCount?: number;
     paidCount: number;
     failedCount: number;
     duplicateBlockedCount: number;
@@ -427,12 +436,59 @@ export async function consumeProToolApi(
   return data;
 }
 
-export async function fetchAdminPayments(auth: AuthHeadersInput): Promise<AdminPaymentsResponse> {
-  const { res, data, parseError } = await safeFetchJson<AdminPaymentsResponse>('/api/admin/payments', {
-    headers: buildHeaders(auth),
-  });
+export async function fetchAdminPayments(
+  auth: AuthHeadersInput,
+  options?: { reconcile?: boolean }
+): Promise<AdminPaymentsResponse> {
+  const qs = options?.reconcile === false ? '?reconcile=false' : '';
+  const { res, data, parseError } = await safeFetchJson<AdminPaymentsResponse>(
+    `/api/admin/payments${qs}`,
+    {
+      headers: buildHeaders(auth),
+    }
+  );
   if (!res.ok || !data) {
     throw new Error(extractApiError(data, parseError, 'Failed to load admin payments'));
+  }
+  return data;
+}
+
+export interface AdminRecheckPaymentResponse {
+  ok: boolean;
+  code?: string;
+  diagnosticCode?: string;
+  paymentStatus?: 'PENDING' | 'PAID' | 'FAILED';
+  alreadyProcessed?: boolean;
+  tran_id?: string;
+  md5?: string | null;
+  message?: string;
+  creditsAdded?: number;
+  balance?: number;
+  balanceUsd?: number;
+  credit?: number;
+  credits?: number;
+}
+
+export async function recheckAdminPayment(
+  auth: AuthHeadersInput,
+  payload: { tranId?: string; md5?: string | null }
+): Promise<AdminRecheckPaymentResponse> {
+  const { res, data, parseError } = await safeFetchJson<AdminRecheckPaymentResponse>(
+    '/api/admin/payments/recheck',
+    {
+      method: 'POST',
+      headers: buildHeaders(auth),
+      body: JSON.stringify({
+        tranId: payload.tranId || undefined,
+        md5: payload.md5 || undefined,
+      }),
+    }
+  );
+  if (!data) {
+    throw new Error(extractApiError(data, parseError, 'Failed to re-check payment status'));
+  }
+  if (!res.ok && !data.diagnosticCode && !data.code) {
+    throw new Error(extractApiError(data, parseError, 'Failed to re-check payment status'));
   }
   return data;
 }

@@ -21,7 +21,7 @@ import {
   checkBakongStatusForOwner,
   consumeProToolAtomically,
   createPendingPayment,
-  getAdminPaymentsAndAlerts,
+  getAdminPaymentsAndAlertsAsync,
   getBankReceivingInfo,
   getPaymentStatusForOwner,
   getPublicToolCatalog,
@@ -29,6 +29,7 @@ import {
   hasConfiguredWebhookSecret,
   markAdminAlertsRead,
   processVerifiedPaymentWebhook,
+  recheckPaymentByAdmin,
   updateBankReceivingInfo,
   updateUserPreferences,
   verifyAndSettlePayment,
@@ -580,7 +581,22 @@ app.get('/api/admin/payments', async (req, res) => {
     res.status(auth.status).json({ error: auth.error });
     return;
   }
-  res.json(getAdminPaymentsAndAlerts());
+  const reconcile = String(req.query.reconcile ?? 'true').toLowerCase() !== 'false';
+  const data = await getAdminPaymentsAndAlertsAsync({ reconcile });
+  res.json(data);
+});
+
+app.post('/api/admin/payments/recheck', async (req, res) => {
+  const auth = await isCallerAuthorizedAdmin(req.headers);
+  if (!auth.ok) {
+    res.status(auth.status).json({ error: auth.error });
+    return;
+  }
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  const tranId = typeof body.tranId === 'string' ? body.tranId.trim() : typeof body.tran_id === 'string' ? body.tran_id.trim() : '';
+  const md5 = typeof body.md5 === 'string' ? body.md5.trim() : '';
+  const result = await recheckPaymentByAdmin({ tranId, md5 });
+  res.status(result.status).json(result);
 });
 
 app.post('/api/admin/alerts/read', async (req, res) => {

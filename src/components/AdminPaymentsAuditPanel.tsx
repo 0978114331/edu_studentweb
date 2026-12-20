@@ -7,9 +7,13 @@ import {
   Clock,
   Coins,
   DollarSign,
+  Eye,
   Loader2,
   RefreshCw,
   ShieldAlert,
+  Volume2,
+  VolumeX,
+  X,
   XCircle,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
@@ -18,36 +22,129 @@ import { formatTemplate, getDashboardDict } from '@/lib/dashboardI18n';
 import {
   fetchAdminPayments,
   markAdminAlertsReadApi,
+  recheckAdminPayment,
   type AdminAlertRow,
+  type AdminPaymentRow,
   type AdminPaymentsResponse,
 } from '@/lib/walletApi';
 import BankReceivingCard from '@/components/BankReceivingCard';
 
-function useAdminPaymentsData() {
+const CHIME_STORAGE_KEY = 'edu-admin-payment-chime';
+const ADMIN_POLL_INTERVAL_MS = 12000;
+
+function readInitialChimeEnabled(): boolean {
+  try {
+    const saved = window.localStorage.getItem(CHIME_STORAGE_KEY);
+    if (saved === 'off' || saved === 'false') return false;
+    if (saved === 'on' || saved === 'true') return true;
+  } catch {
+    // Ignore storage access errors
+  }
+  return true;
+}
+
+function playPaymentChime(audioCtxRef: React.MutableRefObject<AudioContext | null>): void {
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = audioCtxRef.current ?? new AudioCtx();
+    audioCtxRef.current = ctx;
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => undefined);
+    }
+
+    const now = ctx.currentTime;
+    const notes = [
+      { freq: 659.25, start: 0, duration: 0.14 },
+      { freq: 880.0, start: 0.13, duration: 0.24 },
+    ];
+
+    for (const note of notes) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(note.freq, now + note.start);
+      gain.gain.setValueAtTime(0.0001, now + note.start);
+      gain.gain.exponentialRampToValueAtTime(0.09, now + note.start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + note.start + note.duration);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + note.start);
+      osc.stop(now + note.start + note.duration + 0.02);
+    }
+  } catch {
+    // Audio notifications are optional and must never interrupt settlement or UI
+  }
+}
+
+interface UseAdminPaymentsOptions {
+  enablePolling?: boolean;
+  onNewPaymentIds?: (newIds: string[]) => void;
+}
+
+function useAdminPaymentsData(options?: UseAdminPaymentsOptions) {
   const { session } = useAuth();
   const [data, setData] = useState<AdminPaymentsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const seenIdsRef = useRef<Set<string>>(new Set());
+  const initializedRef = useRef(false);
+  const onNewPaymentIdsRef = useRef(options?.onNewPaymentIds);
+  onNewPaymentIdsRef.current = options?.onNewPaymentIds;
 
-  const load = useCallback(async () => {
-    if (!session?.access_token) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await fetchAdminPayments({
-        accessToken: session.access_token,
-      });
-      setData(res);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load payment audit data.');
-    } finally {
-      setLoading(false);
-    }
-  }, [session?.access_token]);
+  const load = useCallback(
+    async (opts?: { silent?: boolean; reconcile?: boolean }) => {
+      if (!session?.access_token) return;
+      if (!opts?.silent) setLoading(true);
+      if (!opts?.silent) setError(null);
+      try {
+        const res = await fetchAdminPayments(
+          { accessToken: session.access_token },
+          { reconcile: opts?.reconcile !== false }
+        );
+        const currentIds = res.payments.map((p) => p.uniquePaymentId || p.id);
+        if (!initializedRef.current) {
+          seenIdsRef.current = new Set(currentIds);
+          initializedRef.current = true;
+        } else {
+          const freshIds: string[] = [];
+          for (const id of currentIds) {
+            if (!seenIdsRef.current.has(id)) {
+              seenIdsRef.current.add(id);
+              freshIds.push(id);
+            }
+          }
+          if (freshIds.length > 0) {
+            onNewPaymentIdsRef.current?.(freshIds);
+          }
+        }
+        setData(res);
+        setError(null);
+      } catch (err) {
+        if (!opts?.silent) {
+          setError(err instanceof Error ? err.message : 'Unable to load payment audit data.');
+        }
+      } finally {
+        if (!opts?.silent) setLoading(false);
+      }
+    },
+    [session?.access_token]
+  );
 
   useEffect(() => {
-    load();
+    void load();
   }, [load]);
+
+  useEffect(() => {
+    if (!options?.enablePolling || !session?.access_token) return;
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      void load({ silent: true, reconcile: true });
+    }, ADMIN_POLL_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [load, options?.enablePolling, session?.access_token]);
 
   const markAllRead = useCallback(async () => {
     if (!session?.access_token) return;
@@ -67,7 +164,7 @@ function useAdminPaymentsData() {
     }
   }, [session?.access_token]);
 
-  return { data, loading, error, reload: load, markAllRead };
+  return { data, loading, error, reload: () => void load({ silent: false, reconcile: true }), markAllRead };
 }
 
 function alertBadgeMeta(type: AdminAlertRow['type'], dict: ReturnType<typeof getDashboardDict>) {
@@ -89,6 +186,19 @@ function alertBadgeMeta(type: AdminAlertRow['type'], dict: ReturnType<typeof get
     label: dict.admin.alertFailed,
     className: 'bg-rose-500/15 text-rose-600 dark:text-rose-400',
     icon: XCircle,
+  };
+}
+
+function formatPaymentAmount(payment: AdminPaymentRow): { primary: string; secondary: string | null } {
+  if (String(payment.currency || 'USD').toUpperCase() === 'KHR') {
+    return {
+      primary: `${payment.amountUsd.toLocaleString()} KHR`,
+      secondary: `≈ $${(payment.amountUsd / 4000).toFixed(2)}`,
+    };
+  }
+  return {
+    primary: `$${payment.amountUsd.toFixed(2)}`,
+    secondary: null,
   };
 }
 
@@ -226,13 +336,122 @@ export function AdminPaymentAlertsBell({ onOpenAudit }: { onOpenAudit?: () => vo
   );
 }
 
+interface DiagnosticNotice {
+  paymentId: string;
+  code: string;
+  message: string;
+  tone: 'emerald' | 'amber' | 'sky' | 'rose';
+}
+
 export default function AdminPaymentsAuditPanel() {
+  const { session } = useAuth();
   const { lang } = useLang();
   const dict = getDashboardDict(lang);
-  const { data, loading, error, reload, markAllRead } = useAdminPaymentsData();
+  const isKm = lang === 'km';
+
+  const [chimeEnabled, setChimeEnabled] = useState<boolean>(readInitialChimeEnabled);
+  const chimeEnabledRef = useRef(chimeEnabled);
+  chimeEnabledRef.current = chimeEnabled;
+  const audioCtxRef = useRef<AudioContext | null>(null);
+
+  const [recheckingId, setRecheckingId] = useState<string | null>(null);
+  const [diagnostic, setDiagnostic] = useState<DiagnosticNotice | null>(null);
+  const [selectedReceipt, setSelectedReceipt] = useState<AdminPaymentRow | null>(null);
+
+  const handleNewPaymentIds = useCallback((newIds: string[]) => {
+    if (!chimeEnabledRef.current || newIds.length === 0) return;
+    playPaymentChime(audioCtxRef);
+  }, []);
+
+  const { data, loading, error, reload, markAllRead } = useAdminPaymentsData({
+    enablePolling: true,
+    onNewPaymentIds: handleNewPaymentIds,
+  });
+
+  const toggleChime = () => {
+    setChimeEnabled((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(CHIME_STORAGE_KEY, next ? 'on' : 'off');
+      } catch {
+        // Ignore storage write errors
+      }
+      if (next) {
+        playPaymentChime(audioCtxRef);
+      }
+      return next;
+    });
+  };
+
+  const handleRecheck = async (payment: AdminPaymentRow) => {
+    if (!session?.access_token) return;
+    const key = payment.uniquePaymentId || payment.id;
+    setRecheckingId(key);
+    setDiagnostic(null);
+    try {
+      const res = await recheckAdminPayment(
+        { accessToken: session.access_token },
+        { tranId: payment.tran_id || payment.uniquePaymentId, md5: payment.qrMd5 }
+      );
+      const diagCode = res.diagnosticCode || res.code || 'PENDING';
+      const tone: DiagnosticNotice['tone'] =
+        diagCode === 'PAID' || diagCode === 'ALREADY_CREDITED'
+          ? 'emerald'
+          : diagCode === 'PENDING'
+            ? 'sky'
+            : diagCode === 'AMOUNT_MISMATCH' ||
+                diagCode === 'CURRENCY_MISMATCH' ||
+                diagCode === 'RECIPIENT_MISMATCH' ||
+                diagCode === 'FAILED'
+              ? 'rose'
+              : 'amber';
+      setDiagnostic({
+        paymentId: payment.uniquePaymentId,
+        code: diagCode,
+        message:
+          res.message ||
+          (diagCode === 'PAID'
+            ? isKm
+              ? 'Bakong បានបញ្ជាក់ និងបញ្ចូល Credit រួចរាល់។'
+              : 'Confirmed with Bakong and auto-credited.'
+            : isKm
+              ? `ស្ថានភាពពិនិត្យ: ${diagCode}`
+              : `Verification status: ${diagCode}`),
+        tone,
+      });
+      reload();
+    } catch (err) {
+      setDiagnostic({
+        paymentId: payment.uniquePaymentId,
+        code: 'ERROR',
+        message: err instanceof Error ? err.message : 'Unable to re-check payment status.',
+        tone: 'rose',
+      });
+    } finally {
+      setRecheckingId(null);
+    }
+  };
+
+  useEffect(() => {
+    if (!selectedReceipt) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSelectedReceipt(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedReceipt]);
 
   const summary = data?.summary;
   const payments = data?.payments ?? [];
+
+  const diagToneClasses: Record<DiagnosticNotice['tone'], string> = {
+    emerald:
+      'border-emerald-500/30 bg-emerald-50 text-emerald-800 dark:bg-emerald-500/10 dark:text-emerald-300',
+    sky: 'border-sky-500/30 bg-sky-50 text-sky-800 dark:bg-sky-500/10 dark:text-sky-300',
+    amber:
+      'border-amber-500/30 bg-amber-50 text-amber-800 dark:bg-amber-500/10 dark:text-amber-300',
+    rose: 'border-rose-500/30 bg-rose-50 text-rose-800 dark:bg-rose-500/10 dark:text-rose-300',
+  };
 
   return (
     <section className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#111A2E]">
@@ -244,10 +463,32 @@ export default function AdminPaymentsAuditPanel() {
           {summary && (
             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
               {formatTemplate(dict.admin.unreadCount, { count: summary.unreadAlertsCount })}
+              {' · '}
+              {isKm
+                ? 'បញ្ចូល Credit ដោយស្វ័យប្រវត្តិក្រោយ Bakong បញ្ជាក់ប៉ុណ្ណោះ'
+                : 'Auto-credits only after server-side Bakong confirmation'}
             </p>
           )}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={toggleChime}
+            aria-pressed={chimeEnabled}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+              chimeEnabled
+                ? 'border-emerald-500/40 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-500/10 dark:text-emerald-300'
+                : 'border-slate-200 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-slate-800'
+            }`}
+            title={
+              isKm
+                ? 'សំឡេងជូនដំណឹងពេលមានលេខទូទាត់ថ្មី'
+                : 'Play a chime when a new payment ID arrives'
+            }
+          >
+            {chimeEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+            {isKm ? (chimeEnabled ? 'សំឡេង: បើក' : 'សំឡេង: បិទ') : chimeEnabled ? 'Sound: On' : 'Sound: Off'}
+          </button>
           {summary && summary.unreadAlertsCount > 0 && (
             <button
               type="button"
@@ -314,13 +555,35 @@ export default function AdminPaymentsAuditPanel() {
         <BankReceivingCard canEdit defaultEditing />
       </div>
 
+      {diagnostic && (
+        <div
+          className={`mt-4 flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs ${diagToneClasses[diagnostic.tone]}`}
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-mono font-bold">{diagnostic.paymentId}</span>
+            <span className="rounded bg-black/10 px-1.5 py-0.5 font-mono text-[10px] font-bold dark:bg-white/10">
+              {diagnostic.code}
+            </span>
+            <span>{diagnostic.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setDiagnostic(null)}
+            aria-label="Dismiss"
+            className="rounded p-1 hover:bg-black/5 dark:hover:bg-white/10"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       {error && (
         <div className="mt-4 rounded-xl border border-rose-500/30 bg-rose-50 p-3 text-xs text-rose-700 dark:bg-rose-500/10 dark:text-rose-300">
           {error}
         </div>
       )}
 
-      {/* Payments Audit Table */}
+      {/* Payments Audit Table (Read/Audit view — no manual Approve button) */}
       <div className="mt-4 overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
         {loading && !data ? (
           <div className="flex items-center justify-center py-10">
@@ -331,7 +594,7 @@ export default function AdminPaymentsAuditPanel() {
             {dict.admin.noPayments}
           </p>
         ) : (
-          <table className="w-full min-w-[780px] text-left text-xs">
+          <table className="w-full min-w-[820px] text-left text-xs">
             <thead className="border-b border-slate-200 bg-slate-50 uppercase text-slate-500 dark:border-slate-800 dark:bg-[#0B1220] dark:text-slate-400">
               <tr>
                 <th className="px-4 py-3">{dict.admin.colPaymentId}</th>
@@ -345,6 +608,8 @@ export default function AdminPaymentsAuditPanel() {
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
               {payments.map((payment) => {
+                const rowKey = payment.uniquePaymentId || payment.id;
+                const amountDisplay = formatPaymentAmount(payment);
                 const statusBadge =
                   payment.webhookStatus === 'duplicate_blocked'
                     ? {
@@ -361,15 +626,29 @@ export default function AdminPaymentsAuditPanel() {
                             text: dict.admin.statusFailed,
                             cls: 'bg-rose-500/15 text-rose-600 dark:text-rose-400',
                           }
-                        : {
-                            text: dict.admin.statusPending,
-                            cls: 'bg-sky-500/15 text-[#0088FF]',
-                          };
+                        : payment.isExpired
+                          ? {
+                              text: isKm ? 'ផុតកំណត់' : 'Expired',
+                              cls: 'bg-slate-200/80 text-slate-600 dark:bg-slate-700/60 dark:text-slate-300',
+                            }
+                          : {
+                              text: dict.admin.statusPending,
+                              cls: 'bg-sky-500/15 text-[#0088FF]',
+                            };
+
+                const isRechecking = recheckingId === rowKey;
 
                 return (
                   <tr key={payment.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
-                    <td className="px-4 py-3 font-mono text-[11px] text-slate-700 dark:text-slate-200">
-                      {payment.uniquePaymentId}
+                    <td className="px-4 py-3">
+                      <p className="font-mono text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                        {payment.uniquePaymentId}
+                      </p>
+                      {payment.qrMd5 && (
+                        <p className="mt-0.5 font-mono text-[10px] text-slate-400">
+                          MD5: {payment.qrMd5.slice(0, 10)}…
+                        </p>
+                      )}
                     </td>
                     <td className="px-4 py-3">
                       <p className="font-semibold text-slate-900 dark:text-white">
@@ -381,8 +660,13 @@ export default function AdminPaymentsAuditPanel() {
                         </p>
                       )}
                     </td>
-                    <td className="px-4 py-3 text-right font-bold tabular-nums text-slate-900 dark:text-white">
-                      ${payment.amountUsd.toFixed(2)}
+                    <td className="px-4 py-3 text-right tabular-nums">
+                      <p className="font-bold text-slate-900 dark:text-white">
+                        {amountDisplay.primary}
+                      </p>
+                      {amountDisplay.secondary && (
+                        <p className="text-[10px] text-slate-400">{amountDisplay.secondary}</p>
+                      )}
                     </td>
                     <td className="px-4 py-3 text-right font-bold tabular-nums text-amber-600 dark:text-amber-300">
                       {payment.status === 'paid' ? `+${payment.credits.toLocaleString()}` : '0'}
@@ -398,7 +682,34 @@ export default function AdminPaymentsAuditPanel() {
                       </span>
                     </td>
                     <td className="whitespace-nowrap px-4 py-3 text-slate-500 dark:text-slate-400">
-                      {payment.createdAt.replace('T', ' ').slice(0, 19)}
+                      <p>{payment.createdAt.replace('T', ' ').slice(0, 19)}</p>
+                      <div className="mt-1 flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedReceipt(payment)}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 transition hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                          title={isKm ? 'មើលព័ត៌មានលម្អិត' : 'View receipt details'}
+                        >
+                          <Eye className="h-3 w-3" />
+                          {isKm ? 'លម្អិត' : 'Receipt'}
+                        </button>
+                        {payment.status === 'pending' && (
+                          <button
+                            type="button"
+                            disabled={isRechecking}
+                            onClick={() => void handleRecheck(payment)}
+                            className="inline-flex items-center gap-1 rounded-md border border-sky-500/30 bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-[#0088FF] transition hover:bg-sky-100 disabled:opacity-60 dark:bg-sky-500/10"
+                            title={
+                              isKm
+                                ? 'ពិនិត្យស្ថានភាព MD5 ជាមួយ Bakong ឡើងវិញ'
+                                : 'Re-check transaction status via Bakong MD5'
+                            }
+                          >
+                            <RefreshCw className={`h-3 w-3 ${isRechecking ? 'animate-spin' : ''}`} />
+                            {isKm ? 'ពិនិត្យ MD5' : 'Re-check MD5'}
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 );
@@ -407,6 +718,152 @@ export default function AdminPaymentsAuditPanel() {
           </table>
         )}
       </div>
+
+      {/* Receipt / Diagnostic Details Modal (read-only + server-side MD5 re-check) */}
+      {selectedReceipt && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
+          onClick={() => setSelectedReceipt(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={isKm ? 'ព័ត៌មានវិក្កយបត្រទូទាត់' : 'Payment receipt details'}
+            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-700 dark:bg-[#111A2E]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3 dark:border-slate-800">
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                  {isKm ? 'ព័ត៌មានវិក្កយបត្រទូទាត់' : 'Payment Receipt Details'}
+                </h3>
+                <p className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                  {selectedReceipt.uniquePaymentId}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedReceipt(null)}
+                aria-label="Close"
+                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <dl className="mt-4 space-y-2.5 text-xs">
+              <div className="flex justify-between gap-3">
+                <dt className="text-slate-500 dark:text-slate-400">{dict.admin.colUser}</dt>
+                <dd className="text-right font-semibold text-slate-900 dark:text-white">
+                  {selectedReceipt.userName}
+                  {selectedReceipt.userEmail ? ` (${selectedReceipt.userEmail})` : ''}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-3">
+                <dt className="text-slate-500 dark:text-slate-400">{dict.admin.colAmount}</dt>
+                <dd className="font-bold text-slate-900 dark:text-white">
+                  {formatPaymentAmount(selectedReceipt).primary}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-3">
+                <dt className="text-slate-500 dark:text-slate-400">
+                  {isKm ? 'Credit រំពឹងទុក / បានផ្តល់' : 'Expected / Issued Credit'}
+                </dt>
+                <dd className="font-bold text-amber-600 dark:text-amber-300">
+                  {(selectedReceipt.creditsExpected ?? selectedReceipt.credits).toLocaleString()}
+                  {' / '}
+                  {selectedReceipt.status === 'paid'
+                    ? `+${selectedReceipt.credits.toLocaleString()}`
+                    : '0'}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-3">
+                <dt className="text-slate-500 dark:text-slate-400">{dict.admin.colMethod}</dt>
+                <dd className="font-medium text-slate-800 dark:text-slate-200">
+                  {selectedReceipt.method} ({selectedReceipt.provider || 'sandbox'})
+                </dd>
+              </div>
+              <div className="flex justify-between gap-3">
+                <dt className="text-slate-500 dark:text-slate-400">{dict.admin.colStatus}</dt>
+                <dd className="font-mono font-semibold text-slate-800 dark:text-slate-200">
+                  {selectedReceipt.status.toUpperCase()} · {selectedReceipt.webhookStatus}
+                </dd>
+              </div>
+              {selectedReceipt.qrMd5 && (
+                <div className="flex flex-col gap-0.5 rounded-lg bg-slate-50 p-2.5 dark:bg-[#0B1220]">
+                  <dt className="text-[10px] font-semibold uppercase text-slate-400">MD5</dt>
+                  <dd className="break-all font-mono text-[11px] text-slate-700 dark:text-slate-200">
+                    {selectedReceipt.qrMd5}
+                  </dd>
+                </div>
+              )}
+              {selectedReceipt.gatewayRef && (
+                <div className="flex flex-col gap-0.5 rounded-lg bg-slate-50 p-2.5 dark:bg-[#0B1220]">
+                  <dt className="text-[10px] font-semibold uppercase text-slate-400">
+                    Gateway Reference / Hash
+                  </dt>
+                  <dd className="break-all font-mono text-[11px] text-slate-700 dark:text-slate-200">
+                    {selectedReceipt.gatewayRef}
+                  </dd>
+                </div>
+              )}
+              <div className="flex justify-between gap-3">
+                <dt className="text-slate-500 dark:text-slate-400">{dict.admin.colTime}</dt>
+                <dd className="text-slate-700 dark:text-slate-200">
+                  {selectedReceipt.createdAt.replace('T', ' ').slice(0, 19)}
+                </dd>
+              </div>
+              {selectedReceipt.expiresAt && (
+                <div className="flex justify-between gap-3">
+                  <dt className="text-slate-500 dark:text-slate-400">
+                    {isKm ? 'ផុតកំណត់នៅ' : 'Expires at'}
+                  </dt>
+                  <dd className="text-slate-700 dark:text-slate-200">
+                    {selectedReceipt.expiresAt.replace('T', ' ').slice(0, 19)}
+                  </dd>
+                </div>
+              )}
+              {selectedReceipt.webhookVerifiedAt && (
+                <div className="flex justify-between gap-3">
+                  <dt className="text-slate-500 dark:text-slate-400">
+                    {isKm ? 'បានបញ្ជាក់នៅ' : 'Verified at'}
+                  </dt>
+                  <dd className="text-emerald-600 dark:text-emerald-400">
+                    {selectedReceipt.webhookVerifiedAt.replace('T', ' ').slice(0, 19)}
+                  </dd>
+                </div>
+              )}
+            </dl>
+
+            <div className="mt-5 flex items-center justify-end gap-2">
+              {selectedReceipt.status === 'pending' && (
+                <button
+                  type="button"
+                  disabled={recheckingId === (selectedReceipt.uniquePaymentId || selectedReceipt.id)}
+                  onClick={() => void handleRecheck(selectedReceipt)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#0088FF] px-3.5 py-2 text-xs font-bold text-white transition hover:bg-[#0286F9] disabled:opacity-60"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${
+                      recheckingId === (selectedReceipt.uniquePaymentId || selectedReceipt.id)
+                        ? 'animate-spin'
+                        : ''
+                    }`}
+                  />
+                  {isKm ? 'ពិនិត្យ MD5 ឡើងវិញ' : 'Re-check MD5'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSelectedReceipt(null)}
+                className="rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                {isKm ? 'បិទ' : 'Close'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 }
