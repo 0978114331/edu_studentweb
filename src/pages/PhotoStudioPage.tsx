@@ -122,7 +122,7 @@ async function assetUrlToJpegDataUrl(url: string): Promise<string | undefined> {
 }
 
 export default function PhotoStudioPage() {
-  const { session, profile, loading: authLoading } = useAuth();
+  const { session, profile } = useAuth();
   const { lang, t } = useLang();
   const { content, refresh: refreshSiteContent } = useSiteContent();
   const isKm = lang === 'km';
@@ -504,11 +504,7 @@ export default function PhotoStudioPage() {
   const canStartStudioAction = useCallback((): boolean => {
     setQuotaError(null);
     if (!session?.user) {
-      setQuotaError(
-        isKm
-          ? 'សូមចូលគណនី (Sign In) ឬបង្កើតគណនីថ្មីជាមុនសិន ដើម្បីប្រើប្រាស់ 4×6 Photo Studio។'
-          : 'Please sign in or create an account before using the 4×6 Photo Studio.'
-      );
+      navigate('/login', { state: { from: '/photo-studio' } });
       return false;
     }
 
@@ -532,6 +528,7 @@ export default function PhotoStudioPage() {
   }, [
     effectiveLimit,
     isKm,
+    navigate,
     quotaState.hasConfiguredLimit,
     quotaState.isAdminCappedPro,
     quotaState.isUnlimited,
@@ -672,16 +669,16 @@ export default function PhotoStudioPage() {
     [isKm, runFreeBgCutout]
   );
 
-  // Load default student sample portrait automatically (and auto-cut background for free) once signed in
+  // Load default student sample portrait automatically (and auto-cut background for free)
   useEffect(() => {
-    if (!authLoading && session?.user && !sourceImg) {
+    if (!sourceImg) {
       loadImageUrl(DEFAULT_SAMPLE_PORTRAIT_URL, 'sample-man', {
         resetCharge: true,
         autoRemoveBg: true,
         isUserUpload: false,
       });
     }
-  }, [authLoading, session?.user, sourceImg, loadImageUrl]);
+  }, [sourceImg, loadImageUrl]);
 
   const selectedTemplate = useMemo(
     () => studioCatalog.outfits.find((o) => o.id === selectedTemplateId),
@@ -764,6 +761,10 @@ export default function PhotoStudioPage() {
 
   const handleFileChange = (file?: File | null) => {
     if (!file) return;
+    if (!session?.user) {
+      navigate('/login', { state: { from: '/photo-studio' } });
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') {
@@ -869,6 +870,10 @@ export default function PhotoStudioPage() {
   );
 
   const requireUploadedPhotoGuard = useCallback((): boolean => {
+    if (!session?.user) {
+      navigate('/login', { state: { from: '/photo-studio' } });
+      return false;
+    }
     const guard = canExecutePhotoStudioGeneration({
       hasUploadedPhoto,
       hasSourceImg: Boolean(sourceImg),
@@ -882,7 +887,7 @@ export default function PhotoStudioPage() {
     }
     setUploadPopupOpen(false);
     return true;
-  }, [hasUploadedPhoto, isProcessingAi, sourceImg]);
+  }, [hasUploadedPhoto, isProcessingAi, navigate, session?.user, sourceImg]);
 
   const handleAiVirtualTryOn = async () => {
     if (!requireUploadedPhotoGuard()) return;
@@ -1675,72 +1680,6 @@ export default function PhotoStudioPage() {
     );
   }
 
-  if (authLoading) {
-    return (
-      <div className="min-h-screen bg-white dark:bg-slate-950 pb-24 md:pb-14">
-        <FloatingWorkspaceBar
-          visible={floatingBarVisible}
-          onBack={() => navigate('/tools')}
-          backLabel={isKm ? 'ត្រឡប់' : 'Back'}
-          backAriaLabel={isKm ? 'ត្រឡប់ទៅឧបករណ៍ AI' : 'Back to AI Tools'}
-        />
-        <div className="pt-20 max-w-3xl mx-auto px-4 w-full">
-          <div className="h-10 w-48 rounded-xl bg-slate-200 dark:bg-slate-800 animate-pulse mb-8" />
-          <div className="h-64 rounded-3xl bg-slate-100 dark:bg-slate-900 animate-pulse" />
-        </div>
-      </div>
-    );
-  }
-
-  if (!session?.user) {
-    return (
-      <div className="min-h-screen bg-white dark:bg-slate-950 pb-24 md:pb-14">
-        <FloatingWorkspaceBar
-          visible={floatingBarVisible}
-          onBack={() => navigate('/tools')}
-          backLabel={isKm ? 'ត្រឡប់' : 'Back'}
-          backAriaLabel={isKm ? 'ត្រឡប់ទៅឧបករណ៍ AI' : 'Back to AI Tools'}
-        />
-        <div className="section pt-24 pb-16">
-          <div
-            data-testid="photo-studio-auth-guard"
-            className="max-w-xl mx-auto rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center shadow-soft"
-          >
-            <div className="w-14 h-14 rounded-2xl bg-brand-50 dark:bg-brand-950/50 text-brand-600 dark:text-brand-400 grid place-items-center mx-auto mb-4">
-              <Lock className="w-7 h-7" />
-            </div>
-            <h1 className="text-xl font-extrabold text-slate-900 dark:text-slate-100">
-              {isKm ? 'សូមចូលគណនីជាមុនសិន' : 'Sign In Required for 4×6 Photo Studio'}
-            </h1>
-            <p className="text-sm text-slate-500 dark:text-slate-400 mt-2 leading-relaxed">
-              {isKm
-                ? 'ដើម្បីបង្កើតរូបថត 4×6 AI កាត់ផ្ទៃខាងក្រោយ ប្តូរឈុត និងរក្សាទុកប្រវត្តិរូបភាពក្នុងគណនីរបស់អ្នក សូមចូលគណនី (Sign In) ឬបង្កើតគណនីថ្មីជាមុនសិន។'
-                : 'Please sign in or create an account to edit 4×6 ID photos, swap outfits, and save your photo history securely to your account.'}
-            </p>
-            <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-              <Link
-                to="/login"
-                state={{ from: '/photo-studio' }}
-                data-testid="photo-studio-signin-link"
-                className="btn-primary inline-flex text-sm"
-              >
-                {isKm ? 'ចូលគណនី (Sign In)' : 'Sign In'}
-              </Link>
-              <Link
-                to="/signup"
-                state={{ from: '/photo-studio' }}
-                data-testid="photo-studio-signup-link"
-                className="btn-outline inline-flex text-sm"
-              >
-                {isKm ? 'បង្កើតគណនីថ្មី' : 'Create Account'}
-              </Link>
-            </div>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div className="min-h-screen bg-white dark:bg-slate-950 pb-24 md:pb-14">
       <FloatingWorkspaceBar
@@ -1878,6 +1817,27 @@ export default function PhotoStudioPage() {
           </div>
         )}
 
+        {!session?.user && (
+          <div
+            data-testid="photo-studio-signin-banner"
+            className="mb-4 flex items-center justify-between gap-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 px-4 py-2.5 text-xs sm:text-sm"
+          >
+            <span className="text-slate-600 dark:text-slate-300">
+              {isKm
+                ? 'សូមចូលគណនីដើម្បីប្រើប្រាស់ និងរក្សាទុកចំនួនដងប្រចាំថ្ងៃរបស់អ្នក។'
+                : 'Sign in to run this AI tool and track your daily usage.'}
+            </span>
+            <Link
+              to="/login"
+              state={{ from: '/photo-studio' }}
+              data-testid="photo-studio-signin-link"
+              className="btn-primary !py-1.5 !px-3.5 text-xs whitespace-nowrap shrink-0"
+            >
+              {t('nav.signin')}
+            </Link>
+          </div>
+        )}
+
         {/* Animated Network Node-Flow Pipeline (Transparent Pre-Cutout in Node 3 + Hidden Multi-Engine AI) */}
         <section
           data-testid="studio-node-flow"
@@ -1918,7 +1878,13 @@ export default function PhotoStudioPage() {
                 <button
                   type="button"
                   data-testid="node-original-upload-btn"
-                  onClick={() => fileInputRef.current?.click()}
+                  onClick={() => {
+                    if (!session?.user) {
+                      navigate('/login', { state: { from: '/photo-studio' } });
+                      return;
+                    }
+                    fileInputRef.current?.click();
+                  }}
                   title={sourceName}
                   className="w-full text-left rounded-2xl border-2 border-sky-400/90 bg-white dark:bg-slate-900 p-2.5 shadow-sm hover:shadow-md transition group"
                 >
@@ -3204,6 +3170,10 @@ export default function PhotoStudioPage() {
                 data-testid="studio-upload-popup-choose-btn"
                 onClick={() => {
                   setUploadPopupOpen(false);
+                  if (!session?.user) {
+                    navigate('/login', { state: { from: '/photo-studio' } });
+                    return;
+                  }
                   fileInputRef.current?.click();
                 }}
                 className="btn-primary flex-1 !py-2.5 text-xs sm:text-sm"

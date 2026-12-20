@@ -148,7 +148,7 @@ const MATH_QUICK_SYMBOLS = ['²', '√(', '∫', 'π', '÷', '×', '±', '≥', 
 export default function ToolDetailPage() {
   const { slug } = useParams<{ slug: string }>();
   const navigate = useNavigate();
-  const { session, profile, loading: authLoading } = useAuth();
+  const { session, profile } = useAuth();
   const { t, lang } = useLang();
   const isKm = lang === 'km';
   const { canAccessTool, getQuotaParamsForTool } = useToolPermissions();
@@ -627,7 +627,7 @@ export default function ToolDetailPage() {
     if (!content && attached.length === 0) return null;
 
     if (!session?.user) {
-      navigate('/login');
+      navigate('/login', { state: { from: `/tools/${tool.slug}` } });
       return null;
     }
 
@@ -1174,7 +1174,7 @@ export default function ToolDetailPage() {
 
   async function handleTranscribeAudioOnlyClick() {
     if (!session?.user) {
-      navigate('/login');
+      navigate('/login', { state: { from: '/tools/ai-voice-report' } });
       return;
     }
     const blob = savedAudioBlobRef.current;
@@ -1184,7 +1184,7 @@ export default function ToolDetailPage() {
 
   async function handleGenerateVoiceSummary() {
     if (!session?.user) {
-      navigate('/login');
+      navigate('/login', { state: { from: '/tools/ai-voice-report' } });
       return;
     }
     let transcriptText = voiceDraftRef.current.transcript.trim();
@@ -1467,7 +1467,7 @@ export default function ToolDetailPage() {
 
   async function startVoiceCapture(options: { continueExisting: boolean }) {
     if (!session?.user) {
-      navigate('/login');
+      navigate('/login', { state: { from: '/tools/ai-voice-report' } });
       return;
     }
     if (voiceRecording || voiceProcessing || running) return;
@@ -1760,7 +1760,7 @@ export default function ToolDetailPage() {
 
   async function processUploadedAudioFile(file: File) {
     if (!session?.user) {
-      navigate('/login');
+      navigate('/login', { state: { from: '/tools/ai-voice-report' } });
       return;
     }
     if (file.size > MAX_VOICE_FILE_BYTES) {
@@ -2020,64 +2020,6 @@ export default function ToolDetailPage() {
     );
   }
 
-  if (tool.slug === 'ai-voice-report' && authLoading) {
-    return (
-      <div className="pt-20 max-w-3xl mx-auto px-4 w-full">
-        <div className="h-10 w-48 rounded-xl bg-slate-200 dark:bg-slate-800 animate-pulse mb-8" />
-        <div className="h-64 rounded-3xl bg-slate-100 dark:bg-slate-900 animate-pulse" />
-      </div>
-    );
-  }
-
-  if (tool.slug === 'ai-voice-report' && !session?.user) {
-    return (
-      <div className="min-h-screen bg-white dark:bg-slate-950 pb-24 md:pb-14">
-        <FloatingWorkspaceBar
-          visible={floatingBarVisible && !keyboardOpen}
-          onBack={() => navigate('/tools')}
-          backLabel={isKm ? 'ត្រឡប់' : 'Back'}
-          backAriaLabel={t('tool.backToTools')}
-        />
-        <div className="pt-24 pb-20 max-w-xl mx-auto px-4">
-          <div
-            data-testid="voice-report-auth-guard"
-            className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center shadow-soft"
-          >
-            <div className="w-14 h-14 rounded-2xl bg-brand-50 dark:bg-brand-950/50 text-brand-600 dark:text-brand-400 grid place-items-center mx-auto mb-4">
-              <Lock className="w-7 h-7" />
-            </div>
-            <h1 className="text-xl font-extrabold text-slate-900 dark:text-slate-100">
-              {isKm ? 'សូមចូលគណនីជាមុនសិន' : 'Sign In Required for Voice Report'}
-            </h1>
-            <p className="text-sm text-slate-500 dark:text-slate-400 mt-2 leading-relaxed">
-              {isKm
-                ? 'ដើម្បីថតសំឡេង បំប្លែងសំឡេងជាអត្ថបទ និងបង្កើតរបាយការណ៍ប្រជុំដោយ AI សូមចូលគណនី (Sign In) ឬបង្កើតគណនីថ្មីជាមុនសិន។'
-                : 'Please sign in or create an account to record speech, transcribe audio, and generate AI voice reports saved to your account.'}
-            </p>
-            <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-              <Link
-                to="/login"
-                state={{ from: '/tools/ai-voice-report' }}
-                data-testid="voice-report-signin-link"
-                className="btn-primary inline-flex text-sm"
-              >
-                {isKm ? 'ចូលគណនី (Sign In)' : 'Sign In'}
-              </Link>
-              <Link
-                to="/signup"
-                state={{ from: '/tools/ai-voice-report' }}
-                data-testid="voice-report-signup-link"
-                className="btn-outline inline-flex text-sm"
-              >
-                {isKm ? 'បង្កើតគណនីថ្មី' : 'Create Account'}
-              </Link>
-            </div>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
   const Icon = getToolIcon(tool.icon);
   const tr = translateTool(tool, lang);
   const toolPermParams = getQuotaParamsForTool(tool.slug);
@@ -2250,6 +2192,26 @@ export default function ToolDetailPage() {
 
               {isVoiceReportTool && (
                 <div className="mb-2">
+                  {!session && (
+                    <div
+                      data-testid="voice-report-signin-banner"
+                      className="mb-3 flex items-center justify-between gap-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 px-4 py-2.5 text-xs sm:text-sm"
+                    >
+                      <span className="text-slate-600 dark:text-slate-300">
+                        {isKm
+                          ? 'សូមចូលគណនីដើម្បីប្រើប្រាស់ និងរក្សាទុកចំនួនដងប្រចាំថ្ងៃរបស់អ្នក។'
+                          : 'Sign in to run this AI tool and track your daily usage.'}
+                      </span>
+                      <Link
+                        to="/login"
+                        state={{ from: '/tools/ai-voice-report' }}
+                        data-testid="voice-report-signin-link"
+                        className="btn-primary !py-1.5 !px-3.5 text-xs whitespace-nowrap shrink-0"
+                      >
+                        {t('nav.signin')}
+                      </Link>
+                    </div>
+                  )}
                   <VoiceReportWorkspace
                     isKm={isKm}
                     draft={voiceDraft}
@@ -2276,7 +2238,13 @@ export default function ToolDetailPage() {
                     onContinueRecording={() => void startVoiceCapture({ continueExisting: true })}
                     onStopRecording={stopVoiceRecording}
                     onRequestDiscardCurrent={() => setVoiceDeleteTarget({ kind: 'active' })}
-                    onSelectAudioClick={() => audioInputRef.current?.click()}
+                    onSelectAudioClick={() => {
+                      if (!session?.user) {
+                        navigate('/login', { state: { from: '/tools/ai-voice-report' } });
+                        return;
+                      }
+                      audioInputRef.current?.click();
+                    }}
                     onAudioFilesDropped={handleAudioFilesDropped}
                     onGenerateSummary={() => void handleGenerateVoiceSummary()}
                     onTranscribeAudioOnly={() => void handleTranscribeAudioOnlyClick()}
@@ -2679,7 +2647,11 @@ export default function ToolDetailPage() {
                     ? 'សូមចូលគណនីដើម្បីប្រើប្រាស់ និងរក្សាទុកចំនួនដងប្រចាំថ្ងៃរបស់អ្នក។'
                     : 'Sign in to run this AI tool and track your daily usage.'}
                 </span>
-                <Link to="/login" className="btn-primary !py-1.5 !px-3.5 text-xs whitespace-nowrap shrink-0">
+                <Link
+                  to="/login"
+                  state={{ from: `/tools/${tool.slug}` }}
+                  className="btn-primary !py-1.5 !px-3.5 text-xs whitespace-nowrap shrink-0"
+                >
                   {t('nav.signin')}
                 </Link>
               </div>
