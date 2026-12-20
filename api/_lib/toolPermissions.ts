@@ -164,6 +164,30 @@ export function canUserAccessTool(
   return !settings.disabledTools.includes(clean);
 }
 
+export interface PublicToolSettings {
+  disabledTools: string[];
+  deletedTools?: string[];
+  homeToolSlugs?: string[] | null;
+  defaultDailyLimit: number | null;
+  toolDailyLimits: Record<string, number | null>;
+  userDailyLimit: number | null;
+}
+
+export function sanitizePublicToolSettings(
+  settings: AdminPlatformSettings,
+  userIdOrEmail?: string | null
+): PublicToolSettings {
+  const key = userIdOrEmail?.trim() || '';
+  return {
+    disabledTools: [...settings.disabledTools],
+    deletedTools: [...(settings.deletedTools ?? [])],
+    homeToolSlugs: settings.homeToolSlugs ? [...settings.homeToolSlugs] : null,
+    defaultDailyLimit: settings.defaultDailyLimit,
+    toolDailyLimits: { ...settings.toolDailyLimits },
+    userDailyLimit: key ? (settings.userDailyLimits[key] ?? null) : null,
+  };
+}
+
 export function resolveToolSlugForAiRoute(
   pathname: string,
   body?: Record<string, unknown> | null
