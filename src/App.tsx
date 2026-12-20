@@ -56,7 +56,11 @@ function AppShell() {
       <ScrollToTop />
       {!isDashboardRoute && <PullToRefresh />}
       {!isDashboardRoute && <Navbar />}
-      <main className="flex-1 flex flex-col">
+      <main
+        className={`flex-1 flex flex-col ${
+          !isDashboardRoute && !isWorkspaceRoute ? 'pt-[env(safe-area-inset-top,0px)]' : ''
+        }`}
+      >
         <Routes>
           <Route path="/" element={<LandingPage />} />
           <Route path="/courses" element={<CoursesPage />} />

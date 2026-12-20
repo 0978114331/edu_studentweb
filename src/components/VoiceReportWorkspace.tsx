@@ -334,8 +334,8 @@ export default function VoiceReportWorkspace({
                     : 'Recording...'
                   : voiceProcessing || running
                     ? isKm
-                      ? 'AI កំពុងដំណើរការ...'
-                      : 'AI Processing...'
+                      ? 'EDU កំពុងដំណើរការ...'
+                      : 'EDU Processing...'
                     : hasAnySessionContent
                       ? isKm
                         ? 'បានផ្អាក / រក្សាទុក'
@@ -498,7 +498,7 @@ export default function VoiceReportWorkspace({
               >
                 {voiceProcessing
                   ? voiceProgressText ||
-                    (isKm ? 'កំពុងដំណើរការ AI...' : 'Processing with AI...')
+                    (isKm ? 'កំពុងដំណើរការ EDU...' : 'Processing with EDU...')
                   : voiceRecording
                     ? isKm
                       ? 'កំពុងថតសំឡេង — និយាយធម្មតា អក្សរនឹងលេចឡើងផ្ទាល់'
@@ -774,7 +774,7 @@ export default function VoiceReportWorkspace({
               >
                 {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileEdit className="w-3.5 h-3.5" />}
                 <span>
-                  {isKm ? 'កែឯកសារ / សង្ខេប AI' : 'Edit Document / Summary'}
+                  {isKm ? 'កែឯកសារ / សង្ខេប EDU' : 'Edit Document / Summary'}
                 </span>
               </button>
 
@@ -825,7 +825,7 @@ export default function VoiceReportWorkspace({
               <header className="border-b-2 border-indigo-600 pb-3.5 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] font-extrabold uppercase tracking-widest text-indigo-600">
-                    EDU AI VOICE ASSISTANT · A4 DOCUMENT
+                    EDU VOICE ASSISTANT · A4 DOCUMENT
                   </span>
                   <span className="text-xs font-medium text-slate-500 tabular-nums">
                     {draft.timestampLabel}
@@ -925,7 +925,7 @@ export default function VoiceReportWorkspace({
                     aria-label={isKm ? 'ខ្លឹមសារអត្ថបទសំឡេង' : 'Speech transcript text'}
                     placeholder={
                       isKm
-                        ? 'ចុច "ថតថ្មី" ដើម្បីបំប្លែងការនិយាយទៅជាអក្សរផ្ទាល់ ឬវាយ/កែសម្រួលកំណត់ត្រាប្រជុំនៅទីនេះ... បន្ទាប់មកចុច "កែឯកសារ / សង្ខេប AI" នៅពេលអ្នករួចរាល់។'
+                        ? 'ចុច "ថតថ្មី" ដើម្បីបំប្លែងការនិយាយទៅជាអក្សរផ្ទាល់ ឬវាយ/កែសម្រួលកំណត់ត្រាប្រជុំនៅទីនេះ... បន្ទាប់មកចុច "កែឯកសារ / សង្ខេប EDU" នៅពេលអ្នករួចរាល់។'
                         : 'Click "New Recording" for real-time speech-to-text, or write and edit your full transcript here... Click "Edit Document / Summary" whenever you are ready.'
                     }
                     className="w-full min-h-[340px] lg:min-h-[420px] rounded-xl border border-slate-200 bg-slate-50/40 focus:bg-white px-3.5 py-3.5 sm:p-5 text-base sm:text-[17px] leading-[1.75] text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 resize-y"
@@ -933,17 +933,17 @@ export default function VoiceReportWorkspace({
                 )}
               </section>
 
-            {/* Part 2: AI Meeting Report (ONLY shown when generated or processing — no empty 4-box placeholders!) */}
+            {/* Part 2: EDU Meeting Report (ONLY shown when generated or processing — no empty 4-box placeholders!) */}
             {showReportSection && (
               <section
                 data-testid="voice-meeting-report-section"
-                aria-label={isKm ? 'របាយការណ៍ប្រជុំដោយ AI' : 'AI Meeting Report'}
+                aria-label={isKm ? 'របាយការណ៍ប្រជុំដោយ EDU' : 'EDU Meeting Report'}
                 className="pt-5 border-t border-slate-200 space-y-4"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 rounded-md bg-indigo-50 px-2.5 py-1 text-xs font-bold text-indigo-700">
                     <Sparkles className="w-3.5 h-3.5" />
-                    <span>{isKm ? '២. របាយការណ៍ និងសង្ខេប AI' : '2. AI Summary & Report'}</span>
+                    <span>{isKm ? '២. របាយការណ៍ និងសង្ខេប EDU' : '2. EDU Summary & Report'}</span>
                   </span>
 
                   {hasReport && (
@@ -1005,8 +1005,8 @@ export default function VoiceReportWorkspace({
                     <span>
                       {voiceProgressText ||
                         (isKm
-                          ? 'កំពុងបង្កើតសេចក្តីសង្ខេប និងរបាយការណ៍ប្រជុំដោយ AI...'
-                          : 'Generating AI meeting summary and report...')}
+                          ? 'កំពុងបង្កើតសេចក្តីសង្ខេប និងរបាយការណ៍ប្រជុំដោយ EDU...'
+                          : 'Generating EDU meeting summary and report...')}
                     </span>
                   </div>
                 )}
@@ -1017,7 +1017,7 @@ export default function VoiceReportWorkspace({
                       rows={10}
                       value={draft.reportMarkdown}
                       onChange={(e) => onUpdateDraft({ reportMarkdown: e.target.value })}
-                      aria-label={isKm ? 'កែប្រែរបាយការណ៍ AI' : 'Edit AI Report'}
+                      aria-label={isKm ? 'កែប្រែរបាយការណ៍ EDU' : 'Edit EDU Report'}
                       className="w-full min-h-[240px] rounded-xl border border-indigo-200 bg-slate-50 focus:bg-white p-4 text-sm leading-relaxed text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 resize-y"
                     />
                   ) : reportViewMode === 'structured' && hasStructuredSections ? (

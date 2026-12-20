@@ -108,6 +108,42 @@ test('checkAndConsumeServerQuota enforces configured per-user daily limits clean
   resetServerStoreForTests();
 });
 
+test('checkAndConsumeServerQuota blocks both users and guests immediately when daily limit is 0', async () => {
+  resetServerStoreForTests();
+  const settings = saveLocalAdminSettings({
+    disabledTools: [],
+    defaultDailyLimit: null,
+    toolDailyLimits: { 'photo-studio': 0 },
+    userDailyLimits: { 'user-zero': 0 },
+    updatedAt: '2026-12-18T00:00:00Z',
+  });
+
+  const guestToolZero = checkAndConsumeServerQuota({
+    caller: { authenticated: false, userId: null, role: null, profile: null, bearerToken: null },
+    slug: 'photo-studio',
+    settings,
+  });
+  assert.equal(guestToolZero.allowed, false);
+  if (!guestToolZero.allowed) {
+    assert.equal(guestToolZero.status, 429);
+    assert.equal(guestToolZero.code, 'DAILY_LIMIT_REACHED');
+  }
+
+  const checkUserZero = await checkToolPermissionOnServer('ai-chat', {
+    authorization: 'Bearer mock-access-token-user-zero',
+  });
+  assert.equal(checkUserZero.allowed, true);
+  if (checkUserZero.allowed) {
+    const blocked = checkAndConsumeServerQuota({ caller: checkUserZero.caller, slug: 'ai-chat', settings });
+    assert.equal(blocked.allowed, false);
+    if (!blocked.allowed) {
+      assert.equal(blocked.status, 429);
+      assert.equal(blocked.code, 'DAILY_LIMIT_REACHED');
+    }
+  }
+  resetServerStoreForTests();
+});
+
 test('DEFAULT_CLAUDE_MODELS excludes retired models and prefers current Claude 4.5 / 4 Sonnet models', () => {
   assert.ok(!DEFAULT_CLAUDE_MODELS.includes('claude-3-5-sonnet-latest' as never));
   assert.equal(DEFAULT_CLAUDE_MODELS[0], 'claude-sonnet-4-5-20250929');

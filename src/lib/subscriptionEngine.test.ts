@@ -102,6 +102,40 @@ test('getEffectiveDailyQuota respects Admin daily Pro cap, unlimited Pro, and Fr
   assert.equal(qAdminConfigured.limit, 8);
   assert.equal(qAdminConfigured.remaining, 5);
   assert.equal(qAdminConfigured.reachedLimit, false);
+
+  const qZeroToolFree = getEffectiveDailyQuota({
+    profile: freeNewUser,
+    toolLimitFree: 10,
+    adminUserLimit: 5,
+    adminToolLimit: 0,
+    usedToday: 0,
+    now,
+  });
+  assert.equal(qZeroToolFree.hasConfiguredLimit, true);
+  assert.equal(qZeroToolFree.limit, 0);
+  assert.equal(qZeroToolFree.remaining, 0);
+  assert.equal(qZeroToolFree.reachedLimit, true);
+
+  const qZeroToolPro = getEffectiveDailyQuota({
+    profile: unlimitedPro,
+    adminToolLimit: 0,
+    usedToday: 0,
+    now,
+  });
+  assert.equal(qZeroToolPro.hasConfiguredLimit, true);
+  assert.equal(qZeroToolPro.limit, 0);
+  assert.equal(qZeroToolPro.reachedLimit, true);
+
+  const qZeroUserCap = getEffectiveDailyQuota({
+    profile: freeNewUser,
+    adminDefaultLimit: 10,
+    adminUserLimit: 0,
+    usedToday: 0,
+    now,
+  });
+  assert.equal(qZeroUserCap.hasConfiguredLimit, true);
+  assert.equal(qZeroUserCap.limit, 0);
+  assert.equal(qZeroUserCap.reachedLimit, true);
 });
 
 test('buildInvoiceViewModel and generateInvoiceNumber produce clean formatted receipt fields', () => {

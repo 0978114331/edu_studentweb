@@ -20,9 +20,9 @@ export default defineConfig({
       ],
       manifest: {
         id: '/',
-        name: 'EDU — AI-Powered Learning Platform',
+        name: 'EDU — Smart Learning Platform',
         short_name: 'EDU',
-        description: 'Learn Smarter. Grow Further. All-in-one AI learning platform for students and teachers.',
+        description: 'Learn Smarter. Grow Further. All-in-one smart learning platform for students and teachers.',
         theme_color: '#2475F5',
         background_color: '#ffffff',
         display: 'standalone',

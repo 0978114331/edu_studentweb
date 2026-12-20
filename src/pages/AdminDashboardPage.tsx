@@ -210,7 +210,11 @@ export default function AdminDashboardPage() {
   useEffect(() => {
     const parsed = parseAdminSettingsFromJson(content['admin.tool_settings']?.value_en);
     setToolSettings(parsed);
-    setDefaultLimitInput(parsed.defaultDailyLimit ? String(parsed.defaultDailyLimit) : '');
+    setDefaultLimitInput(
+      parsed.defaultDailyLimit !== null && parsed.defaultDailyLimit !== undefined
+        ? String(parsed.defaultDailyLimit)
+        : ''
+    );
   }, [content]);
 
   async function saveToolSettings(nextRaw: AdminPlatformSettings) {
@@ -1247,18 +1251,18 @@ export default function AdminDashboardPage() {
                     </div>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                       {lang === 'km'
-                        ? 'ទុកឱ្យទទេដើម្បីមិនកំណត់ និងមិនបង្ហាញ "5/5 ថ្ងៃនេះ" ដោយស្វ័យប្រវត្តិសម្រាប់អ្នកប្រើថ្មី។'
-                        : 'Leave blank for no automatic limit (hides "5/5 left today" for new users unless configured).'}
+                        ? 'ទុកឱ្យទទេដើម្បីមិនកំណត់ ឬបញ្ចូល 0 ដើម្បីបិទការប្រើប្រាស់គ្រប់ឧបករណ៍សម្រាប់គណនី Free។'
+                        : 'Leave blank for no automatic limit, or enter 0 to block usage across tools for Free accounts.'}
                     </p>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     <input
                       type="number"
-                      min={1}
+                      min={0}
                       data-testid="admin-default-daily-limit-input"
                       value={defaultLimitInput}
                       onChange={(e) => setDefaultLimitInput(e.target.value)}
-                      placeholder={lang === 'km' ? 'មិនកំណត់' : 'No limit'}
+                      placeholder={lang === 'km' ? 'ទទេ (0=បិទ)' : 'Auto (0=Off)'}
                       className="input !w-28 !py-1.5 text-xs tabular-nums"
                     />
                     <button
@@ -1268,7 +1272,7 @@ export default function AdminDashboardPage() {
                       onClick={() => {
                         const parsed = Number(defaultLimitInput);
                         const cleanLimit =
-                          defaultLimitInput.trim() && Number.isFinite(parsed) && parsed > 0
+                          defaultLimitInput.trim() !== '' && Number.isFinite(parsed) && parsed >= 0
                             ? Math.floor(parsed)
                             : null;
                         void saveToolSettings({
@@ -1625,14 +1629,17 @@ export default function AdminDashboardPage() {
                                       </button>
                                       <input
                                         type="number"
-                                        min={1}
+                                        min={0}
                                         key={`${tool.slug}-${toolCap ?? 'none'}`}
                                         defaultValue={toolCap ?? ''}
-                                        placeholder={lang === 'km' ? 'គ្មានកម្រិត' : 'Auto'}
+                                        placeholder={lang === 'km' ? '0=បិទ' : '0=Off'}
                                         onBlur={(e) => {
                                           const raw = e.target.value.trim();
                                           const parsed = Number(raw);
-                                          const nextVal = raw && Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : null;
+                                          const nextVal =
+                                            raw !== '' && Number.isFinite(parsed) && parsed >= 0
+                                              ? Math.floor(parsed)
+                                              : null;
                                           if (nextVal === toolCap) return;
                                           const nextLimits = { ...toolSettings.toolDailyLimits };
                                           if (nextVal === null) {
@@ -1646,7 +1653,11 @@ export default function AdminDashboardPage() {
                                           });
                                         }}
                                         aria-label={`${trTool.name} daily limit`}
-                                        className="input !w-20 !py-1 !px-2 text-xs tabular-nums"
+                                        className={`input !w-20 !py-1 !px-2 text-xs tabular-nums ${
+                                          toolCap === 0
+                                            ? '!border-rose-300 dark:!border-rose-700 !bg-rose-50/70 dark:!bg-rose-950/30 !text-rose-700 dark:!text-rose-300 font-bold'
+                                            : ''
+                                        }`}
                                       />
                                     </div>
                                   </td>
@@ -1797,14 +1808,17 @@ export default function AdminDashboardPage() {
                                       </select>
                                       <input
                                         type="number"
-                                        min={1}
+                                        min={0}
                                         key={`mobile-${tool.slug}-${toolCap ?? 'none'}`}
                                         defaultValue={toolCap ?? ''}
-                                        placeholder={lang === 'km' ? 'គ្មានកម្រិត' : 'Auto'}
+                                        placeholder={lang === 'km' ? '0=បិទ' : '0=Off'}
                                         onBlur={(e) => {
                                           const raw = e.target.value.trim();
                                           const parsed = Number(raw);
-                                          const nextVal = raw && Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : null;
+                                          const nextVal =
+                                            raw !== '' && Number.isFinite(parsed) && parsed >= 0
+                                              ? Math.floor(parsed)
+                                              : null;
                                           if (nextVal === toolCap) return;
                                           const nextLimits = { ...toolSettings.toolDailyLimits };
                                           if (nextVal === null) {
@@ -1818,7 +1832,11 @@ export default function AdminDashboardPage() {
                                           });
                                         }}
                                         aria-label={`${trTool.name} daily limit mobile`}
-                                        className="input !w-20 !py-1 !px-2 text-xs tabular-nums"
+                                        className={`input !w-20 !py-1 !px-2 text-xs tabular-nums ${
+                                          toolCap === 0
+                                            ? '!border-rose-300 dark:!border-rose-700 !bg-rose-50/70 dark:!bg-rose-950/30 !text-rose-700 dark:!text-rose-300 font-bold'
+                                            : ''
+                                        }`}
                                       />
                                     </div>
                                   </div>
@@ -2290,7 +2308,14 @@ export default function AdminDashboardPage() {
                               filteredUsers.map((u) => {
                                 const userInfo = userCohortAnalysis.perUser.get(u.id);
                                 const daysLeft = computeDaysRemaining(u.pro_expires_at);
-                                const hasCap = typeof u.pro_daily_limit === 'number' && u.pro_daily_limit > 0;
+                                const userSettingsCap = toolSettings.userDailyLimits[u.id] ?? null;
+                                const effectiveUserCap =
+                                  u.plan === 'pro'
+                                    ? typeof u.pro_daily_limit === 'number' && u.pro_daily_limit >= 0
+                                      ? u.pro_daily_limit
+                                      : userSettingsCap
+                                    : userSettingsCap;
+                                const hasCap = typeof effectiveUserCap === 'number' && effectiveUserCap >= 0;
                                 return (
                                   <tr key={u.id} className="border-t border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900/30">
                                     <td className="p-3">
@@ -2323,18 +2348,22 @@ export default function AdminDashboardPage() {
                                               : 'No expiry'
                                           : '—'}
                                       </div>
-                                      <div className="text-slate-400">
-                                        {u.plan === 'pro'
-                                          ? hasCap
+                                      <div className={effectiveUserCap === 0 ? 'font-bold text-rose-600 dark:text-rose-400' : 'text-slate-400'}>
+                                        {hasCap
+                                          ? effectiveUserCap === 0
                                             ? lang === 'km'
-                                              ? `កម្រិត៖ ${u.pro_daily_limit}/ថ្ងៃ`
-                                              : `Cap: ${u.pro_daily_limit}/day`
+                                              ? 'កម្រិត៖ 0/ថ្ងៃ (បិទ)'
+                                              : 'Cap: 0/day (Blocked)'
                                             : lang === 'km'
+                                              ? `កម្រិត៖ ${effectiveUserCap}/ថ្ងៃ`
+                                              : `Cap: ${effectiveUserCap}/day`
+                                          : u.plan === 'pro'
+                                            ? lang === 'km'
                                               ? 'ឥតដែនកំណត់'
                                               : 'Unlimited'
-                                          : lang === 'km'
-                                            ? 'គម្រោងឥតគិតថ្លៃ'
-                                            : 'Free tier'}
+                                            : lang === 'km'
+                                              ? 'គម្រោងឥតគិតថ្លៃ'
+                                              : 'Free tier'}
                                       </div>
                                     </td>
                                     <td className="p-3">
@@ -2420,6 +2449,12 @@ export default function AdminDashboardPage() {
                             filteredUsers.map((u) => {
                               const userInfo = userCohortAnalysis.perUser.get(u.id);
                               const daysLeft = computeDaysRemaining(u.pro_expires_at);
+                              const mobileUserCap =
+                                u.plan === 'pro'
+                                  ? typeof u.pro_daily_limit === 'number' && u.pro_daily_limit >= 0
+                                    ? u.pro_daily_limit
+                                    : (toolSettings.userDailyLimits[u.id] ?? null)
+                                  : (toolSettings.userDailyLimits[u.id] ?? null);
                               return (
                                 <div key={u.id} className="p-3.5 space-y-2.5">
                                   <div className="flex items-start justify-between gap-2">
@@ -2437,6 +2472,16 @@ export default function AdminDashboardPage() {
                                             ? `${daysLeft}d`
                                             : 'Pro'
                                           : 'Free'}
+                                        {mobileUserCap !== null && mobileUserCap >= 0 && (
+                                          <span className={mobileUserCap === 0 ? ' text-rose-500 font-bold' : ''}>
+                                            {' · '}
+                                            {mobileUserCap === 0
+                                              ? lang === 'km'
+                                                ? '0/ថ្ងៃ (បិទ)'
+                                                : '0/day (Blocked)'
+                                              : `${mobileUserCap}/day`}
+                                          </span>
+                                        )}
                                       </div>
                                     </div>
                                     <div className="flex items-center gap-1.5 shrink-0">
@@ -3144,9 +3189,23 @@ export default function AdminDashboardPage() {
       {showUserModal && editingUser && (
         <EditUserModal
           user={editingUser}
+          userSettingsLimit={toolSettings.userDailyLimits[editingUser.id] ?? null}
           onClose={() => setShowUserModal(false)}
-          onSave={(saved) => {
+          onSave={async (saved, nextUserLimit) => {
             setUsers((prev) => prev.map((u) => (u.id === saved.id ? saved : u)));
+            const currentSettingsCap = toolSettings.userDailyLimits[saved.id] ?? null;
+            if (nextUserLimit !== currentSettingsCap) {
+              const nextUserLimits = { ...toolSettings.userDailyLimits };
+              if (nextUserLimit === null) {
+                delete nextUserLimits[saved.id];
+              } else {
+                nextUserLimits[saved.id] = nextUserLimit;
+              }
+              await saveToolSettings({
+                ...toolSettings,
+                userDailyLimits: nextUserLimits,
+              });
+            }
             setShowUserModal(false);
           }}
         />
@@ -4218,12 +4277,14 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 
 function EditUserModal({
   user,
+  userSettingsLimit,
   onClose,
   onSave,
 }: {
   user: Profile;
+  userSettingsLimit: number | null;
   onClose: () => void;
-  onSave: (u: Profile) => void;
+  onSave: (u: Profile, nextUserLimit: number | null) => void | Promise<void>;
 }) {
   const { t, lang } = useLang();
   const [fullName, setFullName] = useState(user.full_name ?? '');
@@ -4232,11 +4293,13 @@ function EditUserModal({
   const [expiresDate, setExpiresDate] = useState(
     user.pro_expires_at ? user.pro_expires_at.slice(0, 10) : ''
   );
-  const [dailyLimit, setDailyLimit] = useState(
-    typeof user.pro_daily_limit === 'number' && user.pro_daily_limit > 0
-      ? String(user.pro_daily_limit)
-      : ''
-  );
+  const initialLimit =
+    user.plan === 'pro' && typeof user.pro_daily_limit === 'number' && user.pro_daily_limit >= 0
+      ? user.pro_daily_limit
+      : typeof userSettingsLimit === 'number' && userSettingsLimit >= 0
+        ? userSettingsLimit
+        : null;
+  const [dailyLimit, setDailyLimit] = useState(initialLimit !== null ? String(initialLimit) : '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -4244,9 +4307,11 @@ function EditUserModal({
     e.preventDefault();
     setSaving(true);
     setError(null);
+    const trimmedLimit = dailyLimit.trim();
+    const numericLimit = Number(trimmedLimit);
     const parsedLimit =
-      dailyLimit.trim() !== '' && Number(dailyLimit) > 0
-        ? Math.floor(Number(dailyLimit))
+      trimmedLimit !== '' && Number.isFinite(numericLimit) && numericLimit >= 0
+        ? Math.floor(numericLimit)
         : null;
     const parsedExpiry =
       plan === 'pro' && expiresDate.trim()
@@ -4279,17 +4344,19 @@ function EditUserModal({
       err = fallback.error;
     }
 
-    setSaving(false);
     if (err) {
+      setSaving(false);
       setError(err.message);
       return;
     }
-    onSave(
+    await onSave(
       (data as Profile) ?? {
         ...user,
         ...fullPayload,
-      }
+      },
+      parsedLimit
     );
+    setSaving(false);
   }
 
   return (
@@ -4332,8 +4399,8 @@ function EditUserModal({
             </select>
           </Field>
         </div>
-        {plan === 'pro' && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+          {plan === 'pro' && (
             <Field label={lang === 'km' ? 'ថ្ងៃផុតកំណត់ Pro (ទំនេរ = គ្មាន)' : 'Pro Expiry Date (optional)'}>
               <input
                 type="date"
@@ -4343,19 +4410,25 @@ function EditUserModal({
                 className="input"
               />
             </Field>
-            <Field label={lang === 'km' ? 'កម្រិតប្រើប្រាស់ប្រចាំថ្ងៃ (ទំនេរ = ឥតដែនកំណត់)' : 'Daily Pro Cap (empty = Unlimited)'}>
-              <input
-                type="number"
-                min="0"
-                data-testid="edit-user-daily-cap"
-                value={dailyLimit}
-                onChange={(e) => setDailyLimit(e.target.value)}
-                placeholder={lang === 'km' ? 'ឧ. 30 (ទំនេរ=ឥតកំណត់)' : 'e.g. 30 (empty=unlimited)'}
-                className="input"
-              />
-            </Field>
-          </div>
-        )}
+          )}
+          <Field
+            label={
+              lang === 'km'
+                ? 'កម្រិតប្រើប្រាស់ប្រចាំថ្ងៃ (0 = បិទមិនឱ្យប្រើ)'
+                : 'Daily Usage Cap (0 = Block, empty = Default)'
+            }
+          >
+            <input
+              type="number"
+              min="0"
+              data-testid="edit-user-daily-cap"
+              value={dailyLimit}
+              onChange={(e) => setDailyLimit(e.target.value)}
+              placeholder={lang === 'km' ? '0 = បិទ ឬទំនេរ = តាមទូទៅ' : '0 = block, empty = default'}
+              className="input"
+            />
+          </Field>
+        </div>
         {error && <div className="text-sm text-rose-600 bg-rose-50 dark:bg-rose-950/40 rounded-lg p-2">{error}</div>}
         <div className="flex gap-2 pt-2">
           <button type="button" onClick={onClose} className="btn-outline flex-1">

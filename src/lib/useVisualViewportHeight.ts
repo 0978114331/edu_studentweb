@@ -31,8 +31,10 @@ export function useVisualViewportHeight(desktopHeaderOffsetPx = 64, mobileHeader
       const vvOffsetTop = vv ? Math.max(0, Math.round(vv.offsetTop)) : 0;
       const fullHeight = window.innerHeight || rawHeight;
       const isKbOpen = Boolean(vv && fullHeight - vv.height > 110);
+      const rawSafeTop = getComputedStyle(document.documentElement).getPropertyValue('--edu-safe-top');
+      const safeTop = Number.isFinite(parseFloat(rawSafeTop)) ? Math.max(0, Math.round(parseFloat(rawSafeTop))) : 0;
 
-      const visibleTop = Math.max(mobileHeaderOffsetPx, vvOffsetTop);
+      const visibleTop = Math.max(mobileHeaderOffsetPx + safeTop, vvOffsetTop);
       const visibleBottom = vvOffsetTop + Math.round(rawHeight);
       const heightPx = Math.max(240, visibleBottom - visibleTop);
 

@@ -713,7 +713,7 @@ export default function DashboardPage() {
   return (
     <div className="min-h-screen bg-slate-50 font-sans text-slate-900 dark:bg-[#0B1220] dark:text-slate-100">
       {/* Sticky Top Header */}
-      <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur-md dark:border-slate-800/90 dark:bg-[#0B1220]/95">
+      <header className="sticky top-0 z-40 pwa-safe-top border-b border-slate-200 bg-white/95 backdrop-blur-md dark:border-slate-800/90 dark:bg-[#0B1220]/95">
         <div className="flex h-16 items-center justify-between gap-2 px-3 sm:px-5 lg:px-6">
           <div className="flex min-w-0 items-center gap-2.5">
             <button

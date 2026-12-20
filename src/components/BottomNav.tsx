@@ -81,7 +81,7 @@ export default function BottomNav() {
       {/* Mobile App Bottom Dock matching iPhone reference */}
       <nav
         aria-label={lang === 'km' ? 'របាររុករកខាងក្រោម' : 'Bottom Navigation'}
-        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-slate-950/95 backdrop-blur-xl border-t border-slate-200/80 dark:border-slate-800/80 shadow-[0_-8px_28px_rgba(15,23,42,0.08)] dark:shadow-[0_-8px_28px_rgba(0,0,0,0.45)]"
+        className="md:hidden fixed bottom-0 inset-x-0 z-40 pb-[env(safe-area-inset-bottom,0px)] bg-white/95 dark:bg-slate-950/95 backdrop-blur-xl border-t border-slate-200/80 dark:border-slate-800/80 shadow-[0_-8px_28px_rgba(15,23,42,0.08)] dark:shadow-[0_-8px_28px_rgba(0,0,0,0.45)]"
       >
         <div className="grid grid-cols-5 items-center h-16 px-1">
           {tabs.map((tab) => {
@@ -156,7 +156,7 @@ export default function BottomNav() {
           <div
             role="dialog"
             aria-label={t('nav.account')}
-            className="relative bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 rounded-t-3xl px-5 pt-3 pb-7 shadow-2xl max-h-[85vh] overflow-y-auto"
+            className="relative bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 rounded-t-3xl px-5 pt-3 pb-[calc(1.75rem+env(safe-area-inset-bottom,0px))] shadow-2xl max-h-[85vh] overflow-y-auto"
           >
             <div className="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-slate-700 mx-auto mb-4" />
 

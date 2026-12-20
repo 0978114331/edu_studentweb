@@ -9,23 +9,23 @@ import {
   sanitizePublicToolSettings,
 } from './toolPermissions';
 
-test('normalizeAdminToolSettings sanitizes inputs and ignores zero/negative/invalid limits', () => {
+test('normalizeAdminToolSettings sanitizes inputs, preserves 0 limits, and ignores negative/invalid limits', () => {
   const normalized = normalizeAdminToolSettings({
     disabledTools: [' photo-studio ', '', 'ai-chat', 'photo-studio'],
     deletedTools: [' ai-logo-generator ', ''],
     homeToolSlugs: [' ai-math-solver ', 'ai-writing', 'ai-math-solver'],
     defaultDailyLimit: 0,
-    toolDailyLimits: { 'photo-studio': '10', 'ai-math-solver': -3, '': 5 },
-    userDailyLimits: { 'u-1': 25, 'u-2': 'invalid' },
+    toolDailyLimits: { 'photo-studio': '10', 'ai-writing': 0, 'ai-math-solver': -3, '': 5 },
+    userDailyLimits: { 'u-1': 25, 'u-0': 0, 'u-2': 'invalid' },
     updatedAt: '2026-12-18T00:00:00.000Z',
   });
 
   assert.deepEqual(normalized.disabledTools, ['photo-studio', 'ai-chat']);
   assert.deepEqual(normalized.deletedTools, ['ai-logo-generator']);
   assert.deepEqual(normalized.homeToolSlugs, ['ai-math-solver', 'ai-writing']);
-  assert.equal(normalized.defaultDailyLimit, null);
-  assert.deepEqual(normalized.toolDailyLimits, { 'photo-studio': 10 });
-  assert.deepEqual(normalized.userDailyLimits, { 'u-1': 25 });
+  assert.equal(normalized.defaultDailyLimit, 0);
+  assert.deepEqual(normalized.toolDailyLimits, { 'photo-studio': 10, 'ai-writing': 0 });
+  assert.deepEqual(normalized.userDailyLimits, { 'u-1': 25, 'u-0': 0 });
 });
 
 test('canUserAccessTool and isToolVisibleInCatalog enforce disabled and deleted tools properly', () => {

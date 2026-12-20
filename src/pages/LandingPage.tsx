@@ -272,8 +272,8 @@ export default function LandingPage() {
       'ai-writing',
       {
         slug: 'ai-writing',
-        titleEn: 'AI Writing',
-        titleKm: 'សរសេរអត្ថបទ AI',
+        titleEn: 'EDU Writing',
+        titleKm: 'សរសេរអត្ថបទ EDU',
         descEn: 'Draft essays and creative content',
         descKm: 'សរសេរអត្ថបទ និងគំនិតច្នៃប្រឌិត',
         icon: PenLine,
@@ -285,8 +285,8 @@ export default function LandingPage() {
       'ai-coding-helper',
       {
         slug: 'ai-coding-helper',
-        titleEn: 'AI Coding Helper',
-        titleKm: 'ជំនួយកូដ AI',
+        titleEn: 'EDU Coding Helper',
+        titleKm: 'ជំនួយកូដ EDU',
         descEn: 'Explain code and suggest improvements',
         descKm: 'ពន្យល់កូដ និងជួយកែសម្រួល',
         icon: Braces,
@@ -298,8 +298,8 @@ export default function LandingPage() {
       'ai-chat',
       {
         slug: 'ai-chat',
-        titleEn: 'AI Chat Assistant',
-        titleKm: 'ជំនួយការឆាត AI',
+        titleEn: 'EDU Chat Assistant',
+        titleKm: 'ជំនួយការឆាត EDU',
         descEn: 'Get help with questions and ideas',
         descKm: 'សួរសំណួរ និងពិភាក្សាគំនិត',
         icon: MessageSquare,
@@ -311,8 +311,8 @@ export default function LandingPage() {
       'ai-quiz-generator',
       {
         slug: 'ai-quiz-generator',
-        titleEn: 'AI Quiz Generator',
-        titleKm: 'បង្កើតលំហាត់ Quiz AI',
+        titleEn: 'EDU Quiz Generator',
+        titleKm: 'បង្កើតលំហាត់ Quiz EDU',
         descEn: 'Create quizzes from any topic',
         descKm: 'បង្កើតលំហាត់ពីប្រធានបទ',
         icon: ListChecks,
@@ -324,8 +324,8 @@ export default function LandingPage() {
       'ai-flashcards',
       {
         slug: 'ai-flashcards',
-        titleEn: 'AI Flashcards',
-        titleKm: 'កាតរំលឹកមេរៀន AI',
+        titleEn: 'EDU Flashcards',
+        titleKm: 'កាតរំលឹកមេរៀន EDU',
         descEn: 'Turn notes into study flashcards',
         descKm: 'បំប្លែងមេរៀនជាកាតរំលឹក',
         icon: Layers,
@@ -337,8 +337,8 @@ export default function LandingPage() {
       'ai-research',
       {
         slug: 'ai-research',
-        titleEn: 'AI Research Assistant',
-        titleKm: 'ជំនួយការស្រាវជ្រាវ AI',
+        titleEn: 'EDU Research Assistant',
+        titleKm: 'ជំនួយការស្រាវជ្រាវ EDU',
         descEn: 'Find and organize research sources',
         descKm: 'ស្វែងរក និងរៀបចំឯកសារ',
         icon: SearchIcon,
@@ -350,8 +350,8 @@ export default function LandingPage() {
       'ai-image-generator',
       {
         slug: 'ai-image-generator',
-        titleEn: 'AI Image Generator',
-        titleKm: 'បង្កើតរូបភាព AI',
+        titleEn: 'EDU Image Studio',
+        titleKm: 'បង្កើតរូបភាព EDU',
         descEn: 'Create images from text prompts',
         descKm: 'បង្កើតរូបភាពពីអត្ថបទ',
         icon: Palette,
@@ -363,8 +363,8 @@ export default function LandingPage() {
       'ai-voice-report',
       {
         slug: 'ai-voice-report',
-        titleEn: 'AI Voice Report',
-        titleKm: 'របាយការណ៍សំឡេង AI',
+        titleEn: 'EDU Voice Report',
+        titleKm: 'របាយការណ៍សំឡេង EDU',
         descEn: 'Turn recordings into clear reports',
         descKm: 'បំប្លែងសំឡេងជារបាយការណ៍',
         icon: Mic,
@@ -376,8 +376,8 @@ export default function LandingPage() {
       'photo-studio',
       {
         slug: 'photo-studio',
-        titleEn: '4x6 AI Photo Studio',
-        titleKm: 'ស្ទូឌីយោរូបថត 4x6 AI',
+        titleEn: '4x6 EDU Photo Studio',
+        titleKm: 'ស្ទូឌីយោរូបថត 4x6 EDU',
         descEn: 'ID photos & studio outfits',
         descKm: 'បង្កើតរូបថត 4x6 និងឈុតផ្លូវការ',
         icon: Camera,
@@ -500,7 +500,7 @@ export default function LandingPage() {
             id: 'ai-image-generator',
             to: '/tools/ai-image-generator',
             labelKm: 'បង្កើតរូបភាព',
-            labelEn: 'Image AI',
+            labelEn: 'EDU Image',
             icon: Palette,
             accentBg: 'bg-violet-50 dark:bg-violet-950/50',
             accentText: 'text-violet-600 dark:text-violet-400',
@@ -683,12 +683,12 @@ export default function LandingPage() {
                   <div className="flex items-center gap-3">
                     <img
                       src={mascotAiTutorImg}
-                      alt={isKm ? 'AI Tutor របស់ EDU' : 'EDU AI Tutor'}
+                      alt={isKm ? 'EDU Tutor របស់ EDU' : 'EDU Tutor'}
                       className="w-10 h-10 rounded-xl object-cover shrink-0 animate-edu-float"
                     />
                     <div>
                       <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                        {isKm ? 'ជំនួយការសិក្សា AI ២៤/៧' : '24/7 AI Study Companion'}
+                        {isKm ? 'ជំនួយការសិក្សា EDU ២៤/៧' : '24/7 EDU Study Companion'}
                       </div>
                       <div className="text-xs text-slate-500 dark:text-slate-400">
                         {isKm ? 'គណិតវិទ្យា · ភាសាអង់គ្លេស · កូដ · PDF' : 'Math · English · Coding · PDF Notes'}
@@ -725,14 +725,14 @@ export default function LandingPage() {
         </div>
       </section>
 
-      <section className="section py-8 md:py-10" aria-label={isKm ? 'ឧបករណ៍ AI' : 'AI tools'}>
+      <section className="section py-8 md:py-10" aria-label={isKm ? 'ឧបករណ៍ EDU' : 'EDU tools'}>
         <div className="mb-4 flex items-end justify-between gap-3">
           <div>
             <p className="text-xs font-bold uppercase tracking-wider text-brand-600 dark:text-brand-400">
-              {isKm ? 'ឧបករណ៍ AI' : 'AI tools'}
+              {isKm ? 'ឧបករណ៍ EDU' : 'EDU tools'}
             </p>
             <h2 className="mt-1 text-xl font-extrabold sm:text-2xl">
-              {isKm ? 'ជ្រើសរើសឧបករណ៍របស់អ្នក' : 'Choose an AI tool'}
+              {isKm ? 'ជ្រើសរើសឧបករណ៍របស់អ្នក' : 'Choose an EDU tool'}
             </h2>
           </div>
           <Link to="/tools" className="text-xs font-bold text-brand-600 hover:underline dark:text-brand-400">
@@ -1026,7 +1026,7 @@ function ProofBannerStrip({
             24/7
           </div>
           <div className="text-[11px] sm:text-xs text-blue-100 dark:text-brand-200 mt-0.5 font-medium">
-            {isKm ? 'មានប៉ូលជំនួយ AI' : 'AI Support'}
+            {isKm ? 'មានប៉ូលជំនួយ EDU' : 'EDU Support'}
           </div>
         </div>
       </div>

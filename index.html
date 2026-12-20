@@ -1,21 +1,42 @@
 <!doctype html>
-<html lang="km" class="dark">
+<html lang="km">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>EDUCATON</title>
-    <meta name="description" content="Learn Smarter. Grow Further. EDU is an all-in-one AI education platform for courses, lessons, quizzes, AI study tutors, teachers, and student communities." />
+    <title>EDUCATION</title>
+    <meta name="description" content="Learn Smarter. Grow Further. EDU is an all-in-one smart education platform for courses, lessons, quizzes, EDU tutors, teachers, and student communities." />
     <meta property="og:title" content="EDUCATION" />
-    <meta property="og:description" content="Learn Smarter. Grow Further. Study, practice, teach, and grow with AI tools, structured courses, and Khmer & English learning." />
+    <meta property="og:description" content="Learn Smarter. Grow Further. Study, practice, teach, and grow with EDU tools, structured courses, and Khmer & English learning." />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="theme-color" content="#2475F5" />
+    <meta name="theme-color" content="#020617" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="EDU" />
     <meta name="application-name" content="EDU" />
     <meta name="msapplication-TileColor" content="#ffffff" />
     <meta name="msapplication-TileImage" content="/pwa-192x192.png" />
+    <script>
+      (function () {
+        try {
+          var stored = localStorage.getItem('edu-theme');
+          var isDark = stored === 'light' ? false : true;
+          var root = document.documentElement;
+          root.classList.toggle('dark', isDark);
+          root.style.colorScheme = isDark ? 'dark' : 'light';
+          var isStandalone =
+            (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
+            Boolean(window.navigator && window.navigator.standalone === true);
+          root.classList.toggle('pwa-standalone', isStandalone);
+          var metaTheme = document.querySelector('meta[name="theme-color"]');
+          if (metaTheme) {
+            metaTheme.setAttribute('content', isDark ? '#020617' : '#ffffff');
+          }
+        } catch (e) {
+          document.documentElement.classList.add('dark');
+        }
+      })();
+    </script>
     <link rel="shortcut icon" href="/favicon.ico" />
     <link rel="icon" type="image/x-icon" href="/favicon.ico" />
     <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png" />

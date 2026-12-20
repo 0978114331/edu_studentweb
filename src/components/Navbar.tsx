@@ -88,10 +88,10 @@ export default function Navbar() {
 
   return (
     <header
-      className={`fixed top-0 inset-x-0 z-50 transition-all duration-300 ${
+      className={`fixed top-0 inset-x-0 z-50 pwa-safe-top transition-all duration-300 ${
         scrolled
           ? 'glass-strong shadow-soft'
-          : 'bg-white/85 dark:bg-slate-950/80 backdrop-blur-md border-b border-slate-200/50 dark:border-slate-800/50'
+          : 'bg-white/95 dark:bg-slate-950/90 backdrop-blur-md border-b border-slate-200/50 dark:border-slate-800/50'
       }`}
     >
       <nav className="section flex items-center justify-between gap-1.5 sm:gap-4 h-14 md:h-16">

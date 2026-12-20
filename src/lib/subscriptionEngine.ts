@@ -109,7 +109,7 @@ export interface EffectiveQuotaResult {
 function normalizeQuotaCap(value: number | null | undefined): number | null {
   if (typeof value !== 'number' || !Number.isFinite(value)) return null;
   const floored = Math.floor(value);
-  return floored > 0 ? floored : null;
+  return floored >= 0 ? floored : null;
 }
 
 export function getEffectiveDailyQuota(params: {
@@ -145,9 +145,13 @@ export function getEffectiveDailyQuota(params: {
   }
 
   const normalizedUserCap = normalizeQuotaCap(adminUserLimit);
+  const normalizedToolCap = normalizeQuotaCap(adminToolLimit);
 
   if (proActive) {
-    const customCap = normalizeQuotaCap(profile?.pro_daily_limit) ?? normalizedUserCap;
+    const customCap =
+      normalizedToolCap === 0
+        ? 0
+        : (normalizeQuotaCap(profile?.pro_daily_limit) ?? normalizedUserCap);
 
     if (customCap !== null) {
       return {
@@ -173,10 +177,12 @@ export function getEffectiveDailyQuota(params: {
   }
 
   const configuredLimit =
-    normalizedUserCap ??
-    normalizeQuotaCap(adminToolLimit) ??
-    normalizeQuotaCap(adminDefaultLimit) ??
-    normalizeQuotaCap(toolLimitFree);
+    normalizedToolCap === 0
+      ? 0
+      : (normalizedUserCap ??
+        normalizedToolCap ??
+        normalizeQuotaCap(adminDefaultLimit) ??
+        normalizeQuotaCap(toolLimitFree));
 
   if (configuredLimit === null) {
     return {

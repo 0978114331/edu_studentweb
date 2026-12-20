@@ -19,6 +19,9 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useLang } from '@/context/LanguageContext';
+import { supabase, type AITool } from '@/lib/supabase';
+import { isCatalogFallbackId } from '@/lib/toolCatalogSync';
+import { getEffectiveDailyQuota } from '@/lib/subscriptionEngine';
 import { useToolPermissions } from '@/lib/useToolPermissions';
 import { streamAssistantChat, type AiChatMessage } from '@/lib/aiClient';
 import {
@@ -84,7 +87,7 @@ function createSessionId(): string {
 }
 
 export default function AssistantPage() {
-  const { session } = useAuth();
+  const { session, profile } = useAuth();
   const { lang, t } = useLang();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -111,6 +114,8 @@ export default function AssistantPage() {
   const [deleteConfirmTarget, setDeleteConfirmTarget] = useState<
     null | { kind: 'single'; item: ChatSession } | { kind: 'all' }
   >(null);
+  const [chatTool, setChatTool] = useState<AITool | null>(null);
+  const [usageToday, setUsageToday] = useState(0);
 
   const workspaceRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -126,8 +131,45 @@ export default function AssistantPage() {
 
   const isKm = lang === 'km';
   const suggestions = isKm ? SUGGESTIONS_KM : SUGGESTIONS_EN;
-  const { canAccessTool } = useToolPermissions();
+  const { canAccessTool, getQuotaParamsForTool } = useToolPermissions();
   const isAssistantAllowed = canAccessTool('ai-chat');
+  const quotaState = getEffectiveDailyQuota({
+    profile,
+    ...getQuotaParamsForTool('ai-chat'),
+    toolLimitFree: null,
+    usedToday: usageToday,
+  });
+
+  useEffect(() => {
+    let active = true;
+    supabase
+      .from('ai_tools')
+      .select('*')
+      .eq('slug', 'ai-chat')
+      .maybeSingle()
+      .then(({ data }) => {
+        if (active && data) setChatTool(data as AITool);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!session?.user || !chatTool?.id) {
+      setUsageToday(0);
+      return;
+    }
+    const start = new Date();
+    start.setHours(0, 0, 0, 0);
+    supabase
+      .from('usage_logs')
+      .select('id', { count: 'exact', head: true })
+      .eq('user_id', session.user.id)
+      .eq('tool_id', chatTool.id)
+      .gte('created_at', start.toISOString())
+      .then(({ count }) => setUsageToday(count ?? 0));
+  }, [session?.user, chatTool?.id]);
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
@@ -273,7 +315,30 @@ export default function AssistantPage() {
       setError(
         isKm
           ? 'ឧបករណ៍នេះត្រូវបានបិទជាបណ្តោះអាសន្នដោយអ្នកគ្រប់គ្រង។'
-          : 'AI Chat Assistant is currently disabled by the administrator.'
+          : 'EDU Tutor is currently disabled by the administrator.'
+      );
+      return;
+    }
+
+    const currentQuota = getEffectiveDailyQuota({
+      profile,
+      ...getQuotaParamsForTool('ai-chat'),
+      toolLimitFree: null,
+      usedToday: usageToday,
+    });
+    if (currentQuota.reachedLimit) {
+      setError(
+        currentQuota.limit === 0
+          ? isKm
+            ? 'មុខងារ ឬគណនីនេះត្រូវបានកំណត់ 0 ដង (បិទការប្រើប្រាស់) ដោយ Admin។'
+            : 'Access to EDU Tutor has been set to 0 runs (blocked) by the administrator.'
+          : currentQuota.isAdminCappedPro
+            ? isKm
+              ? `គណនី Pro របស់អ្នកបានដល់កម្រិតប្រើប្រាស់ប្រចាំថ្ងៃ (${currentQuota.limit} ដង) ដែល Admin បានកំណត់។`
+              : `Your Pro account reached its daily admin cap (${currentQuota.limit} runs).`
+            : isKm
+              ? 'អ្នកបានប្រើប្រាស់អស់ដែនកំណត់ប្រចាំថ្ងៃហើយ។ សូមអាប់គ្រេតទៅ Pro ដើម្បីប្រើមិនកំណត់។'
+              : 'You have reached your daily free limit for EDU Tutor. Upgrade to Pro for unlimited usage.'
       );
       return;
     }
@@ -348,6 +413,14 @@ export default function AssistantPage() {
           })
         );
         setLastFailedTurn({ prompt: content, attachments: attached });
+      } else if (session?.user) {
+        if (chatTool && !isCatalogFallbackId(chatTool.id)) {
+          await supabase.from('usage_logs').insert({
+            tool_id: chatTool.id,
+            user_id: session.user.id,
+          });
+        }
+        setUsageToday((prev) => prev + 1);
       }
     } catch (err) {
       if ((err as Error)?.name === 'AbortError') {
@@ -358,7 +431,7 @@ export default function AssistantPage() {
         if (!receivedAnyText) {
           setMessages(nextHistory);
         }
-        const raw = err instanceof Error ? err.message : 'Unable to reach AI service.';
+        const raw = err instanceof Error ? err.message : 'Unable to reach EDU service.';
         setError(formatFriendlyAiError(raw, isKm, err));
         setLastFailedTurn({ prompt: content, attachments: attached });
       }
@@ -605,15 +678,15 @@ export default function AssistantPage() {
             <Lock className="w-7 h-7" />
           </div>
           <h1 className="text-xl font-extrabold text-slate-900 dark:text-slate-100">
-            {isKm ? 'ជំនួយការ AI ត្រូវបានបិទជាបណ្តោះអាសន្ន' : 'AI Assistant Currently Unavailable'}
+            {isKm ? 'ជំនួយការ EDU ត្រូវបានបិទជាបណ្តោះអាសន្ន' : 'EDU Tutor Currently Unavailable'}
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-2">
             {isKm
-              ? 'អ្នកគ្រប់គ្រងប្រព័ន្ធបានផ្អាកដំណើរការជំនួយការ AI ជាបណ្តោះអាសន្ន។ សូមជ្រើសរើសឧបករណ៍ AI ផ្សេងទៀត។'
-              : 'The AI Chat Assistant has been temporarily disabled by the administrator.'}
+              ? 'អ្នកគ្រប់គ្រងប្រព័ន្ធបានផ្អាកដំណើរការជំនួយការ EDU ជាបណ្តោះអាសន្ន។ សូមជ្រើសរើសឧបករណ៍ EDU ផ្សេងទៀត។'
+              : 'EDU Tutor has been temporarily disabled by the administrator.'}
           </p>
           <Link to="/tools" className="btn-primary mt-6 inline-flex text-sm">
-            {isKm ? 'ទៅកាន់ឧបករណ៍ AI' : 'Browse AI Tools'}
+            {isKm ? 'ទៅកាន់ឧបករណ៍ EDU' : 'Browse EDU Tools'}
           </Link>
         </div>
       </div>
@@ -629,7 +702,7 @@ export default function AssistantPage() {
       }}
       onDragLeave={() => setIsDragging(false)}
       onDrop={handleDrop}
-      className={`fixed inset-x-0 top-14 md:static md:mt-16 flex flex-col h-[calc(100dvh-3.5rem)] md:h-[calc(100dvh-4rem)] bg-white dark:bg-slate-950 overflow-hidden transition-colors ${
+      className={`fixed inset-x-0 top-[calc(3.5rem+env(safe-area-inset-top,0px))] md:static md:mt-[calc(4rem+env(safe-area-inset-top,0px))] flex flex-col h-[calc(100dvh-3.5rem-env(safe-area-inset-top,0px))] md:h-[calc(100dvh-4rem-env(safe-area-inset-top,0px))] bg-white dark:bg-slate-950 overflow-hidden transition-colors ${
         isDragging ? 'bg-brand-50/40 dark:bg-brand-950/20' : ''
       }`}
     >
@@ -853,7 +926,7 @@ export default function AssistantPage() {
                   <span className="grid place-items-center w-5 h-5 rounded-full bg-gradient-to-br from-brand-500/15 to-accent-500/15 shrink-0">
                     <Sparkles className="w-3 h-3" />
                   </span>
-                  <span>EDU AI</span>
+                  <span>EDU</span>
                 </div>
                 <div className="hidden sm:grid place-items-center w-8 h-8 rounded-full bg-gradient-to-br from-brand-500/15 to-accent-500/15 text-brand-600 dark:text-brand-400 shrink-0 mt-0.5">
                   <Sparkles className="w-4 h-4" />
@@ -861,7 +934,7 @@ export default function AssistantPage() {
 
                 <div className="flex-1 min-w-0 w-full max-w-full overflow-hidden">
                   {isEmptyStreamingBubble ? (
-                    <div className="flex gap-1.5 py-2.5" aria-label="AI is typing">
+                    <div className="flex gap-1.5 py-2.5" aria-label="EDU is typing">
                       <span className="w-2 h-2 rounded-full bg-brand-400 animate-bounce" style={{ animationDelay: '0ms' }} />
                       <span className="w-2 h-2 rounded-full bg-brand-400 animate-bounce" style={{ animationDelay: '150ms' }} />
                       <span className="w-2 h-2 rounded-full bg-brand-400 animate-bounce" style={{ animationDelay: '300ms' }} />
@@ -924,9 +997,27 @@ export default function AssistantPage() {
         </div>
       </div>
 
-      {/* Floating Gemini-Style Bottom Composer */}
-      <div className="shrink-0 bg-white/95 dark:bg-slate-950/95 border-t border-slate-200/70 dark:border-slate-800/70 pt-2 pb-2.5 sm:pb-3.5 px-3.5 sm:px-4">
+      {/* Floating EDU Bottom Composer */}
+      <div className="shrink-0 bg-white/95 dark:bg-slate-950/95 border-t border-slate-200/70 dark:border-slate-800/70 pt-2 pb-[max(0.625rem,env(safe-area-inset-bottom,0px))] sm:pb-3.5 px-3.5 sm:px-4">
         <div className="max-w-3xl mx-auto">
+          {quotaState.hasConfiguredLimit && quotaState.reachedLimit && (
+            <div className="mb-2.5 flex items-center justify-between gap-3 rounded-2xl border border-rose-200 dark:border-rose-800/60 bg-rose-50/90 dark:bg-rose-950/40 px-4 py-2.5 text-xs sm:text-sm">
+              <span className="text-rose-700 dark:text-rose-200 font-medium">
+                {quotaState.limit === 0
+                  ? isKm
+                    ? 'មុខងារ ឬគណនីនេះត្រូវបានកំណត់ 0 ដង (បិទការប្រើប្រាស់) ដោយ Admin។'
+                    : 'Access to EDU Tutor has been set to 0 runs (blocked) by the administrator.'
+                  : isKm
+                    ? 'អ្នកបានប្រើអស់ដែនកំណត់ថ្ងៃនេះហើយ។ អាប់គ្រេតទៅ Pro ដើម្បីប្រើមិនកំណត់!'
+                    : 'Daily limit reached. Upgrade to Pro for unlimited usage.'}
+              </span>
+              {(quotaState.limit ?? 0) > 0 && (
+                <Link to="/pricing" className="btn-primary !py-1.5 !px-3.5 text-xs whitespace-nowrap shrink-0">
+                  <Lock className="w-3.5 h-3.5" /> {t('tool.upgradeToPro')}
+                </Link>
+              )}
+            </div>
+          )}
           <form
             onSubmit={(e) => {
               e.preventDefault();

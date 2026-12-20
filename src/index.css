@@ -7,6 +7,8 @@
 @layer base {
   :root {
     color-scheme: light;
+    --edu-safe-top: env(safe-area-inset-top, 0px);
+    --edu-safe-bottom: env(safe-area-inset-bottom, 0px);
   }
   html.dark {
     color-scheme: dark;
@@ -23,6 +25,47 @@
   }
   body {
     @apply antialiased bg-white text-slate-900 dark:bg-slate-950 dark:text-slate-100;
+  }
+  .pwa-safe-top {
+    padding-top: var(--edu-safe-top);
+  }
+  html.pwa-standalone:not(.dark) .pwa-safe-top::before {
+    content: '';
+    position: absolute;
+    inset: 0 0 auto 0;
+    height: var(--edu-safe-top);
+    background: linear-gradient(135deg, #1d4ed8 0%, #2475f5 60%, #0ea5e9 100%);
+    pointer-events: none;
+    z-index: -1;
+  }
+  html.pwa-standalone.dark .pwa-safe-top::before {
+    content: '';
+    position: absolute;
+    inset: 0 0 auto 0;
+    height: var(--edu-safe-top);
+    background: #020617;
+    pointer-events: none;
+    z-index: -1;
+  }
+  @media (display-mode: standalone) {
+    html:not(.dark) .pwa-safe-top::before {
+      content: '';
+      position: absolute;
+      inset: 0 0 auto 0;
+      height: var(--edu-safe-top);
+      background: linear-gradient(135deg, #1d4ed8 0%, #2475f5 60%, #0ea5e9 100%);
+      pointer-events: none;
+      z-index: -1;
+    }
+    html.dark .pwa-safe-top::before {
+      content: '';
+      position: absolute;
+      inset: 0 0 auto 0;
+      height: var(--edu-safe-top);
+      background: #020617;
+      pointer-events: none;
+      z-index: -1;
+    }
   }
   ::selection {
     @apply bg-brand-500/25;

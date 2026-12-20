@@ -78,12 +78,12 @@ function normalizeToolAiEngines(raw: unknown): Record<string, ToolAiEngineSettin
   return result;
 }
 
-function normalizePositiveLimit(value: unknown): number | null {
+function normalizeNonNegativeLimit(value: unknown): number | null {
   if (value === null || value === undefined || value === '') return null;
   const num = typeof value === 'number' ? value : Number(value);
   if (!Number.isFinite(num)) return null;
   const floored = Math.floor(num);
-  return floored > 0 ? floored : null;
+  return floored >= 0 ? floored : null;
 }
 
 function normalizeLimitRecord(raw: unknown): Record<string, number | null> {
@@ -92,7 +92,7 @@ function normalizeLimitRecord(raw: unknown): Record<string, number | null> {
   for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
     const cleanKey = key.trim();
     if (!cleanKey) continue;
-    const limit = normalizePositiveLimit(value);
+    const limit = normalizeNonNegativeLimit(value);
     if (limit !== null) {
       result[cleanKey] = limit;
     }
@@ -129,7 +129,7 @@ export function normalizeAdminToolSettings(raw: unknown): AdminPlatformSettings 
     disabledTools: normalizeSlugList(obj.disabledTools),
     deletedTools: normalizeSlugList(obj.deletedTools),
     homeToolSlugs: Array.isArray(obj.homeToolSlugs) ? normalizeSlugList(obj.homeToolSlugs) : null,
-    defaultDailyLimit: normalizePositiveLimit(obj.defaultDailyLimit),
+    defaultDailyLimit: normalizeNonNegativeLimit(obj.defaultDailyLimit),
     toolDailyLimits: normalizeLimitRecord(obj.toolDailyLimits),
     userDailyLimits: normalizeLimitRecord(obj.userDailyLimits),
     enabledEngines: normalizeEnabledEngines(obj.enabledEngines),
@@ -221,9 +221,29 @@ function extractBearerToken(req: IncomingMessage): string | null {
   return match?.[1]?.trim() || null;
 }
 
-async function resolveCallerRole(req: IncomingMessage): Promise<string | null> {
+interface ResolvedCallerContext {
+  userId: string | null;
+  role: string | null;
+  isProActive: boolean;
+  proDailyLimit: number | null;
+}
+
+function isProfileProActive(prof: {
+  plan?: string | null;
+  role?: string | null;
+  pro_expires_at?: string | null;
+}): boolean {
+  if (prof.role === 'admin' || prof.role === 'teacher') return true;
+  if (prof.plan !== 'pro') return false;
+  if (!prof.pro_expires_at) return true;
+  const expiry = Date.parse(prof.pro_expires_at);
+  return Number.isNaN(expiry) || expiry > Date.now();
+}
+
+async function resolveCallerContext(req: IncomingMessage): Promise<ResolvedCallerContext> {
+  const empty: ResolvedCallerContext = { userId: null, role: null, isProActive: false, proDailyLimit: null };
   const token = extractBearerToken(req);
-  if (!token) return null;
+  if (!token) return empty;
 
   const url = (process.env.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
   const anonKey = (process.env.VITE_SUPABASE_ANON_KEY || '').trim();
@@ -233,28 +253,42 @@ async function resolveCallerRole(req: IncomingMessage): Promise<string | null> {
         headers: { apikey: anonKey, Authorization: `Bearer ${token}` },
         signal: AbortSignal.timeout(2500),
       });
-      if (!userRes.ok) return null;
+      if (!userRes.ok) return empty;
       const userData = (await userRes.json()) as { id?: string };
-      if (!userData?.id) return null;
+      if (!userData?.id) return empty;
 
       const profileRes = await fetch(
-        `${url}/rest/v1/profiles?id=eq.${encodeURIComponent(userData.id)}&select=role&limit=1`,
+        `${url}/rest/v1/profiles?id=eq.${encodeURIComponent(userData.id)}&select=role,plan,pro_expires_at,pro_daily_limit&limit=1`,
         {
           headers: { apikey: anonKey, Authorization: `Bearer ${token}` },
           signal: AbortSignal.timeout(2500),
         }
       );
       if (profileRes.ok) {
-        const rows = (await profileRes.json()) as Array<{ role?: string }>;
-        return rows?.[0]?.role ?? 'user';
+        const rows = (await profileRes.json()) as Array<{
+          role?: string;
+          plan?: string;
+          pro_expires_at?: string | null;
+          pro_daily_limit?: number | null;
+        }>;
+        const prof = rows?.[0];
+        if (prof) {
+          return {
+            userId: userData.id,
+            role: prof.role ?? 'user',
+            isProActive: isProfileProActive(prof),
+            proDailyLimit: normalizeNonNegativeLimit(prof.pro_daily_limit),
+          };
+        }
       }
-      return 'user';
+      return { userId: userData.id, role: 'user', isProActive: false, proDailyLimit: null };
     } catch {
-      return null;
+      return empty;
     }
   }
 
   if (token.startsWith('mock-access-token-')) {
+    const userId = token.slice('mock-access-token-'.length).trim() || null;
     const rawCode = req.headers['x-admin-code'];
     const adminCodeHeader = Array.isArray(rawCode) ? rawCode[0] : rawCode;
     const configuredAdminCode = (process.env.ADMIN_ACCESS_CODE || 'EDU-ADMIN-2026').trim();
@@ -262,10 +296,15 @@ async function resolveCallerRole(req: IncomingMessage): Promise<string | null> {
       typeof adminCodeHeader === 'string' &&
       configuredAdminCode.length > 0 &&
       adminCodeHeader.trim() === configuredAdminCode;
-    if (token === 'mock-access-token-user-admin-1' || hasValidAdminCode) return 'admin';
-    return 'user';
+    const role = userId === 'user-admin-1' || hasValidAdminCode ? 'admin' : 'user';
+    return {
+      userId,
+      role,
+      isProActive: role === 'admin',
+      proDailyLimit: null,
+    };
   }
-  return null;
+  return empty;
 }
 
 export async function getServerlessToolSettings(): Promise<AdminPlatformSettings> {
@@ -310,18 +349,47 @@ export async function assertToolEnabledForRequest(
   | { allowed: false; status: number; code: string; error: string }
 > {
   const settings = await getServerlessToolSettings();
-  if (!slug) return { allowed: true, settings };
-  if (!settings.disabledTools.includes(slug) && !settings.deletedTools?.includes(slug)) {
+  const toolCap = slug ? (settings.toolDailyLimits[slug] ?? null) : null;
+  const hasZeroDefault = settings.defaultDailyLimit === 0;
+  const hasZeroUserCap = Object.values(settings.userDailyLimits).some((v) => v === 0);
+  const needsZeroQuotaCheck = toolCap === 0 || hasZeroDefault || hasZeroUserCap;
+
+  const isDisabledOrDeleted =
+    Boolean(slug) &&
+    (settings.disabledTools.includes(slug!) || settings.deletedTools?.includes(slug!));
+
+  if (!isDisabledOrDeleted && !needsZeroQuotaCheck) {
     return { allowed: true, settings };
   }
-  const role = await resolveCallerRole(req);
-  if (canUserAccessTool(slug, settings, role)) {
-    return { allowed: true, settings };
+
+  const caller = await resolveCallerContext(req);
+
+  if (slug && !canUserAccessTool(slug, settings, caller.role)) {
+    return {
+      allowed: false,
+      status: 403,
+      code: 'TOOL_DISABLED',
+      error: 'This EDU tool is currently disabled by the administrator.',
+    };
   }
-  return {
-    allowed: false,
-    status: 403,
-    code: 'TOOL_DISABLED',
-    error: 'This AI tool is currently disabled by the administrator.',
-  };
+
+  if (caller.role !== 'admin') {
+    const userCap = caller.userId ? (settings.userDailyLimits[caller.userId] ?? null) : null;
+    const zeroBlocked =
+      toolCap === 0 ||
+      userCap === 0 ||
+      caller.proDailyLimit === 0 ||
+      (!caller.isProActive && toolCap === null && userCap === null && settings.defaultDailyLimit === 0);
+
+    if (zeroBlocked) {
+      return {
+        allowed: false,
+        status: 429,
+        code: 'DAILY_LIMIT_REACHED',
+        error: 'Daily usage limit (0) reached for today.',
+      };
+    }
+  }
+
+  return { allowed: true, settings };
 }

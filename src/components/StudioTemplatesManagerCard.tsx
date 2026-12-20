@@ -534,7 +534,7 @@ export default function StudioTemplatesManagerCard({
 
         <div className="md:col-span-4">
           <label htmlFor="studio-tpl-desc" className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-            {isKm ? 'ការពិពណ៌នាម៉ូដ (AI Style Note)' : 'Fashion Description (Optional)'}
+            {isKm ? 'ការពិពណ៌នាម៉ូដ (EDU Style Note)' : 'Fashion Description (Optional)'}
           </label>
           <input
             id="studio-tpl-desc"

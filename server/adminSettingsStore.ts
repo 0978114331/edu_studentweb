@@ -337,15 +337,23 @@ export function checkAndConsumeServerQuota(params: {
 
   const userKey = caller.userId;
   if (!userKey) {
-    // Unauthenticated preview guests: check tool/default limits only via frontend usage logs, do not lock on null userId unless explicitly desired
+    const guestQuota = getEffectiveDailyQuota({
+      profile: null,
+      adminDefaultLimit: settings.defaultDailyLimit,
+      adminToolLimit: slug ? (settings.toolDailyLimits[slug] ?? null) : null,
+      usedToday: 0,
+    });
+    if (guestQuota.hasConfiguredLimit && guestQuota.reachedLimit) {
+      return {
+        allowed: false,
+        status: 429,
+        code: 'DAILY_LIMIT_REACHED',
+        error: `Daily usage limit (${guestQuota.limit}) reached for today.`,
+      };
+    }
     return {
       allowed: true,
-      quota: getEffectiveDailyQuota({
-        profile: null,
-        adminDefaultLimit: settings.defaultDailyLimit,
-        adminToolLimit: slug ? (settings.toolDailyLimits[slug] ?? null) : null,
-        usedToday: 0,
-      }),
+      quota: guestQuota,
     };
   }
 

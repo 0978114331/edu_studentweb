@@ -160,10 +160,10 @@ export default function InvoiceModal({
                 </div>
                 <div className="min-w-0">
                   <div className="text-base sm:text-lg font-extrabold tracking-tight text-slate-900">
-                    EDU AI Platform
+                    EDU Platform
                   </div>
                   <div className="text-xs text-slate-500 font-medium">
-                    {isKm ? 'ស្ទូឌីយោរៀនសូត្រ និងឧបករណ៍ AI ឆ្លាតវៃ' : 'Smart Learning & AI Studio · Cambodia'}
+                    {isKm ? 'ស្ទូឌីយោរៀនសូត្រ និងឧបករណ៍ EDU ឆ្លាតវៃ' : 'Smart Learning & EDU Studio · Cambodia'}
                   </div>
                 </div>
               </div>

@@ -75,12 +75,12 @@ function normalizeToolAiEngines(raw: unknown): Record<string, ToolAiEngineSettin
   return result;
 }
 
-function normalizePositiveLimit(value: unknown): number | null {
+function normalizeNonNegativeLimit(value: unknown): number | null {
   if (value === null || value === undefined || value === '') return null;
   const num = typeof value === 'number' ? value : Number(value);
   if (!Number.isFinite(num)) return null;
   const floored = Math.floor(num);
-  return floored > 0 ? floored : null;
+  return floored >= 0 ? floored : null;
 }
 
 function normalizeLimitRecord(raw: unknown): Record<string, number | null> {
@@ -89,7 +89,7 @@ function normalizeLimitRecord(raw: unknown): Record<string, number | null> {
   for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
     const cleanKey = key.trim();
     if (!cleanKey) continue;
-    const limit = normalizePositiveLimit(value);
+    const limit = normalizeNonNegativeLimit(value);
     if (limit !== null) {
       result[cleanKey] = limit;
     }
@@ -126,7 +126,7 @@ export function normalizeAdminToolSettings(raw: unknown): AdminPlatformSettings 
     disabledTools: normalizeSlugList(obj.disabledTools),
     deletedTools: normalizeSlugList(obj.deletedTools),
     homeToolSlugs: Array.isArray(obj.homeToolSlugs) ? normalizeSlugList(obj.homeToolSlugs) : null,
-    defaultDailyLimit: normalizePositiveLimit(obj.defaultDailyLimit),
+    defaultDailyLimit: normalizeNonNegativeLimit(obj.defaultDailyLimit),
     toolDailyLimits: normalizeLimitRecord(obj.toolDailyLimits),
     userDailyLimits: normalizeLimitRecord(obj.userDailyLimits),
     enabledEngines: normalizeEnabledEngines(obj.enabledEngines),

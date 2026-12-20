@@ -640,13 +640,17 @@ export default function ToolDetailPage() {
     });
     if (quota.reachedLimit) {
       setError(
-        quota.isAdminCappedPro
+        quota.limit === 0
           ? isKm
-            ? `គណនី Pro របស់អ្នកបានដល់កម្រិតប្រើប្រាស់ប្រចាំថ្ងៃ (${quota.limit} ដង) ដែល Admin បានកំណត់។`
-            : `Your Pro account reached its daily admin cap (${quota.limit} runs).`
-          : isKm
-            ? 'អ្នកបានប្រើប្រាស់អស់ដែនកំណត់ប្រចាំថ្ងៃហើយ។ សូមអាប់គ្រេតទៅ Pro ដើម្បីប្រើមិនកំណត់។'
-            : 'You have reached your daily free limit for this tool. Upgrade to Pro for unlimited usage.'
+            ? 'មុខងារ ឬគណនីនេះត្រូវបានកំណត់ 0 ដង (បិទការប្រើប្រាស់) ដោយ Admin។'
+            : 'Access to this tool has been set to 0 runs (blocked) by the administrator.'
+          : quota.isAdminCappedPro
+            ? isKm
+              ? `គណនី Pro របស់អ្នកបានដល់កម្រិតប្រើប្រាស់ប្រចាំថ្ងៃ (${quota.limit} ដង) ដែល Admin បានកំណត់។`
+              : `Your Pro account reached its daily admin cap (${quota.limit} runs).`
+            : isKm
+              ? 'អ្នកបានប្រើប្រាស់អស់ដែនកំណត់ប្រចាំថ្ងៃហើយ។ សូមអាប់គ្រេតទៅ Pro ដើម្បីប្រើមិនកំណត់។'
+              : 'You have reached your daily free limit for this tool. Upgrade to Pro for unlimited usage.'
       );
       return null;
     }
@@ -803,7 +807,7 @@ export default function ToolDetailPage() {
         if (!receivedAnyText) {
           setMessages(nextHistory);
         }
-        const raw = err instanceof Error ? err.message : 'Unable to reach AI service.';
+        const raw = err instanceof Error ? err.message : 'Unable to reach EDU service.';
         setError(formatFriendlyAiError(raw, isKm, err));
         setLastFailedTurn({ prompt: content, attachments: attached });
       }
@@ -939,7 +943,7 @@ export default function ToolDetailPage() {
       const result = await downloadImageFile({
         url: imageUrl,
         filename,
-        title: tool?.name || 'EDU AI Image',
+        title: tool?.name || 'EDU Image',
       });
       if (!result.ok || result.method === 'preview-modal') {
         setSavePreviewModal({ url: result.previewDataUrl, filename: result.filename });
@@ -1081,8 +1085,8 @@ export default function ToolDetailPage() {
     setVoiceDraft((prev) => ({ ...prev, timestampLabel: stamp }));
     setVoiceProgressText(
       isKm
-        ? 'កំពុងបង្កើតសេចក្តីសង្ខេប និងរបាយការណ៍ប្រជុំ AI...'
-        : 'Generating structured AI meeting summary & report...'
+        ? 'កំពុងបង្កើតសេចក្តីសង្ខេប និងរបាយការណ៍ប្រជុំ EDU...'
+        : 'Generating structured EDU meeting summary & report...'
     );
 
     const prompt =
@@ -1172,11 +1176,37 @@ export default function ToolDetailPage() {
     }
   }
 
+  function ensureVoiceToolQuotaAllowed(): boolean {
+    if (!tool) return false;
+    const quota = getEffectiveDailyQuota({
+      profile,
+      ...getQuotaParamsForTool(tool.slug),
+      toolLimitFree: null,
+      usedToday: usageToday,
+    });
+    if (!quota.reachedLimit) return true;
+    setError(
+      quota.limit === 0
+        ? isKm
+          ? 'មុខងារ ឬគណនីនេះត្រូវបានកំណត់ 0 ដង (បិទការប្រើប្រាស់) ដោយ Admin។'
+          : 'Access to this tool has been set to 0 runs (blocked) by the administrator.'
+        : quota.isAdminCappedPro
+          ? isKm
+            ? `គណនី Pro របស់អ្នកបានដល់កម្រិតប្រើប្រាស់ប្រចាំថ្ងៃ (${quota.limit} ដង) ដែល Admin បានកំណត់។`
+            : `Your Pro account reached its daily admin cap (${quota.limit} runs).`
+          : isKm
+            ? 'អ្នកបានប្រើប្រាស់អស់ដែនកំណត់ប្រចាំថ្ងៃហើយ។ សូមអាប់គ្រេតទៅ Pro ដើម្បីប្រើមិនកំណត់។'
+            : 'You have reached your daily free limit for this tool. Upgrade to Pro for unlimited usage.'
+    );
+    return false;
+  }
+
   async function handleTranscribeAudioOnlyClick() {
     if (!session?.user) {
       navigate('/login', { state: { from: '/tools/ai-voice-report' } });
       return;
     }
+    if (!ensureVoiceToolQuotaAllowed()) return;
     const blob = savedAudioBlobRef.current;
     if (!blob) return;
     await transcribeBlobOnly(blob, voiceDraftRef.current.audioMimeType || blob.type || 'audio/wav');
@@ -1187,6 +1217,7 @@ export default function ToolDetailPage() {
       navigate('/login', { state: { from: '/tools/ai-voice-report' } });
       return;
     }
+    if (!ensureVoiceToolQuotaAllowed()) return;
     let transcriptText = voiceDraftRef.current.transcript.trim();
     if (!transcriptText && savedAudioBlobRef.current) {
       transcriptText = await transcribeBlobOnly(
@@ -1470,6 +1501,7 @@ export default function ToolDetailPage() {
       navigate('/login', { state: { from: '/tools/ai-voice-report' } });
       return;
     }
+    if (!ensureVoiceToolQuotaAllowed()) return;
     if (voiceRecording || voiceProcessing || running) return;
     if (
       typeof navigator === 'undefined' ||
@@ -1763,6 +1795,7 @@ export default function ToolDetailPage() {
       navigate('/login', { state: { from: '/tools/ai-voice-report' } });
       return;
     }
+    if (!ensureVoiceToolQuotaAllowed()) return;
     if (file.size > MAX_VOICE_FILE_BYTES) {
       setError(
         isKm
@@ -1796,7 +1829,7 @@ export default function ToolDetailPage() {
     });
     showVoiceStatus(
       isKm
-        ? 'បានរក្សាទុកឯកសារសំឡេង! ចុច "បំប្លែងសំឡេងជាអក្សរ" ឬ "កែឯកសារ / បង្កើតសង្ខេប AI" នៅពេលរួចរាល់។'
+        ? 'បានរក្សាទុកឯកសារសំឡេង! ចុច "បំប្លែងសំឡេងជាអក្សរ" ឬ "កែឯកសារ / បង្កើតសង្ខេប EDU" នៅពេលរួចរាល់។'
         : 'Audio saved to History! Click "Transcribe Audio" or "Edit Document / Generate Summary" whenever ready.'
     );
   }
@@ -2005,12 +2038,12 @@ export default function ToolDetailPage() {
             <Lock className="w-7 h-7" />
           </div>
           <h1 className="text-xl font-extrabold text-slate-900 dark:text-slate-100">
-            {isKm ? 'ឧបករណ៍នេះត្រូវបានបិទជាបណ្តោះអាសន្ន' : 'AI Tool Currently Unavailable'}
+            {isKm ? 'ឧបករណ៍នេះត្រូវបានបិទជាបណ្តោះអាសន្ន' : 'EDU Tool Currently Unavailable'}
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-2">
             {isKm
-              ? 'អ្នកគ្រប់គ្រងប្រព័ន្ធបានផ្អាកដំណើរការឧបករណ៍នេះជាបណ្តោះអាសន្ន។ សូមជ្រើសរើសឧបករណ៍ AI ផ្សេងទៀត។'
-              : 'This AI tool has been temporarily disabled by the administrator.'}
+              ? 'អ្នកគ្រប់គ្រងប្រព័ន្ធបានផ្អាកដំណើរការឧបករណ៍នេះជាបណ្តោះអាសន្ន។ សូមជ្រើសរើសឧបករណ៍ EDU ផ្សេងទៀត។'
+              : 'This EDU tool has been temporarily disabled by the administrator.'}
           </p>
           <Link to="/tools" className="btn-primary mt-6 inline-flex text-sm">
             {t('tool.backToTools')}
@@ -2039,7 +2072,6 @@ export default function ToolDetailPage() {
   const isPresentationTool = tool.slug === 'ai-presentation';
   const isMathTool = tool.slug === 'ai-math-solver';
   const isVoiceReportTool = tool.slug === 'ai-voice-report';
-  const isOpenAiPrimary = isImageTool || isPresentationTool || isMathTool;
 
   return (
     <div
@@ -2050,7 +2082,7 @@ export default function ToolDetailPage() {
       }}
       onDragLeave={() => setIsDragging(false)}
       onDrop={handleDrop}
-      className={`fixed inset-x-0 top-14 md:static md:mt-16 flex flex-col h-[calc(100dvh-3.5rem)] md:h-[calc(100dvh-4rem)] bg-white dark:bg-slate-950 overflow-hidden transition-colors ${
+      className={`fixed inset-x-0 top-[calc(3.5rem+env(safe-area-inset-top,0px))] md:static md:mt-[calc(4rem+env(safe-area-inset-top,0px))] flex flex-col h-[calc(100dvh-3.5rem-env(safe-area-inset-top,0px))] md:h-[calc(100dvh-4rem-env(safe-area-inset-top,0px))] bg-white dark:bg-slate-950 overflow-hidden transition-colors ${
         isDragging ? 'bg-brand-50/40 dark:bg-brand-950/20' : ''
       }`}
     >
@@ -2200,7 +2232,7 @@ export default function ToolDetailPage() {
                       <span className="text-slate-600 dark:text-slate-300">
                         {isKm
                           ? 'សូមចូលគណនីដើម្បីប្រើប្រាស់ និងរក្សាទុកចំនួនដងប្រចាំថ្ងៃរបស់អ្នក។'
-                          : 'Sign in to run this AI tool and track your daily usage.'}
+                          : 'Sign in to run this EDU tool and track your daily usage.'}
                       </span>
                       <Link
                         to="/login"
@@ -2210,6 +2242,27 @@ export default function ToolDetailPage() {
                       >
                         {t('nav.signin')}
                       </Link>
+                    </div>
+                  )}
+                  {limitReached && (
+                    <div
+                      data-testid="voice-report-limit-banner"
+                      className="mb-3 flex items-center justify-between gap-3 rounded-2xl border border-rose-200 dark:border-rose-800/60 bg-rose-50/90 dark:bg-rose-950/40 px-4 py-2.5 text-xs sm:text-sm"
+                    >
+                      <span className="text-rose-700 dark:text-rose-200 font-medium">
+                        {effectiveLimit === 0
+                          ? isKm
+                            ? 'មុខងារ ឬគណនីនេះត្រូវបានកំណត់ 0 ដង (បិទការប្រើប្រាស់) ដោយ Admin។'
+                            : 'Access to this tool has been set to 0 runs (blocked) by the administrator.'
+                          : isKm
+                            ? 'អ្នកបានប្រើអស់ដែនកំណត់ថ្ងៃនេះហើយ។ អាប់គ្រេតទៅ Pro ដើម្បីប្រើមិនកំណត់!'
+                            : 'Daily free limit reached. Upgrade to Pro for unlimited runs.'}
+                      </span>
+                      {effectiveLimit > 0 && (
+                        <Link to="/pricing" className="btn-primary !py-1.5 !px-3.5 text-xs whitespace-nowrap shrink-0">
+                          <Lock className="w-3.5 h-3.5" /> {t('tool.upgradeToPro')}
+                        </Link>
+                      )}
                     </div>
                   )}
                   <VoiceReportWorkspace
@@ -2426,7 +2479,7 @@ export default function ToolDetailPage() {
 
                 <div className="flex-1 min-w-0 w-full max-w-full overflow-hidden">
                   {isEmptyStreaming ? (
-                    <div className="flex gap-1.5 py-2.5" aria-label="AI is generating">
+                    <div className="flex gap-1.5 py-2.5" aria-label="EDU is generating">
                       <span className="w-2 h-2 rounded-full bg-brand-400 animate-bounce" style={{ animationDelay: '0ms' }} />
                       <span className="w-2 h-2 rounded-full bg-brand-400 animate-bounce" style={{ animationDelay: '150ms' }} />
                       <span className="w-2 h-2 rounded-full bg-brand-400 animate-bounce" style={{ animationDelay: '300ms' }} />
@@ -2584,13 +2637,7 @@ export default function ToolDetailPage() {
 
                           {!isVoiceReportTool && (m.enginesUsed?.length || m.engine) && (
                             <span className="text-[11px] font-medium text-slate-400 px-2 py-0.5">
-                              {m.enginesUsed && m.enginesUsed.length > 0
-                                ? m.enginesUsed.map((e) => e.toUpperCase()).join(' → ')
-                                : m.engine === 'openai'
-                                  ? `OpenAI${m.model ? ` · ${m.model}` : ''}`
-                                  : m.engine === 'claude'
-                                    ? `Claude${m.model ? ` · ${m.model}` : ''}`
-                                    : `Gemini${m.model ? ` · ${m.model}` : ''}`}
+                              EDU Smart
                             </span>
                           )}
                         </div>
@@ -2638,14 +2685,14 @@ export default function ToolDetailPage() {
 
       {/* Floating Gemini-Style Bottom Composer (hidden on clean Voice Studio unless follow-up messages exist) */}
       {(!isVoiceReportTool || messages.length > 0) && (
-        <div className="shrink-0 bg-white/95 dark:bg-slate-950/95 border-t border-slate-200/70 dark:border-slate-800/70 pt-2 pb-2.5 sm:pb-3.5 px-3.5 sm:px-4">
+        <div className="shrink-0 bg-white/95 dark:bg-slate-950/95 border-t border-slate-200/70 dark:border-slate-800/70 pt-2 pb-[max(0.625rem,env(safe-area-inset-bottom,0px))] sm:pb-3.5 px-3.5 sm:px-4">
           <div className="max-w-3xl mx-auto">
             {!session && (
               <div className="mb-2.5 flex items-center justify-between gap-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 px-4 py-2.5 text-xs sm:text-sm">
                 <span className="text-slate-600 dark:text-slate-300">
                   {isKm
                     ? 'សូមចូលគណនីដើម្បីប្រើប្រាស់ និងរក្សាទុកចំនួនដងប្រចាំថ្ងៃរបស់អ្នក។'
-                    : 'Sign in to run this AI tool and track your daily usage.'}
+                    : 'Sign in to run this EDU tool and track your daily usage.'}
                 </span>
                 <Link
                   to="/login"
@@ -2660,22 +2707,28 @@ export default function ToolDetailPage() {
             {limitReached && (
               <div className="mb-2.5 flex items-center justify-between gap-3 rounded-2xl border border-brand-200 dark:border-brand-800/60 bg-brand-50/90 dark:bg-brand-950/40 px-4 py-2.5 text-xs sm:text-sm">
                 <span className="text-brand-800 dark:text-brand-200">
-                  {isKm
-                    ? 'អ្នកបានប្រើអស់ដែនកំណត់ថ្ងៃនេះហើយ។ អាប់គ្រេតទៅ Pro ដើម្បីប្រើមិនកំណត់!'
-                    : 'Daily free limit reached. Upgrade to Pro for unlimited runs.'}
+                  {effectiveLimit === 0
+                    ? isKm
+                      ? 'មុខងារ ឬគណនីនេះត្រូវបានកំណត់ 0 ដង (បិទការប្រើប្រាស់) ដោយ Admin។'
+                      : 'Access to this tool has been set to 0 runs (blocked) by the administrator.'
+                    : isKm
+                      ? 'អ្នកបានប្រើអស់ដែនកំណត់ថ្ងៃនេះហើយ។ អាប់គ្រេតទៅ Pro ដើម្បីប្រើមិនកំណត់!'
+                      : 'Daily free limit reached. Upgrade to Pro for unlimited runs.'}
                 </span>
-                {tool.is_pro && Number(tool.price) > 0 && !hasPurchased ? (
-                  <button
-                    type="button"
-                    onClick={() => setShowPayment(true)}
-                    className="btn-accent !py-1.5 !px-3.5 text-xs whitespace-nowrap shrink-0"
-                  >
-                    <ShoppingCart className="w-3.5 h-3.5" /> ${Number(tool.price).toFixed(2)}
-                  </button>
-                ) : (
-                  <Link to="/pricing" className="btn-primary !py-1.5 !px-3.5 text-xs whitespace-nowrap shrink-0">
-                    <Lock className="w-3.5 h-3.5" /> {t('tool.upgradeToPro')}
-                  </Link>
+                {effectiveLimit > 0 && (
+                  tool.is_pro && Number(tool.price) > 0 && !hasPurchased ? (
+                    <button
+                      type="button"
+                      onClick={() => setShowPayment(true)}
+                      className="btn-accent !py-1.5 !px-3.5 text-xs whitespace-nowrap shrink-0"
+                    >
+                      <ShoppingCart className="w-3.5 h-3.5" /> ${Number(tool.price).toFixed(2)}
+                    </button>
+                  ) : (
+                    <Link to="/pricing" className="btn-primary !py-1.5 !px-3.5 text-xs whitespace-nowrap shrink-0">
+                      <Lock className="w-3.5 h-3.5" /> {t('tool.upgradeToPro')}
+                    </Link>
+                  )
                 )}
               </div>
             )}
@@ -2783,12 +2836,12 @@ export default function ToolDetailPage() {
               placeholder={
                 isImageTool
                   ? isKm
-                    ? 'ពិពណ៌នារូបភាព ឬឡូហ្គោដែលអ្នកចង់បង្កើត (OpenAI Image)...'
-                    : 'Describe the image or logo you want OpenAI to generate...'
+                    ? 'ពិពណ៌នារូបភាព ឬឡូហ្គោដែលអ្នកចង់បង្កើត (EDU Image)...'
+                    : 'Describe the image or logo you want EDU to generate...'
                   : isVoiceReportTool
                     ? isKm
-                      ? 'សួរ AI បន្ថែម ឬសុំកែសម្រួលរបាយការណ៍នៅទីនេះ...'
-                      : 'Ask AI to refine, translate, or expand this meeting report...'
+                      ? 'សួរ EDU បន្ថែម ឬសុំកែសម្រួលរបាយការណ៍នៅទីនេះ...'
+                      : 'Ask EDU to refine, translate, or expand this meeting report...'
                     : isKm
                       ? 'សួរ និយាយជាសំឡេង ឬភ្ជាប់រូបភាព/ឯកសារនៅទីនេះ...'
                       : 'Ask anything, use voice input, or drop an image / PDF...'
@@ -2837,13 +2890,9 @@ export default function ToolDetailPage() {
                     ? isKm
                       ? 'របាយការណ៍ប្រជុំស្វ័យប្រវត្តិ · Enter ផ្ញើ'
                       : 'Meeting Voice Report · Enter to send'
-                    : isOpenAiPrimary
-                      ? isKm
-                        ? 'OpenAI Engine · Enter ផ្ញើ'
-                        : 'OpenAI Engine · Enter to send'
-                      : isKm
-                        ? 'Gemini Engine · Enter ផ្ញើ'
-                        : 'Gemini Engine · Enter to send'}
+                    : isKm
+                      ? 'EDU Engine · Enter ផ្ញើ'
+                      : 'EDU Engine · Enter to send'}
                 </span>
               </div>
 
@@ -3105,8 +3154,8 @@ export default function ToolDetailPage() {
                       ? translateTool(matched, lang).name
                       : item.toolSlug === 'ai-tutor'
                         ? isKm
-                          ? 'គ្រូជំនួយ AI ទូទៅ'
-                          : 'AI Tutor Chat'
+                          ? 'គ្រូជំនួយ EDU ទូទៅ'
+                          : 'EDU Tutor Chat'
                         : item.toolSlug;
                     const lastMsg = item.messages[item.messages.length - 1]?.content ?? '';
                     const isCurrent = item.toolSlug === slug;

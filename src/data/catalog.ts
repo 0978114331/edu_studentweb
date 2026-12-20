@@ -84,24 +84,24 @@ export function getToolIcon(name: string): LucideIcon {
 }
 
 export const TOOL_CATALOG: ToolMeta[] = [
-  { name: 'AI Writing', slug: 'ai-writing', description: 'Generate essays, articles, and creative content with AI.', icon: 'PenLine', category: 'Writing', is_pro: false, usage_limit_free: 10 },
-  { name: 'AI Translator', slug: 'ai-translator', description: 'Translate text between dozens of languages instantly.', icon: 'Languages', category: 'Language', is_pro: false, usage_limit_free: 15 },
-  { name: 'AI Grammar Checker', slug: 'ai-grammar-checker', description: 'Fix grammar, spelling, and style in your writing.', icon: 'SpellCheck', category: 'Writing', is_pro: false, usage_limit_free: 10 },
-  { name: 'AI PDF Reader', slug: 'ai-pdf-reader', description: 'Extract and understand content from PDF documents.', icon: 'FileText', category: 'Documents', is_pro: true, usage_limit_free: 3 },
-  { name: 'AI Document Summarizer', slug: 'ai-doc-summarizer', description: 'Summarize long documents into key points.', icon: 'ScrollText', category: 'Documents', is_pro: true, usage_limit_free: 3 },
-  { name: 'AI Image Generator', slug: 'ai-image-generator', description: 'Create stunning images from text prompts.', icon: 'Image', category: 'Creative', is_pro: true, usage_limit_free: 2 },
-  { name: 'AI Logo Generator', slug: 'ai-logo-generator', description: 'Design professional logos in seconds.', icon: 'Palette', category: 'Creative', is_pro: true, usage_limit_free: 2 },
-  { name: 'AI Presentation Generator', slug: 'ai-presentation', description: 'Build slide decks from a topic outline.', icon: 'Presentation', category: 'Creative', is_pro: true, usage_limit_free: 2 },
-  { name: 'AI Resume Builder', slug: 'ai-resume-builder', description: 'Craft a polished resume with AI guidance.', icon: 'Briefcase', category: 'Career', is_pro: false, usage_limit_free: 5 },
-  { name: 'AI Programming Assistant', slug: 'ai-programming', description: 'Get help writing and debugging code.', icon: 'Code2', category: 'Coding', is_pro: false, usage_limit_free: 10 },
-  { name: 'AI Coding Helper', slug: 'ai-coding-helper', description: 'Explain snippets and suggest improvements.', icon: 'Braces', category: 'Coding', is_pro: false, usage_limit_free: 10 },
-  { name: 'AI Chat Assistant', slug: 'ai-chat', description: 'Conversational AI for any question.', icon: 'MessageSquare', category: 'Assistant', is_pro: false, usage_limit_free: 20 },
-  { name: 'AI Research Assistant', slug: 'ai-research', description: 'Find and organize research sources.', icon: 'Search', category: 'Research', is_pro: true, usage_limit_free: 3 },
-  { name: 'AI Math Solver', slug: 'ai-math-solver', description: 'Solve equations and explain steps.', icon: 'Calculator', category: 'Study', is_pro: false, usage_limit_free: 10 },
-  { name: 'AI Quiz Generator', slug: 'ai-quiz-generator', description: 'Create quizzes from any topic.', icon: 'ListChecks', category: 'Study', is_pro: false, usage_limit_free: 8 },
-  { name: 'AI Flashcard Generator', slug: 'ai-flashcards', description: 'Turn notes into study flashcards.', icon: 'Layers', category: 'Study', is_pro: false, usage_limit_free: 8 },
-  { name: 'AI Voice Report Summarizer', slug: 'ai-voice-report', description: 'Record or upload voice audio to transcribe and summarize into clean structured reports.', icon: 'Mic', category: 'Audio', is_pro: false, usage_limit_free: 10 },
-  { name: '4x6 AI Photo Studio', slug: 'photo-studio', description: 'Create 4x6 ID photos with AI background removal, outfits, eyeglasses, and print sheets.', icon: 'Camera', category: 'Photo', is_pro: false, usage_limit_free: 5 },
+  { name: 'EDU Writing', slug: 'ai-writing', description: 'Generate essays, articles, and creative content with EDU.', icon: 'PenLine', category: 'Writing', is_pro: false, usage_limit_free: 10 },
+  { name: 'EDU Translator', slug: 'ai-translator', description: 'Translate text between dozens of languages instantly.', icon: 'Languages', category: 'Language', is_pro: false, usage_limit_free: 15 },
+  { name: 'EDU Grammar Checker', slug: 'ai-grammar-checker', description: 'Fix grammar, spelling, and style in your writing.', icon: 'SpellCheck', category: 'Writing', is_pro: false, usage_limit_free: 10 },
+  { name: 'EDU PDF Reader', slug: 'ai-pdf-reader', description: 'Extract and understand content from PDF documents.', icon: 'FileText', category: 'Documents', is_pro: true, usage_limit_free: 3 },
+  { name: 'EDU Document Summarizer', slug: 'ai-doc-summarizer', description: 'Summarize long documents into key points.', icon: 'ScrollText', category: 'Documents', is_pro: true, usage_limit_free: 3 },
+  { name: 'EDU Image Studio', slug: 'ai-image-generator', description: 'Create stunning images from text prompts.', icon: 'Image', category: 'Creative', is_pro: true, usage_limit_free: 2 },
+  { name: 'EDU Logo Designer', slug: 'ai-logo-generator', description: 'Design professional logos in seconds.', icon: 'Palette', category: 'Creative', is_pro: true, usage_limit_free: 2 },
+  { name: 'EDU Presentation Builder', slug: 'ai-presentation', description: 'Build slide decks from a topic outline.', icon: 'Presentation', category: 'Creative', is_pro: true, usage_limit_free: 2 },
+  { name: 'EDU Resume Builder', slug: 'ai-resume-builder', description: 'Craft a polished resume with EDU guidance.', icon: 'Briefcase', category: 'Career', is_pro: false, usage_limit_free: 5 },
+  { name: 'EDU Programming Assistant', slug: 'ai-programming', description: 'Get help writing and debugging code.', icon: 'Code2', category: 'Coding', is_pro: false, usage_limit_free: 10 },
+  { name: 'EDU Coding Helper', slug: 'ai-coding-helper', description: 'Explain snippets and suggest improvements.', icon: 'Braces', category: 'Coding', is_pro: false, usage_limit_free: 10 },
+  { name: 'EDU Chat Assistant', slug: 'ai-chat', description: 'Smart EDU chat for any study question.', icon: 'MessageSquare', category: 'Assistant', is_pro: false, usage_limit_free: 20 },
+  { name: 'EDU Research Assistant', slug: 'ai-research', description: 'Find and organize research sources.', icon: 'Search', category: 'Research', is_pro: true, usage_limit_free: 3 },
+  { name: 'EDU Math Solver', slug: 'ai-math-solver', description: 'Solve equations and explain steps.', icon: 'Calculator', category: 'Study', is_pro: false, usage_limit_free: 10 },
+  { name: 'EDU Quiz Generator', slug: 'ai-quiz-generator', description: 'Create quizzes from any topic.', icon: 'ListChecks', category: 'Study', is_pro: false, usage_limit_free: 8 },
+  { name: 'EDU Flashcard Generator', slug: 'ai-flashcards', description: 'Turn notes into study flashcards.', icon: 'Layers', category: 'Study', is_pro: false, usage_limit_free: 8 },
+  { name: 'EDU Voice Report Summarizer', slug: 'ai-voice-report', description: 'Record or upload voice audio to transcribe and summarize into clean structured reports.', icon: 'Mic', category: 'Audio', is_pro: false, usage_limit_free: 10 },
+  { name: '4x6 EDU Photo Studio', slug: 'photo-studio', description: 'Create 4x6 ID photos with smart background removal, outfits, eyeglasses, and print sheets.', icon: 'Camera', category: 'Photo', is_pro: false, usage_limit_free: 5 },
 ];
 
 export interface ResourceMeta {
@@ -144,9 +144,9 @@ export interface Testimonial {
 export const TESTIMONIALS: Testimonial[] = [
   {
     name: 'Kean Sinuon',
-    role: 'IT Student · Full-Stack & AI',
+    role: 'IT Student · Full-Stack & Cloud',
     avatar: '',
-    text: 'Architecting fast learning tools, student workflows, and seamless AI study assistants.',
+    text: 'Architecting fast learning tools, student workflows, and seamless EDU study assistants.',
   },
   {
     name: 'Mr. Ren Seang Houy',
@@ -158,7 +158,7 @@ export const TESTIMONIALS: Testimonial[] = [
     name: 'Mr. khouv Chvea',
     role: 'Computer Science Student · Lead Developer',
     avatar: '',
-    text: 'Building reliable core systems, AI integrations, and responsive platform architecture for EDU.',
+    text: 'Building reliable core systems, smart study integrations, and responsive platform architecture for EDU.',
   },
 ];
 
@@ -168,10 +168,10 @@ export interface FAQItem {
 }
 
 export const FAQS: FAQItem[] = [
-  { question: 'What is EDU?', answer: 'EDU is an all-in-one AI-powered education platform where students can learn, access educational resources, and use powerful AI tools.' },
-  { question: 'Is EDU free to use?', answer: 'Yes! The Free plan gives you limited daily AI usage and access to free educational content. Upgrade to Pro for unlimited usage and premium features.' },
-  { question: 'What is included in the Pro plan?', answer: 'Pro includes unlimited AI usage, premium tools and courses, faster responses, priority support, cloud history, and advanced features.' },
+  { question: 'What is EDU?', answer: 'EDU is an all-in-one smart education platform where students can learn, access educational resources, and use powerful EDU tools.' },
+  { question: 'Is EDU free to use?', answer: 'Yes! The Free plan gives you limited daily EDU usage and access to free educational content. Upgrade to Pro for unlimited usage and premium features.' },
+  { question: 'What is included in the Pro plan?', answer: 'Pro includes unlimited EDU usage, premium tools and courses, faster responses, priority support, cloud history, and advanced features.' },
   { question: 'Can I cancel my subscription anytime?', answer: 'Absolutely. You can cancel your Pro subscription at any time and continue using Free plan features.' },
-  { question: 'Do I need to create an account?', answer: 'Guests can browse tools and view resources. To use AI tools and save favorites, create a free account.' },
+  { question: 'Do I need to create an account?', answer: 'Guests can browse tools and view resources. To use EDU tools and save favorites, create a free account.' },
   { question: 'Which payment methods are supported?', answer: 'We support ABA Pay, KHQR, Visa/MasterCard, PayPal, and Stripe for secure upgrades.' },
 ];

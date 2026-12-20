@@ -99,11 +99,11 @@ export default function ResourceDetailPage() {
         ? '- រំលឹកគោលគំនិតសំខាន់ៗ និងនិយមន័យតាមជំហាន។'
         : '- Review foundational concepts and definitions step by step.',
       lang === 'km'
-        ? '- អនុវត្តលំហាត់ដោយប្រើ EDU AI Quiz Generator ឬ Flashcards។'
-        : '- Practice active recall using EDU AI Quiz Generator or Flashcards.',
+        ? '- អនុវត្តលំហាត់ដោយប្រើ EDU Quiz Generator ឬ Flashcards។'
+        : '- Practice active recall using EDU Quiz Generator or Flashcards.',
       lang === 'km'
-        ? '- សួរ EDU AI Tutor ដើម្បីទទួលបានឧទាហរណ៍បន្ថែមប្រសិនបើមានចម្ងល់។'
-        : '- Ask the EDU AI Tutor for extra worked examples if anything is unclear.',
+        ? '- សួរ EDU Tutor ដើម្បីទទួលបានឧទាហរណ៍បន្ថែមប្រសិនបើមានចម្ងល់។'
+        : '- Ask the EDU Tutor for extra worked examples if anything is unclear.',
     ].join('\n');
     await exportMarkdownAsPdf(tr.name, md);
   }
@@ -215,7 +215,7 @@ export default function ResourceDetailPage() {
                       className="btn-primary inline-flex items-center gap-2"
                     >
                       <Bot className="w-4 h-4" />
-                      {lang === 'km' ? 'រៀនជាមួយ AI Tutor' : 'Study with AI Tutor'}
+                      {lang === 'km' ? 'រៀនជាមួយ EDU Tutor' : 'Study with EDU Tutor'}
                     </Link>
                   </>
                 ) : (
@@ -251,13 +251,13 @@ export default function ResourceDetailPage() {
                       ? resource.type === 'video' || resource.type === 'tutorial'
                         ? lang === 'km'
                           ? 'ចុចប៊ូតុងខាងលើដើម្បីទស្សនាវីដេអូ ឬទាញយកសៀវភៅណែនាំ PDF។'
-                          : 'Click Open Resource to watch the tutorial, or study interactively with the AI Tutor.'
+                          : 'Click Open Resource to watch the tutorial, or study interactively with the EDU Tutor.'
                         : lang === 'km'
-                          ? 'ចុចប៊ូតុងខាងលើដើម្បីចូលប្រើឯកសារពេញ ឬសាកល្បងលំហាត់ជាមួយ AI Tutor។'
-                          : 'Open the resource file directly or generate practice questions with AI Tutor.'
+                          ? 'ចុចប៊ូតុងខាងលើដើម្បីចូលប្រើឯកសារពេញ ឬសាកល្បងលំហាត់ជាមួយ EDU Tutor។'
+                          : 'Open the resource file directly or generate practice questions with EDU Tutor.'
                       : lang === 'km'
-                        ? 'អ្នកអាចទាញយកសៀវភៅសង្ខេប PDF ឬសួរ AI Tutor ដើម្បីពន្យល់មេរៀននេះជាជំហានៗ។'
-                        : 'Download the printable Study Guide PDF or launch AI Tutor for step-by-step explanations and practice.'}
+                        ? 'អ្នកអាចទាញយកសៀវភៅសង្ខេប PDF ឬសួរ EDU Tutor ដើម្បីពន្យល់មេរៀននេះជាជំហានៗ។'
+                        : 'Download the printable Study Guide PDF or launch EDU Tutor for step-by-step explanations and practice.'}
                   </p>
                 </div>
               )}
