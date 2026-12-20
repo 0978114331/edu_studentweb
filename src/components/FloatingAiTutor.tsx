@@ -136,8 +136,8 @@ export default function FloatingAiTutor() {
     <button
       type="button"
       data-testid="floating-ai-tutor"
-      aria-label={isKm ? 'បើក EDU Tutor (អាចចាប់រំកិលបាន)' : 'Open EDU Tutor (draggable)'}
-      title={isKm ? 'ចុចដើម្បីបើក EDU Tutor ឬចាប់រំកិលទីតាំង' : 'Click to open EDU Tutor or drag to move'}
+      aria-label={isKm ? 'បើក AI Tutor (អាចចាប់រំកិលបាន)' : 'Open AI Tutor (draggable)'}
+      title={isKm ? 'ចុចដើម្បីបើក AI Tutor ឬចាប់រំកិលទីតាំង' : 'Click to open AI Tutor or drag to move'}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
@@ -158,7 +158,7 @@ export default function FloatingAiTutor() {
         <Bot className="w-4 h-4 text-white" />
       </span>
       <span className="text-xs font-extrabold tracking-tight whitespace-nowrap">
-        EDU Tutor
+        AI Tutor
       </span>
     </button>
   );

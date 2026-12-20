@@ -31,7 +31,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     root.style.colorScheme = isDark ? 'dark' : 'light';
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) {
-      metaTheme.setAttribute('content', isDark ? '#020617' : '#ffffff');
+      metaTheme.setAttribute('content', isDark ? '#111b2e' : '#ffffff');
     }
     localStorage.setItem('edu-theme', theme);
   }, [theme]);

@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useLang } from '@/context/LanguageContext';
+import { useTheme } from '@/context/ThemeContext';
 import { isSupabaseConfigured } from '@/lib/supabase';
 
 interface AuthShellProps {
@@ -52,6 +53,7 @@ export default function AuthPage({ mode }: AuthShellProps) {
     clearPasswordRecovery,
   } = useAuth();
   const { t, lang } = useLang();
+  const { theme } = useTheme();
   const navigate = useNavigate();
 
   const [email, setEmail] = useState('');
@@ -129,7 +131,7 @@ export default function AuthPage({ mode }: AuthShellProps) {
       });
       googleBtnHostRef.current.innerHTML = '';
       window.google.accounts.id.renderButton(googleBtnHostRef.current, {
-        theme: 'outline',
+        theme: theme === 'dark' ? 'filled_black' : 'outline',
         size: 'large',
         width: googleBtnHostRef.current.offsetWidth || 360,
         text: 'continue_with',
@@ -166,7 +168,7 @@ export default function AuthPage({ mode }: AuthShellProps) {
       cancelled = true;
       script.removeEventListener('load', mountGis);
     };
-  }, [useDirectGoogleGis, googleClientId, view, navigate, signInWithGoogleCredential, t, isKm]);
+  }, [useDirectGoogleGis, googleClientId, view, navigate, signInWithGoogleCredential, t, isKm, theme]);
 
   function switchAuthTab(nextMode: 'login' | 'signup') {
     setError(null);
@@ -201,8 +203,8 @@ export default function AuthPage({ mode }: AuthShellProps) {
       if (isInvalidCreds && isSupabaseConfigured && isDemoEmail) {
         setError(
           isKm
-            ? 'គណនីសាកល្បង (admin@edu.app / teacher@edu.app / student@edu.app) ប្រើបានតែក្នុង Demo Mode ប៉ុណ្ណោះ។ ឥឡូវនេះប្រព័ន្ធបានភ្ជាប់ Supabase ពិត — សូមចូលដោយប្រើអ៊ីមែល Supabase ពិតរបស់អ្នក ឬចុច "បន្តជាមួយ Google · EDU"។'
-            : 'Demo accounts (admin@edu.app / teacher@edu.app / student@edu.app) only work in offline Demo Mode. Live Supabase Auth is connected — please sign in with your real Supabase email and password, or click "Continue with Google · EDU".'
+            ? 'គណនីសាកល្បង (admin@edu.app / teacher@edu.app / student@edu.app) ប្រើបានតែក្នុង Demo Mode ប៉ុណ្ណោះ។ ឥឡូវនេះប្រព័ន្ធបានភ្ជាប់ Supabase ពិត — សូមចូលដោយប្រើអ៊ីមែល Supabase ពិតរបស់អ្នក ឬចុច "បន្តជាមួយ Google"។'
+            : 'Demo accounts (admin@edu.app / teacher@edu.app / student@edu.app) only work in offline Demo Mode. Live Supabase Auth is connected — please sign in with your real Supabase email and password, or click "Continue with Google".'
         );
       } else if (isInvalidCreds && !isSupabaseConfigured && isDemoEmail) {
         setError(
@@ -289,60 +291,64 @@ export default function AuthPage({ mode }: AuthShellProps) {
   }
 
   return (
-    <div className="pt-16 pb-24 lg:pb-10 min-h-screen flex items-center justify-center bg-white dark:bg-slate-950">
-      <div className="w-full max-w-5xl mx-auto px-4 sm:px-6 py-4 sm:py-8 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
-        {/* Left: Compact Desktop Brand Column (no duplicate card subtitle) */}
-        <div className="hidden lg:flex lg:col-span-6 flex-col justify-center">
-          <Link to="/" className="inline-flex items-center gap-2.5 font-extrabold text-xl mb-5 w-fit">
-            <img
-              src="/assets/aistudio/c27be6ea-8cd8-4d42-82c5-7d46549d0957_0d84879e.png"
-              alt={isKm ? 'និមិត្តសញ្ញា EDU' : 'EDU Logo'}
-              className="w-10 h-10 object-contain"
-            />
-            <span className="bg-gradient-to-r from-brand-600 to-accent-600 bg-clip-text text-transparent">
-              EDU
-            </span>
-          </Link>
-          <h2 className="text-3xl font-extrabold leading-tight tracking-tight text-slate-900 dark:text-white max-w-md">
-            {isSignup ? t('auth.signup.welcome') : t('auth.login.welcome')}
-          </h2>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-2.5 max-w-md leading-relaxed">
-            {t('hero.subtitle')}
-          </p>
-          <ul className="mt-6 space-y-2.5">
-            {[
-              t('stats.tools'),
-              t('feature.resources.title'),
-              t('dashboard.title'),
-              t('feature.secure.title'),
-            ].map((f) => (
-              <li key={f} className="flex items-center gap-2.5 text-sm text-slate-700 dark:text-slate-300">
-                <CheckCircle2 className="w-4 h-4 text-accent-500 shrink-0" />
-                <span>{f}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-
-        {/* Right: Compact Standard Auth Card */}
-        <div className="lg:col-span-6 w-full max-w-[420px] mx-auto">
-          <div className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-7 shadow-soft">
-            {/* Compact Mobile Brand Header */}
-            <div className="lg:hidden flex items-center justify-between mb-4">
-              <Link to="/" className="inline-flex items-center gap-2 font-extrabold text-lg">
-                <img
-                  src="/assets/aistudio/c27be6ea-8cd8-4d42-82c5-7d46549d0957_0d84879e.png"
-                  alt={isKm ? 'និមិត្តសញ្ញា EDU' : 'EDU Logo'}
-                  className="w-8 h-8 object-contain"
-                />
-                <span className="bg-gradient-to-r from-brand-600 to-accent-600 bg-clip-text text-transparent">
-                  EDU
+    <div className="pt-20 pb-24 lg:pb-12 min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 bg-[radial-gradient(ellipse_at_top_left,rgba(36,117,245,0.09),transparent_55%),radial-gradient(ellipse_at_bottom_right,rgba(13,148,136,0.07),transparent_50%)] dark:bg-[radial-gradient(ellipse_at_top_left,rgba(36,117,245,0.16),transparent_55%),radial-gradient(ellipse_at_bottom_right,rgba(13,148,136,0.12),transparent_50%)]">
+      <div className="w-full max-w-5xl mx-auto px-4 sm:px-6 py-4 sm:py-6">
+        <div className="grid grid-cols-1 lg:grid-cols-12 rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl shadow-slate-900/5 dark:shadow-black/25 overflow-hidden">
+          {/* Left: High-Contrast Royal EDU Brand Showcase */}
+          <div className="hidden lg:flex lg:col-span-5 flex-col justify-between p-9 xl:p-10 bg-gradient-to-br from-[#1b5de0] via-[#2475f5] to-[#0d9488] text-white relative overflow-hidden">
+            <div className="relative z-10">
+              <Link to="/" className="inline-flex items-center gap-3 font-extrabold text-xl mb-8 w-fit">
+                <span className="w-11 h-11 rounded-2xl bg-white/15 border border-white/25 grid place-items-center backdrop-blur-sm shadow-sm">
+                  <img
+                    src="/assets/aistudio/c27be6ea-8cd8-4d42-82c5-7d46549d0957_0d84879e.png"
+                    alt={isKm ? 'និមិត្តសញ្ញា EDUCATION' : 'EDUCATION Logo'}
+                    className="w-7 h-7 object-contain"
+                  />
                 </span>
+                <span className="tracking-tight text-white">EDUCATION</span>
               </Link>
-              <span className="text-xs font-medium text-slate-400">
-                {isKm ? 'គណនីសិក្សា EDU' : 'EDU Account'}
-              </span>
+              <h2 className="text-3xl font-extrabold leading-tight tracking-tight text-white text-balance">
+                {isSignup ? t('auth.signup.welcome') : t('auth.login.welcome')}
+              </h2>
+              <p className="text-sm text-blue-50/90 mt-3 leading-relaxed">
+                {t('hero.subtitle')}
+              </p>
             </div>
+
+            <ul className="relative z-10 mt-8 space-y-3 pt-6 border-t border-white/20">
+              {[
+                t('stats.tools'),
+                t('feature.resources.title'),
+                t('dashboard.title'),
+                t('feature.secure.title'),
+              ].map((f) => (
+                <li key={f} className="flex items-center gap-2.5 text-sm font-medium text-white/95">
+                  <CheckCircle2 className="w-4 h-4 text-teal-200 shrink-0" />
+                  <span>{f}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          {/* Right: Crisp Auth Form Surface */}
+          <div className="lg:col-span-7 p-6 sm:p-8 lg:p-10 bg-white dark:bg-slate-900">
+            <div className="w-full max-w-[420px] mx-auto">
+              {/* Compact Mobile Brand Header */}
+              <div className="lg:hidden flex items-center justify-between pb-4 mb-4 border-b border-slate-100 dark:border-slate-800">
+                <Link to="/" className="inline-flex items-center gap-2 font-extrabold text-lg">
+                  <img
+                    src="/assets/aistudio/c27be6ea-8cd8-4d42-82c5-7d46549d0957_0d84879e.png"
+                    alt={isKm ? 'និមិត្តសញ្ញា EDUCATION' : 'EDUCATION Logo'}
+                    className="w-8 h-8 object-contain"
+                  />
+                  <span className="bg-gradient-to-r from-brand-600 to-accent-600 bg-clip-text text-transparent">
+                    EDUCATION
+                  </span>
+                </Link>
+                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                  {isKm ? 'គណនីសិក្សា' : 'Student Account'}
+                </span>
+              </div>
 
             {view === 'forgot' && (
               <div>
@@ -360,7 +366,7 @@ export default function AuthPage({ mode }: AuthShellProps) {
                       type="email"
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
-                      className="input !pl-10 min-h-[44px]"
+                      className="input !pl-10 min-h-[44px] !bg-slate-50 dark:!bg-slate-800/80 border-slate-300 dark:border-slate-700 focus:!bg-white dark:focus:!bg-slate-800"
                       placeholder={t('contact.emailPlaceholder')}
                     />
                   </Field>
@@ -417,7 +423,7 @@ export default function AuthPage({ mode }: AuthShellProps) {
                       minLength={6}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      className="input !pl-10 !pr-11 min-h-[44px]"
+                      className="input !pl-10 !pr-11 min-h-[44px] !bg-slate-50 dark:!bg-slate-800/80 border-slate-300 dark:border-slate-700 focus:!bg-white dark:focus:!bg-slate-800"
                       placeholder="••••••••"
                     />
                     <button
@@ -437,7 +443,7 @@ export default function AuthPage({ mode }: AuthShellProps) {
                       minLength={6}
                       value={confirmPassword}
                       onChange={(e) => setConfirmPassword(e.target.value)}
-                      className="input !pl-10 min-h-[44px]"
+                      className="input !pl-10 min-h-[44px] !bg-slate-50 dark:!bg-slate-800/80 border-slate-300 dark:border-slate-700 focus:!bg-white dark:focus:!bg-slate-800"
                       placeholder="••••••••"
                     />
                   </Field>
@@ -480,7 +486,7 @@ export default function AuthPage({ mode }: AuthShellProps) {
                 <div
                   role="tablist"
                   aria-label={isKm ? 'ជ្រើសរើសការចូលឬចុះឈ្មោះ' : 'Authentication mode'}
-                  className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 dark:bg-slate-950 p-1 mb-4"
+                  className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 dark:bg-slate-800 p-1 mb-5"
                 >
                   <button
                     type="button"
@@ -530,7 +536,7 @@ export default function AuthPage({ mode }: AuthShellProps) {
                         autoComplete="name"
                         value={fullName}
                         onChange={(e) => setFullName(e.target.value)}
-                        className="input !pl-10 min-h-[44px]"
+                        className="input !pl-10 min-h-[44px] !bg-slate-50 dark:!bg-slate-800/80 border-slate-300 dark:border-slate-700 focus:!bg-white dark:focus:!bg-slate-800"
                         placeholder={t('auth.namePlaceholder')}
                       />
                     </Field>
@@ -543,7 +549,7 @@ export default function AuthPage({ mode }: AuthShellProps) {
                       autoComplete="email"
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
-                      className="input !pl-10 min-h-[44px]"
+                      className="input !pl-10 min-h-[44px] !bg-slate-50 dark:!bg-slate-800/80 border-slate-300 dark:border-slate-700 focus:!bg-white dark:focus:!bg-slate-800"
                       placeholder={t('contact.emailPlaceholder')}
                     />
                   </Field>
@@ -577,7 +583,7 @@ export default function AuthPage({ mode }: AuthShellProps) {
                         minLength={6}
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
-                        className="input !pl-10 !pr-11 min-h-[44px]"
+                        className="input !pl-10 !pr-11 min-h-[44px] !bg-slate-50 dark:!bg-slate-800/80 border-slate-300 dark:border-slate-700 focus:!bg-white dark:focus:!bg-slate-800"
                         placeholder="••••••••"
                       />
                       <button
@@ -638,7 +644,7 @@ export default function AuthPage({ mode }: AuthShellProps) {
                       onClick={handleGoogle}
                       disabled={googleLoading || !canUseGoogleSignIn}
                       aria-disabled={!canUseGoogleSignIn}
-                      className="btn-outline w-full min-h-[44px] disabled:cursor-not-allowed disabled:opacity-55"
+                      className="btn w-full min-h-[44px] border border-slate-300 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700/90 text-slate-800 dark:text-slate-100 font-semibold shadow-xs disabled:cursor-not-allowed disabled:opacity-55"
                     >
                       {googleLoading ? (
                         <Loader2 className="w-4 h-4 animate-spin" />
@@ -677,6 +683,7 @@ export default function AuthPage({ mode }: AuthShellProps) {
                 )}
               </>
             )}
+            </div>
           </div>
         </div>
       </div>

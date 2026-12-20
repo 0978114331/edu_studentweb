@@ -109,11 +109,11 @@ export async function streamAssistantChat(params: {
           engine?: string;
         };
         throw new AiClientError(
-          jsonBody.error || 'EDU service returned an unexpected JSON response.',
+          jsonBody.error || 'AI service returned an unexpected JSON response.',
           { code: jsonBody.code, engine: jsonBody.engine }
         );
       }
-      throw new Error('EDU API endpoint is unavailable on this preview. Please refresh or check that the app server is running.');
+      throw new Error('AI API endpoint is unavailable on this preview. Please refresh or check that the app server is running.');
     }
 
     const reader = response.body?.getReader();
@@ -183,7 +183,7 @@ export async function streamAssistantChat(params: {
       continue;
     }
 
-    throw new AiClientError('The EDU service returned an empty stream. Please try again.', {
+    throw new AiClientError('The AI service returned an empty stream. Please try again.', {
       engine: streamEngine,
     });
   }
@@ -260,7 +260,7 @@ export async function runAiToolDetailed(params: {
 
   const contentType = response.headers.get('content-type') ?? '';
   if (!contentType.includes('application/json')) {
-    throw new Error('EDU API endpoint is unavailable on this preview. Please refresh or check that the app server is running.');
+    throw new Error('AI API endpoint is unavailable on this preview. Please refresh or check that the app server is running.');
   }
 
   const payload = (await response.json().catch(() => ({}))) as {
@@ -280,7 +280,7 @@ export async function runAiToolDetailed(params: {
   }
 
   if (!payload.output) {
-    throw new AiClientError('The EDU service returned an empty response.', {
+    throw new AiClientError('The AI service returned an empty response.', {
       engine: payload.engine,
     });
   }
@@ -417,7 +417,7 @@ export async function runVirtualTryOn(params: {
   }
 
   if (!payload.imageDataUrl) {
-    throw new AiClientError('Studio EDU editor returned an empty image.', {
+    throw new AiClientError('Studio AI editor returned an empty image.', {
       engine: payload.engine,
     });
   }

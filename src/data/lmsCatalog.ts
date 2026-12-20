@@ -665,9 +665,9 @@ export const INITIAL_COMMUNITY_POSTS: CommunityPost[] = [
         authorName: 'Mr. Khouv Chvea',
         authorRole: 'teacher',
         content:
-          'Think simply: Δ > 0 (positive = 2 distinct roots), Δ = 0 (zero = 1 repeated root), Δ < 0 (negative = no real roots). Try asking EDU Math Solver for extra worked examples!',
+          'Think simply: Δ > 0 (positive = 2 distinct roots), Δ = 0 (zero = 1 repeated root), Δ < 0 (negative = no real roots). Try asking AI Math Solver for extra worked examples!',
         contentKm:
-          'គិតងាយៗ៖ Δ > 0 (បូក = មាន ២ ឫស), Δ = 0 (ស្មើសូន្យ = មាន ១ ឫសឌុប), Δ < 0 (ដក = គ្មានឫសពិត)។ អាចសាកល្បងសួរ EDU Math Solver ឱ្យគូរឧទាហរណ៍បន្ថែមបាន!',
+          'គិតងាយៗ៖ Δ > 0 (បូក = មាន ២ ឫស), Δ = 0 (ស្មើសូន្យ = មាន ១ ឫសឌុប), Δ < 0 (ដក = គ្មានឫសពិត)។ អាចសាកល្បងសួរ AI Math Solver ឱ្យគូរឧទាហរណ៍បន្ថែមបាន!',
         createdAt: '2026-12-10T06:30:00.000Z',
       },
     ],
@@ -685,9 +685,9 @@ export const INITIAL_COMMUNITY_POSTS: CommunityPost[] = [
     title: '5 Python Habits Every First-Year Student Should Practice',
     titleKm: 'ទម្លាប់សរសេរកូដ Python ទាំង ៥ សម្រាប់និស្សិតឆ្នាំទី១',
     content:
-      '1) Name variables clearly, 2) Break big problems into small functions, 3) Test edge cases, 4) Read error tracebacks carefully, 5) Use EDU Programming Assistant to understand WHY code fails.',
+      '1) Name variables clearly, 2) Break big problems into small functions, 3) Test edge cases, 4) Read error tracebacks carefully, 5) Use AI Programming Assistant to understand WHY code fails.',
     contentKm:
-      '១) ដាក់ឈ្មោះអថេរឱ្យមានន័យច្បាស់ ២) បំបែកបញ្ហាធំជាអនុគមន៍តូចៗ ៣) សាកល្បងករណីពិសេស ៤) អានសារ Error ឱ្យយល់មូលហេតុ ៥) ប្រើ EDU Programming Assistant ដើម្បីរៀនយល់ពីកំហុសកូដ។',
+      '១) ដាក់ឈ្មោះអថេរឱ្យមានន័យច្បាស់ ២) បំបែកបញ្ហាធំជាអនុគមន៍តូចៗ ៣) សាកល្បងករណីពិសេស ៤) អានសារ Error ឱ្យយល់មូលហេតុ ៥) ប្រើ AI Programming Assistant ដើម្បីរៀនយល់ពីកំហុសកូដ។',
     likes: ['user-student-1', 'user-admin-1'],
     savedBy: ['user-student-1'],
     comments: [],
@@ -705,9 +705,9 @@ export const INITIAL_COMMUNITY_POSTS: CommunityPost[] = [
     title: 'Free IELTS & Scholarship Essay Linking Phrases',
     titleKm: 'ឃ្លាតភ្ជាប់ប្រយោគភាសាអង់គ្លេសសម្រាប់ Essay និងអាហារូបករណ៍',
     content:
-      'Great English essay connectors to boost coherence: Furthermore, In contrast, Consequently, From an educational perspective — test your paragraphs in EDU Grammar Checker.',
+      'Great English essay connectors to boost coherence: Furthermore, In contrast, Consequently, From an educational perspective — test your paragraphs in AI Grammar Checker.',
     contentKm:
-      'ចែករំលែកពាក្យតភ្ជាប់ប្រយោគភាសាអង់គ្លេសល្អៗ៖ Furthermore, In contrast, Consequently, From an educational perspective — ប្រើក្នុង EDU Grammar Checker ដើម្បីត្រួតពិនិត្យលំហូរប្រយោគ។',
+      'ចែករំលែកពាក្យតភ្ជាប់ប្រយោគភាសាអង់គ្លេសល្អៗ៖ Furthermore, In contrast, Consequently, From an educational perspective — ប្រើក្នុង AI Grammar Checker ដើម្បីត្រួតពិនិត្យលំហូរប្រយោគ។',
     likes: [],
     savedBy: [],
     comments: [],
@@ -722,8 +722,8 @@ export const INITIAL_NOTIFICATIONS: EduNotification[] = [
     id: 'notif-1',
     titleEn: 'Welcome to the enhanced EDU platform',
     titleKm: 'ស្វាគមន៍មកកាន់វេទិកា EDU ថ្មី',
-    bodyEn: 'Explore structured courses, interactive quizzes, Teacher Portal, and EDU Study Tutor.',
-    bodyKm: 'សាកល្បងមេរៀនតាមមុខវិជ្ជា តេស្តសមត្ថភាព សហគមន៍ និង EDU Tutor ថ្មី។',
+    bodyEn: 'Explore structured courses, interactive quizzes, Teacher Portal, and AI Study Tutor.',
+    bodyKm: 'សាកល្បងមេរៀនតាមមុខវិជ្ជា តេស្តសមត្ថភាព សហគមន៍ និង AI Tutor ថ្មី។',
     to: '/courses',
     read: false,
     createdAt: '2026-12-10T08:00:00.000Z',

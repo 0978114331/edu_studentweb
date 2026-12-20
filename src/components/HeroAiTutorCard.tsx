@@ -26,8 +26,8 @@ export default function HeroAiTutorCard({
       id: 'tutor',
       title: bannerTitle,
       subtitle: isKm
-        ? 'សួរ EDU Tutor ដោះស្រាយលំហាត់ និងពន្យល់មេរៀន 24/7'
-        : 'Instant step-by-step EDU study help 24/7',
+        ? 'សួរ AI Tutor ដោះស្រាយលំហាត់ និងពន្យល់មេរៀន 24/7'
+        : 'Instant step-by-step AI study help 24/7',
       ctaTo: '/assistant',
       ctaText: ctaLabel,
       visual: 'mascot' as const,
@@ -135,7 +135,7 @@ export default function HeroAiTutorCard({
               <div className="w-[88px] h-[88px] rounded-2xl overflow-hidden bg-white/15 shrink-0 border border-white/25 shadow-md animate-edu-portfolio">
                 <img
                   src={mascotSrc}
-                  alt={isKm ? 'រូបតំណាង EDU Tutor របស់ EDU' : 'EDU Tutor Mascot'}
+                  alt={isKm ? 'រូបតំណាង AI Tutor របស់ EDU' : 'EDU AI Tutor Mascot'}
                   className="w-full h-full object-cover"
                 />
               </div>
@@ -165,7 +165,7 @@ export default function HeroAiTutorCard({
       </div>
 
       {/* Portfolio Slide Controls (Forward & Backward Dots) */}
-      <div className="mt-2.5 flex items-center justify-center gap-1.5" role="tablist" aria-label={isKm ? 'ផ្ទាំងបង្ហាញ EDU' : 'EDU Showcase Slides'}>
+      <div className="mt-2.5 flex items-center justify-center gap-1.5" role="tablist" aria-label={isKm ? 'ផ្ទាំងបង្ហាញ AI' : 'AI Showcase Slides'}>
         {slides.map((slide, idx) => {
           const active = idx === slideIndex;
           return (

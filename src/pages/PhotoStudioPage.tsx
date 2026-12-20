@@ -1589,7 +1589,7 @@ export default function PhotoStudioPage() {
     ctx.font = 'bold 28px sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText(
-      `EDU Photo Studio · 8 × ${activePreset.dimensionsCm} @ 300 DPI (A4 Exact Print Size)`,
+      `EDU AI Photo Studio · 8 × ${activePreset.dimensionsCm} @ 300 DPI (A4 Exact Print Size)`,
       sheet.width / 2,
       sheet.height - 34
     );
@@ -1665,7 +1665,7 @@ export default function PhotoStudioPage() {
           visible={floatingBarVisible}
           onBack={() => navigate('/tools')}
           backLabel={isKm ? 'ត្រឡប់' : 'Back'}
-          backAriaLabel={isKm ? 'ត្រឡប់ទៅឧបករណ៍ EDU' : 'Back to EDU Tools'}
+          backAriaLabel={isKm ? 'ត្រឡប់ទៅឧបករណ៍ AI' : 'Back to AI Tools'}
         />
         <div className="section pt-24 pb-16">
           <div className="max-w-xl mx-auto rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center shadow-soft">
@@ -1677,11 +1677,11 @@ export default function PhotoStudioPage() {
             </h1>
             <p className="text-sm text-slate-500 dark:text-slate-400 mt-2">
               {isKm
-                ? 'អ្នកគ្រប់គ្រងប្រព័ន្ធបានបិទមុខងារ 4×6 Photo Studio ជាបណ្តោះអាសន្ន។ សូមជ្រើសរើសឧបករណ៍ EDU ផ្សេងទៀត។'
-                : 'This EDU tool has been temporarily disabled by the administrator. Please explore other active EDU tools.'}
+                ? 'អ្នកគ្រប់គ្រងប្រព័ន្ធបានបិទមុខងារ 4×6 Photo Studio ជាបណ្តោះអាសន្ន។ សូមជ្រើសរើសឧបករណ៍ AI ផ្សេងទៀត។'
+                : 'This AI tool has been temporarily disabled by the administrator. Please explore other active AI tools.'}
             </p>
             <Link to="/tools" className="btn-primary mt-6 inline-flex text-sm">
-              {isKm ? 'ត្រឡប់ទៅឧបករណ៍ EDU' : 'Back to EDU Tools'}
+              {isKm ? 'ត្រឡប់ទៅឧបករណ៍ AI' : 'Back to AI Tools'}
             </Link>
           </div>
         </div>
@@ -1695,7 +1695,7 @@ export default function PhotoStudioPage() {
         visible={floatingBarVisible}
         onBack={() => navigate('/tools')}
         backLabel={isKm ? 'ត្រឡប់' : 'Back'}
-        backAriaLabel={isKm ? 'ត្រឡប់ទៅឧបករណ៍ EDU' : 'Back to EDU Tools'}
+        backAriaLabel={isKm ? 'ត្រឡប់ទៅឧបករណ៍ AI' : 'Back to AI Tools'}
       />
       <div className="section pt-24 sm:pt-28 pb-8">
         {/* Clean Header + Male/Female Sample Portrait Switcher */}
@@ -1703,7 +1703,7 @@ export default function PhotoStudioPage() {
           <div className="max-w-2xl">
             <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-brand-600 dark:text-brand-400 mb-1">
               <Camera className="w-4 h-4" />
-              {isKm ? 'ស្ទូឌីយោរូបថត EDU · 4×6 cm' : 'EDU Photo Studio · 4×6 cm'}
+              {isKm ? 'ស្ទូឌីយោរូបថត AI · 4×6 cm' : 'AI Photo Studio · 4×6 cm'}
             </div>
             <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-slate-100">
               {t('photo.title')}
@@ -1841,7 +1841,7 @@ export default function PhotoStudioPage() {
             <span className="text-slate-600 dark:text-slate-300">
               {isKm
                 ? 'សូមចូលគណនីដើម្បីប្រើប្រាស់ និងរក្សាទុកចំនួនដងប្រចាំថ្ងៃរបស់អ្នក។'
-                : 'Sign in to run this EDU tool and track your daily usage.'}
+                : 'Sign in to run this AI tool and track your daily usage.'}
             </span>
             <Link
               to="/login"
@@ -1854,7 +1854,7 @@ export default function PhotoStudioPage() {
           </div>
         )}
 
-        {/* Animated Network Node-Flow Pipeline (Transparent Pre-Cutout in Node 3 + Hidden Multi-Engine EDU) */}
+        {/* Animated Network Node-Flow Pipeline (Transparent Pre-Cutout in Node 3 + Hidden Multi-Engine AI) */}
         <section
           data-testid="studio-node-flow"
           className="mb-6 rounded-3xl border border-slate-200/90 dark:border-slate-800 bg-white/95 dark:bg-slate-900/90 shadow-soft overflow-hidden"
@@ -1863,7 +1863,7 @@ export default function PhotoStudioPage() {
             <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1.5 rounded-lg bg-brand-600 text-white px-2.5 py-1 text-[11px] font-bold">
                 <Camera className="w-3.5 h-3.5" />
-                EDU Photo Studio
+                AI Photo Studio
               </span>
               <span className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 text-white px-2.5 py-1 text-[11px] font-semibold">
                 {isKm ? 'Node Flow · 4×6 ពេញខ្នាត' : 'Node Flow · Full-Fit'}
@@ -1874,8 +1874,8 @@ export default function PhotoStudioPage() {
               <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
               <span>
                 {isKm
-                  ? 'ប្រព័ន្ធស្ទូឌីយោ EDU ស្វ័យប្រវត្តិ · កាត់ Background ឥតគិតថ្លៃ'
-                  : 'Automated EDU Studio · Free Auto Cutout'}
+                  ? 'ប្រព័ន្ធស្ទូឌីយោ AI ស្វ័យប្រវត្តិ · កាត់ Background ឥតគិតថ្លៃ'
+                  : 'Automated AI Studio · Free Auto Cutout'}
               </span>
             </div>
           </div>
@@ -2345,7 +2345,7 @@ export default function PhotoStudioPage() {
                 <div className="flex-1 rounded-2xl border-2 border-violet-400/90 bg-white dark:bg-slate-900 p-3 shadow-sm text-center">
                   <div className="flex items-center justify-center gap-1 text-[11px] font-extrabold text-slate-800 dark:text-slate-100">
                     <Cpu className="w-3.5 h-3.5 text-violet-500" />
-                    <span>{isKm ? 'ម៉ាស៊ីន EDU ស្ទូឌីយោ' : 'Studio EDU'}</span>
+                    <span>{isKm ? 'ម៉ាស៊ីន AI ស្ទូឌីយោ' : 'Studio AI'}</span>
                   </div>
                   <div
                     data-testid="studio-stage-label"
@@ -2785,7 +2785,7 @@ export default function PhotoStudioPage() {
                         </text>
                         <rect x="116" y="45" width="68" height="42" rx="12" fill="url(#studioCoreGrad)" stroke="#38bdf8" strokeWidth="1.8" />
                         <text x="150" y="64" textAnchor="middle" fill="#ffffff" fontSize="10" fontWeight="800">
-                          EDU Studio
+                          AI Studio
                         </text>
                         <text x="150" y="78" textAnchor="middle" fill="#e0e7ff" fontSize="8.5" fontWeight="600">
                           {aiPipelineProgress}%
@@ -2801,7 +2801,7 @@ export default function PhotoStudioPage() {
                       </svg>
                       <p className="text-xs font-semibold text-sky-100 text-center">
                         {isKm
-                          ? 'កំពុងបញ្ជូនទិន្នន័យរូបភាព ឈុត ម៉ូតសក់ និងផ្ទៃ តាមបណ្តាញ EDU ស្វ័យប្រវត្តិ...'
+                          ? 'កំពុងបញ្ជូនទិន្នន័យរូបភាព ឈុត ម៉ូតសក់ និងផ្ទៃ តាមបណ្តាញ AI ស្វ័យប្រវត្តិ...'
                           : 'Transmitting portrait cutout, outfit drape, and 300 DPI print framing...'}
                       </p>
                       <button

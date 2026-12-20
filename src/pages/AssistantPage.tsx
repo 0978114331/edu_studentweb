@@ -315,7 +315,7 @@ export default function AssistantPage() {
       setError(
         isKm
           ? 'ឧបករណ៍នេះត្រូវបានបិទជាបណ្តោះអាសន្នដោយអ្នកគ្រប់គ្រង។'
-          : 'EDU Tutor is currently disabled by the administrator.'
+          : 'AI Tutor is currently disabled by the administrator.'
       );
       return;
     }
@@ -331,14 +331,14 @@ export default function AssistantPage() {
         currentQuota.limit === 0
           ? isKm
             ? 'មុខងារ ឬគណនីនេះត្រូវបានកំណត់ 0 ដង (បិទការប្រើប្រាស់) ដោយ Admin។'
-            : 'Access to EDU Tutor has been set to 0 runs (blocked) by the administrator.'
+            : 'Access to AI Tutor has been set to 0 runs (blocked) by the administrator.'
           : currentQuota.isAdminCappedPro
             ? isKm
               ? `គណនី Pro របស់អ្នកបានដល់កម្រិតប្រើប្រាស់ប្រចាំថ្ងៃ (${currentQuota.limit} ដង) ដែល Admin បានកំណត់។`
               : `Your Pro account reached its daily admin cap (${currentQuota.limit} runs).`
             : isKm
               ? 'អ្នកបានប្រើប្រាស់អស់ដែនកំណត់ប្រចាំថ្ងៃហើយ។ សូមអាប់គ្រេតទៅ Pro ដើម្បីប្រើមិនកំណត់។'
-              : 'You have reached your daily free limit for EDU Tutor. Upgrade to Pro for unlimited usage.'
+              : 'You have reached your daily free limit for AI Tutor. Upgrade to Pro for unlimited usage.'
       );
       return;
     }
@@ -431,7 +431,7 @@ export default function AssistantPage() {
         if (!receivedAnyText) {
           setMessages(nextHistory);
         }
-        const raw = err instanceof Error ? err.message : 'Unable to reach EDU service.';
+        const raw = err instanceof Error ? err.message : 'Unable to reach AI service.';
         setError(formatFriendlyAiError(raw, isKm, err));
         setLastFailedTurn({ prompt: content, attachments: attached });
       }
@@ -678,15 +678,15 @@ export default function AssistantPage() {
             <Lock className="w-7 h-7" />
           </div>
           <h1 className="text-xl font-extrabold text-slate-900 dark:text-slate-100">
-            {isKm ? 'ជំនួយការ EDU ត្រូវបានបិទជាបណ្តោះអាសន្ន' : 'EDU Tutor Currently Unavailable'}
+            {isKm ? 'ជំនួយការ AI ត្រូវបានបិទជាបណ្តោះអាសន្ន' : 'AI Tutor Currently Unavailable'}
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-2">
             {isKm
-              ? 'អ្នកគ្រប់គ្រងប្រព័ន្ធបានផ្អាកដំណើរការជំនួយការ EDU ជាបណ្តោះអាសន្ន។ សូមជ្រើសរើសឧបករណ៍ EDU ផ្សេងទៀត។'
-              : 'EDU Tutor has been temporarily disabled by the administrator.'}
+              ? 'អ្នកគ្រប់គ្រងប្រព័ន្ធបានផ្អាកដំណើរការជំនួយការ AI ជាបណ្តោះអាសន្ន។ សូមជ្រើសរើសឧបករណ៍ AI ផ្សេងទៀត។'
+              : 'AI Tutor has been temporarily disabled by the administrator.'}
           </p>
           <Link to="/tools" className="btn-primary mt-6 inline-flex text-sm">
-            {isKm ? 'ទៅកាន់ឧបករណ៍ EDU' : 'Browse EDU Tools'}
+            {isKm ? 'ទៅកាន់ឧបករណ៍ AI' : 'Browse AI Tools'}
           </Link>
         </div>
       </div>
@@ -926,7 +926,7 @@ export default function AssistantPage() {
                   <span className="grid place-items-center w-5 h-5 rounded-full bg-gradient-to-br from-brand-500/15 to-accent-500/15 shrink-0">
                     <Sparkles className="w-3 h-3" />
                   </span>
-                  <span>EDU</span>
+                  <span>AI</span>
                 </div>
                 <div className="hidden sm:grid place-items-center w-8 h-8 rounded-full bg-gradient-to-br from-brand-500/15 to-accent-500/15 text-brand-600 dark:text-brand-400 shrink-0 mt-0.5">
                   <Sparkles className="w-4 h-4" />
@@ -934,7 +934,7 @@ export default function AssistantPage() {
 
                 <div className="flex-1 min-w-0 w-full max-w-full overflow-hidden">
                   {isEmptyStreamingBubble ? (
-                    <div className="flex gap-1.5 py-2.5" aria-label="EDU is typing">
+                    <div className="flex gap-1.5 py-2.5" aria-label="AI is typing">
                       <span className="w-2 h-2 rounded-full bg-brand-400 animate-bounce" style={{ animationDelay: '0ms' }} />
                       <span className="w-2 h-2 rounded-full bg-brand-400 animate-bounce" style={{ animationDelay: '150ms' }} />
                       <span className="w-2 h-2 rounded-full bg-brand-400 animate-bounce" style={{ animationDelay: '300ms' }} />
@@ -1006,7 +1006,7 @@ export default function AssistantPage() {
                 {quotaState.limit === 0
                   ? isKm
                     ? 'មុខងារ ឬគណនីនេះត្រូវបានកំណត់ 0 ដង (បិទការប្រើប្រាស់) ដោយ Admin។'
-                    : 'Access to EDU Tutor has been set to 0 runs (blocked) by the administrator.'
+                    : 'Access to AI Tutor has been set to 0 runs (blocked) by the administrator.'
                   : isKm
                     ? 'អ្នកបានប្រើអស់ដែនកំណត់ថ្ងៃនេះហើយ។ អាប់គ្រេតទៅ Pro ដើម្បីប្រើមិនកំណត់!'
                     : 'Daily limit reached. Upgrade to Pro for unlimited usage.'}

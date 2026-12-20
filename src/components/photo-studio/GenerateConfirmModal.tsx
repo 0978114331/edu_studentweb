@@ -57,7 +57,7 @@ export default function GenerateConfirmModal({
               </h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 {isKm
-                  ? 'ពិនិត្យការកំណត់របស់អ្នកមុននឹងបញ្ជូនទៅ EDU Studio'
+                  ? 'ពិនិត្យការកំណត់របស់អ្នកមុននឹងបញ្ជូនទៅ AI Studio'
                   : 'Review your selections before generating'}
               </p>
             </div>

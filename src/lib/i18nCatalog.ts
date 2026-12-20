@@ -9,15 +9,15 @@ interface BiText {
 
 export const TOOL_I18N_MAP: Record<string, BiText> = {
   'ai-writing': {
-    nameKm: 'ជំនួយការសរសេរអត្ថបទ EDU',
-    descKm: 'បង្កើតអត្ថបទ Essay អត្ថបទសិក្សា និងមាតិកាច្នៃប្រឌិតជាមួយ EDU។',
+    nameKm: 'ជំនួយការសរសេរអត្ថបទ AI',
+    descKm: 'បង្កើតអត្ថបទ Essay អត្ថបទសិក្សា និងមាតិកាច្នៃប្រឌិតជាមួយ AI។',
   },
   'ai-translator': {
-    nameKm: 'អ្នកបកប្រែភាសា EDU',
+    nameKm: 'អ្នកបកប្រែភាសា AI',
     descKm: 'បកប្រែអត្ថបទរវាងភាសាខ្មែរ អង់គ្លេស និងភាសាជាច្រើនទៀតភ្លាមៗ។',
   },
   'ai-grammar-checker': {
-    nameKm: 'ពិនិត្យវេយ្យាករណ៍ EDU',
+    nameKm: 'ពិនិត្យវេយ្យាករណ៍ AI',
     descKm: 'កែតម្រូវវេយ្យាករណ៍ អក្ខរាវិរុទ្ធ និងរបៀបសរសេរឱ្យកាន់តែស្អាត។',
   },
   'ai-pdf-reader': {
@@ -25,59 +25,59 @@ export const TOOL_I18N_MAP: Record<string, BiText> = {
     descKm: 'ស្រង់យកខ្លឹមសារ និងពន្យល់មេរៀនពីឯកសារ PDF បានឆាប់រហ័ស។',
   },
   'ai-doc-summarizer': {
-    nameKm: 'សង្ខេបឯកសារ EDU',
+    nameKm: 'សង្ខេបឯកសារ AI',
     descKm: 'សង្ខេបឯកសារវែងៗ ទៅជាចំណុចសំខាន់ៗ ងាយស្រួលទន្ទេញ និងអាន។',
   },
   'ai-image-generator': {
-    nameKm: 'បង្កើតរូបភាព EDU',
+    nameKm: 'បង្កើតរូបភាព AI',
     descKm: 'បង្កើតរូបភាពស្អាតៗ និងរូបភាពមេរៀនតាមការពិពណ៌នាអក្សរ។',
   },
   'ai-logo-generator': {
-    nameKm: 'រចនាឡូហ្គោ EDU',
+    nameKm: 'រចនាឡូហ្គោ AI',
     descKm: 'រចនាឡូហ្គោវិជ្ជាជីវៈ និងស្លាកសញ្ញាស្អាតៗ ក្នុងរយៈពេលប៉ុន្មានវិនាទី។',
   },
   'ai-presentation': {
-    nameKm: 'បង្កើតស្លាយបទបង្ហាញ EDU',
+    nameKm: 'បង្កើតស្លាយបទបង្ហាញ AI',
     descKm: 'បង្កើតស្លាយ Slide Deck និង PDF បទបង្ហាញពីប្រធានបទណាមួយ។',
   },
   'ai-resume-builder': {
-    nameKm: 'បង្កើត CV / Resume EDU',
+    nameKm: 'បង្កើត CV / Resume AI',
     descKm: 'រៀបចំប្រវត្តិរូបសង្ខេប (CV) សម្រាប់ការងារ និងអាហារូបករណ៍។',
   },
   'ai-programming': {
-    nameKm: 'ជំនួយការសរសេរកូដ EDU',
+    nameKm: 'ជំនួយការសរសេរកូដ AI',
     descKm: 'ជួយសរសេរ កែបញ្ហា (Debug) និងពន្យល់កូដកម្មវិធីតាមជំហាន។',
   },
   'ai-coding-helper': {
-    nameKm: 'អ្នកណែនាំកូដ EDU',
+    nameKm: 'អ្នកណែនាំកូដ AI',
     descKm: 'ពន្យល់កូដខ្លីៗ និងណែនាំវិធីកែលម្អកូដឱ្យកាន់តែប្រសើរ។',
   },
   'ai-chat': {
-    nameKm: 'ជំនួយការឆាត EDU',
-    descKm: 'សន្ទនាសួរចម្លើយជាមួយ EDU អំពីមេរៀន ឬសំណួរទូទៅ។',
+    nameKm: 'ជំនួយការឆាត AI',
+    descKm: 'សន្ទនាសួរចម្លើយជាមួយ AI អំពីមេរៀន ឬសំណួរទូទៅ។',
   },
   'ai-research': {
-    nameKm: 'ជំនួយការស្រាវជ្រាវ EDU',
+    nameKm: 'ជំនួយការស្រាវជ្រាវ AI',
     descKm: 'ស្វែងរក និងរៀបចំឯកសារយោងសម្រាប់សារណា និងការស្រាវជ្រាវ។',
   },
   'ai-math-solver': {
-    nameKm: 'ដោះស្រាយគណិតវិទ្យា EDU',
+    nameKm: 'ដោះស្រាយគណិតវិទ្យា AI',
     descKm: 'ដោះស្រាយសមីការ លំហាត់គណិតវិទ្យា និងពន្យល់គ្រប់ជំហានច្បាស់លាស់។',
   },
   'ai-quiz-generator': {
-    nameKm: 'បង្កើតលំហាត់ Quiz EDU',
+    nameKm: 'បង្កើតលំហាត់ Quiz AI',
     descKm: 'បង្កើតសំណួរសាកល្បង MCQ និងតេស្តពីប្រធានបទណាមួយ។',
   },
   'ai-flashcards': {
-    nameKm: 'បង្កើតកាតរំលឹកមេរៀន EDU',
+    nameKm: 'បង្កើតកាតរំលឹកមេរៀន AI',
     descKm: 'បម្លែងកំណត់ត្រាសិក្សា ទៅជាកាត Flashcards ងាយចងចាំ។',
   },
   'ai-voice-report': {
-    nameKm: 'សង្ខេបរបាយការណ៍ពីសំឡេង EDU',
+    nameKm: 'សង្ខេបរបាយការណ៍ពីសំឡេង AI',
     descKm: 'ថត ឬផ្ទុកឯកសារសំឡេង ដើម្បីបំប្លែងជាអត្ថបទ និងសង្ខេបជារបាយការណ៍ស្អាតៗភ្លាមៗ។',
   },
   'photo-studio': {
-    nameKm: 'ស្ទូឌីយោរូបថត 4x6 EDU',
+    nameKm: 'ស្ទូឌីយោរូបថត 4x6 AI',
     descKm: 'បង្កើតរូបថត 4x6 ផ្តាច់ Background ប្តូរឈុតអាវផ្លូវការ វែនតា និងទាញយកព្រីន។',
   },
 };
@@ -148,7 +148,7 @@ export const RESOURCE_TYPE_KM_MAP: Record<string, string> = {
 export const CREATOR_I18N_MAP: Record<string, { roleKm: string; textKm: string }> = {
   'Kean Sinuon': {
     roleKm: 'និស្សិត IT · Full-Stack & Cloud',
-    textKm: 'រចនាស្ថាបត្យកម្មឧបករណ៍សិក្សា ប្រព័ន្ធការងារសិស្ស និងជំនួយការសិក្សា EDU យ៉ាងរលូន។',
+    textKm: 'រចនាស្ថាបត្យកម្មឧបករណ៍សិក្សា ប្រព័ន្ធការងារសិស្ស និងជំនួយការសិក្សា AI យ៉ាងរលូន។',
   },
   'Mr. Ren Seang Houy': {
     roleKm: 'និស្សិត UI/UX Design · រចនាផលិតផល',
@@ -156,7 +156,7 @@ export const CREATOR_I18N_MAP: Record<string, { roleKm: string; textKm: string }
   },
   'Mr. khouv Chvea': {
     roleKm: 'និស្សិតវិទ្យាសាស្ត្រកុំព្យូទ័រ · អ្នកអភិវឌ្ឍន៍ស្នូល',
-    textKm: 'អភិវឌ្ឍប្រព័ន្ធស្នូល ការតភ្ជាប់ប្រព័ន្ធឆ្លាតវៃ និងរចនាសម្ព័ន្ធវេទិកា EDU ឱ្យដើរលឿន និងមានស្ថេរភាព។',
+    textKm: 'អភិវឌ្ឍប្រព័ន្ធស្នូល ការតភ្ជាប់បច្ចេកវិទ្យា AI និងរចនាសម្ព័ន្ធវេទិកា EDU ឱ្យដើរលឿន និងមានស្ថេរភាព។',
   },
 };
 

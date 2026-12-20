@@ -807,7 +807,7 @@ export default function ToolDetailPage() {
         if (!receivedAnyText) {
           setMessages(nextHistory);
         }
-        const raw = err instanceof Error ? err.message : 'Unable to reach EDU service.';
+        const raw = err instanceof Error ? err.message : 'Unable to reach AI service.';
         setError(formatFriendlyAiError(raw, isKm, err));
         setLastFailedTurn({ prompt: content, attachments: attached });
       }
@@ -943,7 +943,7 @@ export default function ToolDetailPage() {
       const result = await downloadImageFile({
         url: imageUrl,
         filename,
-        title: tool?.name || 'EDU Image',
+        title: tool?.name || 'AI Image',
       });
       if (!result.ok || result.method === 'preview-modal') {
         setSavePreviewModal({ url: result.previewDataUrl, filename: result.filename });
@@ -1085,8 +1085,8 @@ export default function ToolDetailPage() {
     setVoiceDraft((prev) => ({ ...prev, timestampLabel: stamp }));
     setVoiceProgressText(
       isKm
-        ? 'កំពុងបង្កើតសេចក្តីសង្ខេប និងរបាយការណ៍ប្រជុំ EDU...'
-        : 'Generating structured EDU meeting summary & report...'
+        ? 'កំពុងបង្កើតសេចក្តីសង្ខេប និងរបាយការណ៍ប្រជុំ AI...'
+        : 'Generating structured AI meeting summary & report...'
     );
 
     const prompt =
@@ -1829,7 +1829,7 @@ export default function ToolDetailPage() {
     });
     showVoiceStatus(
       isKm
-        ? 'បានរក្សាទុកឯកសារសំឡេង! ចុច "បំប្លែងសំឡេងជាអក្សរ" ឬ "កែឯកសារ / បង្កើតសង្ខេប EDU" នៅពេលរួចរាល់។'
+        ? 'បានរក្សាទុកឯកសារសំឡេង! ចុច "បំប្លែងសំឡេងជាអក្សរ" ឬ "កែឯកសារ / បង្កើតសង្ខេប AI" នៅពេលរួចរាល់។'
         : 'Audio saved to History! Click "Transcribe Audio" or "Edit Document / Generate Summary" whenever ready.'
     );
   }
@@ -2038,12 +2038,12 @@ export default function ToolDetailPage() {
             <Lock className="w-7 h-7" />
           </div>
           <h1 className="text-xl font-extrabold text-slate-900 dark:text-slate-100">
-            {isKm ? 'ឧបករណ៍នេះត្រូវបានបិទជាបណ្តោះអាសន្ន' : 'EDU Tool Currently Unavailable'}
+            {isKm ? 'ឧបករណ៍នេះត្រូវបានបិទជាបណ្តោះអាសន្ន' : 'AI Tool Currently Unavailable'}
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-2">
             {isKm
-              ? 'អ្នកគ្រប់គ្រងប្រព័ន្ធបានផ្អាកដំណើរការឧបករណ៍នេះជាបណ្តោះអាសន្ន។ សូមជ្រើសរើសឧបករណ៍ EDU ផ្សេងទៀត។'
-              : 'This EDU tool has been temporarily disabled by the administrator.'}
+              ? 'អ្នកគ្រប់គ្រងប្រព័ន្ធបានផ្អាកដំណើរការឧបករណ៍នេះជាបណ្តោះអាសន្ន។ សូមជ្រើសរើសឧបករណ៍ AI ផ្សេងទៀត។'
+              : 'This AI tool has been temporarily disabled by the administrator.'}
           </p>
           <Link to="/tools" className="btn-primary mt-6 inline-flex text-sm">
             {t('tool.backToTools')}
@@ -2232,7 +2232,7 @@ export default function ToolDetailPage() {
                       <span className="text-slate-600 dark:text-slate-300">
                         {isKm
                           ? 'សូមចូលគណនីដើម្បីប្រើប្រាស់ និងរក្សាទុកចំនួនដងប្រចាំថ្ងៃរបស់អ្នក។'
-                          : 'Sign in to run this EDU tool and track your daily usage.'}
+                          : 'Sign in to run this AI tool and track your daily usage.'}
                       </span>
                       <Link
                         to="/login"
@@ -2479,7 +2479,7 @@ export default function ToolDetailPage() {
 
                 <div className="flex-1 min-w-0 w-full max-w-full overflow-hidden">
                   {isEmptyStreaming ? (
-                    <div className="flex gap-1.5 py-2.5" aria-label="EDU is generating">
+                    <div className="flex gap-1.5 py-2.5" aria-label="AI is generating">
                       <span className="w-2 h-2 rounded-full bg-brand-400 animate-bounce" style={{ animationDelay: '0ms' }} />
                       <span className="w-2 h-2 rounded-full bg-brand-400 animate-bounce" style={{ animationDelay: '150ms' }} />
                       <span className="w-2 h-2 rounded-full bg-brand-400 animate-bounce" style={{ animationDelay: '300ms' }} />
@@ -2637,7 +2637,7 @@ export default function ToolDetailPage() {
 
                           {!isVoiceReportTool && (m.enginesUsed?.length || m.engine) && (
                             <span className="text-[11px] font-medium text-slate-400 px-2 py-0.5">
-                              EDU Smart
+                              AI Smart
                             </span>
                           )}
                         </div>
@@ -2692,7 +2692,7 @@ export default function ToolDetailPage() {
                 <span className="text-slate-600 dark:text-slate-300">
                   {isKm
                     ? 'សូមចូលគណនីដើម្បីប្រើប្រាស់ និងរក្សាទុកចំនួនដងប្រចាំថ្ងៃរបស់អ្នក។'
-                    : 'Sign in to run this EDU tool and track your daily usage.'}
+                    : 'Sign in to run this AI tool and track your daily usage.'}
                 </span>
                 <Link
                   to="/login"
@@ -2836,12 +2836,12 @@ export default function ToolDetailPage() {
               placeholder={
                 isImageTool
                   ? isKm
-                    ? 'ពិពណ៌នារូបភាព ឬឡូហ្គោដែលអ្នកចង់បង្កើត (EDU Image)...'
-                    : 'Describe the image or logo you want EDU to generate...'
+                    ? 'ពិពណ៌នារូបភាព ឬឡូហ្គោដែលអ្នកចង់បង្កើត (AI Image)...'
+                    : 'Describe the image or logo you want AI to generate...'
                   : isVoiceReportTool
                     ? isKm
-                      ? 'សួរ EDU បន្ថែម ឬសុំកែសម្រួលរបាយការណ៍នៅទីនេះ...'
-                      : 'Ask EDU to refine, translate, or expand this meeting report...'
+                      ? 'សួរ AI បន្ថែម ឬសុំកែសម្រួលរបាយការណ៍នៅទីនេះ...'
+                      : 'Ask AI to refine, translate, or expand this meeting report...'
                     : isKm
                       ? 'សួរ និយាយជាសំឡេង ឬភ្ជាប់រូបភាព/ឯកសារនៅទីនេះ...'
                       : 'Ask anything, use voice input, or drop an image / PDF...'
@@ -2891,8 +2891,8 @@ export default function ToolDetailPage() {
                       ? 'របាយការណ៍ប្រជុំស្វ័យប្រវត្តិ · Enter ផ្ញើ'
                       : 'Meeting Voice Report · Enter to send'
                     : isKm
-                      ? 'EDU Engine · Enter ផ្ញើ'
-                      : 'EDU Engine · Enter to send'}
+                      ? 'AI Smart · Enter ផ្ញើ'
+                      : 'AI Smart · Enter to send'}
                 </span>
               </div>
 
@@ -3154,8 +3154,8 @@ export default function ToolDetailPage() {
                       ? translateTool(matched, lang).name
                       : item.toolSlug === 'ai-tutor'
                         ? isKm
-                          ? 'គ្រូជំនួយ EDU ទូទៅ'
-                          : 'EDU Tutor Chat'
+                          ? 'គ្រូជំនួយ AI ទូទៅ'
+                          : 'AI Tutor Chat'
                         : item.toolSlug;
                     const lastMsg = item.messages[item.messages.length - 1]?.content ?? '';
                     const isCurrent = item.toolSlug === slug;

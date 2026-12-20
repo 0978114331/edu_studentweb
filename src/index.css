@@ -43,7 +43,7 @@
     position: absolute;
     inset: 0 0 auto 0;
     height: var(--edu-safe-top);
-    background: #020617;
+    background: #111b2e;
     pointer-events: none;
     z-index: -1;
   }
@@ -62,7 +62,7 @@
       position: absolute;
       inset: 0 0 auto 0;
       height: var(--edu-safe-top);
-      background: #020617;
+      background: #111b2e;
       pointer-events: none;
       z-index: -1;
     }

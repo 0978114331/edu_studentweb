@@ -220,7 +220,7 @@ export default function CourseDetailPage() {
       });
     } catch (err) {
       const msg = formatFriendlyAiError(
-        err instanceof Error ? err.message : 'Unable to reach EDU Helper right now.',
+        err instanceof Error ? err.message : 'Unable to reach AI Helper right now.',
         isKm,
         err
       );
@@ -441,8 +441,8 @@ export default function CourseDetailPage() {
                         </h3>
                         <p className="text-xs text-slate-300 mt-1">
                           {isKm
-                            ? 'អានជំហានលម្អិតខាងក្រោម ហើយសួរ EDU Tutor ក្នុងទំព័រនេះផ្ទាល់ប្រសិនបើមានចម្ងល់។'
-                            : 'Study the worked steps below or ask the embedded EDU Helper right inside this lesson.'}
+                            ? 'អានជំហានលម្អិតខាងក្រោម ហើយសួរ AI Tutor ក្នុងទំព័រនេះផ្ទាល់ប្រសិនបើមានចម្ងល់។'
+                            : 'Study the worked steps below or ask the embedded AI Helper right inside this lesson.'}
                         </p>
                       </div>
                       <button
@@ -457,7 +457,7 @@ export default function CourseDetailPage() {
                         className="btn-primary !bg-white !text-brand-700 shrink-0 text-xs"
                       >
                         <PlayCircle className="w-4 h-4" />
-                        {isKm ? 'ពន្យល់ជាមួយ EDU' : 'EDU Walkthrough'}
+                        {isKm ? 'ពន្យល់ជាមួយ AI' : 'AI Walkthrough'}
                       </button>
                     </div>
                   )}
@@ -530,7 +530,7 @@ export default function CourseDetailPage() {
                               ) : (
                                 <span className="inline-flex items-center gap-1.5 text-slate-400 text-xs">
                                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                  {isKm ? 'EDU កំពុងគិត...' : 'EDU is thinking...'}
+                                  {isKm ? 'AI កំពុងគិត...' : 'AI is thinking...'}
                                 </span>
                               )}
                             </div>
@@ -603,7 +603,7 @@ export default function CourseDetailPage() {
                               inlineAiStreaming ||
                               (!inlineAiInput.trim() && inlineAiAttachments.length === 0)
                             }
-                            aria-label={isKm ? 'ផ្ញើសំណួរទៅ EDU' : 'Send question to EDU'}
+                            aria-label={isKm ? 'ផ្ញើសំណួរទៅ AI' : 'Send question to AI'}
                             className="btn-primary !py-2 !px-3.5 !min-h-[38px] text-xs shrink-0"
                           >
                             {inlineAiStreaming ? (
@@ -687,7 +687,7 @@ export default function CourseDetailPage() {
                                   className="btn-ghost !py-1.5 !px-2.5 !min-h-[36px] text-xs text-brand-600 dark:text-brand-400"
                                 >
                                   <Bot className="w-3.5 h-3.5" />
-                                  {isKm ? 'សួរ EDU ពីលំហាត់នេះ' : 'Ask EDU'}
+                                  {isKm ? 'សួរ AI ពីលំហាត់នេះ' : 'Ask AI'}
                                 </button>
                               </div>
 

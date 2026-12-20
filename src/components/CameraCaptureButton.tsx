@@ -179,7 +179,7 @@ export default function CameraCaptureButton({
           <div
             role="dialog"
             aria-modal="true"
-            aria-label={isKm ? 'កាមេរ៉ាថតរូបសម្រាប់ EDU' : 'EDU Chat Camera'}
+            aria-label={isKm ? 'កាមេរ៉ាថតរូបសម្រាប់ AI' : 'AI Chat Camera'}
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-md rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden animate-fade-in-up"
           >
@@ -187,7 +187,7 @@ export default function CameraCaptureButton({
               <div className="flex items-center gap-2">
                 <Camera className="w-4 h-4 text-brand-600 dark:text-brand-400" />
                 <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  {isKm ? 'ថតរូបភាពភ្ជាប់ទៅ EDU' : 'Capture Photo for EDU'}
+                  {isKm ? 'ថតរូបភាពភ្ជាប់ទៅ AI' : 'Capture Photo for AI'}
                 </h3>
               </div>
               <button
