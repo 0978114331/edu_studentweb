@@ -1337,11 +1337,41 @@ async function startServer() {
         tranId,
         md5,
       });
-      res.status(result.status).json({
+      if (result.code === 'FORBIDDEN') {
+        res.status(403).json({
+          ok: false,
+          code: 'FORBIDDEN',
+          error: result.message || 'You can only check status for your own payment.',
+        });
+        return;
+      }
+      if (result.code === 'PAYMENT_NOT_FOUND') {
+        res.status(200).json({
+          ok: true,
+          code: 'PENDING',
+          status: 'PENDING',
+          paymentStatus: 'PENDING',
+          diagnosticCode: 'NOT_FOUND',
+          credited: false,
+          alreadyProcessed: false,
+          tran_id: tranId || undefined,
+          md5: md5 || null,
+          message: 'Payment record is pending confirmation.',
+        });
+        return;
+      }
+      const normalizedPaymentStatus = result.paymentStatus ?? 'PENDING';
+      const isPaid = normalizedPaymentStatus === 'PAID';
+      const httpStatus = result.status >= 400 && result.status !== 404 ? result.status : 200;
+      res.status(httpStatus).json({
         ...result,
-        diagnosticCode: result.diagnosticCode ?? result.paymentStatus ?? 'PENDING',
-        paymentStatus: result.paymentStatus ?? 'PENDING',
+        status: normalizedPaymentStatus,
+        paymentStatus: normalizedPaymentStatus,
+        diagnosticCode: result.diagnosticCode ?? normalizedPaymentStatus,
+        credited: isPaid,
         alreadyProcessed: Boolean(result.alreadyProcessed),
+        balanceUsd: result.balanceUsd ?? result.balance,
+        credits: result.credits ?? result.credit,
       });
     } catch (err) {
       res.status(500).json({
@@ -1389,11 +1419,41 @@ async function startServer() {
         md5: md5 || undefined,
         tranId: tranId || undefined,
       });
-      res.status(result.status).json({
+      if (result.code === 'FORBIDDEN') {
+        res.status(403).json({
+          ok: false,
+          code: 'FORBIDDEN',
+          error: result.message || 'You can only check status for your own payment.',
+        });
+        return;
+      }
+      if (result.code === 'PAYMENT_NOT_FOUND') {
+        res.status(200).json({
+          ok: true,
+          code: 'PENDING',
+          status: 'PENDING',
+          paymentStatus: 'PENDING',
+          diagnosticCode: 'NOT_FOUND',
+          credited: false,
+          alreadyProcessed: false,
+          tran_id: tranId || undefined,
+          md5: md5 || null,
+          message: 'Payment record is pending confirmation.',
+        });
+        return;
+      }
+      const normalizedPaymentStatus = result.paymentStatus ?? 'PENDING';
+      const isPaid = normalizedPaymentStatus === 'PAID';
+      const httpStatus = result.status >= 400 && result.status !== 404 ? result.status : 200;
+      res.status(httpStatus).json({
         ...result,
-        diagnosticCode: result.diagnosticCode ?? result.paymentStatus ?? 'PENDING',
-        paymentStatus: result.paymentStatus ?? 'PENDING',
+        status: normalizedPaymentStatus,
+        paymentStatus: normalizedPaymentStatus,
+        diagnosticCode: result.diagnosticCode ?? normalizedPaymentStatus,
+        credited: isPaid,
         alreadyProcessed: Boolean(result.alreadyProcessed),
+        balanceUsd: result.balanceUsd ?? result.balance,
+        credits: result.credits ?? result.credit,
       });
     } catch (err) {
       res.status(500).json({

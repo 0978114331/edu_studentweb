@@ -56,7 +56,9 @@ export interface PaymentStatusResponse {
     | 'EXPIRED'
     | 'GATEWAY_NOT_CONFIGURED'
     | string;
+  status?: 'PENDING' | 'PAID' | 'FAILED' | 'EXPIRED' | number;
   paymentStatus: 'PENDING' | 'PAID' | 'FAILED' | 'EXPIRED';
+  credited?: boolean;
   alreadyProcessed?: boolean;
   missingEnvVars?: string[];
   tran_id?: string;

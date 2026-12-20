@@ -135,7 +135,9 @@ export default function KhqrPaymentModal({
         });
         return;
       }
-      if (res.paymentStatus === 'PAID') {
+      const resolvedStatus =
+        typeof res.status === 'string' ? res.status : res.paymentStatus;
+      if (resolvedStatus === 'PAID') {
         setPollError(null);
         setMismatchReason(null);
         setStatus('PAID');
@@ -154,10 +156,10 @@ export default function KhqrPaymentModal({
             creditsAdded: res.creditsAdded,
           });
         }
-      } else if (res.paymentStatus === 'EXPIRED') {
+      } else if (resolvedStatus === 'EXPIRED') {
         setPollError(null);
         setStatus('EXPIRED');
-      } else if (res.paymentStatus === 'FAILED') {
+      } else if (resolvedStatus === 'FAILED') {
         setPollError(null);
         setMismatchReason(res.mismatchReason ?? null);
         setStatus('FAILED');
