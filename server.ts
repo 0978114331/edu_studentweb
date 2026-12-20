@@ -58,12 +58,13 @@ import {
 } from './server/adminSettingsStore.ts';
 import {
   changeUserPasswordInStore,
+  checkBakongStatusForOwner,
   createPendingPayment,
   getAdminPaymentsAndAlerts,
   getBankReceivingInfo,
   getPaymentStatusForOwner,
   getPublicToolCatalog,
-  getWalletSummary,
+  getWalletSummaryAsync,
   hasConfiguredWebhookSecret,
   markAdminAlertsRead,
   processVerifiedPaymentWebhook,
@@ -115,7 +116,7 @@ async function startServer() {
   );
 
   const walletRateLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 60 });
-  app.use(['/api/payments', '/api/wallet', '/api/tools/use'], (req, res, next) => {
+  app.use(['/api/payments', '/api/bakong', '/api/wallet', '/api/tools/use'], (req, res, next) => {
     const ip = extractClientIp(req.headers, req.socket.remoteAddress);
     const verdict = walletRateLimiter.check(ip);
     res.setHeader('X-RateLimit-Remaining', String(verdict.remaining));
@@ -1220,7 +1221,7 @@ async function startServer() {
     const pageSize = Number(req.query.pageSize) || 10;
     const accountNameHeader = req.headers['x-user-name'];
     const emailHeader = req.headers['x-user-email'];
-    const summary = getWalletSummary({
+    const summary = await getWalletSummaryAsync({
       userId: caller.userId,
       page,
       pageSize,
@@ -1325,16 +1326,19 @@ async function startServer() {
         return;
       }
       const tranId = String(req.params.tranId || '').trim();
-      if (!tranId) {
-        res.status(400).json({ ok: false, code: 'INVALID_TRAN_ID', error: 'tranId is required.' });
+      const md5 = typeof req.query.md5 === 'string' ? req.query.md5.trim() : undefined;
+      if (!tranId && !md5) {
+        res.status(400).json({ ok: false, code: 'INVALID_TRAN_ID', error: 'tranId or md5 is required.' });
         return;
       }
       const result = await getPaymentStatusForOwner({
         userId: caller.userId,
         tranId,
+        md5,
       });
       res.status(result.status).json({
         ...result,
+        diagnosticCode: result.diagnosticCode ?? result.paymentStatus ?? 'PENDING',
         paymentStatus: result.paymentStatus ?? 'PENDING',
         alreadyProcessed: Boolean(result.alreadyProcessed),
       });
@@ -1346,6 +1350,62 @@ async function startServer() {
       });
     }
   });
+
+  async function handleBakongStatusCheck(req: express.Request, res: express.Response) {
+    try {
+      const caller = await verifyCallerIdentity(req.headers);
+      if (!caller.authenticated || !caller.userId) {
+        res.status(401).json({ ok: false, code: 'UNAUTHORIZED', error: 'Authentication required.' });
+        return;
+      }
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const query = (req.query && typeof req.query === 'object' ? req.query : {}) as Record<string, unknown>;
+      const md5 = String(body.md5 ?? body.qr_md5 ?? query.md5 ?? query.qr_md5 ?? '').trim();
+      const tranId = String(
+        body.tranId ??
+          body.tran_id ??
+          body.paymentIntentId ??
+          body.orderId ??
+          query.tranId ??
+          query.tran_id ??
+          query.paymentIntentId ??
+          query.orderId ??
+          ''
+      ).trim();
+
+      if (!md5 && !tranId) {
+        res.status(400).json({
+          ok: false,
+          code: 'INVALID_PAYLOAD',
+          diagnosticCode: 'NOT_FOUND',
+          error: 'md5 or tranId (paymentIntentId / orderId) is required.',
+        });
+        return;
+      }
+
+      const result = await checkBakongStatusForOwner({
+        userId: caller.userId,
+        md5: md5 || undefined,
+        tranId: tranId || undefined,
+      });
+      res.status(result.status).json({
+        ...result,
+        diagnosticCode: result.diagnosticCode ?? result.paymentStatus ?? 'PENDING',
+        paymentStatus: result.paymentStatus ?? 'PENDING',
+        alreadyProcessed: Boolean(result.alreadyProcessed),
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        code: 'BAKONG_STATUS_ERROR',
+        error: err instanceof Error ? err.message : 'Unable to verify Bakong KHQR payment.',
+      });
+    }
+  }
+
+  app.get('/api/bakong/check-status', handleBakongStatusCheck);
+  app.post('/api/bakong/check-status', handleBakongStatusCheck);
+  app.post('/api/bakong/verify-payment', handleBakongStatusCheck);
 
   app.post('/api/payments/webhook', async (req, res) => {
     try {

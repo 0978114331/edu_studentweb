@@ -1,0 +1,117 @@
+{
+  "users": {
+    "user-micro": {
+      "userId": "user-micro",
+      "accountName": "Student",
+      "email": "",
+      "credit": 10,
+      "balance": 0.1,
+      "language": "km",
+      "theme": "dark",
+      "notificationsEnabled": true,
+      "createdAt": "2026-12-20T13:05:58.025Z",
+      "updatedAt": "2026-12-20T13:05:58.028Z"
+    }
+  },
+  "transactions": [
+    {
+      "id": "53df7071-b41f-4914-b79c-ff01927c9e33",
+      "userId": "user-micro",
+      "type": "topup",
+      "description": "Top up $0.10 (KHQR)",
+      "creditDelta": 10,
+      "amountUsd": 0.1,
+      "createdAt": "2026-12-20T13:05:58.028Z"
+    }
+  ],
+  "payments": [
+    {
+      "id": "54bf1be7-bda0-4d5c-9f35-d08a4130662b",
+      "userId": "user-micro",
+      "userName": "Student",
+      "userEmail": "",
+      "uniquePaymentId": "EDUMXVV08P5945933",
+      "tranId": "EDUMXVV08P5945933",
+      "amountUsd": 0.01,
+      "currency": "USD",
+      "provider": "sandbox",
+      "qrString": "00020101021229450016abaakhppxxx@abaa01090179581070208ABA Bank52045999530384054040.015802KH5911SOPHEAK PHY6010Phnom Penh62320117EDUMXVV08P59459330707EDU-WEB993400131797771958025011317977725580256304F832",
+      "checkoutUrl": null,
+      "qrMd5": "991a13b78520d66592a9551082664f93",
+      "expiresAt": "2026-12-20T13:15:58.025Z",
+      "gatewayRef": null,
+      "gatewayConfigured": true,
+      "missingEnvVars": [],
+      "gatewayMessage": null,
+      "credits": 1,
+      "method": "KHQR",
+      "status": "failed",
+      "webhookStatus": "amount_mismatch",
+      "webhookPayload": {
+        "rejectedReason": "amount_mismatch"
+      },
+      "webhookVerifiedAt": "2026-12-20T13:05:58.027Z",
+      "createdAt": "2026-12-20T13:05:58.025Z"
+    },
+    {
+      "id": "4fb6f617-7bf9-4abd-adec-eb796255c579",
+      "userId": "user-micro",
+      "userName": "Student",
+      "userEmail": "",
+      "uniquePaymentId": "EDUMXVV08P6ADE9DE",
+      "tranId": "EDUMXVV08P6ADE9DE",
+      "amountUsd": 0.1,
+      "currency": "USD",
+      "provider": "sandbox",
+      "qrString": "00020101021229450016abaakhppxxx@abaa01090179581070208ABA Bank52045999530384054040.105802KH5911SOPHEAK PHY6010Phnom Penh62320117EDUMXVV08P6ADE9DE0707EDU-WEB993400131797771958026011317977725580266304499A",
+      "checkoutUrl": null,
+      "qrMd5": "5270b8af237d649475421507e0be1f52",
+      "expiresAt": "2026-12-20T13:15:58.026Z",
+      "gatewayRef": null,
+      "gatewayConfigured": true,
+      "missingEnvVars": [],
+      "gatewayMessage": null,
+      "credits": 10,
+      "method": "KHQR",
+      "status": "paid",
+      "webhookStatus": "verified_paid",
+      "webhookPayload": {
+        "status": "paid",
+        "gateway_ref": null,
+        "received_at": "2026-12-20T13:05:58.028Z"
+      },
+      "webhookVerifiedAt": "2026-12-20T13:05:58.028Z",
+      "createdAt": "2026-12-20T13:05:58.026Z"
+    }
+  ],
+  "alerts": [
+    {
+      "id": "be81814f-91c6-4c6a-89e1-a64f010adda4",
+      "type": "payment_success",
+      "paymentId": "EDUMXVV08P6ADE9DE",
+      "userId": "user-micro",
+      "userName": "Student",
+      "message": "Student paid $0.10 (+10 Credit) via KHQR.",
+      "isRead": false,
+      "createdAt": "2026-12-20T13:05:58.028Z"
+    },
+    {
+      "id": "72929d19-ea2a-425d-8fae-36aad27f8c26",
+      "type": "payment_failed",
+      "paymentId": "EDUMXVV08P5945933",
+      "userId": "user-micro",
+      "userName": "Student",
+      "message": "Payment EDUMXVV08P5945933 failed: gateway amount mismatch.",
+      "isRead": false,
+      "createdAt": "2026-12-20T13:05:58.027Z"
+    }
+  ],
+  "bankInfo": {
+    "bankName": "ABA Bank",
+    "accountNumber": "017958107",
+    "accountHolder": "SOPHEAK PHY",
+    "bakongAccountId": "abaakhppxxx@abaa",
+    "note": "",
+    "updatedAt": ""
+  }
+}

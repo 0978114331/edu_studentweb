@@ -196,8 +196,97 @@ export interface GatewayVerifyResult {
   amount: number | null;
   currency: string | null;
   gatewayRef: string | null;
+  transactionHash?: string | null;
+  recipientAccountId?: string | null;
+  notFound?: boolean;
   raw: Record<string, unknown> | null;
   error?: string;
+}
+
+export function doesBakongRecipientMatch(params: {
+  recipientAccountId: string | null | undefined;
+  expectedAccountId?: string | null;
+  expectedAccountInfo?: string | null;
+  fallbackAccountId?: string | null;
+  fallbackAccountNumber?: string | null;
+}): boolean {
+  const actual = String(params.recipientAccountId || '').trim();
+  if (!actual) return true;
+  const actualLower = actual.toLowerCase();
+  const actualDigits = actual.replace(/\D/g, '');
+
+  const candidates = [
+    params.expectedAccountId,
+    params.expectedAccountInfo,
+    params.fallbackAccountId,
+    params.fallbackAccountNumber,
+    DEFAULT_BAKONG_ACCOUNT_ID,
+    DEFAULT_BAKONG_ACCOUNT_INFORMATION,
+  ]
+    .map((v) => String(v || '').trim())
+    .filter(Boolean);
+
+  for (const candidate of candidates) {
+    if (actualLower === candidate.toLowerCase()) return true;
+    const candidateDigits = candidate.replace(/\D/g, '');
+    if (candidateDigits.length >= 6 && actualDigits.length >= 6 && actualDigits.endsWith(candidateDigits)) {
+      return true;
+    }
+    if (candidateDigits.length >= 6 && actualDigits.length >= 6 && candidateDigits.endsWith(actualDigits)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function evaluatePaidAmountAndCurrency(params: {
+  expectedAmount: number;
+  expectedCurrency: string;
+  paidAmount: number | undefined;
+  paidCurrency: string | undefined;
+}): { ok: true } | { ok: false; reason: 'amount_mismatch' | 'currency_mismatch' } {
+  const expectedCurr = normalizeBakongCurrency(params.expectedCurrency || 'USD') || 'USD';
+  const actualCurr = normalizeBakongCurrency(params.paidCurrency || expectedCurr) || expectedCurr;
+  const paid = params.paidAmount;
+
+  if (paid === undefined) {
+    return actualCurr === expectedCurr ? { ok: true } : { ok: false, reason: 'currency_mismatch' };
+  }
+  if (!Number.isFinite(paid) || paid <= 0) {
+    return { ok: false, reason: 'amount_mismatch' };
+  }
+
+  if (actualCurr === expectedCurr) {
+    if (expectedCurr === 'USD') {
+      return Math.abs(Math.round(paid * 100) / 100 - Math.round(params.expectedAmount * 100) / 100) <= 0.001
+        ? { ok: true }
+        : { ok: false, reason: 'amount_mismatch' };
+    }
+    if (expectedCurr === 'KHR') {
+      return Math.abs(Math.round(paid) - Math.round(params.expectedAmount)) <= 100
+        ? { ok: true }
+        : { ok: false, reason: 'amount_mismatch' };
+    }
+    return { ok: false, reason: 'currency_mismatch' };
+  }
+
+  // Safe FX conversion tolerance only between USD (840) and KHR (116)
+  if (expectedCurr === 'USD' && actualCurr === 'KHR') {
+    const minKhr = params.expectedAmount * 3900;
+    const maxKhr = params.expectedAmount * 4350;
+    return paid >= minKhr && paid <= maxKhr
+      ? { ok: true }
+      : { ok: false, reason: 'amount_mismatch' };
+  }
+  if (expectedCurr === 'KHR' && actualCurr === 'USD') {
+    const minUsd = params.expectedAmount / 4350;
+    const maxUsd = params.expectedAmount / 3900;
+    return paid >= minUsd - 0.01 && paid <= maxUsd + 0.01
+      ? { ok: true }
+      : { ok: false, reason: 'amount_mismatch' };
+  }
+
+  return { ok: false, reason: 'currency_mismatch' };
 }
 
 const DEFAULT_PAYWAY_SANDBOX_URL = 'https://checkout-sandbox.payway.com.kh';
@@ -977,23 +1066,40 @@ export async function checkBakongTransactionByMd5(md5: string): Promise<GatewayV
     const json = (await res.json()) as {
       responseCode?: number;
       responseMessage?: string;
+      errorCode?: number;
       data?: {
         hash?: string;
         amount?: number | string;
         currency?: string;
         externalRef?: string;
+        toAccountId?: string;
+        receivingAccountId?: string;
+        receiverAccountId?: string;
+        merchantAccountId?: string;
+        accountNumber?: string;
       } | null;
     };
 
     if (json?.responseCode === 0 && json?.data) {
       const parsedAmount = json.data.amount !== undefined ? Number(json.data.amount) : null;
+      const recipientAccountId =
+        json.data.toAccountId ||
+        json.data.receivingAccountId ||
+        json.data.receiverAccountId ||
+        json.data.merchantAccountId ||
+        json.data.accountNumber ||
+        null;
+      const transactionHash = json.data.hash ? String(json.data.hash).trim() : null;
       return {
         verified: true,
         provider: 'bakong',
         status: 'PAID',
         amount: parsedAmount !== null && Number.isFinite(parsedAmount) ? parsedAmount : null,
         currency: normalizeBakongCurrency(json.data.currency),
-        gatewayRef: json.data.hash || json.data.externalRef || null,
+        gatewayRef: transactionHash || json.data.externalRef || null,
+        transactionHash,
+        recipientAccountId: recipientAccountId ? String(recipientAccountId).trim() : null,
+        notFound: false,
         raw: json as unknown as Record<string, unknown>,
       };
     }
@@ -1011,6 +1117,10 @@ export async function checkBakongTransactionByMd5(md5: string): Promise<GatewayV
       };
     }
 
+    const msg = String(json?.responseMessage || '').toLowerCase();
+    const isNotFound =
+      json?.responseCode === 1 || json?.errorCode === 1 || msg.includes('not be found') || msg.includes('not found');
+
     return {
       verified: true,
       provider: 'bakong',
@@ -1018,6 +1128,7 @@ export async function checkBakongTransactionByMd5(md5: string): Promise<GatewayV
       amount: null,
       currency: null,
       gatewayRef: null,
+      notFound: isNotFound,
       raw: json as unknown as Record<string, unknown>,
     };
   } catch (err) {

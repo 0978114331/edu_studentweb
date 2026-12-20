@@ -10,6 +10,9 @@ import {
   DEFAULT_BAKONG_MERCHANT_NAME,
   checkBakongTransactionByMd5,
   checkPayWayTransaction,
+  doesBakongRecipientMatch,
+  evaluatePaidAmountAndCurrency,
+  getGatewayConfig,
   getGatewayReadiness,
   initiateGatewayPayment,
   isExplicitLiveProvider,
@@ -345,10 +348,367 @@ function getEffectiveWebhookSecret(): string {
 }
 
 function getSupabaseServiceEnv(): { url: string; serviceKey: string } | null {
-  const url = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const url = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '')
+    .trim()
+    .replace(/\/+$/, '');
   const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
   if (!url || !serviceKey) return null;
   return { url, serviceKey };
+}
+
+interface SupabasePaymentRow {
+  id?: string;
+  user_id: string;
+  unique_payment_id: string;
+  tran_id?: string | null;
+  amount_usd: number | string;
+  currency?: string | null;
+  provider?: string | null;
+  qr_string?: string | null;
+  checkout_url?: string | null;
+  qr_md5?: string | null;
+  expires_at?: string | null;
+  gateway_ref?: string | null;
+  credits: number | string;
+  method?: string | null;
+  status?: string | null;
+  webhook_payload?: Record<string, unknown> | null;
+  webhook_verified_at?: string | null;
+  created_at?: string | null;
+}
+
+function mapSupabasePaymentRow(row: SupabasePaymentRow): PaymentRecord {
+  const rawStatus = String(row.status || 'pending').toLowerCase();
+  const status: PaymentStatus = rawStatus === 'paid' ? 'paid' : rawStatus === 'failed' ? 'failed' : 'pending';
+  const rawCurrency = String(row.currency || 'USD').toUpperCase();
+  const currency: 'USD' | 'KHR' = rawCurrency === 'KHR' ? 'KHR' : 'USD';
+  const rawProvider = String(row.provider || 'sandbox').toLowerCase();
+  const provider: PaymentGatewayProvider =
+    rawProvider === 'bakong' || rawProvider === 'payway' ? rawProvider : 'sandbox';
+  const rawMethod = String(row.method || 'KHQR') as PaymentMethod;
+  const method: PaymentMethod = ALLOWED_PAYMENT_METHODS.has(rawMethod) ? rawMethod : 'KHQR';
+  const tranId = String(row.tran_id || row.unique_payment_id).trim();
+  return {
+    id: row.id || crypto.randomUUID(),
+    userId: row.user_id,
+    userName: 'Student',
+    userEmail: '',
+    uniquePaymentId: String(row.unique_payment_id || tranId).trim(),
+    tranId,
+    amountUsd: Number(row.amount_usd) || 0,
+    currency,
+    provider,
+    qrString: row.qr_string ?? null,
+    checkoutUrl: row.checkout_url ?? null,
+    qrMd5: row.qr_md5 ?? null,
+    expiresAt: row.expires_at ?? null,
+    gatewayRef: row.gateway_ref ?? null,
+    gatewayConfigured: true,
+    missingEnvVars: [],
+    gatewayMessage: null,
+    credits: Number(row.credits) || 0,
+    method,
+    status,
+    webhookStatus: status === 'paid' ? 'verified_paid' : status === 'failed' ? 'failed' : 'awaiting_webhook',
+    webhookPayload: row.webhook_payload ?? null,
+    webhookVerifiedAt: row.webhook_verified_at ?? null,
+    createdAt: row.created_at || new Date().toISOString(),
+  };
+}
+
+function upsertPaymentInStore(store: WalletLedgerStore, incoming: PaymentRecord): PaymentRecord {
+  const idx = store.payments.findIndex(
+    (p) =>
+      p.uniquePaymentId === incoming.uniquePaymentId ||
+      (p.tranId && incoming.tranId && p.tranId === incoming.tranId)
+  );
+  if (idx === -1) {
+    store.payments.push(incoming);
+    return incoming;
+  }
+  const existing = store.payments[idx];
+  const merged: PaymentRecord = {
+    ...existing,
+    ...incoming,
+    userName: existing.userName && existing.userName !== 'Student' ? existing.userName : incoming.userName,
+    userEmail: existing.userEmail || incoming.userEmail,
+    status: existing.status === 'paid' || incoming.status === 'paid'
+      ? 'paid'
+      : existing.status === 'failed' || incoming.status === 'failed'
+        ? 'failed'
+        : 'pending',
+    gatewayRef: incoming.gatewayRef ?? existing.gatewayRef ?? null,
+    qrMd5: incoming.qrMd5 ?? existing.qrMd5 ?? null,
+    qrString: incoming.qrString ?? existing.qrString ?? null,
+  };
+  store.payments[idx] = merged;
+  return merged;
+}
+
+async function hydratePaymentFromSupabase(identifier: {
+  tranId?: string | null;
+  md5?: string | null;
+}): Promise<PaymentRecord | null> {
+  const supa = getSupabaseServiceEnv();
+  if (!supa) return null;
+  const cleanTranId = String(identifier.tranId || '').trim();
+  const cleanMd5 = String(identifier.md5 || '').trim();
+  const filters: string[] = [];
+  if (cleanTranId) {
+    const enc = encodeURIComponent(cleanTranId);
+    filters.push(`tran_id.eq.${enc}`, `unique_payment_id.eq.${enc}`);
+  }
+  if (cleanMd5) {
+    filters.push(`qr_md5.eq.${encodeURIComponent(cleanMd5)}`);
+  }
+  if (filters.length === 0) return null;
+
+  try {
+    const res = await fetch(
+      `${supa.url}/rest/v1/payments?or=(${filters.join(',')})&order=created_at.desc&limit=1`,
+      {
+        headers: {
+          apikey: supa.serviceKey,
+          Authorization: `Bearer ${supa.serviceKey}`,
+        },
+        signal: AbortSignal.timeout(4000),
+      }
+    );
+    if (!res.ok) return null;
+    const rows = (await res.json()) as SupabasePaymentRow[];
+    if (!Array.isArray(rows) || rows.length === 0) return null;
+    const mapped = mapSupabasePaymentRow(rows[0]);
+    const store = loadLedger();
+    const merged = upsertPaymentInStore(store, mapped);
+    saveLedger(store);
+    return merged;
+  } catch {
+    return null;
+  }
+}
+
+async function findPaidConflictInSupabase(params: {
+  excludeTranId: string;
+  qrMd5?: string | null;
+  gatewayRef?: string | null;
+}): Promise<boolean> {
+  const supa = getSupabaseServiceEnv();
+  if (!supa) return false;
+  const filters: string[] = [];
+  if (params.qrMd5) filters.push(`qr_md5.eq.${encodeURIComponent(params.qrMd5)}`);
+  if (params.gatewayRef) filters.push(`gateway_ref.eq.${encodeURIComponent(params.gatewayRef)}`);
+  if (filters.length === 0) return false;
+
+  try {
+    const res = await fetch(
+      `${supa.url}/rest/v1/payments?status=eq.paid&or=(${filters.join(',')})&select=tran_id,unique_payment_id&limit=5`,
+      {
+        headers: {
+          apikey: supa.serviceKey,
+          Authorization: `Bearer ${supa.serviceKey}`,
+        },
+        signal: AbortSignal.timeout(3500),
+      }
+    );
+    if (!res.ok) return false;
+    const rows = (await res.json()) as Array<{ tran_id?: string | null; unique_payment_id?: string | null }>;
+    if (!Array.isArray(rows)) return false;
+    return rows.some(
+      (r) =>
+        String(r.tran_id || '') !== params.excludeTranId &&
+        String(r.unique_payment_id || '') !== params.excludeTranId
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function trySettlePaymentViaSupabaseRpc(params: {
+  tranId: string;
+  verifiedStatus: 'PAID' | 'FAILED';
+  paidAmount: number | null;
+  paidCurrency: string;
+  gatewayRef: string | null;
+  webhookPayload: Record<string, unknown> | null;
+  rate: number;
+}): Promise<{
+  handled: boolean;
+  ok?: boolean;
+  code?: 'CREDITED' | 'DUPLICATE_BLOCKED' | 'FAILED_RECORDED';
+  alreadyProcessed?: boolean;
+  paymentStatus?: 'PAID' | 'FAILED';
+  credit?: number;
+  balance?: number;
+  creditsAdded?: number;
+}> {
+  const supa = getSupabaseServiceEnv();
+  if (!supa) return { handled: false };
+  try {
+    const res = await fetch(`${supa.url}/rest/v1/rpc/settle_payment_atomic`, {
+      method: 'POST',
+      headers: {
+        apikey: supa.serviceKey,
+        Authorization: `Bearer ${supa.serviceKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        p_tran_id: params.tranId,
+        p_verified_status: params.verifiedStatus,
+        p_paid_amount: params.paidAmount,
+        p_paid_currency: params.paidCurrency,
+        p_gateway_ref: params.gatewayRef,
+        p_webhook_payload: params.webhookPayload,
+        p_rate: params.rate,
+      }),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) return { handled: false };
+    const data = (await res.json()) as {
+      ok?: boolean;
+      code?: string;
+      alreadyProcessed?: boolean;
+      paymentStatus?: string;
+      credit?: number;
+      balance?: number;
+      creditsAdded?: number;
+    };
+    if (!data || (data.code !== 'CREDITED' && data.code !== 'DUPLICATE_BLOCKED' && data.code !== 'FAILED_RECORDED')) {
+      return { handled: false };
+    }
+    return {
+      handled: true,
+      ok: Boolean(data.ok),
+      code: data.code,
+      alreadyProcessed: Boolean(data.alreadyProcessed),
+      paymentStatus: data.paymentStatus === 'FAILED' ? 'FAILED' : 'PAID',
+      credit: typeof data.credit === 'number' ? data.credit : Number(data.credit ?? 0),
+      balance: typeof data.balance === 'number' ? data.balance : Number(data.balance ?? 0),
+      creditsAdded: typeof data.creditsAdded === 'number' ? data.creditsAdded : Number(data.creditsAdded ?? 0),
+    };
+  } catch {
+    return { handled: false };
+  }
+}
+
+async function hydrateUserWalletFromSupabase(
+  userId: string,
+  defaults?: { accountName?: string | null; email?: string | null }
+): Promise<void> {
+  const supa = getSupabaseServiceEnv();
+  if (!supa) return;
+  const encUser = encodeURIComponent(userId);
+  try {
+    const [profRes, txRes, payRes] = await Promise.all([
+      fetch(
+        `${supa.url}/rest/v1/profiles?id=eq.${encUser}&select=id,full_name,credit,balance,language,theme,notifications_enabled&limit=1`,
+        {
+          headers: { apikey: supa.serviceKey, Authorization: `Bearer ${supa.serviceKey}` },
+          signal: AbortSignal.timeout(3500),
+        }
+      ),
+      fetch(
+        `${supa.url}/rest/v1/transactions?user_id=eq.${encUser}&order=created_at.desc&limit=50`,
+        {
+          headers: { apikey: supa.serviceKey, Authorization: `Bearer ${supa.serviceKey}` },
+          signal: AbortSignal.timeout(3500),
+        }
+      ),
+      fetch(
+        `${supa.url}/rest/v1/payments?user_id=eq.${encUser}&status=eq.pending&order=created_at.desc&limit=5`,
+        {
+          headers: { apikey: supa.serviceKey, Authorization: `Bearer ${supa.serviceKey}` },
+          signal: AbortSignal.timeout(3500),
+        }
+      ),
+    ]);
+
+    const store = loadLedger();
+    const user = ensureUserRecord(store, userId, defaults);
+    let dirty = false;
+
+    if (profRes.ok) {
+      const rows = (await profRes.json()) as Array<{
+        full_name?: string | null;
+        credit?: number | string | null;
+        balance?: number | string | null;
+        language?: string | null;
+        theme?: string | null;
+        notifications_enabled?: boolean | null;
+      }>;
+      const prof = rows?.[0];
+      if (prof) {
+        if (typeof prof.credit === 'number' || (typeof prof.credit === 'string' && prof.credit !== '')) {
+          const remoteCredit = Number(prof.credit);
+          if (Number.isFinite(remoteCredit)) {
+            user.credit = remoteCredit;
+            dirty = true;
+          }
+        }
+        if (typeof prof.balance === 'number' || (typeof prof.balance === 'string' && prof.balance !== '')) {
+          const remoteBalance = Number(prof.balance);
+          if (Number.isFinite(remoteBalance)) {
+            user.balance = Math.round(remoteBalance * 100) / 100;
+            dirty = true;
+          }
+        }
+        if (prof.full_name && (!user.accountName || user.accountName === 'Student')) {
+          user.accountName = prof.full_name;
+          dirty = true;
+        }
+        if (prof.language === 'km' || prof.language === 'en') {
+          user.language = prof.language;
+        }
+        if (prof.theme === 'dark' || prof.theme === 'light') {
+          user.theme = prof.theme;
+        }
+        if (typeof prof.notifications_enabled === 'boolean') {
+          user.notificationsEnabled = prof.notifications_enabled;
+        }
+      }
+    }
+
+    if (txRes.ok) {
+      const remoteTxs = (await txRes.json()) as Array<{
+        id?: string;
+        user_id: string;
+        type: 'topup' | 'tool_use' | 'admin_adjust';
+        description: string;
+        credit_delta: number | string;
+        amount_usd: number | string | null;
+        created_at: string;
+      }>;
+      if (Array.isArray(remoteTxs) && remoteTxs.length > 0) {
+        const mapped: WalletTransactionRecord[] = remoteTxs.map((r) => ({
+          id: r.id || crypto.randomUUID(),
+          userId: r.user_id,
+          type: r.type,
+          description: r.description,
+          creditDelta: Number(r.credit_delta) || 0,
+          amountUsd: r.amount_usd !== null && r.amount_usd !== undefined ? Number(r.amount_usd) : null,
+          createdAt: r.created_at,
+        }));
+        const otherUsers = store.transactions.filter((tx) => tx.userId !== userId);
+        store.transactions = [...mapped, ...otherUsers];
+        dirty = true;
+      }
+    }
+
+    if (payRes.ok) {
+      const remotePays = (await payRes.json()) as SupabasePaymentRow[];
+      if (Array.isArray(remotePays)) {
+        for (const row of remotePays) {
+          upsertPaymentInStore(store, mapSupabasePaymentRow(row));
+          dirty = true;
+        }
+      }
+    }
+
+    if (dirty) {
+      saveLedger(store);
+    }
+  } catch {
+    // Keep existing local/in-memory cache if Supabase is temporarily unreachable
+  }
 }
 
 function ensureDataDir(): void {
@@ -659,7 +1019,9 @@ export function getWalletSummary(params: {
   return {
     user: safePublicUser(user),
     balance: user.balance,
+    balanceUsd: user.balance,
     credit: user.credit,
+    credits: user.credit,
     creditPerUsd: getCreditPerUsd(),
     sandboxAvailable: isSandboxVerificationEnabled(),
     totalTransactions,
@@ -672,6 +1034,20 @@ export function getWalletSummary(params: {
     transactions,
     pendingPayments,
   };
+}
+
+export async function getWalletSummaryAsync(params: {
+  userId: string;
+  page?: number;
+  pageSize?: number;
+  accountName?: string | null;
+  email?: string | null;
+}) {
+  await hydrateUserWalletFromSupabase(params.userId, {
+    accountName: params.accountName,
+    email: params.email,
+  });
+  return getWalletSummary(params);
 }
 
 export async function updateUserPreferences(params: {
@@ -1014,6 +1390,18 @@ export function verifyWebhookSignature(rawBody: string | Buffer, signatureHeader
   return crypto.timingSafeEqual(actualBuf, expectedBuf);
 }
 
+export type PaymentDiagnosticCode =
+  | 'PENDING'
+  | 'NOT_FOUND'
+  | 'AMOUNT_MISMATCH'
+  | 'CURRENCY_MISMATCH'
+  | 'RECIPIENT_MISMATCH'
+  | 'ALREADY_CREDITED'
+  | 'PAID'
+  | 'FAILED'
+  | 'EXPIRED'
+  | 'GATEWAY_NOT_CONFIGURED';
+
 export interface WebhookProcessResult {
   ok: boolean;
   status: number;
@@ -1027,22 +1415,34 @@ export interface WebhookProcessResult {
     | 'GATEWAY_NOT_CONFIGURED'
     | 'INVALID_PAYLOAD'
     | 'FORBIDDEN';
+  diagnosticCode?: PaymentDiagnosticCode;
   paymentStatus?: 'PENDING' | 'PAID' | 'FAILED' | 'EXPIRED';
   alreadyProcessed?: boolean;
   missingEnvVars?: string[];
   tran_id?: string;
+  md5?: string | null;
   message: string;
   verificationError?: string | null;
-  mismatchReason?: 'amount_mismatch' | 'currency_mismatch' | null;
+  mismatchReason?: 'amount_mismatch' | 'currency_mismatch' | 'recipient_mismatch' | null;
   payment?: PaymentRecord;
   balance?: number;
+  balanceUsd?: number;
   credit?: number;
+  credits?: number;
   creditsAdded?: number;
   alert?: AdminAlertRecord;
 }
 
 function findPaymentById(store: WalletLedgerStore, id: string): PaymentRecord | undefined {
-  return store.payments.find((p) => p.uniquePaymentId === id || p.tranId === id);
+  return store.payments.find(
+    (p) => p.uniquePaymentId === id || p.tranId === id || (p.qrMd5 && p.qrMd5 === id)
+  );
+}
+
+function findPaymentByMd5(store: WalletLedgerStore, md5: string): PaymentRecord | undefined {
+  const clean = md5.trim();
+  if (!clean) return undefined;
+  return store.payments.find((p) => p.qrMd5 && p.qrMd5 === clean);
 }
 
 /**
@@ -1051,6 +1451,7 @@ function findPaymentById(store: WalletLedgerStore, id: string): PaymentRecord | 
  */
 export async function verifyAndSettlePayment(params: {
   tranId: string;
+  md5?: string;
   trustedWebhookStatus?: 'paid' | 'failed';
   trustedWebhookAmount?: number;
   trustedWebhookCurrency?: string;
@@ -1060,32 +1461,46 @@ export async function verifyAndSettlePayment(params: {
   logDuplicateAlert?: boolean;
 }): Promise<WebhookProcessResult> {
   const tranId = String(params.tranId || '').trim();
-  if (!tranId) {
+  const explicitMd5 = String(params.md5 || '').trim();
+  if (!tranId && !explicitMd5) {
     return {
       ok: false,
       status: 400,
       code: 'INVALID_PAYLOAD',
-      message: 'tran_id is required.',
+      diagnosticCode: 'NOT_FOUND',
+      message: 'tran_id or md5 is required.',
     };
   }
 
-  // Step 1: Peek at stored payment outside lock before any outbound gateway HTTP call.
-  const snapshotStore = loadLedger();
-  const snapshot = findPaymentById(snapshotStore, tranId);
+  // Step 1: Look up stored payment locally, hydrating from Supabase on cold starts / other instances.
+  let snapshotStore = loadLedger();
+  let snapshot =
+    (tranId ? findPaymentById(snapshotStore, tranId) : undefined) ||
+    (explicitMd5 ? findPaymentByMd5(snapshotStore, explicitMd5) : undefined);
+  if (!snapshot) {
+    snapshot = (await hydratePaymentFromSupabase({ tranId, md5: explicitMd5 })) ?? undefined;
+    snapshotStore = loadLedger();
+  }
   if (!snapshot) {
     return {
       ok: false,
       status: 404,
       code: 'PAYMENT_NOT_FOUND',
+      diagnosticCode: 'NOT_FOUND',
       message: 'Payment record not found.',
     };
   }
+
+  const lookupTranId = snapshot.tranId || snapshot.uniquePaymentId;
+  const lookupMd5 = snapshot.qrMd5 || explicitMd5 || null;
 
   let gatewayVerifiedStatus: 'paid' | 'failed' | 'pending' | null =
     params.trustedWebhookStatus ?? null;
   let gatewayPaidAmount: number | undefined = params.trustedWebhookAmount;
   let gatewayPaidCurrency: string | undefined = params.trustedWebhookCurrency;
   let gatewayRef: string | null = params.gatewayRef ?? null;
+  let gatewayRecipientId: string | null = null;
+  let gatewayNotFound = false;
   let rawGatewayPayload: Record<string, unknown> | null = params.webhookPayload ?? null;
   let verificationError: string | null = null;
 
@@ -1105,10 +1520,12 @@ export async function verifyAndSettlePayment(params: {
         ok: true,
         status: 200,
         code: 'GATEWAY_NOT_CONFIGURED',
+        diagnosticCode: 'GATEWAY_NOT_CONFIGURED',
         paymentStatus: 'PENDING',
         alreadyProcessed: false,
+        tran_id: lookupTranId,
+        md5: lookupMd5,
         missingEnvVars: readiness.missingEnvVars,
-        tran_id: snapshot.tranId || snapshot.uniquePaymentId,
         message: readiness.message || `${snapshot.provider} is awaiting server configuration.`,
         creditsAdded: 0,
       };
@@ -1116,9 +1533,9 @@ export async function verifyAndSettlePayment(params: {
 
     const check =
       snapshot.provider === 'payway'
-        ? await checkPayWayTransaction(snapshot.tranId || snapshot.uniquePaymentId)
-        : snapshot.qrMd5
-          ? await checkBakongTransactionByMd5(snapshot.qrMd5)
+        ? await checkPayWayTransaction(lookupTranId)
+        : lookupMd5
+          ? await checkBakongTransactionByMd5(lookupMd5)
           : null;
 
     if (check && check.verified) {
@@ -1127,6 +1544,8 @@ export async function verifyAndSettlePayment(params: {
       if (check.amount !== null) gatewayPaidAmount = check.amount;
       if (check.currency) gatewayPaidCurrency = check.currency;
       if (check.gatewayRef) gatewayRef = check.gatewayRef;
+      if (check.recipientAccountId) gatewayRecipientId = check.recipientAccountId;
+      if (check.notFound) gatewayNotFound = true;
       rawGatewayPayload = check.raw;
     } else if (check && !check.verified) {
       gatewayVerifiedStatus = 'pending';
@@ -1134,15 +1553,25 @@ export async function verifyAndSettlePayment(params: {
     }
   }
 
-  // Step 3: Atomic locked settlement (mirrors SQL SELECT ... FOR UPDATE).
+  // Step 3: Atomic locked settlement (also checks Supabase for cross-instance idempotency).
+  const remoteConflict =
+    gatewayVerifiedStatus === 'paid' && (lookupMd5 || gatewayRef)
+      ? await findPaidConflictInSupabase({
+          excludeTranId: lookupTranId,
+          qrMd5: lookupMd5,
+          gatewayRef,
+        })
+      : false;
+
   return withTxLock(async () => {
     const store = loadLedger();
-    const payment = findPaymentById(store, tranId);
+    const payment = findPaymentById(store, lookupTranId) || (lookupMd5 ? findPaymentByMd5(store, lookupMd5) : undefined);
     if (!payment) {
       return {
         ok: false,
         status: 404,
         code: 'PAYMENT_NOT_FOUND',
+        diagnosticCode: 'NOT_FOUND',
         message: 'Payment record not found.',
       };
     }
@@ -1153,8 +1582,9 @@ export async function verifyAndSettlePayment(params: {
     });
     const now = new Date().toISOString();
     const canonicalTranId = payment.tranId || payment.uniquePaymentId;
+    const effectiveMd5 = payment.qrMd5 || explicitMd5 || null;
 
-    // Idempotency guard: already PAID or FAILED -> return 200 with alreadyProcessed: true and never double-credit.
+    // Idempotency guard: already PAID or FAILED -> return 200 without double-crediting.
     if (payment.status === 'paid' || payment.status === 'failed') {
       let duplicateAlert: AdminAlertRecord | undefined;
       if (params.logDuplicateAlert !== false) {
@@ -1179,15 +1609,50 @@ export async function verifyAndSettlePayment(params: {
         ok: true,
         status: 200,
         code: 'DUPLICATE_BLOCKED',
+        diagnosticCode: payment.status === 'paid' ? 'ALREADY_CREDITED' : 'FAILED',
         paymentStatus: payment.status === 'paid' ? 'PAID' : 'FAILED',
         alreadyProcessed: true,
         tran_id: canonicalTranId,
-        message: 'Duplicate callback blocked; no additional credits issued.',
+        md5: effectiveMd5,
+        message:
+          payment.status === 'paid'
+            ? 'Payment already verified and credited; no additional credits issued.'
+            : 'Duplicate callback blocked; payment was already recorded as failed.',
         payment,
         balance: user.balance,
+        balanceUsd: user.balance,
         credit: user.credit,
+        credits: user.credit,
         creditsAdded: 0,
         alert: duplicateAlert,
+      };
+    }
+
+    // Cross-record idempotency by unique md5 or gatewayRef (Bakong transaction hash)
+    const localConflict = store.payments.some(
+      (other) =>
+        other.status === 'paid' &&
+        (other.tranId || other.uniquePaymentId) !== canonicalTranId &&
+        ((effectiveMd5 && other.qrMd5 === effectiveMd5) ||
+          (gatewayRef && other.gatewayRef && other.gatewayRef === gatewayRef))
+    );
+    if (gatewayVerifiedStatus === 'paid' && (localConflict || remoteConflict)) {
+      return {
+        ok: true,
+        status: 200,
+        code: 'DUPLICATE_BLOCKED',
+        diagnosticCode: 'ALREADY_CREDITED',
+        paymentStatus: 'PAID',
+        alreadyProcessed: true,
+        tran_id: canonicalTranId,
+        md5: effectiveMd5,
+        message: 'This Bakong transaction (md5/hash) has already been credited.',
+        payment,
+        balance: user.balance,
+        balanceUsd: user.balance,
+        credit: user.credit,
+        credits: user.credit,
+        creditsAdded: 0,
       };
     }
 
@@ -1201,13 +1666,17 @@ export async function verifyAndSettlePayment(params: {
         ok: true,
         status: 200,
         code: 'EXPIRED',
+        diagnosticCode: 'EXPIRED',
         paymentStatus: 'EXPIRED',
         alreadyProcessed: false,
         tran_id: canonicalTranId,
+        md5: effectiveMd5,
         message: 'Payment QR code has expired.',
         payment,
         balance: user.balance,
+        balanceUsd: user.balance,
         credit: user.credit,
+        credits: user.credit,
         creditsAdded: 0,
       };
     }
@@ -1218,14 +1687,22 @@ export async function verifyAndSettlePayment(params: {
         ok: true,
         status: 200,
         code: 'PENDING',
+        diagnosticCode: gatewayNotFound ? 'NOT_FOUND' : 'PENDING',
         paymentStatus: 'PENDING',
         alreadyProcessed: false,
         tran_id: canonicalTranId,
-        message: verificationError || 'Payment is still pending confirmation.',
+        md5: effectiveMd5,
+        message:
+          verificationError ||
+          (gatewayNotFound
+            ? 'Transaction not yet found on Bakong. Please complete payment or wait a few seconds.'
+            : 'Payment is still pending confirmation.'),
         verificationError,
         payment,
         balance: user.balance,
+        balanceUsd: user.balance,
         credit: user.credit,
+        credits: user.credit,
         creditsAdded: 0,
       };
     }
@@ -1234,16 +1711,72 @@ export async function verifyAndSettlePayment(params: {
     const actualCurrency =
       normalizeBakongCurrency(gatewayPaidCurrency || expectedCurrency) || expectedCurrency;
 
-    // Strict amount & currency matching before crediting wallet
+    // Strict recipient, amount & currency matching before crediting wallet
     if (gatewayVerifiedStatus === 'paid') {
-      const amountMismatch =
-        gatewayPaidAmount !== undefined &&
-        (!Number.isFinite(gatewayPaidAmount) ||
-          Math.abs(Math.round(gatewayPaidAmount * 100) / 100 - payment.amountUsd) > 0.001);
-      const currencyMismatch = actualCurrency !== expectedCurrency;
+      if (payment.provider === 'bakong' && gatewayRecipientId) {
+        const cfg = getGatewayConfig();
+        const bankInfo = store.bankInfo || DEFAULT_BANK_RECEIVING_INFO;
+        const recipientOk = doesBakongRecipientMatch({
+          recipientAccountId: gatewayRecipientId,
+          expectedAccountId: cfg.bakongAccountId,
+          expectedAccountInfo: cfg.bakongAccountInformation,
+          fallbackAccountId: bankInfo.bakongAccountId,
+          fallbackAccountNumber: bankInfo.accountNumber,
+        });
+        if (!recipientOk) {
+          payment.status = 'failed';
+          payment.webhookStatus = 'recipient_mismatch';
+          payment.gatewayRef = gatewayRef ?? payment.gatewayRef ?? null;
+          payment.webhookVerifiedAt = now;
+          payment.webhookPayload = {
+            ...(rawGatewayPayload ?? {}),
+            rejectedReason: 'recipient_mismatch',
+          };
+          const mismatchAlert: AdminAlertRecord = {
+            id: crypto.randomUUID(),
+            type: 'payment_failed',
+            paymentId: canonicalTranId,
+            userId: payment.userId,
+            userName: user.accountName,
+            message: `Payment ${canonicalTranId} rejected: recipient account mismatch.`,
+            isRead: false,
+            createdAt: now,
+          };
+          store.alerts.unshift(mismatchAlert);
+          saveLedger(store);
+          await mirrorPaymentToSupabase(payment);
+          await mirrorAlertToSupabase(mismatchAlert);
+          return {
+            ok: true,
+            status: 200,
+            code: 'FAILED_RECORDED',
+            diagnosticCode: 'RECIPIENT_MISMATCH',
+            paymentStatus: 'FAILED',
+            alreadyProcessed: false,
+            tran_id: canonicalTranId,
+            md5: effectiveMd5,
+            mismatchReason: 'recipient_mismatch',
+            message: 'Payment verification failed: recipient account does not match merchant account.',
+            payment,
+            balance: user.balance,
+            balanceUsd: user.balance,
+            credit: user.credit,
+            credits: user.credit,
+            creditsAdded: 0,
+            alert: mismatchAlert,
+          };
+        }
+      }
 
-      if (amountMismatch || currencyMismatch) {
-        const mismatchReason = amountMismatch ? 'amount_mismatch' : 'currency_mismatch';
+      const amountCheck = evaluatePaidAmountAndCurrency({
+        expectedAmount: payment.amountUsd,
+        expectedCurrency,
+        paidAmount: gatewayPaidAmount,
+        paidCurrency: actualCurrency,
+      });
+
+      if (!amountCheck.ok) {
+        const mismatchReason = amountCheck.reason;
         payment.status = 'failed';
         payment.webhookStatus = mismatchReason;
         payment.gatewayRef = gatewayRef ?? payment.gatewayRef ?? null;
@@ -1258,7 +1791,7 @@ export async function verifyAndSettlePayment(params: {
           paymentId: canonicalTranId,
           userId: payment.userId,
           userName: user.accountName,
-          message: `Payment ${canonicalTranId} failed: gateway ${amountMismatch ? 'amount' : 'currency'} mismatch.`,
+          message: `Payment ${canonicalTranId} failed: gateway ${mismatchReason === 'amount_mismatch' ? 'amount' : 'currency'} mismatch.`,
           isRead: false,
           createdAt: now,
         };
@@ -1270,14 +1803,18 @@ export async function verifyAndSettlePayment(params: {
           ok: true,
           status: 200,
           code: 'FAILED_RECORDED',
+          diagnosticCode: mismatchReason === 'amount_mismatch' ? 'AMOUNT_MISMATCH' : 'CURRENCY_MISMATCH',
           paymentStatus: 'FAILED',
           alreadyProcessed: false,
           tran_id: canonicalTranId,
+          md5: effectiveMd5,
           mismatchReason,
           message: 'Payment verification failed due to amount/currency mismatch.',
           payment,
           balance: user.balance,
+          balanceUsd: user.balance,
           credit: user.credit,
+          credits: user.credit,
           creditsAdded: 0,
           alert: mismatchAlert,
         };
@@ -1315,20 +1852,65 @@ export async function verifyAndSettlePayment(params: {
         ok: true,
         status: 200,
         code: 'FAILED_RECORDED',
+        diagnosticCode: 'FAILED',
         paymentStatus: 'FAILED',
         alreadyProcessed: false,
         tran_id: canonicalTranId,
+        md5: effectiveMd5,
         message: 'Payment failure recorded.',
         payment,
         balance: user.balance,
+        balanceUsd: user.balance,
         credit: user.credit,
+        credits: user.credit,
         creditsAdded: 0,
         alert: failedAlert,
       };
     }
 
-    // Verified PAID: atomically mark paid, credit user once, write transaction row, create admin alert.
+    // Verified PAID: try DB-side atomic RPC first (true multi-instance locking on Vercel),
+    // then fall back to local locked settlement + mirrored Supabase updates.
     const rate = getCreditPerUsd();
+    if (actualCurrency === expectedCurrency) {
+      const rpc = await trySettlePaymentViaSupabaseRpc({
+        tranId: canonicalTranId,
+        verifiedStatus: 'PAID',
+        paidAmount: gatewayPaidAmount ?? payment.amountUsd,
+        paidCurrency: expectedCurrency,
+        gatewayRef: payment.gatewayRef,
+        webhookPayload: payment.webhookPayload,
+        rate,
+      });
+      if (rpc.handled && rpc.ok) {
+        payment.status = rpc.paymentStatus === 'FAILED' ? 'failed' : 'paid';
+        payment.webhookStatus = rpc.alreadyProcessed ? 'duplicate_blocked' : 'verified_paid';
+        if (typeof rpc.credit === 'number') user.credit = rpc.credit;
+        if (typeof rpc.balance === 'number') user.balance = rpc.balance;
+        user.updatedAt = now;
+        saveLedger(store);
+
+        return {
+          ok: true,
+          status: 200,
+          code: rpc.code === 'DUPLICATE_BLOCKED' ? 'DUPLICATE_BLOCKED' : 'CREDITED',
+          diagnosticCode: rpc.code === 'DUPLICATE_BLOCKED' ? 'ALREADY_CREDITED' : 'PAID',
+          paymentStatus: 'PAID',
+          alreadyProcessed: Boolean(rpc.alreadyProcessed),
+          tran_id: canonicalTranId,
+          md5: effectiveMd5,
+          message: rpc.alreadyProcessed
+            ? 'Payment already verified and credited; no additional credits issued.'
+            : `Payment verified and +${rpc.creditsAdded ?? payment.credits} Credit added.`,
+          payment,
+          balance: user.balance,
+          balanceUsd: user.balance,
+          credit: user.credit,
+          credits: user.credit,
+          creditsAdded: rpc.creditsAdded ?? payment.credits,
+        };
+      }
+    }
+
     payment.status = 'paid';
     payment.webhookStatus = 'verified_paid';
     user.credit += payment.credits;
@@ -1376,13 +1958,17 @@ export async function verifyAndSettlePayment(params: {
       ok: true,
       status: 200,
       code: 'CREDITED',
+      diagnosticCode: 'PAID',
       paymentStatus: 'PAID',
       alreadyProcessed: false,
       tran_id: canonicalTranId,
+      md5: effectiveMd5,
       message: `Payment verified and +${payment.credits} Credit added.`,
       payment,
       balance: user.balance,
+      balanceUsd: user.balance,
       credit: user.credit,
+      credits: user.credit,
       creditsAdded: payment.credits,
       alert: successAlert,
     };
@@ -1427,15 +2013,26 @@ export async function processVerifiedPaymentWebhook(payload: {
 
 export async function getPaymentStatusForOwner(params: {
   userId: string;
-  tranId: string;
+  tranId?: string;
+  md5?: string;
 }): Promise<WebhookProcessResult> {
-  const store = loadLedger();
-  const payment = findPaymentById(store, params.tranId);
+  const cleanTranId = String(params.tranId || '').trim();
+  const cleanMd5 = String(params.md5 || '').trim();
+  let store = loadLedger();
+  let payment =
+    (cleanTranId ? findPaymentById(store, cleanTranId) : undefined) ||
+    (cleanMd5 ? findPaymentByMd5(store, cleanMd5) : undefined);
+
+  if (!payment) {
+    payment = (await hydratePaymentFromSupabase({ tranId: cleanTranId, md5: cleanMd5 })) ?? undefined;
+    store = loadLedger();
+  }
   if (!payment) {
     return {
       ok: false,
       status: 404,
       code: 'PAYMENT_NOT_FOUND',
+      diagnosticCode: 'NOT_FOUND',
       message: 'Payment record not found.',
     };
   }
@@ -1449,9 +2046,18 @@ export async function getPaymentStatusForOwner(params: {
   }
   return verifyAndSettlePayment({
     tranId: payment.tranId || payment.uniquePaymentId,
+    md5: cleanMd5 || payment.qrMd5 || undefined,
     allowGatewayQuery: true,
     logDuplicateAlert: false,
   });
+}
+
+export async function checkBakongStatusForOwner(params: {
+  userId: string;
+  md5?: string;
+  tranId?: string;
+}): Promise<WebhookProcessResult> {
+  return getPaymentStatusForOwner(params);
 }
 
 export async function verifySandboxPaymentForOwner(params: {

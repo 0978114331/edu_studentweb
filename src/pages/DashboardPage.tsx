@@ -357,9 +357,11 @@ export default function DashboardPage() {
   );
 
   const handleKhqrPaid = useCallback(
-    (result: { balance?: number; credit?: number; creditsAdded?: number }) => {
-      if (typeof result.balance === 'number') setBalanceUsd(result.balance);
-      if (typeof result.credit === 'number') setCredit(result.credit);
+    (result: { balance?: number; balanceUsd?: number; credit?: number; credits?: number; creditsAdded?: number }) => {
+      const nextBalance = typeof result.balanceUsd === 'number' ? result.balanceUsd : result.balance;
+      const nextCredit = typeof result.credits === 'number' ? result.credits : result.credit;
+      if (typeof nextBalance === 'number') setBalanceUsd(nextBalance);
+      if (typeof nextCredit === 'number') setCredit(nextCredit);
       setLatestPendingPayment(null);
       setPendingPayments((prev) =>
         activeKhqrPayment

@@ -44,16 +44,31 @@ export interface PendingPayment {
 export interface PaymentStatusResponse {
   ok: boolean;
   code: string;
+  diagnosticCode?:
+    | 'PENDING'
+    | 'NOT_FOUND'
+    | 'AMOUNT_MISMATCH'
+    | 'CURRENCY_MISMATCH'
+    | 'RECIPIENT_MISMATCH'
+    | 'ALREADY_CREDITED'
+    | 'PAID'
+    | 'FAILED'
+    | 'EXPIRED'
+    | 'GATEWAY_NOT_CONFIGURED'
+    | string;
   paymentStatus: 'PENDING' | 'PAID' | 'FAILED' | 'EXPIRED';
   alreadyProcessed?: boolean;
   missingEnvVars?: string[];
   tran_id?: string;
+  md5?: string | null;
   message?: string;
   error?: string;
   verificationError?: string | null;
-  mismatchReason?: 'amount_mismatch' | 'currency_mismatch' | null;
+  mismatchReason?: 'amount_mismatch' | 'currency_mismatch' | 'recipient_mismatch' | null;
   balance?: number;
+  balanceUsd?: number;
   credit?: number;
+  credits?: number;
   creditsAdded?: number;
 }
 
@@ -305,14 +320,37 @@ export async function createTopUpPayment(
 
 export async function fetchPaymentStatus(
   auth: AuthHeadersInput,
-  tranId: string
+  tranId: string,
+  md5?: string | null
 ): Promise<PaymentStatusResponse> {
+  const qs = md5 ? `?md5=${encodeURIComponent(md5)}` : '';
   const { res, data, parseError } = await safeFetchJson<PaymentStatusResponse>(
-    `/api/payments/status/${encodeURIComponent(tranId)}`,
+    `/api/payments/status/${encodeURIComponent(tranId)}${qs}`,
     { headers: buildHeaders(auth) }
   );
   if (!res.ok || !data) {
     throw new Error(extractApiError(data, parseError, 'Failed to check payment status'));
+  }
+  return data;
+}
+
+export async function checkBakongPaymentStatus(
+  auth: AuthHeadersInput,
+  payload: { md5?: string | null; tranId?: string | null }
+): Promise<PaymentStatusResponse> {
+  const { res, data, parseError } = await safeFetchJson<PaymentStatusResponse>(
+    '/api/bakong/check-status',
+    {
+      method: 'POST',
+      headers: buildHeaders(auth),
+      body: JSON.stringify({
+        md5: payload.md5 ?? undefined,
+        tranId: payload.tranId ?? undefined,
+      }),
+    }
+  );
+  if (!res.ok || !data) {
+    throw new Error(extractApiError(data, parseError, 'Failed to check Bakong payment status'));
   }
   return data;
 }

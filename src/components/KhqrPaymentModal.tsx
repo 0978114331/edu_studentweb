@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import { AlertTriangle, CheckCircle2, Clock, ExternalLink, Loader2, RefreshCw, X, XCircle } from 'lucide-react';
 import { useLang } from '@/context/LanguageContext';
 import { formatTemplate, getDashboardDict } from '@/lib/dashboardI18n';
-import { fetchPaymentStatus, type PendingPayment } from '@/lib/walletApi';
+import { checkBakongPaymentStatus, fetchPaymentStatus, type PendingPayment } from '@/lib/walletApi';
 
 interface KhqrPaymentModalProps {
   payment: PendingPayment | null;
@@ -15,7 +15,7 @@ interface KhqrPaymentModalProps {
   sandboxAvailable: boolean;
   verifyingSandbox: boolean;
   onVerifySandbox: (tranId: string) => void;
-  onPaid: (result: { balance?: number; credit?: number; creditsAdded?: number }) => void;
+  onPaid: (result: { balance?: number; balanceUsd?: number; credit?: number; credits?: number; creditsAdded?: number }) => void;
   onClose: () => void;
 }
 
@@ -46,10 +46,14 @@ export default function KhqrPaymentModal({
     missingEnvVars: string[];
   } | null>(null);
   const [pollError, setPollError] = useState<string | null>(null);
+  const [diagnosticCode, setDiagnosticCode] = useState<string | null>(null);
   const [mismatchReason, setMismatchReason] = useState<string | null>(null);
+  const [updatedWallet, setUpdatedWallet] = useState<{ balanceUsd: number; credits: number } | null>(null);
   const [checkingManual, setCheckingManual] = useState(false);
+  const paidNotifiedRef = useRef<string | null>(null);
 
   const tranId = payment?.tran_id || payment?.uniquePaymentId || '';
+  const qrMd5 = payment?.qr_md5 || null;
   const qrString = payment?.qr_string || '';
   const expiresAtIso = payment?.expires_at || '';
   const isGatewayUnconfigured = payment?.gatewayConfigured === false || Boolean(configNotice);
@@ -84,7 +88,10 @@ export default function KhqrPaymentModal({
     if (!payment) return;
     setStatus(payment.status === 'paid' ? 'PAID' : payment.status === 'failed' ? 'FAILED' : 'PENDING');
     setPollError(null);
+    setDiagnosticCode(null);
     setMismatchReason(null);
+    setUpdatedWallet(null);
+    paidNotifiedRef.current = payment.status === 'paid' ? tranId : null;
     if (payment.gatewayConfigured === false) {
       setConfigNotice({
         message: payment.gatewayMessage ?? null,
@@ -109,13 +116,17 @@ export default function KhqrPaymentModal({
     }, 1000);
 
     return () => window.clearInterval(timer);
-  }, [payment, expiresAtIso]);
+  }, [payment, expiresAtIso, tranId]);
 
   const runStatusCheck = useCallback(
     async (isCancelled?: () => boolean) => {
-      if (!tranId || !authHeaders.accessToken) return;
-      const res = await fetchPaymentStatus(authHeaders, tranId);
+      if ((!tranId && !qrMd5) || !authHeaders.accessToken) return;
+      const res =
+        payment?.provider === 'bakong' && qrMd5
+          ? await checkBakongPaymentStatus(authHeaders, { md5: qrMd5, tranId })
+          : await fetchPaymentStatus(authHeaders, tranId, qrMd5);
       if (isCancelled?.()) return;
+      setDiagnosticCode(res.diagnosticCode ?? res.code ?? res.paymentStatus ?? null);
       if (res.code === 'GATEWAY_NOT_CONFIGURED') {
         setPollError(null);
         setConfigNotice({
@@ -128,11 +139,21 @@ export default function KhqrPaymentModal({
         setPollError(null);
         setMismatchReason(null);
         setStatus('PAID');
-        onPaid({
-          balance: res.balance,
-          credit: res.credit,
-          creditsAdded: res.creditsAdded,
-        });
+        const nextBalance = typeof res.balanceUsd === 'number' ? res.balanceUsd : res.balance;
+        const nextCredits = typeof res.credits === 'number' ? res.credits : res.credit;
+        if (typeof nextBalance === 'number' && typeof nextCredits === 'number') {
+          setUpdatedWallet({ balanceUsd: nextBalance, credits: nextCredits });
+        }
+        if (paidNotifiedRef.current !== tranId) {
+          paidNotifiedRef.current = tranId;
+          onPaid({
+            balance: nextBalance,
+            balanceUsd: nextBalance,
+            credit: nextCredits,
+            credits: nextCredits,
+            creditsAdded: res.creditsAdded,
+          });
+        }
       } else if (res.paymentStatus === 'EXPIRED') {
         setPollError(null);
         setStatus('EXPIRED');
@@ -146,14 +167,14 @@ export default function KhqrPaymentModal({
         setPollError(null);
       }
     },
-    [tranId, authHeaders, onPaid]
+    [tranId, qrMd5, payment?.provider, authHeaders, onPaid]
   );
 
-  // Poll GET /api/payments/status/:tranId every 3 seconds while modal is open, PENDING, and gateway configured
+  // Poll backend verification every 3.5 seconds while modal is open, PENDING, and gateway configured
   useEffect(() => {
     if (
       !payment ||
-      !tranId ||
+      (!tranId && !qrMd5) ||
       !authHeaders.accessToken ||
       status !== 'PENDING' ||
       isGatewayUnconfigured
@@ -178,12 +199,12 @@ export default function KhqrPaymentModal({
       }
     };
 
-    const intervalId = window.setInterval(pollOnce, 3000);
+    const intervalId = window.setInterval(pollOnce, 3500);
     return () => {
       cancelled = true;
       window.clearInterval(intervalId);
     };
-  }, [payment, tranId, authHeaders, status, isGatewayUnconfigured, runStatusCheck, dict.topup.modalTimeoutNotice]);
+  }, [payment, tranId, qrMd5, authHeaders, status, isGatewayUnconfigured, runStatusCheck, dict.topup.modalTimeoutNotice]);
 
   async function handleManualCheck() {
     if (!tranId || checkingManual || isGatewayUnconfigured) return;
@@ -263,6 +284,16 @@ export default function KhqrPaymentModal({
               <p className="mt-2.5 text-base font-extrabold text-emerald-700 dark:text-emerald-300">
                 {dict.topup.modalPaidTitle}
               </p>
+              {updatedWallet && (
+                <p className="mt-1.5 font-mono text-xs font-bold text-emerald-800 dark:text-emerald-200">
+                  ${updatedWallet.balanceUsd.toFixed(2)} · {updatedWallet.credits.toLocaleString()} {dict.header.creditUnit}
+                </p>
+              )}
+              {diagnosticCode && (
+                <p className="mt-1 font-mono text-[10px] font-semibold uppercase tracking-wide text-emerald-600/80 dark:text-emerald-300/80">
+                  {diagnosticCode}
+                </p>
+              )}
             </div>
           ) : status === 'FAILED' ? (
             <div className="rounded-2xl border border-rose-500/40 bg-rose-50 p-5 dark:bg-rose-500/10">
@@ -273,9 +304,9 @@ export default function KhqrPaymentModal({
               <p className="mt-1 text-xs leading-relaxed text-rose-700/90 dark:text-rose-200/85">
                 {dict.topup.modalMismatchBody}
               </p>
-              {mismatchReason && (
+              {(diagnosticCode || mismatchReason) && (
                 <p className="mt-1.5 font-mono text-[10px] font-semibold uppercase tracking-wide text-rose-600/80 dark:text-rose-300/80">
-                  {mismatchReason.replace('_', ' ')}
+                  {diagnosticCode || mismatchReason?.replace('_', ' ')}
                 </p>
               )}
             </div>
@@ -345,7 +376,10 @@ export default function KhqrPaymentModal({
                 <div className="mt-2 space-y-1.5">
                   <div className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
                     <Loader2 className="h-3 w-3 animate-spin text-[#0088FF]" />
-                    <span>{dict.topup.modalChecking}</span>
+                    <span>
+                      {dict.topup.modalChecking}
+                      {diagnosticCode ? ` · ${diagnosticCode}` : ''}
+                    </span>
                   </div>
                   {pollError && (
                     <p className="rounded-lg border border-amber-400/30 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800 dark:bg-amber-500/10 dark:text-amber-200">
