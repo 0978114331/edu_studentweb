@@ -6,8 +6,10 @@ import process from 'node:process';
 import {
   DEFAULT_TELEGRAM_BOT_CONFIG,
   buildTelegramReplyPayload,
+  checkTelegramAutoReplyQuota,
   normalizeTelegramBotConfig,
   type TelegramBotConfig,
+  type TelegramDailyUsageEntry,
   type TelegramInlineButton,
 } from './telegramBot';
 
@@ -31,6 +33,7 @@ interface StoredTelegramBotState {
   botTokenOverride?: string;
   webhookSecretOverride?: string;
   recentLogs: TelegramActivityEntry[];
+  dailyChatUsage?: Record<string, TelegramDailyUsageEntry>;
 }
 
 export interface SafeTelegramBotSnapshot {
@@ -67,6 +70,8 @@ function loadState(): StoredTelegramBotState {
         webhookSecretOverride:
           typeof raw.webhookSecretOverride === 'string' ? raw.webhookSecretOverride.trim() : undefined,
         recentLogs: Array.isArray(raw.recentLogs) ? raw.recentLogs.slice(0, 25) : [],
+        dailyChatUsage:
+          raw.dailyChatUsage && typeof raw.dailyChatUsage === 'object' ? raw.dailyChatUsage : {},
       };
       return cachedState;
     }
@@ -149,6 +154,7 @@ export function saveTelegramBotSettings(input: {
     botTokenOverride: nextToken,
     webhookSecretOverride: nextSecret,
     recentLogs: current.recentLogs,
+    dailyChatUsage: current.dailyChatUsage ?? {},
   };
   persistState(nextState);
   return getSafeTelegramBotSnapshot();
@@ -176,6 +182,26 @@ export function recordTelegramActivity(entry: Omit<TelegramActivityEntry, 'id' |
   persistState({
     ...state,
     recentLogs: nextLogs,
+  });
+}
+
+function incrementDailyChatUsage(chatKey: string, dateKey: string): void {
+  const state = loadState();
+  const prevMap = state.dailyChatUsage ?? {};
+  const pruned: Record<string, TelegramDailyUsageEntry> = {};
+  for (const [k, v] of Object.entries(prevMap)) {
+    if (v && v.date === dateKey) {
+      pruned[k] = v;
+    }
+  }
+  const existing = pruned[chatKey];
+  pruned[chatKey] = {
+    date: dateKey,
+    count: (existing ? existing.count : 0) + 1,
+  };
+  persistState({
+    ...state,
+    dailyChatUsage: pruned,
   });
 }
 
@@ -365,15 +391,37 @@ export async function processTelegramWebhookUpdate(
     baseUrl: options.baseUrl,
   });
 
+  const dateKey = new Date().toISOString().slice(0, 10);
+  const chatKey = String(chatId);
+  const isWelcomeCommand = built.matchedType === 'welcome';
+  const quota = checkTelegramAutoReplyQuota(
+    loadState().dailyChatUsage,
+    chatKey,
+    snapshot.config.maxAutoRepliesPerDay,
+    dateKey
+  );
+
   let finalText = built.text;
-  if (built.shouldCallAi && incomingText && !callbackData && options.aiResponder) {
-    try {
-      const aiText = await options.aiResponder(incomingText);
-      if (aiText && aiText.trim()) {
-        finalText = aiText.trim().slice(0, 3500);
+  let finalMatchedType = built.matchedType;
+  if (!isWelcomeCommand && !quota.allowed) {
+    finalMatchedType = 'quota_limit';
+    finalText =
+      snapshot.config.defaultLang === 'km'
+        ? `⏳ អ្នកបានប្រើកម្រិតឆ្លើយតបស្វ័យប្រវត្តិ (${quota.limit} ដង/ថ្ងៃ) អស់ហើយសម្រាប់ថ្ងៃនេះ។ សូមប្រើប៊ូតុងម៉ឺនុយខាងក្រោម ឬសាកល្បងម្តងទៀតថ្ងៃស្អែក!`
+        : `⏳ You have reached today's auto-reply limit (${quota.limit} replies/day). Please use the menu buttons below or try again tomorrow.`;
+  } else {
+    if (!isWelcomeCommand) {
+      incrementDailyChatUsage(chatKey, dateKey);
+    }
+    if (built.shouldCallAi && incomingText && !callbackData && options.aiResponder) {
+      try {
+        const aiText = await options.aiResponder(incomingText);
+        if (aiText && aiText.trim()) {
+          finalText = aiText.trim().slice(0, 3500);
+        }
+      } catch {
+        // Fallback safely to static menu message
       }
-    } catch {
-      // Fallback safely to static menu message
     }
   }
 
@@ -399,7 +447,7 @@ export async function processTelegramWebhookUpdate(
     chatIdMask,
     senderLabel: senderLabel.slice(0, 40),
     incomingPreview: (callbackData ? `[Button] ${callbackData}` : incomingText || '/start').slice(0, 80),
-    matchedType: built.matchedType,
+    matchedType: finalMatchedType,
     delivered,
   });
 
@@ -407,6 +455,6 @@ export async function processTelegramWebhookUpdate(
     ok: true,
     handled: true,
     delivered,
-    matchedType: built.matchedType,
+    matchedType: finalMatchedType,
   };
 }

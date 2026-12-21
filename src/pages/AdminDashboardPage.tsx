@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { Link, Navigate } from 'react-router-dom';
+import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import {
   Shield,
   LayoutGrid,
@@ -43,6 +43,7 @@ import {
   Home,
   RotateCcw,
   Menu,
+  Send,
 } from 'lucide-react';
 import type { AITool, Resource, Profile, Purchase, Testimonial, SiteContentRow, Role, UsageLog } from '@/lib/supabase';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
@@ -66,6 +67,7 @@ import AdminPaymentsAuditPanel, { AdminPaymentAlertsBell } from '@/components/Ad
 import AdminPricingPlansEditor from '@/components/AdminPricingPlansEditor';
 import InvoiceModal from '@/components/InvoiceModal';
 import StudioTemplatesManagerCard from '@/components/StudioTemplatesManagerCard';
+import AdminTelegramBotManager from '@/components/AdminTelegramBotManager';
 import { resolveInvoiceConfig } from '@/lib/invoiceModel';
 import {
   DEFAULT_HOME_TOOL_SLUGS,
@@ -129,11 +131,13 @@ type Tab =
   | 'moderation'
   | 'testimonials'
   | 'content'
+  | 'telegram'
   | 'system';
 
 export default function AdminDashboardPage() {
   const { session, profile, loading } = useAuth();
   const { t, lang } = useLang();
+  const [searchParams] = useSearchParams();
   const {
     courses,
     posts,
@@ -146,7 +150,10 @@ export default function AdminDashboardPage() {
     setPostStatus,
     resolveReport,
   } = useEducation();
-  const [tab, setTab] = useState<Tab>('overview');
+  const initialTabParam = searchParams.get('tab');
+  const [tab, setTab] = useState<Tab>(() =>
+    initialTabParam === 'telegram' ? 'telegram' : 'overview'
+  );
   const [adminDrawerOpen, setAdminDrawerOpen] = useState(false);
   const [tools, setTools] = useState<AITool[]>([]);
   const [resources, setResources] = useState<Resource[]>([]);
@@ -620,6 +627,7 @@ export default function AdminDashboardPage() {
     { key: 'moderation', label: t('admin.moderation'), icon: Flag },
     { key: 'testimonials', label: t('admin.testimonials'), icon: Star },
     { key: 'content', label: t('admin.content'), icon: FileText },
+    { key: 'telegram', label: 'Telegram Bot', icon: Send },
     { key: 'system', label: t('admin.system'), icon: Cpu },
   ];
 
@@ -762,7 +770,7 @@ export default function AdminDashboardPage() {
       titleKm: 'ការទូទាត់ អ្នកប្រើ និងខ្លឹមសារ',
       keys: ['purchases', 'users', 'content'],
     },
-    { titleEn: 'Platform', titleKm: 'ប្រព័ន្ធ', keys: ['system'] },
+    { titleEn: 'Platform', titleKm: 'ប្រព័ន្ធ', keys: ['telegram', 'system'] },
   ];
 
   const activeTabItem = tabs.find((item) => item.key === tab) ?? tabs[0];
@@ -3114,6 +3122,9 @@ export default function AdminDashboardPage() {
                 onRefreshContent={refreshContent}
               />
             )}
+
+            {/* Telegram Bot Admin Studio */}
+            {tab === 'telegram' && <AdminTelegramBotManager />}
 
             {/* System */}
             {tab === 'system' && (

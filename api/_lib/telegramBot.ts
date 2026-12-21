@@ -29,10 +29,16 @@ export interface TelegramBotConfig {
   welcomeMessageKm: string;
   welcomeMessageEn: string;
   aiFallbackEnabled: boolean;
+  maxAutoRepliesPerDay: number;
   menuColumns: 1 | 2;
   menuButtons: TelegramMenuButton[];
   autoReplies: TelegramAutoReplyRule[];
   updatedAt: string;
+}
+
+export interface TelegramDailyUsageEntry {
+  date: string;
+  count: number;
 }
 
 export interface TelegramInlineButton {
@@ -45,21 +51,22 @@ export interface TelegramInlineButton {
 export interface TelegramBuiltReply {
   text: string;
   inlineKeyboard: TelegramInlineButton[][];
-  matchedType: 'welcome' | 'menu' | 'rule' | 'ai_fallback' | 'default';
+  matchedType: 'welcome' | 'menu' | 'rule' | 'ai_fallback' | 'default' | 'quota_limit';
   matchedLabel?: string;
   shouldCallAi?: boolean;
 }
 
 export const DEFAULT_TELEGRAM_BOT_CONFIG: TelegramBotConfig = {
   enabled: true,
-  botName: 'EDU Assistant Bot',
-  botUsername: 'edu_studentweb_bot',
+  botName: 'EDU assistant',
+  botUsername: 'edukh_ai_bot',
   defaultLang: 'km',
   welcomeMessageKm:
-    'សួស្តី! សូមស្វាគមន៍មកកាន់ EDU Assistant Bot 🎓\nសូមជ្រើសរើសម៉ឺនុយខាងក្រោម ឬវាយសំណួររបស់អ្នកមកកាន់ខ្ញុំ៖',
+    'សួស្តី! សូមស្វាគមន៍មកកាន់ EDU assistant 🎓\nសូមជ្រើសរើសម៉ឺនុយខាងក្រោម ឬវាយសំណួររបស់អ្នកមកកាន់ខ្ញុំ៖',
   welcomeMessageEn:
-    'Welcome to EDU Assistant Bot 🎓\nChoose a menu option below or send me your study question anytime:',
+    'Welcome to EDU assistant 🎓\nChoose a menu option below or send me your study question anytime:',
   aiFallbackEnabled: true,
+  maxAutoRepliesPerDay: 0,
   menuColumns: 2,
   menuButtons: [
     {
@@ -259,6 +266,10 @@ export function normalizeTelegramBotConfig(input: unknown): TelegramBotConfig {
     welcomeMessageKm: sanitizeString(raw.welcomeMessageKm, defaults.welcomeMessageKm, 800),
     welcomeMessageEn: sanitizeString(raw.welcomeMessageEn, defaults.welcomeMessageEn, 800),
     aiFallbackEnabled: raw.aiFallbackEnabled !== false,
+    maxAutoRepliesPerDay:
+      typeof raw.maxAutoRepliesPerDay === 'number' && Number.isFinite(raw.maxAutoRepliesPerDay)
+        ? Math.max(0, Math.min(500, Math.floor(raw.maxAutoRepliesPerDay)))
+        : defaults.maxAutoRepliesPerDay,
     menuColumns: raw.menuColumns === 1 ? 1 : 2,
     menuButtons: menuButtons.length > 0 ? menuButtons : defaults.menuButtons,
     autoReplies,
@@ -266,6 +277,26 @@ export function normalizeTelegramBotConfig(input: unknown): TelegramBotConfig {
       typeof raw.updatedAt === 'string' && raw.updatedAt.trim()
         ? raw.updatedAt.trim()
         : new Date().toISOString(),
+  };
+}
+
+export function checkTelegramAutoReplyQuota(
+  usageMap: Record<string, TelegramDailyUsageEntry> | undefined,
+  chatKey: string,
+  maxAutoRepliesPerDay: number,
+  dateKey = new Date().toISOString().slice(0, 10)
+): { allowed: boolean; usedToday: number; limit: number; remaining: number | null } {
+  const limit = Math.max(0, Math.floor(Number(maxAutoRepliesPerDay) || 0));
+  const current = usageMap?.[chatKey];
+  const usedToday = current && current.date === dateKey ? Math.max(0, Math.floor(current.count || 0)) : 0;
+  if (limit === 0) {
+    return { allowed: true, usedToday, limit: 0, remaining: null };
+  }
+  return {
+    allowed: usedToday < limit,
+    usedToday,
+    limit,
+    remaining: Math.max(0, limit - usedToday),
   };
 }
 

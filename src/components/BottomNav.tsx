@@ -20,10 +20,13 @@ import {
   GraduationCap,
   FolderOpen,
   Sparkles,
+  Bell,
+  CheckCheck,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useTheme } from '@/context/ThemeContext';
 import { useLang } from '@/context/LanguageContext';
+import { useEducation } from '@/context/EducationContext';
 import UserAvatar from '@/components/UserAvatar';
 import { PWAInstallButton } from '@/components/PWAControls';
 import { WavingFlagIcon } from '@/components/WavingFlagToggle';
@@ -40,7 +43,9 @@ export default function BottomNav() {
   const { session, profile, signOut } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const { lang, toggleLang, t } = useLang();
+  const { notifications, unreadNotificationsCount, markNotificationsRead } = useEducation();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [sheetNotifOpen, setSheetNotifOpen] = useState(false);
   const isDashboardRoute = pathname === '/dashboard' || pathname.startsWith('/dashboard/');
   const { footerVisible: scrollFooterVisible } = useMobileScrollChrome(
     menuOpen || isDashboardRoute
@@ -138,10 +143,11 @@ export default function BottomNav() {
 
           <button
             type="button"
+            data-testid="mobile-account-dock-btn"
             onClick={() => setMenuOpen((prev) => !prev)}
             aria-expanded={menuOpen}
             aria-label={t('nav.account')}
-            className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition-colors ${
+            className={`relative min-h-[44px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition-colors ${
               menuOpen
                 ? 'text-brand-600 dark:text-brand-400'
                 : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
@@ -159,6 +165,11 @@ export default function BottomNav() {
             ) : (
               <span className="grid place-items-center w-9 h-6 rounded-full">
                 {menuOpen ? <X className="w-[19px] h-[19px]" /> : <User className="w-[19px] h-[19px]" />}
+              </span>
+            )}
+            {unreadNotificationsCount > 0 && (
+              <span className="absolute top-1 right-3.5 min-w-[14px] h-[14px] px-1 rounded-full bg-rose-500 text-white text-[9px] font-bold grid place-items-center leading-none">
+                {unreadNotificationsCount}
               </span>
             )}
             <span className="text-[10px] font-semibold leading-tight truncate max-w-[68px]">
@@ -181,11 +192,11 @@ export default function BottomNav() {
           <div
             role="dialog"
             aria-label={t('nav.account')}
-            className="relative bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 rounded-t-3xl px-5 pt-3 pb-[calc(1.75rem+env(safe-area-inset-bottom,0px))] shadow-2xl max-h-[85vh] overflow-y-auto"
+            className="relative bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 rounded-t-3xl px-4 pt-2.5 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] shadow-2xl max-h-[85vh] overflow-y-auto"
           >
-            <div className="w-10 h-1.5 rounded-full bg-slate-300 dark:bg-slate-700 mx-auto mb-4" />
+            <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700 mx-auto mb-2.5" />
 
-            <div className="flex items-center justify-between mb-4">
+            <div className="flex items-center justify-between mb-2.5">
               <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
                 {session ? t('nav.profile') : t('nav.account')}
               </span>
@@ -193,32 +204,32 @@ export default function BottomNav() {
                 type="button"
                 onClick={() => setMenuOpen(false)}
                 aria-label={lang === 'km' ? 'បិទ' : 'Close'}
-                className="min-w-[40px] min-h-[40px] grid place-items-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                className="min-w-[34px] min-h-[34px] grid place-items-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
               >
-                <X className="w-5 h-5" />
+                <X className="w-4 h-4" />
               </button>
             </div>
 
             {session ? (
-              <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/70 p-4 mb-4">
-                <div className="flex items-center gap-3.5">
+              <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/70 p-3 mb-2.5">
+                <div className="flex items-center gap-3">
                   <UserAvatar
                     email={userEmail}
                     fullName={fullName}
                     profileAvatarUrl={profile?.avatar_url}
                     userMetadata={userMetadata}
-                    size="md"
+                    size="sm"
                   />
-                  <div className="min-w-0 flex-1">
-                    <div className="font-bold text-slate-900 dark:text-slate-100 truncate">
+                  <div className="min-w-0 flex-1 leading-tight">
+                    <div className="font-bold text-sm text-slate-900 dark:text-slate-100 truncate">
                       {displayName}
                     </div>
                     {userEmail && (
-                      <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
                         {userEmail}
                       </div>
                     )}
-                    <div className="text-[11px] font-medium text-brand-600 dark:text-brand-400 mt-0.5">
+                    <div className="text-[11px] font-medium text-brand-600 dark:text-brand-400 mt-0.5 truncate">
                       {profile?.plan === 'pro'
                         ? t('dashboard.proMember')
                         : lang === 'km'
@@ -229,31 +240,31 @@ export default function BottomNav() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2 mt-3.5">
+                <div className="grid grid-cols-2 gap-2 mt-2.5">
                   <Link
                     to="/dashboard"
                     onClick={() => setMenuOpen(false)}
-                    className="btn-primary !py-2.5 !px-3 text-xs"
+                    className="btn-primary !py-2 !px-2.5 text-xs whitespace-nowrap"
                   >
-                    <LayoutDashboard className="w-4 h-4" />
+                    <LayoutDashboard className="w-3.5 h-3.5" />
                     {lang === 'km' ? 'ផ្ទាំងសិស្ស' : 'Student View'}
                   </Link>
                   {isAdmin ? (
                     <Link
                       to="/admin"
                       onClick={() => setMenuOpen(false)}
-                      className="btn-accent !py-2.5 !px-3 text-xs"
+                      className="btn-accent !py-2 !px-2.5 text-xs whitespace-nowrap"
                     >
-                      <Shield className="w-4 h-4" />
+                      <Shield className="w-3.5 h-3.5" />
                       {lang === 'km' ? 'ផ្ទាំងអេដមីន' : 'Admin Panel'}
                     </Link>
                   ) : isTeacher ? (
                     <Link
                       to="/teacher"
                       onClick={() => setMenuOpen(false)}
-                      className="btn-outline !py-2.5 !px-3 text-xs"
+                      className="btn-outline !py-2 !px-2.5 text-xs whitespace-nowrap"
                     >
-                      <GraduationCap className="w-4 h-4" />
+                      <GraduationCap className="w-3.5 h-3.5" />
                       {t('nav.teacher')}
                     </Link>
                   ) : (
@@ -264,36 +275,36 @@ export default function BottomNav() {
                         navigate('/', { replace: true });
                         await signOut();
                       }}
-                      className="btn-outline !py-2.5 !px-3 text-xs"
+                      className="btn-outline !py-2 !px-2.5 text-xs whitespace-nowrap"
                     >
-                      <LogOut className="w-4 h-4" />
+                      <LogOut className="w-3.5 h-3.5" />
                       {t('nav.signout')}
                     </button>
                   )}
                 </div>
               </div>
             ) : (
-              <div className="grid grid-cols-2 gap-2.5 mb-4">
+              <div className="grid grid-cols-2 gap-2 mb-2.5">
                 <Link
                   to="/login"
                   onClick={() => setMenuOpen(false)}
-                  className="btn-outline !py-2.5 text-sm"
+                  className="btn-outline !py-2 text-xs whitespace-nowrap"
                 >
-                  <LogIn className="w-4 h-4" />
+                  <LogIn className="w-3.5 h-3.5" />
                   {t('nav.signin')}
                 </Link>
                 <Link
                   to="/signup"
                   onClick={() => setMenuOpen(false)}
-                  className="btn-primary !py-2.5 text-sm"
+                  className="btn-primary !py-2 text-xs whitespace-nowrap"
                 >
-                  <UserPlus className="w-4 h-4" />
+                  <UserPlus className="w-3.5 h-3.5" />
                   {t('nav.signup')}
                 </Link>
               </div>
             )}
 
-            <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-2xl border border-slate-200/80 dark:border-slate-800 overflow-hidden mb-4">
+            <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-2xl border border-slate-200/80 dark:border-slate-800 overflow-hidden mb-2.5">
               <SheetLink
                 to="/courses"
                 icon={BookOpen}
@@ -346,43 +357,108 @@ export default function BottomNav() {
                     navigate('/', { replace: true });
                     await signOut();
                   }}
-                  className="w-full min-h-[48px] px-4 flex items-center justify-between text-sm font-medium text-rose-600 dark:text-rose-400 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition"
+                  className="w-full min-h-[40px] px-3.5 flex items-center justify-between text-[13px] font-medium text-rose-600 dark:text-rose-400 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition whitespace-nowrap"
                 >
-                  <span className="flex items-center gap-3">
-                    <LogOut className="w-4 h-4" />
-                    {t('nav.signout')}
+                  <span className="flex items-center gap-2.5">
+                    <LogOut className="w-4 h-4 shrink-0" />
+                    <span>{t('nav.signout')}</span>
                   </span>
                 </button>
               )}
             </div>
 
-            <div className="mb-3 flex justify-center">
-              <PWAInstallButton />
+            {/* Notifications & Preferences inside Account Sheet */}
+            <div className="mb-2.5 space-y-1.5">
+              <button
+                type="button"
+                data-testid="mobile-account-notifications-btn"
+                onClick={() => setSheetNotifOpen((prev) => !prev)}
+                aria-expanded={sheetNotifOpen}
+                className="w-full min-h-[40px] px-3.5 flex items-center justify-between rounded-xl border border-slate-200/80 dark:border-slate-800 text-[13px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition whitespace-nowrap"
+              >
+                <span className="flex items-center gap-2.5">
+                  <Bell className="w-4 h-4 text-brand-500 shrink-0" />
+                  <span>{t('nav.notifications')}</span>
+                </span>
+                {unreadNotificationsCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-bold leading-none tabular-nums">
+                    {unreadNotificationsCount}
+                  </span>
+                )}
+              </button>
+
+              {sheetNotifOpen && (
+                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 p-2.5 space-y-1.5">
+                  <div className="flex items-center justify-between pb-1 border-b border-slate-200/70 dark:border-slate-800">
+                    <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                      {t('nav.notifications')}
+                    </span>
+                    {unreadNotificationsCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={markNotificationsRead}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-brand-600 dark:text-brand-400 hover:underline"
+                      >
+                        <CheckCheck className="w-3 h-3" />
+                        {t('nav.markAllRead')}
+                      </button>
+                    )}
+                  </div>
+                  <div className="space-y-1 max-h-40 overflow-y-auto">
+                    {notifications.map((n) => (
+                      <Link
+                        key={n.id}
+                        to={n.to}
+                        onClick={() => {
+                          markNotificationsRead();
+                          setSheetNotifOpen(false);
+                          setMenuOpen(false);
+                        }}
+                        className={`block p-2 rounded-lg transition hover:bg-white dark:hover:bg-slate-800/80 ${
+                          !n.read ? 'bg-brand-50/80 dark:bg-brand-950/40' : ''
+                        }`}
+                      >
+                        <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 leading-snug">
+                          {lang === 'km' ? n.titleKm : n.titleEn}
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-2 leading-snug">
+                          {lang === 'km' ? n.bodyKm : n.bodyEn}
+                        </p>
+                      </Link>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={toggleLang}
+                  className="btn-outline !py-2 text-xs whitespace-nowrap"
+                >
+                  <WavingFlagIcon lang={lang} />
+                  <span>{lang === 'en' ? 'English (EN)' : 'ភាសាខ្មែរ (KH)'}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="mobile-account-theme-btn"
+                  onClick={toggleTheme}
+                  className="btn-outline !py-2 text-xs whitespace-nowrap"
+                >
+                  {theme === 'light' ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5 text-amber-400" />}
+                  {theme === 'light'
+                    ? lang === 'km'
+                      ? 'ម៉ូដងងឹត'
+                      : 'Dark Mode'
+                    : lang === 'km'
+                      ? 'ម៉ូដភ្លឺ'
+                      : 'Light Mode'}
+                </button>
+              </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={toggleLang}
-                className="btn-outline !py-2.5 text-xs"
-              >
-                <WavingFlagIcon lang={lang} />
-                <span>{lang === 'en' ? 'English (EN)' : 'ភាសាខ្មែរ (KH)'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={toggleTheme}
-                className="btn-outline !py-2.5 text-xs"
-              >
-                {theme === 'light' ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
-                {theme === 'light'
-                  ? lang === 'km'
-                    ? 'ម៉ូដងងឹត'
-                    : 'Dark Mode'
-                  : lang === 'km'
-                    ? 'ម៉ូដភ្លឺ'
-                    : 'Light Mode'}
-              </button>
+            <div className="flex justify-center">
+              <PWAInstallButton />
             </div>
           </div>
         </div>
@@ -406,13 +482,13 @@ function SheetLink({
     <Link
       to={to}
       onClick={onSelect}
-      className="min-h-[48px] px-4 flex items-center justify-between text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition"
+      className="min-h-[40px] px-3.5 flex items-center justify-between text-[13px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition whitespace-nowrap"
     >
-      <span className="flex items-center gap-3">
-        <Icon className="w-4 h-4 text-brand-500" />
-        {label}
+      <span className="flex items-center gap-2.5 min-w-0">
+        <Icon className="w-4 h-4 text-brand-500 shrink-0" />
+        <span className="truncate">{label}</span>
       </span>
-      <ChevronRight className="w-4 h-4 text-slate-400" />
+      <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
     </Link>
   );
 }

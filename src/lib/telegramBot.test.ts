@@ -4,6 +4,7 @@ import {
   DEFAULT_TELEGRAM_BOT_CONFIG,
   buildTelegramMainMenuKeyboard,
   buildTelegramReplyPayload,
+  checkTelegramAutoReplyQuota,
   normalizeTelegramBotConfig,
   sanitizeBotLinkPath,
 } from './telegramBot';
@@ -12,6 +13,7 @@ test('normalizeTelegramBotConfig sanitizes unsafe links and preserves menu butto
   const normalized = normalizeTelegramBotConfig({
     botName: '  EDU Study Bot  ',
     botUsername: '@edu_bot_test',
+    maxAutoRepliesPerDay: 25,
     menuColumns: 1,
     menuButtons: [
       {
@@ -41,6 +43,7 @@ test('normalizeTelegramBotConfig sanitizes unsafe links and preserves menu butto
 
   assert.equal(normalized.botName, 'EDU Study Bot');
   assert.equal(normalized.botUsername, 'edu_bot_test');
+  assert.equal(normalized.maxAutoRepliesPerDay, 25);
   assert.equal(normalized.menuColumns, 1);
   assert.equal(normalized.menuButtons[0].linkPath, undefined);
   assert.equal(normalized.menuButtons[1].linkPath, '/toolai');
@@ -57,12 +60,15 @@ test('buildTelegramMainMenuKeyboard chunks inline buttons according to menuColum
 });
 
 test('buildTelegramReplyPayload handles /start, callback menu selection, and keyword rules', () => {
-  const startReply = buildTelegramReplyPayload(DEFAULT_TELEGRAM_BOT_CONFIG, {
+  const startReply = buildTelegramMainMenuKeyboard(DEFAULT_TELEGRAM_BOT_CONFIG);
+  assert.ok(startReply.length >= 2);
+
+  const welcome = buildTelegramReplyPayload(DEFAULT_TELEGRAM_BOT_CONFIG, {
     text: '/start',
     lang: 'km',
   });
-  assert.equal(startReply.matchedType, 'welcome');
-  assert.ok(startReply.inlineKeyboard.length >= 2);
+  assert.equal(welcome.matchedType, 'welcome');
+  assert.ok(welcome.inlineKeyboard.length >= 2);
 
   const menuReply = buildTelegramReplyPayload(DEFAULT_TELEGRAM_BOT_CONFIG, {
     callbackData: 'menu_pricing',
@@ -79,4 +85,22 @@ test('buildTelegramReplyPayload handles /start, callback menu selection, and key
   });
   assert.equal(ruleReply.matchedType, 'rule');
   assert.ok(ruleReply.text.includes('$1.00 = 100 Credit'));
+});
+
+test('checkTelegramAutoReplyQuota enforces per-day auto-reply cap and allows 0 unlimited', () => {
+  const usage = {
+    '12345': { date: '2026-12-21', count: 5 },
+  };
+  const unlimited = checkTelegramAutoReplyQuota(usage, '12345', 0, '2026-12-21');
+  assert.equal(unlimited.allowed, true);
+  assert.equal(unlimited.remaining, null);
+
+  const blocked = checkTelegramAutoReplyQuota(usage, '12345', 5, '2026-12-21');
+  assert.equal(blocked.allowed, false);
+  assert.equal(blocked.remaining, 0);
+
+  const nextDay = checkTelegramAutoReplyQuota(usage, '12345', 5, '2026-12-22');
+  assert.equal(nextDay.allowed, true);
+  assert.equal(nextDay.usedToday, 0);
+  assert.equal(nextDay.remaining, 5);
 });

@@ -1794,7 +1794,10 @@ async function startServer() {
       res.json({
         ok: true,
         canEditServer: false,
-        config: snapshot.config,
+        config: {
+          ...snapshot.config,
+          autoReplies: [],
+        },
         tokenConfigured: snapshot.tokenConfigured,
         webhookSecretConfigured: snapshot.webhookSecretConfigured,
         tokenPreview: null,
@@ -1857,8 +1860,10 @@ async function startServer() {
       string,
       unknown
     >;
+    const auth = body.config ? await isCallerAuthorizedAdmin(req.headers) : { ok: false };
     const snapshot = getSafeTelegramBotSnapshot();
-    const effectiveConfig = body.config ? normalizeTelegramBotConfig(body.config) : snapshot.config;
+    const effectiveConfig =
+      auth.ok && body.config ? normalizeTelegramBotConfig(body.config) : snapshot.config;
     const text = typeof body.text === 'string' ? body.text : undefined;
     const callbackData = typeof body.callbackData === 'string' ? body.callbackData : undefined;
     const lang = body.lang === 'en' ? 'en' : body.lang === 'km' ? 'km' : effectiveConfig.defaultLang;

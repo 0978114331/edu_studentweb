@@ -1,12 +1,13 @@
 {
   "config": {
     "enabled": true,
-    "botName": "EDU Test Bot",
-    "botUsername": "edu_test_bot",
+    "botName": "EDU assistant",
+    "botUsername": "edukh_ai_bot",
     "defaultLang": "km",
-    "welcomeMessageKm": "សួស្តី! សូមស្វាគមន៍មកកាន់ EDU Assistant Bot 🎓\nសូមជ្រើសរើសម៉ឺនុយខាងក្រោម ឬវាយសំណួររបស់អ្នកមកកាន់ខ្ញុំ៖",
-    "welcomeMessageEn": "Welcome to EDU Assistant Bot 🎓\nChoose a menu option below or send me your study question anytime:",
+    "welcomeMessageKm": "សួស្តី! សូមស្វាគមន៍មកកាន់ EDU assistant 🎓\nសូមជ្រើសរើសម៉ឺនុយខាងក្រោម ឬវាយសំណួររបស់អ្នកមកកាន់ខ្ញុំ៖",
+    "welcomeMessageEn": "Welcome to EDU assistant 🎓\nChoose a menu option below or send me your study question anytime:",
     "aiFallbackEnabled": true,
+    "maxAutoRepliesPerDay": 0,
     "menuColumns": 2,
     "menuButtons": [
       {
@@ -101,7 +102,8 @@
         "attachMainMenu": true
       }
     ],
-    "updatedAt": "2026-12-21T19:34:40.840Z"
+    "updatedAt": "2026-12-21T20:19:27.121Z"
   },
-  "recentLogs": []
+  "recentLogs": [],
+  "dailyChatUsage": {}
 }

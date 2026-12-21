@@ -34,13 +34,9 @@ export default function Navbar() {
   const { lang, toggleLang, t } = useLang();
   const { notifications, unreadNotificationsCount, markNotificationsRead } = useEducation();
   const [profileOpen, setProfileOpen] = useState(false);
-  const [notifOpen, setNotifOpen] = useState(false);
   const [dropdownNotifOpen, setDropdownNotifOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
-  const notifRef = useRef<HTMLDivElement>(null);
-  const { scrolled, headerVisible: mobileHeaderVisible } = useMobileScrollChrome(
-    profileOpen || notifOpen
-  );
+  const { scrolled, headerVisible: mobileHeaderVisible } = useMobileScrollChrome(profileOpen);
 
   const isKm = lang === 'km';
   const isAdmin = isAdminRole(profile?.role);
@@ -63,7 +59,6 @@ export default function Navbar() {
 
   useEffect(() => {
     setProfileOpen(false);
-    setNotifOpen(false);
     setDropdownNotifOpen(false);
   }, [pathname]);
 
@@ -73,18 +68,14 @@ export default function Navbar() {
         setProfileOpen(false);
         setDropdownNotifOpen(false);
       }
-      if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
-        setNotifOpen(false);
-      }
     }
     function handleKeyDown(e: KeyboardEvent) {
       if (e.key === 'Escape') {
         setProfileOpen(false);
-        setNotifOpen(false);
         setDropdownNotifOpen(false);
       }
     }
-    if (profileOpen || notifOpen) {
+    if (profileOpen) {
       document.addEventListener('mousedown', handleOutsideClick);
       document.addEventListener('keydown', handleKeyDown);
       return () => {
@@ -92,7 +83,7 @@ export default function Navbar() {
         document.removeEventListener('keydown', handleKeyDown);
       };
     }
-  }, [profileOpen, notifOpen]);
+  }, [profileOpen]);
 
   async function handleSignOut() {
     setProfileOpen(false);
@@ -102,15 +93,16 @@ export default function Navbar() {
   }
 
   const renderDropdownPreferences = () => (
-    <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
+    <div className="mt-1.5 pt-1.5 border-t border-slate-100 dark:border-slate-800 space-y-1">
       <button
         type="button"
+        data-testid="account-menu-notifications-btn"
         onClick={() => setDropdownNotifOpen((prev) => !prev)}
         aria-expanded={dropdownNotifOpen}
-        className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+        className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[13px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition whitespace-nowrap"
       >
-        <span className="flex items-center gap-2.5">
-          <Bell className="w-4 h-4 text-brand-500" />
+        <span className="flex items-center gap-2">
+          <Bell className="w-4 h-4 text-brand-500 shrink-0" />
           <span>{t('nav.notifications')}</span>
         </span>
         {unreadNotificationsCount > 0 && (
@@ -121,8 +113,8 @@ export default function Navbar() {
       </button>
 
       {dropdownNotifOpen && (
-        <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 p-2.5 space-y-1.5">
-          <div className="flex items-center justify-between pb-1.5 border-b border-slate-200/70 dark:border-slate-800">
+        <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 p-2 space-y-1">
+          <div className="flex items-center justify-between pb-1 border-b border-slate-200/70 dark:border-slate-800">
             <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
               {t('nav.notifications')}
             </span>
@@ -137,7 +129,7 @@ export default function Navbar() {
               </button>
             )}
           </div>
-          <div className="space-y-1 max-h-48 overflow-y-auto">
+          <div className="space-y-1 max-h-44 overflow-y-auto">
             {notifications.map((n) => (
               <Link
                 key={n.id}
@@ -147,14 +139,14 @@ export default function Navbar() {
                   setDropdownNotifOpen(false);
                   setProfileOpen(false);
                 }}
-                className={`block p-2 rounded-lg transition hover:bg-white dark:hover:bg-slate-800/80 ${
+                className={`block p-1.5 rounded-lg transition hover:bg-white dark:hover:bg-slate-800/80 ${
                   !n.read ? 'bg-brand-50/80 dark:bg-brand-950/40' : ''
                 }`}
               >
-                <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 leading-snug">
                   {isKm ? n.titleKm : n.titleEn}
                 </div>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-2">
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-2 leading-snug">
                   {isKm ? n.bodyKm : n.bodyEn}
                 </p>
               </Link>
@@ -167,7 +159,7 @@ export default function Navbar() {
         <button
           type="button"
           onClick={toggleLang}
-          className="flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border border-slate-200/80 dark:border-slate-700/80 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+          className="flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg border border-slate-200/80 dark:border-slate-700/80 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition whitespace-nowrap"
           aria-label="Toggle language"
         >
           <WavingFlagIcon lang={lang} />
@@ -176,18 +168,19 @@ export default function Navbar() {
 
         <button
           type="button"
+          data-testid="account-menu-theme-btn"
           onClick={toggleTheme}
-          className="flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border border-slate-200/80 dark:border-slate-700/80 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+          className="flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg border border-slate-200/80 dark:border-slate-700/80 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition whitespace-nowrap"
           aria-label="Toggle theme"
         >
           {theme === 'light' ? (
             <>
-              <Moon className="w-3.5 h-3.5 text-slate-600" />
+              <Moon className="w-3.5 h-3.5 text-slate-600 shrink-0" />
               <span>{isKm ? 'ងងឹត' : 'Dark'}</span>
             </>
           ) : (
             <>
-              <Sun className="w-3.5 h-3.5 text-amber-400" />
+              <Sun className="w-3.5 h-3.5 text-amber-400 shrink-0" />
               <span>{isKm ? 'ភ្លឺ' : 'Light'}</span>
             </>
           )}
@@ -296,89 +289,12 @@ export default function Navbar() {
             </span>
           </button>
 
-          <button
-            type="button"
-            onClick={toggleTheme}
-            className="md:hidden btn-ghost !p-1.5 sm:!p-2 min-h-[36px] sm:min-h-[38px] shrink-0"
-            aria-label="Toggle theme"
-          >
-            {theme === 'light' ? (
-              <Moon className="w-4 h-4" />
-            ) : (
-              <Sun className="w-4 h-4" />
-            )}
-          </button>
-
-          {/* Mobile-only Notifications Bell */}
-          <div ref={notifRef} className="md:hidden relative">
-            <button
-              type="button"
-              onClick={() => {
-                setNotifOpen((o) => !o);
-                setProfileOpen(false);
-              }}
-              aria-label={t('nav.notifications')}
-              aria-expanded={notifOpen}
-              className="relative btn-ghost !p-1.5 sm:!p-2 min-h-[36px] sm:min-h-[38px] shrink-0"
-            >
-              <Bell className="w-4 h-4" />
-              {unreadNotificationsCount > 0 && (
-                <span className="absolute top-1 right-1 w-4 h-4 rounded-full bg-rose-500 text-white text-[10px] font-bold grid place-items-center">
-                  {unreadNotificationsCount}
-                </span>
-              )}
-            </button>
-
-            {notifOpen && (
-              <div className="absolute right-0 mt-2 w-72 sm:w-80 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-3 z-50 animate-fade-in">
-                <div className="flex items-center justify-between pb-2.5 mb-2 border-b border-slate-100 dark:border-slate-800">
-                  <span className="text-xs font-bold uppercase tracking-wide text-slate-500">
-                    {t('nav.notifications')}
-                  </span>
-                  {unreadNotificationsCount > 0 && (
-                    <button
-                      type="button"
-                      onClick={markNotificationsRead}
-                      className="inline-flex items-center gap-1 text-xs font-semibold text-brand-600 dark:text-brand-400 hover:underline"
-                    >
-                      <CheckCheck className="w-3.5 h-3.5" />
-                      {t('nav.markAllRead')}
-                    </button>
-                  )}
-                </div>
-                <div className="space-y-1.5 max-h-72 overflow-y-auto">
-                  {notifications.map((n) => (
-                    <Link
-                      key={n.id}
-                      to={n.to}
-                      onClick={() => {
-                        markNotificationsRead();
-                        setNotifOpen(false);
-                      }}
-                      className={`block p-2.5 rounded-xl transition hover:bg-slate-50 dark:hover:bg-slate-800/70 ${
-                        !n.read ? 'bg-brand-50/70 dark:bg-brand-950/30' : ''
-                      }`}
-                    >
-                      <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                        {isKm ? n.titleKm : n.titleEn}
-                      </div>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-2">
-                        {isKm ? n.bodyKm : n.bodyEn}
-                      </p>
-                    </Link>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-
           {session ? (
             <div ref={dropdownRef} className="hidden md:block relative">
               <button
                 type="button"
                 onClick={() => {
                   setProfileOpen((o) => !o);
-                  setNotifOpen(false);
                 }}
                 aria-expanded={profileOpen}
                 aria-label={t('nav.profile')}
@@ -410,25 +326,25 @@ export default function Navbar() {
               </button>
 
               {profileOpen && (
-                <div className="absolute right-0 mt-2 w-72 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-3 z-50 animate-fade-in">
-                  <div className="flex items-center gap-3 pb-3 mb-2 border-b border-slate-100 dark:border-slate-800">
+                <div className="absolute right-0 mt-2 w-64 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-2.5 z-50 animate-fade-in">
+                  <div className="flex items-center gap-2.5 pb-2 mb-1.5 border-b border-slate-100 dark:border-slate-800">
                     <UserAvatar
                       email={userEmail}
                       fullName={fullName}
                       profileAvatarUrl={profile?.avatar_url}
                       userMetadata={userMetadata}
-                      size="md"
+                      size="sm"
                     />
-                    <div className="min-w-0 flex-1">
-                      <div className="font-bold text-sm text-slate-900 dark:text-slate-100 truncate">
+                    <div className="min-w-0 flex-1 leading-tight">
+                      <div className="font-bold text-[13px] text-slate-900 dark:text-slate-100 truncate">
                         {displayName}
                       </div>
                       {userEmail && (
-                        <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
                           {userEmail}
                         </div>
                       )}
-                      <div className="text-[11px] font-medium text-brand-600 dark:text-brand-400 mt-0.5">
+                      <div className="text-[11px] font-medium text-brand-600 dark:text-brand-400 mt-0.5 truncate">
                         {profile?.plan === 'pro'
                           ? t('dashboard.proMember')
                           : isKm
@@ -439,66 +355,66 @@ export default function Navbar() {
                     </div>
                   </div>
 
-                  <div className="space-y-1">
+                  <div className="space-y-0.5">
                     {isAdmin && (
                       <Link
                         to="/dashboard"
                         onClick={() => setProfileOpen(false)}
-                        className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                        className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[13px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition whitespace-nowrap"
                       >
-                        <LayoutDashboard className="w-4 h-4 text-brand-500" />
-                        {isKm ? 'ផ្ទាំងគ្រប់គ្រងសិស្ស' : 'Student Dashboard'}
+                        <LayoutDashboard className="w-4 h-4 text-brand-500 shrink-0" />
+                        <span>{isKm ? 'ផ្ទាំងគ្រប់គ្រងសិស្ស' : 'Student Dashboard'}</span>
                       </Link>
                     )}
                     <Link
                       to="/telegram-bot"
                       data-testid="account-menu-telegram-btn"
                       onClick={() => setProfileOpen(false)}
-                      className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                      className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[13px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition whitespace-nowrap"
                     >
-                      <TelegramPlaneIcon className="w-4 h-4 text-[#229ED9]" />
-                      Telegram Bot
+                      <TelegramPlaneIcon className="w-4 h-4 text-[#229ED9] shrink-0" />
+                      <span>Telegram Bot</span>
                     </Link>
                     <Link
                       to="/resources"
                       onClick={() => setProfileOpen(false)}
-                      className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                      className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[13px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition whitespace-nowrap"
                     >
-                      <BookOpen className="w-4 h-4 text-brand-500" />
-                      {t('nav.resources')}
+                      <BookOpen className="w-4 h-4 text-brand-500 shrink-0" />
+                      <span>{t('nav.resources')}</span>
                     </Link>
                     {isTeacher && (
                       <Link
                         to="/teacher"
                         onClick={() => setProfileOpen(false)}
-                        className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm font-medium text-brand-700 dark:text-brand-300 bg-brand-50/70 dark:bg-brand-950/40 hover:bg-brand-100/70 transition"
+                        className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[13px] font-medium text-brand-700 dark:text-brand-300 bg-brand-50/70 dark:bg-brand-950/40 hover:bg-brand-100/70 transition whitespace-nowrap"
                       >
-                        <GraduationCap className="w-4 h-4" />
-                        {t('nav.teacher')}
+                        <GraduationCap className="w-4 h-4 shrink-0" />
+                        <span>{t('nav.teacher')}</span>
                       </Link>
                     )}
                     {isAdmin && (
                       <Link
                         to="/admin"
                         onClick={() => setProfileOpen(false)}
-                        className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm font-semibold text-accent-700 dark:text-accent-300 bg-accent-50/80 dark:bg-accent-950/40 hover:bg-accent-100/80 dark:hover:bg-accent-900/50 transition"
+                        className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[13px] font-semibold text-accent-700 dark:text-accent-300 bg-accent-50/80 dark:bg-accent-950/40 hover:bg-accent-100/80 dark:hover:bg-accent-900/50 transition whitespace-nowrap"
                       >
-                        <Shield className="w-4 h-4" />
-                        {isKm ? 'ផ្ទាំងគ្រប់គ្រងអេដមីន' : 'Admin Dashboard'}
+                        <Shield className="w-4 h-4 shrink-0" />
+                        <span>{isKm ? 'ផ្ទាំងគ្រប់គ្រងអេដមីន' : 'Admin Dashboard'}</span>
                       </Link>
                     )}
                   </div>
 
                   {renderDropdownPreferences()}
 
-                  <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <div className="mt-1.5 pt-1.5 border-t border-slate-100 dark:border-slate-800">
                     <button
                       type="button"
                       onClick={handleSignOut}
-                      className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition"
+                      className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[13px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition whitespace-nowrap"
                     >
-                      <LogOut className="w-4 h-4" />
-                      {t('nav.signout')}
+                      <LogOut className="w-4 h-4 shrink-0" />
+                      <span>{t('nav.signout')}</span>
                     </button>
                   </div>
                 </div>
@@ -511,7 +427,6 @@ export default function Navbar() {
                   type="button"
                   onClick={() => {
                     setProfileOpen((o) => !o);
-                    setNotifOpen(false);
                   }}
                   aria-expanded={profileOpen}
                   aria-label={t('nav.profile')}
@@ -532,45 +447,45 @@ export default function Navbar() {
                 </button>
 
                 {profileOpen && (
-                  <div className="absolute right-0 mt-2 w-72 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-3 z-50 animate-fade-in">
-                    <div className="space-y-1">
+                  <div className="absolute right-0 mt-2 w-64 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-2.5 z-50 animate-fade-in">
+                    <div className="space-y-0.5">
                       <Link
                         to="/telegram-bot"
                         data-testid="account-menu-telegram-btn"
                         onClick={() => setProfileOpen(false)}
-                        className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                        className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[13px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition whitespace-nowrap"
                       >
-                        <TelegramPlaneIcon className="w-4 h-4 text-[#229ED9]" />
-                        Telegram Bot
+                        <TelegramPlaneIcon className="w-4 h-4 text-[#229ED9] shrink-0" />
+                        <span>Telegram Bot</span>
                       </Link>
                       <Link
                         to="/resources"
                         onClick={() => setProfileOpen(false)}
-                        className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                        className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[13px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition whitespace-nowrap"
                       >
-                        <BookOpen className="w-4 h-4 text-brand-500" />
-                        {t('nav.resources')}
+                        <BookOpen className="w-4 h-4 text-brand-500 shrink-0" />
+                        <span>{t('nav.resources')}</span>
                       </Link>
                       <Link
                         to="/teacher"
                         onClick={() => setProfileOpen(false)}
-                        className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                        className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[13px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition whitespace-nowrap"
                       >
-                        <GraduationCap className="w-4 h-4 text-slate-500" />
-                        {t('nav.teacher')}
+                        <GraduationCap className="w-4 h-4 text-slate-500 shrink-0" />
+                        <span>{t('nav.teacher')}</span>
                       </Link>
                       <Link
                         to="/login"
                         onClick={() => setProfileOpen(false)}
-                        className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                        className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[13px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition whitespace-nowrap"
                       >
-                        <User className="w-4 h-4 text-slate-500" />
-                        {t('nav.signin')}
+                        <User className="w-4 h-4 text-slate-500 shrink-0" />
+                        <span>{t('nav.signin')}</span>
                       </Link>
                       <Link
                         to="/signup"
                         onClick={() => setProfileOpen(false)}
-                        className="btn-primary w-full !py-2 mt-1 text-xs"
+                        className="btn-primary w-full !py-1.5 mt-1 text-xs"
                       >
                         {t('nav.signup')}
                       </Link>

@@ -15,6 +15,7 @@ test('maskSecretToken hides middle of bot tokens safely', () => {
 
 test('saveTelegramBotSettings never returns raw botToken in snapshot', () => {
   const prevSecret = process.env.TELEGRAM_WEBHOOK_SECRET;
+  const prevSnapshot = getSafeTelegramBotSnapshot();
   delete process.env.TELEGRAM_WEBHOOK_SECRET;
 
   const snap = saveTelegramBotSettings({
@@ -34,8 +35,12 @@ test('saveTelegramBotSettings never returns raw botToken in snapshot', () => {
   assert.equal(verifyTelegramWebhookSecretHeader('hook-secret-123'), true);
   assert.equal(verifyTelegramWebhookSecretHeader('wrong-secret'), false);
 
-  const cleared = saveTelegramBotSettings({ clearBotToken: true, clearWebhookSecret: true });
-  assert.equal(typeof getSafeTelegramBotSnapshot().config.botName, 'string');
+  const cleared = saveTelegramBotSettings({
+    clearBotToken: true,
+    clearWebhookSecret: true,
+    config: prevSnapshot.config,
+  });
+  assert.equal(getSafeTelegramBotSnapshot().config.botName, prevSnapshot.config.botName);
   assert.equal(cleared.webhookSecretConfigured, Boolean(prevSecret));
 
   if (prevSecret) process.env.TELEGRAM_WEBHOOK_SECRET = prevSecret;
