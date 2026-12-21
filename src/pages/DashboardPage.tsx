@@ -651,9 +651,14 @@ export default function DashboardPage() {
     { id: 'settings', label: dict.nav.settings, icon: Settings, accent: 'text-slate-400' },
   ];
 
-  const renderSidebarLinks = () => (
+  const renderSidebarLinks = (compactRail = false) => (
     <div className="flex h-full flex-col">
-      <nav aria-label={dict.brand} className="space-y-1.5 px-3 py-4">
+      <nav
+        aria-label={dict.brand}
+        className={`space-y-1.5 py-4 ${
+          compactRail ? 'px-2.5 group-hover:px-3 group-focus-within:px-3' : 'px-3'
+        }`}
+      >
         {navItems.map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.id;
@@ -663,44 +668,104 @@ export default function DashboardPage() {
               type="button"
               onClick={() => setActiveTab(item.id)}
               aria-current={active ? 'page' : undefined}
-              className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-semibold transition focus:outline-none focus:ring-2 focus:ring-[#0088FF]/50 ${
+              aria-label={item.label}
+              title={item.label}
+              className={`flex h-10 w-full items-center rounded-xl text-sm font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-[#0088FF]/50 ${
+                compactRail
+                  ? 'justify-center px-0 group-hover:justify-start group-hover:gap-3 group-hover:px-3.5 group-focus-within:justify-start group-focus-within:gap-3 group-focus-within:px-3.5'
+                  : 'justify-start gap-3 px-3.5'
+              } ${
                 active
                   ? 'bg-[#0088FF] text-white shadow-sm shadow-[#0088FF]/25'
                   : 'text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800/70'
               }`}
             >
               <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-white' : item.accent}`} />
-              <span className="truncate">{item.label}</span>
+              <span
+                className={
+                  compactRail
+                    ? 'hidden truncate whitespace-nowrap group-hover:inline group-focus-within:inline'
+                    : 'truncate whitespace-nowrap'
+                }
+              >
+                {item.label}
+              </span>
             </button>
           );
         })}
       </nav>
 
-      <div className="mt-auto space-y-1 border-t border-slate-200 px-3 py-4 dark:border-slate-800/80">
+      <div
+        className={`mt-auto space-y-1 border-t border-slate-200 py-4 dark:border-slate-800/80 ${
+          compactRail ? 'px-2.5 group-hover:px-3 group-focus-within:px-3' : 'px-3'
+        }`}
+      >
         {isTeacher && (
           <Link
             to="/teacher"
-            className="flex items-center gap-3 rounded-xl px-3.5 py-2 text-sm font-medium text-slate-600 transition hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800/70"
+            aria-label={dict.nav.teacherPortal}
+            title={dict.nav.teacherPortal}
+            className={`flex h-10 items-center rounded-xl text-sm font-medium text-slate-600 transition-colors hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800/70 ${
+              compactRail
+                ? 'justify-center px-0 group-hover:justify-start group-hover:gap-3 group-hover:px-3.5 group-focus-within:justify-start group-focus-within:gap-3 group-focus-within:px-3.5'
+                : 'justify-start gap-3 px-3.5'
+            }`}
           >
             <GraduationCap className="h-4 w-4 shrink-0 text-[#0088FF]" />
-            <span className="truncate">{dict.nav.teacherPortal}</span>
+            <span
+              className={
+                compactRail
+                  ? 'hidden truncate whitespace-nowrap group-hover:inline group-focus-within:inline'
+                  : 'truncate whitespace-nowrap'
+              }
+            >
+              {dict.nav.teacherPortal}
+            </span>
           </Link>
         )}
         {isAdmin && (
           <Link
             to="/admin"
-            className="flex items-center gap-3 rounded-xl px-3.5 py-2 text-sm font-medium text-slate-600 transition hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800/70"
+            aria-label={dict.nav.adminPanel}
+            title={dict.nav.adminPanel}
+            className={`flex h-10 items-center rounded-xl text-sm font-medium text-slate-600 transition-colors hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800/70 ${
+              compactRail
+                ? 'justify-center px-0 group-hover:justify-start group-hover:gap-3 group-hover:px-3.5 group-focus-within:justify-start group-focus-within:gap-3 group-focus-within:px-3.5'
+                : 'justify-start gap-3 px-3.5'
+            }`}
           >
             <Shield className="h-4 w-4 shrink-0 text-amber-400" />
-            <span className="truncate">{dict.nav.adminPanel}</span>
+            <span
+              className={
+                compactRail
+                  ? 'hidden truncate whitespace-nowrap group-hover:inline group-focus-within:inline'
+                  : 'truncate whitespace-nowrap'
+              }
+            >
+              {dict.nav.adminPanel}
+            </span>
           </Link>
         )}
         <Link
           to="/"
-          className="flex items-center gap-3 rounded-xl px-3.5 py-2 text-sm font-medium text-slate-600 transition hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800/70"
+          aria-label={dict.nav.backHome}
+          title={dict.nav.backHome}
+          className={`flex h-10 items-center rounded-xl text-sm font-medium text-slate-600 transition-colors hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800/70 ${
+            compactRail
+              ? 'justify-center px-0 group-hover:justify-start group-hover:gap-3 group-hover:px-3.5 group-focus-within:justify-start group-focus-within:gap-3 group-focus-within:px-3.5'
+              : 'justify-start gap-3 px-3.5'
+          }`}
         >
           <Home className="h-4 w-4 shrink-0 text-slate-400" />
-          <span className="truncate">{dict.nav.backHome}</span>
+          <span
+            className={
+              compactRail
+                ? 'hidden truncate whitespace-nowrap group-hover:inline group-focus-within:inline'
+                : 'truncate whitespace-nowrap'
+            }
+          >
+            {dict.nav.backHome}
+          </span>
         </Link>
       </div>
     </div>
@@ -797,11 +862,11 @@ export default function DashboardPage() {
       </header>
 
       {/* Main Layout */}
-      <div className="mx-auto flex min-h-[calc(100vh-4rem)] max-w-[1440px]">
-        {/* Desktop Sidebar (>= 760px) */}
-        <aside className="hidden w-60 shrink-0 border-r border-slate-200 bg-white min-[760px]:block dark:border-slate-800/90 dark:bg-[#0F172A]">
-          <div className="sticky top-16 h-[calc(100vh-4rem)] overflow-y-auto">
-            {renderSidebarLinks()}
+      <div className="flex min-h-[calc(100vh-4rem)] w-full">
+        {/* Desktop Sidebar (>= 760px) — icon-only rail, expands on hover */}
+        <aside className="group hidden w-[68px] shrink-0 overflow-x-hidden border-r border-slate-200 bg-white transition-[width] duration-200 ease-in-out hover:w-60 focus-within:w-60 min-[760px]:block dark:border-slate-800/90 dark:bg-[#0F172A]">
+          <div className="sticky top-16 h-[calc(100vh-4rem)] overflow-y-auto overflow-x-hidden">
+            {renderSidebarLinks(true)}
           </div>
         </aside>
 
@@ -831,7 +896,7 @@ export default function DashboardPage() {
                   <X className="h-5 w-5" />
                 </button>
               </div>
-              <div className="flex-1 overflow-y-auto">{renderSidebarLinks()}</div>
+              <div className="flex-1 overflow-y-auto">{renderSidebarLinks(false)}</div>
             </aside>
           </div>
         )}
@@ -840,7 +905,7 @@ export default function DashboardPage() {
         <main className="min-w-0 flex-1 px-4 py-6 sm:px-6 lg:px-8">
           {/* 1. TOP UP CREDIT */}
           {activeTab === 'topup' && (
-            <section className="mx-auto max-w-3xl space-y-6">
+            <section className="w-full space-y-6">
               <div>
                 <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white">
                   {dict.topup.title}
@@ -1397,7 +1462,7 @@ export default function DashboardPage() {
 
           {/* 5. SETTINGS */}
           {activeTab === 'settings' && (
-            <section className="mx-auto max-w-3xl space-y-6">
+            <section className="w-full space-y-6">
               <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white">
                 {dict.settings.title}
               </h1>
