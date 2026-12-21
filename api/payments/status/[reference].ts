@@ -33,7 +33,9 @@ function extractReferenceAndMd5(req: VercelIncomingMessage): {
   try {
     const parsed = new URL(req.url || '/', 'http://localhost');
     if (!reference) {
-      const match = parsed.pathname.match(/\/api\/payments\/status\/([^/?#]+)/i);
+      const match =
+        parsed.pathname.match(/\/api\/payments\/status\/([^/?#]+)/i) ||
+        parsed.pathname.match(/\/api\/payments\/([^/?#]+)\/status/i);
       if (match?.[1]) {
         reference = decodeURIComponent(match[1]).trim();
       }

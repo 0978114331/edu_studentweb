@@ -67,7 +67,6 @@ import {
   getWalletSummaryAsync,
   hasConfiguredWebhookSecret,
   markAdminAlertsRead,
-  processVerifiedPaymentWebhook,
   recheckPaymentByAdmin,
   reconcilePendingBakongPayments,
   updateBankReceivingInfo,
@@ -75,16 +74,16 @@ import {
   consumeProToolAtomically,
   verifyAndSettlePayment,
   verifySandboxPaymentForOwner,
-  verifyWebhookSignature,
 } from './server/walletStore.ts';
 import {
   getBakongDiagnostics,
   getGatewayReadiness,
-  isExplicitLiveProvider,
   isLiveGatewayConfigured,
   resolvePayWayReturnUrl,
 } from './server/paymentGateway.ts';
 import {
+  handleStatelessBakongWebhook,
+  handleStatelessPaymentWebhook,
   handleStatelessPayWayWebhook,
   setNoCacheHeaders,
 } from './server/webhookService.ts';
@@ -1333,7 +1332,8 @@ async function startServer() {
         return;
       }
       const tranId = String(req.params.tranId || '').trim();
-      const md5 = typeof req.query.md5 === 'string' ? req.query.md5.trim() : undefined;
+      const rawMd5 = req.query.md5 ?? req.query.qr_md5;
+      const md5 = (Array.isArray(rawMd5) ? String(rawMd5[0] || '') : typeof rawMd5 === 'string' ? rawMd5 : '').trim() || undefined;
       if (!tranId && !md5) {
         res.status(400).json({ ok: false, code: 'INVALID_TRAN_ID', error: 'tranId or md5 is required.' });
         return;
@@ -1478,88 +1478,21 @@ async function startServer() {
   app.post('/api/bakong/check-status', handleBakongStatusCheck);
   app.post('/api/bakong/verify-payment', handleBakongStatusCheck);
 
-  app.post('/api/payments/webhook', async (req, res) => {
-    try {
-      const rawBody = (req as express.Request & { rawBody?: Buffer }).rawBody;
-      const signatureHeader = req.headers['x-webhook-signature'];
-      const signature = Array.isArray(signatureHeader) ? signatureHeader[0] : signatureHeader;
-      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-      const tranId = String(
-        body.tran_id ?? body.tranId ?? body.unique_payment_id ?? body.uniquePaymentId ?? ''
-      ).trim();
-
-      const hasValidSignature = Boolean(
-        hasConfiguredWebhookSecret() && rawBody && verifyWebhookSignature(rawBody, signature)
-      );
-
-      if (hasValidSignature) {
-        // Signed server-to-server webhook path
-        const result = await processVerifiedPaymentWebhook(body);
-        res.status(result.status).json({
-          ...result,
-          alreadyProcessed: Boolean(result.alreadyProcessed),
-        });
-        return;
-      }
-
-      if (signature && hasConfiguredWebhookSecret()) {
-        res.status(401).json({
-          ok: false,
-          code: 'INVALID_SIGNATURE',
-          error: 'Invalid webhook signature.',
-        });
-        return;
-      }
-
-      if (isLiveGatewayConfigured()) {
-        // Unsigned gateway callback: NEVER trust client status/amount; always re-verify
-        // directly against ABA PayWay check-transaction-2 or Bakong check_transaction_by_md5.
-        if (!tranId) {
-          res.status(400).json({
-            ok: false,
-            code: 'INVALID_PAYLOAD',
-            error: 'tran_id is required.',
-          });
-          return;
-        }
-        const result = await verifyAndSettlePayment({
-          tranId,
-          allowGatewayQuery: true,
-        });
-        res.status(result.status).json({
-          ...result,
-          alreadyProcessed: Boolean(result.alreadyProcessed),
-        });
-        return;
-      }
-
-      if (isExplicitLiveProvider()) {
-        const readiness = getGatewayReadiness();
-        res.status(503).json({
-          ok: false,
-          code: 'GATEWAY_NOT_CONFIGURED',
-          provider: readiness.provider,
-          missingEnvVars: readiness.missingEnvVars,
-          error:
-            readiness.message ||
-            `${readiness.provider} verification credentials are not configured on the server.`,
-        });
-        return;
-      }
-
-      res.status(401).json({
-        ok: false,
-        code: 'INVALID_SIGNATURE',
-        error: 'Invalid or missing webhook signature.',
+  app.post(
+    '/api/payments/webhook',
+    express.urlencoded({ extended: false, limit: '1mb' }),
+    async (req, res) => {
+      setNoCacheHeaders(res);
+      const result = await handleStatelessPaymentWebhook({
+        eventType: 'payment_webhook',
+        headers: req.headers,
+        body: (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>,
+        query: (req.query && typeof req.query === 'object' ? req.query : {}) as Record<string, unknown>,
+        rawBody: (req as express.Request & { rawBody?: Buffer }).rawBody,
       });
-    } catch (err) {
-      res.status(500).json({
-        ok: false,
-        code: 'WEBHOOK_ERROR',
-        error: err instanceof Error ? err.message : 'Unable to process payment webhook.',
-      });
+      res.status(result.status).json(result.body);
     }
-  });
+  );
 
   // Dedicated ABA PayWay return_url callback route.
   // NEVER trusts client/callback status or amount — always re-verifies server-to-server
@@ -1637,6 +1570,25 @@ async function startServer() {
       const result = await handleStatelessPayWayWebhook({
         provider: 'payway',
         eventType: 'payway_webhook',
+        headers: req.headers,
+        body: (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>,
+        query: (req.query && typeof req.query === 'object' ? req.query : {}) as Record<string, unknown>,
+        rawBody: (req as express.Request & { rawBody?: Buffer }).rawBody,
+      });
+      res.status(result.status).json(result.body);
+    }
+  );
+
+  // Dedicated stateless Bakong KHQR webhook route outside the /api/payments rate limiter.
+  // Resolves qr_md5 and verifies server-to-server via checkBakongTransactionByMd5 before settling.
+  app.post(
+    '/api/webhooks/bakong',
+    express.urlencoded({ extended: false, limit: '1mb' }),
+    async (req, res) => {
+      setNoCacheHeaders(res);
+      const result = await handleStatelessBakongWebhook({
+        provider: 'bakong',
+        eventType: 'bakong_webhook',
         headers: req.headers,
         body: (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>,
         query: (req.query && typeof req.query === 'object' ? req.query : {}) as Record<string, unknown>,

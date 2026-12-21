@@ -1,14 +1,18 @@
 import type { ServerResponse } from 'node:http';
 import {
+  checkBakongTransactionByMd5,
+  checkPayWayTransaction,
+  getGatewayConfig,
   getGatewayReadiness,
   isExplicitLiveProvider,
-  isLiveGatewayConfigured,
 } from './paymentGateway.ts';
 import {
+  findStoredPaymentSnapshot,
   hasConfiguredWebhookSecret,
   processVerifiedPaymentWebhook,
   verifyAndSettlePayment,
   verifyWebhookSignature,
+  type WebhookProcessResult,
 } from './walletStore.ts';
 
 const SENSITIVE_KEY_PATTERN =
@@ -178,15 +182,73 @@ export function extractTranIdFromWebhookPayload(
   ).trim();
 }
 
+export function extractQrMd5FromWebhookPayload(
+  body: Record<string, unknown>,
+  query: Record<string, unknown>
+): string {
+  return String(
+    body.qr_md5 ??
+      body.qrMd5 ??
+      body.md5 ??
+      query.qr_md5 ??
+      query.qrMd5 ??
+      query.md5 ??
+      ''
+  ).trim();
+}
+
+function isDuplicateOutcome(result: WebhookProcessResult): boolean {
+  const code = String(result.code || '').toUpperCase();
+  const message = String(result.message || result.verificationError || '');
+  return (
+    Boolean(result.alreadyProcessed) ||
+    code === 'DUPLICATE_BLOCKED' ||
+    code === 'ALREADY_PAID' ||
+    code === '23505' ||
+    /23505|ALREADY_PAID|duplicate key/i.test(message)
+  );
+}
+
+function classifyOutcome(result: WebhookProcessResult): string {
+  if (isDuplicateOutcome(result)) return 'webhook_duplicate';
+  if (result.code === 'CREDITED') return 'credited';
+  if (result.code === 'FAILED_RECORDED') return 'failed';
+  return String(result.paymentStatus || result.code || 'processed').toLowerCase();
+}
+
+function buildWebhookResponse(result: WebhookProcessResult): WebhookRouteOutput {
+  const duplicate = isDuplicateOutcome(result);
+  const httpStatus = duplicate ? 200 : result.status;
+  return {
+    status: httpStatus,
+    body: {
+      ...result,
+      ok: duplicate ? true : result.ok,
+      alreadyProcessed: duplicate ? true : Boolean(result.alreadyProcessed),
+      creditsAdded: duplicate ? 0 : (result.creditsAdded ?? 0),
+    },
+  };
+}
+
+function hasPayWayCredentials(): boolean {
+  const cfg = getGatewayConfig();
+  return Boolean(cfg.paywayMerchantId && cfg.paywayApiKey);
+}
+
+function hasBakongCredentials(): boolean {
+  const cfg = getGatewayConfig();
+  return Boolean(cfg.bakongAccountId && cfg.bakongToken);
+}
+
 /**
- * Stateless webhook processor shared by POST /api/webhooks/payway.
- * Never trusts client-supplied status/amount directly: requires either a valid
- * HMAC-SHA256 webhook signature or live server-to-server gateway verification.
+ * Stateless PayWay webhook processor shared by POST /api/webhooks/payway and POST /api/payments/webhook.
+ * Routes confirmations through HMAC-SHA256 signature validation + checkPayWayTransaction(tranId)
+ * before calling verifyAndSettlePayment -> settle_payment_atomic.
  */
 export async function handleStatelessPayWayWebhook(
   input: WebhookRouteInput
 ): Promise<WebhookRouteOutput> {
-  const provider = input.provider || 'payway';
+  const provider = 'payway';
   const eventType = input.eventType || 'payway_webhook';
   const body = input.body && typeof input.body === 'object' ? input.body : {};
   const query = input.query && typeof input.query === 'object' ? input.query : {};
@@ -205,36 +267,7 @@ export async function handleStatelessPayWayWebhook(
       secretConfigured && input.rawBody && verifyWebhookSignature(input.rawBody, signature)
     );
 
-    if (hasValidSignature) {
-      const result = await processVerifiedPaymentWebhook(body);
-      const outcome = result.alreadyProcessed
-        ? 'duplicate_blocked'
-        : result.code === 'CREDITED'
-          ? 'credited'
-          : result.code === 'FAILED_RECORDED'
-            ? 'failed'
-            : String(result.code || 'processed').toLowerCase();
-
-      await logWebhookEvent({
-        provider,
-        tranId: result.tran_id || tranId || null,
-        eventType,
-        signatureValid: true,
-        outcome,
-        httpStatus: result.status,
-        payload: payloadForLog,
-      });
-
-      return {
-        status: result.status,
-        body: {
-          ...result,
-          alreadyProcessed: Boolean(result.alreadyProcessed),
-        },
-      };
-    }
-
-    if (signature && secretConfigured) {
+    if (signature && (!secretConfigured || !hasValidSignature)) {
       await logWebhookEvent({
         provider,
         tranId: tranId || null,
@@ -260,7 +293,7 @@ export async function handleStatelessPayWayWebhook(
         provider,
         tranId: null,
         eventType,
-        signatureValid: signature ? false : null,
+        signatureValid: hasValidSignature ? true : null,
         outcome: 'invalid_payload',
         httpStatus: 400,
         payload: payloadForLog,
@@ -276,49 +309,92 @@ export async function handleStatelessPayWayWebhook(
       };
     }
 
-    if (isLiveGatewayConfigured()) {
+    const paywayReady = hasPayWayCredentials();
+
+    // Live PayWay path: ALWAYS verify server-to-server via checkPayWayTransaction(tranId)
+    // before settling via settle_payment_atomic (both signed and unsigned callbacks).
+    if (paywayReady) {
+      const check = await checkPayWayTransaction(tranId);
+      if (!check.verified || check.status === 'PENDING') {
+        const snapshot = await findStoredPaymentSnapshot({ tranId });
+        const response: WebhookRouteOutput = {
+          status: 200,
+          body: {
+            ok: true,
+            code: 'PENDING',
+            diagnosticCode: 'PENDING',
+            paymentStatus: 'PENDING',
+            alreadyProcessed: false,
+            tran_id: snapshot?.tranId || tranId,
+            creditsAdded: 0,
+            message: check.error || 'PayWay transaction is still pending confirmation.',
+            verificationError: check.error ?? null,
+          },
+        };
+        await logWebhookEvent({
+          provider,
+          tranId,
+          eventType,
+          signatureValid: hasValidSignature ? true : null,
+          outcome: 'pending',
+          httpStatus: 200,
+          payload: payloadForLog,
+          errorMessage: check.error ?? null,
+        });
+        return response;
+      }
+
       const result = await verifyAndSettlePayment({
         tranId,
-        allowGatewayQuery: true,
+        trustedWebhookStatus: check.status === 'PAID' ? 'paid' : 'failed',
+        trustedWebhookAmount: check.amount ?? undefined,
+        trustedWebhookCurrency: check.currency ?? undefined,
+        gatewayRef: check.gatewayRef ?? undefined,
+        webhookPayload: check.raw ?? body,
+        allowGatewayQuery: false,
+        logDuplicateAlert: true,
       });
-      const outcome = result.alreadyProcessed
-        ? 'duplicate_blocked'
-        : result.code === 'CREDITED'
-          ? 'credited'
-          : result.code === 'FAILED_RECORDED'
-            ? 'failed'
-            : String(result.paymentStatus || result.code || 'pending').toLowerCase();
 
+      const response = buildWebhookResponse(result);
       await logWebhookEvent({
         provider,
         tranId: result.tran_id || tranId,
         eventType,
-        signatureValid: null,
-        outcome,
-        httpStatus: result.status,
+        signatureValid: hasValidSignature ? true : null,
+        outcome: classifyOutcome(result),
+        httpStatus: response.status,
         payload: payloadForLog,
         errorMessage: result.verificationError ?? null,
       });
+      return response;
+    }
 
-      return {
-        status: result.status,
-        body: {
-          ...result,
-          alreadyProcessed: Boolean(result.alreadyProcessed),
-        },
-      };
+    // Sandbox signed-webhook fallback (only when live PayWay credentials are absent and not explicit live mode).
+    if (hasValidSignature && !isExplicitLiveProvider()) {
+      const result = await processVerifiedPaymentWebhook(body);
+      const response = buildWebhookResponse(result);
+      await logWebhookEvent({
+        provider,
+        tranId: result.tran_id || tranId,
+        eventType,
+        signatureValid: true,
+        outcome: classifyOutcome(result),
+        httpStatus: response.status,
+        payload: payloadForLog,
+      });
+      return response;
     }
 
     if (isExplicitLiveProvider()) {
       const readiness = getGatewayReadiness();
       const message =
         readiness.message ||
-        `${readiness.provider} verification credentials are not configured on the server.`;
+        'ABA PayWay verification credentials are not configured on the server.';
       await logWebhookEvent({
-        provider: readiness.provider,
+        provider: 'payway',
         tranId,
         eventType,
-        signatureValid: null,
+        signatureValid: hasValidSignature ? true : null,
         outcome: 'gateway_not_configured',
         httpStatus: 503,
         payload: payloadForLog,
@@ -329,7 +405,7 @@ export async function handleStatelessPayWayWebhook(
         body: {
           ok: false,
           code: 'GATEWAY_NOT_CONFIGURED',
-          provider: readiness.provider,
+          provider: 'payway',
           missingEnvVars: readiness.missingEnvVars,
           error: message,
         },
@@ -375,4 +451,288 @@ export async function handleStatelessPayWayWebhook(
       },
     };
   }
+}
+
+/**
+ * Stateless Bakong KHQR webhook processor shared by POST /api/webhooks/bakong and POST /api/payments/webhook.
+ * Resolves qr_md5 from payload or stored public.payments row and ALWAYS calls
+ * checkBakongTransactionByMd5(qr_md5) before settling via settle_payment_atomic.
+ */
+export async function handleStatelessBakongWebhook(
+  input: WebhookRouteInput
+): Promise<WebhookRouteOutput> {
+  const provider = 'bakong';
+  const eventType = input.eventType || 'bakong_webhook';
+  const body = input.body && typeof input.body === 'object' ? input.body : {};
+  const query = input.query && typeof input.query === 'object' ? input.query : {};
+  const tranId = extractTranIdFromWebhookPayload(body, query);
+  const rawMd5 = extractQrMd5FromWebhookPayload(body, query);
+  const rawSigHeader = input.headers['x-webhook-signature'];
+  const signature = Array.isArray(rawSigHeader) ? rawSigHeader[0] : rawSigHeader;
+  const payloadForLog = {
+    body,
+    query,
+    hasSignatureHeader: Boolean(signature),
+  };
+
+  try {
+    const secretConfigured = hasConfiguredWebhookSecret();
+    const hasValidSignature = Boolean(
+      secretConfigured && input.rawBody && verifyWebhookSignature(input.rawBody, signature)
+    );
+
+    if (signature && (!secretConfigured || !hasValidSignature)) {
+      await logWebhookEvent({
+        provider,
+        tranId: tranId || null,
+        eventType,
+        signatureValid: false,
+        outcome: 'invalid_signature',
+        httpStatus: 401,
+        payload: payloadForLog,
+        errorMessage: 'Invalid x-webhook-signature header.',
+      });
+      return {
+        status: 401,
+        body: {
+          ok: false,
+          code: 'INVALID_SIGNATURE',
+          error: 'Invalid webhook signature.',
+        },
+      };
+    }
+
+    const stored = await findStoredPaymentSnapshot({ tranId: tranId || null, md5: rawMd5 || null });
+    if (stored?.qrMd5 && rawMd5 && stored.qrMd5 !== rawMd5) {
+      await logWebhookEvent({
+        provider,
+        tranId: stored.tranId || stored.uniquePaymentId || tranId || null,
+        eventType,
+        signatureValid: hasValidSignature ? true : null,
+        outcome: 'invalid_payload',
+        httpStatus: 400,
+        payload: payloadForLog,
+        errorMessage: 'qr_md5 does not match the stored payment record.',
+      });
+      return {
+        status: 400,
+        body: {
+          ok: false,
+          code: 'INVALID_PAYLOAD',
+          error: 'qr_md5 does not match the stored payment record.',
+        },
+      };
+    }
+    const resolvedTranId = stored?.tranId || stored?.uniquePaymentId || tranId;
+    const resolvedMd5 = stored?.qrMd5 || rawMd5 || '';
+
+    const bakongReady = hasBakongCredentials();
+    if (!bakongReady) {
+      if (hasValidSignature && !isExplicitLiveProvider() && resolvedTranId) {
+        const result = await processVerifiedPaymentWebhook({
+          ...body,
+          tran_id: resolvedTranId,
+        });
+        const response = buildWebhookResponse(result);
+        await logWebhookEvent({
+          provider,
+          tranId: result.tran_id || resolvedTranId,
+          eventType,
+          signatureValid: true,
+          outcome: classifyOutcome(result),
+          httpStatus: response.status,
+          payload: payloadForLog,
+        });
+        return response;
+      }
+
+      if (isExplicitLiveProvider()) {
+        const readiness = getGatewayReadiness();
+        const message =
+          readiness.message ||
+          'Bakong KHQR verification credentials are not configured on the server.';
+        await logWebhookEvent({
+          provider,
+          tranId: resolvedTranId || null,
+          eventType,
+          signatureValid: hasValidSignature ? true : null,
+          outcome: 'gateway_not_configured',
+          httpStatus: 503,
+          payload: payloadForLog,
+          errorMessage: message,
+        });
+        return {
+          status: 503,
+          body: {
+            ok: false,
+            code: 'GATEWAY_NOT_CONFIGURED',
+            provider: 'bakong',
+            missingEnvVars: readiness.missingEnvVars,
+            error: message,
+          },
+        };
+      }
+
+      await logWebhookEvent({
+        provider,
+        tranId: resolvedTranId || null,
+        eventType,
+        signatureValid: false,
+        outcome: 'invalid_signature',
+        httpStatus: 401,
+        payload: payloadForLog,
+        errorMessage: 'Invalid or missing webhook signature.',
+      });
+      return {
+        status: 401,
+        body: {
+          ok: false,
+          code: 'INVALID_SIGNATURE',
+          error: 'Invalid or missing webhook signature.',
+        },
+      };
+    }
+
+    if (!resolvedMd5) {
+      await logWebhookEvent({
+        provider,
+        tranId: resolvedTranId || null,
+        eventType,
+        signatureValid: hasValidSignature ? true : null,
+        outcome: 'invalid_payload',
+        httpStatus: 400,
+        payload: payloadForLog,
+        errorMessage: 'qr_md5 is required for Bakong verification.',
+      });
+      return {
+        status: 400,
+        body: {
+          ok: false,
+          code: 'INVALID_PAYLOAD',
+          error: 'qr_md5 is required for Bakong verification.',
+        },
+      };
+    }
+
+    const check = await checkBakongTransactionByMd5(resolvedMd5);
+    if (!check.verified || check.status === 'PENDING') {
+      await logWebhookEvent({
+        provider,
+        tranId: resolvedTranId || null,
+        eventType,
+        signatureValid: hasValidSignature ? true : null,
+        outcome: 'pending',
+        httpStatus: 200,
+        payload: payloadForLog,
+        errorMessage: check.error ?? null,
+      });
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          code: 'PENDING',
+          diagnosticCode: check.notFound ? 'NOT_FOUND' : 'PENDING',
+          paymentStatus: 'PENDING',
+          alreadyProcessed: false,
+          tran_id: resolvedTranId || undefined,
+          md5: resolvedMd5,
+          creditsAdded: 0,
+          message:
+            check.error ||
+            (check.notFound
+              ? 'Transaction not yet found on Bakong.'
+              : 'Bakong transaction is still pending confirmation.'),
+          verificationError: check.error ?? null,
+        },
+      };
+    }
+
+    const result = await verifyAndSettlePayment({
+      tranId: resolvedTranId,
+      md5: resolvedMd5,
+      trustedWebhookStatus: check.status === 'PAID' ? 'paid' : 'failed',
+      trustedWebhookAmount: check.amount ?? undefined,
+      trustedWebhookCurrency: check.currency ?? undefined,
+      trustedRecipientAccountId: check.recipientAccountId ?? null,
+      gatewayRef: check.gatewayRef ?? undefined,
+      webhookPayload: check.raw ?? body,
+      allowGatewayQuery: false,
+      logDuplicateAlert: true,
+    });
+
+    const response = buildWebhookResponse(result);
+    await logWebhookEvent({
+      provider,
+      tranId: result.tran_id || resolvedTranId || null,
+      eventType,
+      signatureValid: hasValidSignature ? true : null,
+      outcome: classifyOutcome(result),
+      httpStatus: response.status,
+      payload: payloadForLog,
+      errorMessage: result.verificationError ?? null,
+    });
+    return response;
+  } catch (err) {
+    const errorMessage = err instanceof Error ? err.message : 'Unable to process Bakong webhook.';
+    await logWebhookEvent({
+      provider,
+      tranId: tranId || null,
+      eventType,
+      signatureValid: null,
+      outcome: 'error',
+      httpStatus: 500,
+      payload: payloadForLog,
+      errorMessage,
+    });
+    return {
+      status: 500,
+      body: {
+        ok: false,
+        code: 'WEBHOOK_ERROR',
+        error: errorMessage,
+      },
+    };
+  }
+}
+
+/**
+ * Provider-aware webhook router used by POST /api/payments/webhook.
+ * Dispatches Bakong confirmations to handleStatelessBakongWebhook (checkBakongTransactionByMd5)
+ * and PayWay confirmations to handleStatelessPayWayWebhook (signature check + checkPayWayTransaction).
+ */
+export async function handleStatelessPaymentWebhook(
+  input: WebhookRouteInput
+): Promise<WebhookRouteOutput> {
+  const body = input.body && typeof input.body === 'object' ? input.body : {};
+  const query = input.query && typeof input.query === 'object' ? input.query : {};
+  const explicitProvider = String(input.provider || body.provider || query.provider || '')
+    .trim()
+    .toLowerCase();
+
+  if (explicitProvider === 'bakong') {
+    return handleStatelessBakongWebhook({ ...input, provider: 'bakong' });
+  }
+  if (explicitProvider === 'payway') {
+    return handleStatelessPayWayWebhook({ ...input, provider: 'payway' });
+  }
+
+  const md5 = extractQrMd5FromWebhookPayload(body, query);
+  const tranId = extractTranIdFromWebhookPayload(body, query);
+  if (md5) {
+    return handleStatelessBakongWebhook({ ...input, provider: 'bakong' });
+  }
+  if (tranId) {
+    const stored = await findStoredPaymentSnapshot({ tranId });
+    if (stored?.provider === 'bakong') {
+      return handleStatelessBakongWebhook({ ...input, provider: 'bakong' });
+    }
+    if (stored?.provider === 'payway') {
+      return handleStatelessPayWayWebhook({ ...input, provider: 'payway' });
+    }
+  }
+
+  if (getGatewayConfig().provider === 'bakong') {
+    return handleStatelessBakongWebhook({ ...input, provider: 'bakong' });
+  }
+  return handleStatelessPayWayWebhook({ ...input, provider: 'payway' });
 }

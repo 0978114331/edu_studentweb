@@ -10,6 +10,7 @@ import {
   DEFAULT_BAKONG_MERCHANT_NAME,
   checkBakongTransactionByMd5,
   checkPayWayTransaction,
+  computeKhqrMd5,
   doesBakongRecipientMatch,
   evaluatePaidAmountAndCurrency,
   getGatewayConfig,
@@ -523,6 +524,75 @@ async function findPaidConflictInSupabase(params: {
   }
 }
 
+function resolvePersistedPaymentProvider(
+  payment: Pick<PaymentRecord, 'provider' | 'method'>
+): 'payway' | 'bakong' {
+  if (payment.provider === 'payway') return 'payway';
+  if (payment.provider === 'bakong') return 'bakong';
+  return payment.method === 'ABA Pay' || payment.method === 'Visa' ? 'payway' : 'bakong';
+}
+
+function isDuplicateErrorOrPayload(
+  code: unknown,
+  message: unknown
+): boolean {
+  const codeStr = String(code ?? '').trim().toUpperCase();
+  const msgStr = String(message ?? '');
+  return (
+    codeStr === '23505' ||
+    codeStr === 'ALREADY_PAID' ||
+    codeStr === 'DUPLICATE_BLOCKED' ||
+    /duplicate key|already[_\s-]?paid/i.test(msgStr)
+  );
+}
+
+async function hydrateUserBalanceFromSupabase(
+  userId: string
+): Promise<{ credit: number; balance: number } | null> {
+  const supa = getSupabaseServiceEnv();
+  if (!supa || !userId) return null;
+  try {
+    const res = await fetch(
+      `${supa.url}/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}&select=credit,balance&limit=1`,
+      {
+        headers: {
+          apikey: supa.serviceKey,
+          Authorization: `Bearer ${supa.serviceKey}`,
+        },
+        signal: AbortSignal.timeout(3500),
+      }
+    );
+    if (!res.ok) return null;
+    const rows = (await res.json()) as Array<{ credit?: number | string | null; balance?: number | string | null }>;
+    if (!Array.isArray(rows) || rows.length === 0) return null;
+    const credit = Number(rows[0].credit ?? 0);
+    const balance = Number(rows[0].balance ?? 0);
+    if (!Number.isFinite(credit) || !Number.isFinite(balance)) return null;
+    return { credit, balance };
+  } catch {
+    return null;
+  }
+}
+
+export async function findStoredPaymentSnapshot(identifier: {
+  tranId?: string | null;
+  md5?: string | null;
+}): Promise<PaymentRecord | null> {
+  const cleanTranId = String(identifier.tranId || '').trim();
+  const cleanMd5 = String(identifier.md5 || '').trim();
+  if (!cleanTranId && !cleanMd5) return null;
+
+  const store = loadLedger();
+  const local =
+    (cleanTranId ? findPaymentById(store, cleanTranId) : undefined) ||
+    (cleanMd5 ? findPaymentByMd5(store, cleanMd5) : undefined);
+  if (local && local.status !== 'pending') {
+    return local;
+  }
+  const hydrated = await hydratePaymentFromSupabase({ tranId: cleanTranId, md5: cleanMd5 });
+  return hydrated ?? local ?? null;
+}
+
 async function trySettlePaymentViaSupabaseRpc(params: {
   tranId: string;
   verifiedStatus: 'PAID' | 'FAILED';
@@ -536,6 +606,7 @@ async function trySettlePaymentViaSupabaseRpc(params: {
   ok?: boolean;
   code?: 'CREDITED' | 'DUPLICATE_BLOCKED' | 'FAILED_RECORDED';
   alreadyProcessed?: boolean;
+  needsDuplicateAlert?: boolean;
   paymentStatus?: 'PAID' | 'FAILED';
   credit?: number;
   balance?: number;
@@ -569,18 +640,28 @@ async function trySettlePaymentViaSupabaseRpc(params: {
           ok: true,
           code: 'DUPLICATE_BLOCKED',
           alreadyProcessed: true,
+          needsDuplicateAlert: true,
           paymentStatus: 'PAID',
           creditsAdded: 0,
         };
       }
       try {
-        const errBody = (await res.json()) as { code?: string; message?: string };
-        if (errBody?.code === '23505' || /duplicate key/i.test(String(errBody?.message || ''))) {
+        const errBody = (await res.json()) as {
+          code?: string;
+          message?: string;
+          details?: string;
+          error?: string;
+        };
+        if (
+          isDuplicateErrorOrPayload(errBody?.code, errBody?.message) ||
+          isDuplicateErrorOrPayload(errBody?.error, errBody?.details)
+        ) {
           return {
             handled: true,
             ok: true,
             code: 'DUPLICATE_BLOCKED',
             alreadyProcessed: true,
+            needsDuplicateAlert: true,
             paymentStatus: 'PAID',
             creditsAdded: 0,
           };
@@ -593,13 +674,34 @@ async function trySettlePaymentViaSupabaseRpc(params: {
     const data = (await res.json()) as {
       ok?: boolean;
       code?: string;
+      error?: string;
+      message?: string;
       alreadyProcessed?: boolean;
       paymentStatus?: string;
       credit?: number;
       balance?: number;
       creditsAdded?: number;
     };
-    if (!data || (data.code !== 'CREDITED' && data.code !== 'DUPLICATE_BLOCKED' && data.code !== 'FAILED_RECORDED')) {
+    if (!data) {
+      return { handled: false };
+    }
+    if (
+      isDuplicateErrorOrPayload(data.code, data.message) ||
+      isDuplicateErrorOrPayload(data.error, data.message)
+    ) {
+      return {
+        handled: true,
+        ok: true,
+        code: 'DUPLICATE_BLOCKED',
+        alreadyProcessed: true,
+        needsDuplicateAlert: data.code !== 'DUPLICATE_BLOCKED',
+        paymentStatus: data.paymentStatus === 'FAILED' ? 'FAILED' : 'PAID',
+        credit: data.credit !== undefined ? Number(data.credit) : undefined,
+        balance: data.balance !== undefined ? Number(data.balance) : undefined,
+        creditsAdded: 0,
+      };
+    }
+    if (data.code !== 'CREDITED' && data.code !== 'FAILED_RECORDED') {
       return { handled: false };
     }
     return {
@@ -607,6 +709,7 @@ async function trySettlePaymentViaSupabaseRpc(params: {
       ok: Boolean(data.ok),
       code: data.code,
       alreadyProcessed: Boolean(data.alreadyProcessed),
+      needsDuplicateAlert: false,
       paymentStatus: data.paymentStatus === 'FAILED' ? 'FAILED' : 'PAID',
       credit: data.credit !== undefined ? Number(data.credit) : undefined,
       balance: data.balance !== undefined ? Number(data.balance) : undefined,
@@ -1102,6 +1205,11 @@ async function mirrorTransactionToSupabase(tx: WalletTransactionRecord): Promise
 async function mirrorPaymentToSupabase(payment: PaymentRecord): Promise<void> {
   const supa = getSupabaseServiceEnv();
   if (!supa) return;
+  const persistedProvider = resolvePersistedPaymentProvider(payment);
+  const persistedTranId = String(payment.tranId || payment.uniquePaymentId || '').trim();
+  const persistedQrMd5 =
+    payment.qrMd5 ??
+    (persistedProvider === 'bakong' && payment.qrString ? computeKhqrMd5(payment.qrString) : null);
   try {
     await fetch(`${supa.url}/rest/v1/payments?on_conflict=unique_payment_id`, {
       method: 'POST',
@@ -1114,14 +1222,14 @@ async function mirrorPaymentToSupabase(payment: PaymentRecord): Promise<void> {
       body: JSON.stringify([
         {
           user_id: payment.userId,
-          unique_payment_id: payment.uniquePaymentId,
-          tran_id: payment.tranId || payment.uniquePaymentId,
+          unique_payment_id: payment.uniquePaymentId || persistedTranId,
+          tran_id: persistedTranId,
           amount_usd: payment.amountUsd,
           currency: payment.currency || 'USD',
-          provider: payment.provider || 'sandbox',
+          provider: persistedProvider,
           qr_string: payment.qrString ?? null,
           checkout_url: payment.checkoutUrl ?? null,
-          qr_md5: payment.qrMd5 ?? null,
+          qr_md5: persistedQrMd5,
           expires_at: payment.expiresAt ?? null,
           gateway_ref: payment.gatewayRef ?? null,
           credits: payment.credits,
@@ -1511,6 +1619,16 @@ export async function createPendingPayment(params: {
     // Server computes credits strictly from authoritative rate — never trusts client credits/price.
     const credits = Math.max(1, Math.round(amountUsdEquivalent * rate));
 
+    const persistedProvider = resolvePersistedPaymentProvider({
+      provider: gatewayInit.provider,
+      method: methodCandidate,
+    });
+    const resolvedQrMd5 =
+      gatewayInit.qrMd5 ??
+      (persistedProvider === 'bakong' && gatewayInit.qrString
+        ? computeKhqrMd5(gatewayInit.qrString)
+        : null);
+
     const payment: PaymentRecord = {
       id: crypto.randomUUID(),
       userId: params.userId,
@@ -1523,7 +1641,7 @@ export async function createPendingPayment(params: {
       provider: gatewayInit.provider,
       qrString: gatewayInit.qrString,
       checkoutUrl: gatewayInit.checkoutUrl,
-      qrMd5: gatewayInit.qrMd5,
+      qrMd5: resolvedQrMd5,
       expiresAt,
       gatewayRef: null,
       gatewayConfigured: gatewayInit.configured,
@@ -1547,7 +1665,7 @@ export async function createPendingPayment(params: {
       tran_id: tranId,
       qr_string: gatewayInit.qrString,
       checkout_url: gatewayInit.checkoutUrl,
-      qr_md5: gatewayInit.qrMd5,
+      qr_md5: payment.qrMd5,
       amount: roundedAmount,
       currency,
       provider: gatewayInit.provider,
@@ -1564,7 +1682,7 @@ export async function createPendingPayment(params: {
         provider: gatewayInit.provider,
         qr_string: gatewayInit.qrString,
         checkout_url: gatewayInit.checkoutUrl,
-        qr_md5: gatewayInit.qrMd5,
+        qr_md5: payment.qrMd5,
         expires_at: expiresAt,
         gatewayConfigured: gatewayInit.configured,
         missingEnvVars: gatewayInit.missingEnvVars,
@@ -1668,6 +1786,7 @@ export async function verifyAndSettlePayment(params: {
   trustedWebhookStatus?: 'paid' | 'failed';
   trustedWebhookAmount?: number;
   trustedWebhookCurrency?: string;
+  trustedRecipientAccountId?: string | null;
   gatewayRef?: string;
   webhookPayload?: Record<string, unknown>;
   allowGatewayQuery?: boolean;
@@ -1712,7 +1831,7 @@ export async function verifyAndSettlePayment(params: {
   let gatewayPaidAmount: number | undefined = params.trustedWebhookAmount;
   let gatewayPaidCurrency: string | undefined = params.trustedWebhookCurrency;
   let gatewayRef: string | null = params.gatewayRef ?? null;
-  let gatewayRecipientId: string | null = null;
+  let gatewayRecipientId: string | null = params.trustedRecipientAccountId ?? null;
   let gatewayNotFound = false;
   let rawGatewayPayload: Record<string, unknown> | null = params.webhookPayload ?? null;
   let verificationError: string | null = null;
@@ -1729,6 +1848,10 @@ export async function verifyAndSettlePayment(params: {
       (snapshot.provider === 'bakong' && readiness.provider === 'bakong' && !readiness.configured) ||
       (snapshot.provider === 'payway' && readiness.provider === 'payway' && !readiness.configured)
     ) {
+      const snapshotUser = snapshotStore.users[snapshot.userId];
+      const remoteBal = await hydrateUserBalanceFromSupabase(snapshot.userId);
+      const currentCredit = remoteBal ? remoteBal.credit : (snapshotUser?.credit ?? 0);
+      const currentBalance = remoteBal ? remoteBal.balance : (snapshotUser?.balance ?? 0);
       return {
         ok: true,
         status: 200,
@@ -1740,6 +1863,10 @@ export async function verifyAndSettlePayment(params: {
         md5: lookupMd5,
         missingEnvVars: readiness.missingEnvVars,
         message: readiness.message || `${snapshot.provider} is awaiting server configuration.`,
+        balance: currentBalance,
+        balanceUsd: currentBalance,
+        credit: currentCredit,
+        credits: currentCredit,
         creditsAdded: 0,
       };
     }
@@ -1850,6 +1977,25 @@ export async function verifyAndSettlePayment(params: {
           (gatewayRef && other.gatewayRef && other.gatewayRef === gatewayRef))
     );
     if (gatewayVerifiedStatus === 'paid' && (localConflict || remoteConflict)) {
+      let duplicateAlert: AdminAlertRecord | undefined;
+      if (params.logDuplicateAlert !== false) {
+        duplicateAlert = {
+          id: crypto.randomUUID(),
+          type: 'webhook_duplicate',
+          paymentId: canonicalTranId,
+          userId: payment.userId,
+          userName: user.accountName,
+          message: `Duplicate transaction (md5/hash) blocked for ${canonicalTranId}.`,
+          isRead: false,
+          createdAt: now,
+        };
+        payment.webhookStatus = 'duplicate_blocked';
+        store.alerts.unshift(duplicateAlert);
+        if (store.alerts.length > 200) store.alerts.length = 200;
+        saveLedger(store);
+        await mirrorAlertToSupabase(duplicateAlert);
+      }
+
       return {
         ok: true,
         status: 200,
@@ -1866,6 +2012,7 @@ export async function verifyAndSettlePayment(params: {
         credit: user.credit,
         credits: user.credit,
         creditsAdded: 0,
+        alert: duplicateAlert,
       };
     }
 
@@ -2095,23 +2242,50 @@ export async function verifyAndSettlePayment(params: {
         rate,
       });
       if (rpc.handled && rpc.ok) {
+        const isDup = rpc.code === 'DUPLICATE_BLOCKED' || Boolean(rpc.alreadyProcessed);
         payment.status = rpc.paymentStatus === 'FAILED' ? 'failed' : 'paid';
-        payment.webhookStatus = rpc.alreadyProcessed ? 'duplicate_blocked' : 'verified_paid';
-        if (typeof rpc.credit === 'number') user.credit = rpc.credit;
-        if (typeof rpc.balance === 'number') user.balance = rpc.balance;
+        payment.webhookStatus = isDup ? 'duplicate_blocked' : 'verified_paid';
+        if (typeof rpc.credit === 'number' && typeof rpc.balance === 'number') {
+          user.credit = rpc.credit;
+          user.balance = rpc.balance;
+        } else {
+          const remoteBal = await hydrateUserBalanceFromSupabase(payment.userId);
+          if (remoteBal) {
+            user.credit = remoteBal.credit;
+            user.balance = remoteBal.balance;
+          }
+        }
         user.updatedAt = now;
+
+        let duplicateAlert: AdminAlertRecord | undefined;
+        if (isDup && rpc.needsDuplicateAlert && params.logDuplicateAlert !== false) {
+          duplicateAlert = {
+            id: crypto.randomUUID(),
+            type: 'webhook_duplicate',
+            paymentId: canonicalTranId,
+            userId: payment.userId,
+            userName: user.accountName,
+            message: `Duplicate callback blocked for ${canonicalTranId} (23505/ALREADY_PAID).`,
+            isRead: false,
+            createdAt: now,
+          };
+          store.alerts.unshift(duplicateAlert);
+          if (store.alerts.length > 200) store.alerts.length = 200;
+          await mirrorAlertToSupabase(duplicateAlert);
+        }
+
         saveLedger(store);
 
         return {
           ok: true,
           status: 200,
-          code: rpc.code === 'DUPLICATE_BLOCKED' ? 'DUPLICATE_BLOCKED' : 'CREDITED',
-          diagnosticCode: rpc.code === 'DUPLICATE_BLOCKED' ? 'ALREADY_CREDITED' : 'PAID',
+          code: isDup ? 'DUPLICATE_BLOCKED' : 'CREDITED',
+          diagnosticCode: isDup ? 'ALREADY_CREDITED' : 'PAID',
           paymentStatus: 'PAID',
-          alreadyProcessed: Boolean(rpc.alreadyProcessed),
+          alreadyProcessed: isDup,
           tran_id: canonicalTranId,
           md5: effectiveMd5,
-          message: rpc.alreadyProcessed
+          message: isDup
             ? 'Payment already verified and credited; no additional credits issued.'
             : `Payment verified and +${rpc.creditsAdded ?? payment.credits} Credit added.`,
           payment,
@@ -2119,7 +2293,8 @@ export async function verifyAndSettlePayment(params: {
           balanceUsd: user.balance,
           credit: user.credit,
           credits: user.credit,
-          creditsAdded: rpc.alreadyProcessed ? 0 : (rpc.creditsAdded ?? payment.credits),
+          creditsAdded: isDup ? 0 : (rpc.creditsAdded ?? payment.credits),
+          ...(duplicateAlert ? { alert: duplicateAlert } : {}),
         };
       }
     }
@@ -2236,8 +2411,11 @@ export async function getPaymentStatusForOwner(params: {
     (cleanTranId ? findPaymentById(store, cleanTranId) : undefined) ||
     (cleanMd5 ? findPaymentByMd5(store, cleanMd5) : undefined);
 
-  if (!payment) {
-    payment = (await hydratePaymentFromSupabase({ tranId: cleanTranId, md5: cleanMd5 })) ?? undefined;
+  if (!payment || payment.status === 'pending') {
+    const hydrated = await hydratePaymentFromSupabase({ tranId: cleanTranId, md5: cleanMd5 });
+    if (hydrated) {
+      payment = hydrated;
+    }
     store = loadLedger();
   }
   if (!payment) {
@@ -2257,12 +2435,30 @@ export async function getPaymentStatusForOwner(params: {
       message: 'You can only check status for your own payment.',
     };
   }
-  return verifyAndSettlePayment({
+  const result = await verifyAndSettlePayment({
     tranId: payment.tranId || payment.uniquePaymentId,
     md5: cleanMd5 || payment.qrMd5 || undefined,
     allowGatewayQuery: true,
     logDuplicateAlert: false,
   });
+
+  if (result.ok) {
+    const remoteBal = await hydrateUserBalanceFromSupabase(params.userId);
+    if (remoteBal) {
+      const latestStore = loadLedger();
+      const latestUser = latestStore.users[params.userId];
+      if (latestUser) {
+        latestUser.credit = remoteBal.credit;
+        latestUser.balance = remoteBal.balance;
+        saveLedger(latestStore);
+      }
+      result.credit = remoteBal.credit;
+      result.credits = remoteBal.credit;
+      result.balance = remoteBal.balance;
+      result.balanceUsd = remoteBal.balance;
+    }
+  }
+  return result;
 }
 
 export async function checkBakongStatusForOwner(params: {

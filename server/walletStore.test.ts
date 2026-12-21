@@ -631,4 +631,214 @@ describe('walletStore', () => {
     assert.equal(settled.paymentStatus, 'PAID');
     assert.equal(settled.creditsAdded, 10);
   });
+
+  it('routes PayWay confirmations through signature check + checkPayWayTransaction, Bakong through checkBakongTransactionByMd5, and logs webhook_duplicate on 23505/ALREADY_PAID', async () => {
+    const { handleStatelessPayWayWebhook, handleStatelessBakongWebhook } = await import('./webhookService.ts');
+    const savedEnv = {
+      PAYMENT_GATEWAY_PROVIDER: process.env.PAYMENT_GATEWAY_PROVIDER,
+      PAYWAY_MERCHANT_ID: process.env.PAYWAY_MERCHANT_ID,
+      PAYWAY_API_KEY: process.env.PAYWAY_API_KEY,
+      PAYWAY_BASE_URL: process.env.PAYWAY_BASE_URL,
+      BAKONG_ACCOUNT_ID: process.env.BAKONG_ACCOUNT_ID,
+      BAKONG_API_TOKEN: process.env.BAKONG_API_TOKEN,
+      BAKONG_BASE_URL: process.env.BAKONG_BASE_URL,
+      PAYMENT_WEBHOOK_SECRET: process.env.PAYMENT_WEBHOOK_SECRET,
+      SUPABASE_URL: process.env.SUPABASE_URL,
+      SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+    };
+    const origFetch = globalThis.fetch;
+
+    try {
+      const savedPayments: Array<Record<string, unknown>> = [];
+      const webhookLogs: Array<Record<string, unknown>> = [];
+      let paywayCheckCalls = 0;
+      let bakongCheckCalls = 0;
+      let settleRpcCalls = 0;
+      let settleMode: 'credit' | 'already_paid' | '23505' = 'credit';
+
+      process.env.PAYMENT_WEBHOOK_SECRET = 'test-webhook-secret-123456';
+      process.env.SUPABASE_URL = 'https://mock-supabase.local';
+      process.env.SUPABASE_SERVICE_ROLE_KEY = 'mock-service-role-key';
+
+      globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
+        const target = String(url);
+        if (target.includes('/rest/v1/payments?on_conflict=')) {
+          const rows = JSON.parse(String(init?.body || '[]')) as Array<Record<string, unknown>>;
+          savedPayments.push(...rows);
+          return new Response('', { status: 201 });
+        }
+        if (target.includes('/rest/v1/payment_webhook_logs')) {
+          webhookLogs.push(JSON.parse(String(init?.body || '{}')) as Record<string, unknown>);
+          return new Response('', { status: 201 });
+        }
+        if (target.includes('/rest/v1/admin_alerts')) {
+          return new Response('', { status: 201 });
+        }
+        if (target.includes('/rest/v1/profiles?')) {
+          return new Response(JSON.stringify([{ credit: 500, balance: 5 }]), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (target.includes('/rest/v1/rpc/settle_payment_atomic')) {
+          settleRpcCalls += 1;
+          if (settleMode === '23505') {
+            return new Response(
+              JSON.stringify({ code: '23505', message: 'duplicate key value violates unique constraint' }),
+              { status: 400, headers: { 'Content-Type': 'application/json' } }
+            );
+          }
+          if (settleMode === 'already_paid') {
+            return new Response(
+              JSON.stringify({ ok: false, code: 'ALREADY_PAID', message: 'ALREADY_PAID', credit: 500, balance: 5 }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              alreadyProcessed: false,
+              code: 'CREDITED',
+              paymentStatus: 'PAID',
+              credit: 500,
+              balance: 5,
+              creditsAdded: 500,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (target.includes('/api/payment-gateway/v1/payments/purchase')) {
+          return new Response(JSON.stringify({ status: { code: '00' }, qrString: '000201010212PAYWAYQR' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (target.includes('/api/payment-gateway/v1/payments/check-transaction-2')) {
+          paywayCheckCalls += 1;
+          return new Response(
+            JSON.stringify({
+              data: {
+                payment_status: 'APPROVED',
+                payment_status_code: 0,
+                total_amount: 5,
+                payment_currency: 'USD',
+                apv: 'APV12345',
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (target.includes('/v1/check_transaction_by_md5')) {
+          bakongCheckCalls += 1;
+          return new Response(
+            JSON.stringify({
+              responseCode: 0,
+              data: {
+                hash: 'bakong_tx_hash_001',
+                amount: 5,
+                currency: 'USD',
+                toAccountId: 'edu_merchant@abaa',
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (target.includes('/rest/v1/payments?')) {
+          return new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({}), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as typeof fetch;
+
+      // 1. PayWay flow: pending save + bad signature blocked + valid sig still verifies via checkPayWayTransaction
+      process.env.PAYMENT_GATEWAY_PROVIDER = 'payway';
+      process.env.PAYWAY_MERCHANT_ID = 'test_merchant';
+      process.env.PAYWAY_API_KEY = 'test_api_key';
+      process.env.PAYWAY_BASE_URL = 'https://checkout-sandbox.payway.com.kh';
+      delete process.env.BAKONG_ACCOUNT_ID;
+      delete process.env.BAKONG_API_TOKEN;
+
+      const pwCreated = await createPendingPayment({ userId: 'u-pw', amountUsd: 5, currency: 'USD', method: 'ABA Pay' });
+      assert.equal(pwCreated.ok, true);
+      if (!pwCreated.ok) return;
+      assert.equal(savedPayments[0]?.provider, 'payway');
+      assert.equal(savedPayments[0]?.tran_id, pwCreated.tran_id);
+      assert.equal(savedPayments[0]?.amount_usd, 5);
+      assert.equal(savedPayments[0]?.credits, 500);
+
+      const pwBody = JSON.stringify({ tran_id: pwCreated.tran_id, status: 'paid' });
+      const badSigRes = await handleStatelessPayWayWebhook({
+        headers: { 'x-webhook-signature': '0'.repeat(64) },
+        body: { tran_id: pwCreated.tran_id, status: 'paid' },
+        query: {},
+        rawBody: Buffer.from(pwBody),
+      });
+      assert.equal(badSigRes.status, 401);
+      assert.equal(paywayCheckCalls, 0);
+
+      const goodSig = signWebhookPayload(pwBody);
+      settleMode = '23505';
+      const pwDupRes = await handleStatelessPayWayWebhook({
+        headers: { 'x-webhook-signature': goodSig },
+        body: { tran_id: pwCreated.tran_id, status: 'paid' },
+        query: {},
+        rawBody: Buffer.from(pwBody),
+      });
+      assert.equal(paywayCheckCalls, 1);
+      assert.equal(settleRpcCalls, 1);
+      assert.equal(pwDupRes.status, 200);
+      assert.equal(pwDupRes.body.creditsAdded, 0);
+      assert.equal(pwDupRes.body.alreadyProcessed, true);
+      assert.equal(webhookLogs.at(-1)?.outcome, 'webhook_duplicate');
+
+      // 2. Bakong flow: pending save includes qr_md5, rejects mismatched qr_md5, checks by md5, handles ALREADY_PAID
+      process.env.PAYMENT_GATEWAY_PROVIDER = 'bakong';
+      process.env.BAKONG_ACCOUNT_ID = 'edu_merchant@abaa';
+      process.env.BAKONG_API_TOKEN = 'bakong-test-token';
+      process.env.BAKONG_BASE_URL = 'https://api-bakong.nbc.gov.kh';
+      delete process.env.PAYWAY_MERCHANT_ID;
+      delete process.env.PAYWAY_API_KEY;
+
+      const bkCreated = await createPendingPayment({ userId: 'u-bk', amountUsd: 5, currency: 'USD', method: 'KHQR' });
+      assert.equal(bkCreated.ok, true);
+      if (!bkCreated.ok) return;
+      assert.equal(savedPayments.at(-1)?.provider, 'bakong');
+      assert.equal(savedPayments.at(-1)?.tran_id, bkCreated.tran_id);
+      assert.match(String(savedPayments.at(-1)?.qr_md5 || ''), /^[0-9a-f]{32}$/);
+      assert.equal(savedPayments.at(-1)?.amount_usd, 5);
+      assert.equal(savedPayments.at(-1)?.credits, 500);
+
+      const mismatchMd5Res = await handleStatelessBakongWebhook({
+        headers: {},
+        body: { tran_id: bkCreated.tran_id, qr_md5: 'f'.repeat(32) },
+        query: {},
+      });
+      assert.equal(mismatchMd5Res.status, 400);
+      assert.equal(bakongCheckCalls, 0);
+
+      settleMode = 'already_paid';
+      const bkDupRes = await handleStatelessBakongWebhook({
+        headers: {},
+        body: { tran_id: bkCreated.tran_id, qr_md5: bkCreated.qr_md5 },
+        query: {},
+      });
+      assert.equal(bakongCheckCalls, 1);
+      assert.equal(settleRpcCalls, 2);
+      assert.equal(bkDupRes.status, 200);
+      assert.equal(bkDupRes.body.creditsAdded, 0);
+      assert.equal(bkDupRes.body.alreadyProcessed, true);
+      assert.equal(webhookLogs.at(-1)?.outcome, 'webhook_duplicate');
+    } finally {
+      globalThis.fetch = origFetch;
+      for (const [k, v] of Object.entries(savedEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
 });
