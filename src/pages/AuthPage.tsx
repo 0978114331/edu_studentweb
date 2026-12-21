@@ -115,7 +115,7 @@ export default function AuthPage({ mode }: AuthShellProps) {
           if (res.error) {
             setError(res.error);
           } else {
-            navigate('/dashboard', { replace: true });
+            navigate('/', { replace: true });
           }
         },
         error_callback: () => {
@@ -216,7 +216,7 @@ export default function AuthPage({ mode }: AuthShellProps) {
         setError(result.error);
       }
     } else {
-      navigate('/dashboard', { replace: true });
+      navigate('/', { replace: true });
     }
   }
 
@@ -228,7 +228,7 @@ export default function AuthPage({ mode }: AuthShellProps) {
     if (result.error) {
       setError(result.error);
     } else if (!isSupabaseConfigured) {
-      navigate('/dashboard', { replace: true });
+      navigate('/', { replace: true });
     }
   }
 
@@ -287,7 +287,7 @@ export default function AuthPage({ mode }: AuthShellProps) {
   }
 
   if (!authLoading && session && !passwordRecovery && view !== 'recovery') {
-    return <Navigate to="/dashboard" replace />;
+    return <Navigate to="/" replace />;
   }
 
   return (
