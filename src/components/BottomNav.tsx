@@ -40,7 +40,11 @@ export default function BottomNav() {
   const { theme, toggleTheme } = useTheme();
   const { lang, toggleLang, t } = useLang();
   const [menuOpen, setMenuOpen] = useState(false);
-  const { footerVisible: mobileFooterVisible } = useMobileScrollChrome(menuOpen);
+  const isDashboardRoute = pathname === '/dashboard' || pathname.startsWith('/dashboard/');
+  const { footerVisible: scrollFooterVisible } = useMobileScrollChrome(
+    menuOpen || isDashboardRoute
+  );
+  const mobileFooterVisible = isDashboardRoute || menuOpen || scrollFooterVisible;
   const { isVisibleInCatalog } = useToolPermissions();
   const canUsePhotoStudio = isVisibleInCatalog('photo-studio');
 

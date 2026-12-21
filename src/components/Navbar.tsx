@@ -243,8 +243,8 @@ export default function Navbar() {
             <PWAInstallButton compact />
           </div>
 
-          {/* Desktop Header Dashboard pill ONLY for non-admin signed-in users */}
-          {session && !isAdmin && (
+          {/* Desktop Header Dashboard pill for all signed-in users */}
+          {session && (
             <Link
               to="/dashboard"
               data-testid="desktop-header-dashboard-link"

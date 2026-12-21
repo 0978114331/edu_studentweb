@@ -1090,8 +1090,8 @@ export default function DashboardPage() {
           </div>
         )}
 
-        {/* Content Area (includes pb-24 on mobile for BottomNav dock clearance) */}
-        <main className="min-w-0 flex-1 px-4 py-5 pb-24 sm:px-6 lg:px-8 md:pb-10">
+        {/* Content Area (includes safe-area clearance on mobile for pinned BottomNav dock) */}
+        <main className="min-w-0 flex-1 px-4 py-5 pb-[calc(5.75rem+env(safe-area-inset-bottom,0px))] sm:px-6 lg:px-8 md:pb-10">
           {/* Mobile Quick Pill Tabs (< 768px) */}
           <div className="mb-5 flex items-center gap-1.5 overflow-x-auto pb-1 md:hidden no-scrollbar">
             {navItems.map((item) => {

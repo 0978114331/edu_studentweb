@@ -138,17 +138,75 @@ export function PWAInstallButton({ compact = false }: { compact?: boolean }) {
   return null;
 }
 
+function extractEntryModulePath(html: string): string | null {
+  const scriptTags = html.match(/<script\b[^>]*>/gi);
+  if (!scriptTags) return null;
+  for (const tag of scriptTags) {
+    if (!/\btype\s*=\s*["']module["']/i.test(tag)) continue;
+    const srcMatch = tag.match(/\bsrc\s*=\s*["']([^"']+)["']/i);
+    if (!srcMatch?.[1]) continue;
+    try {
+      const pathname = new URL(srcMatch[1], window.location.origin).pathname;
+      if (pathname.startsWith('/assets/') && pathname.endsWith('.js')) {
+        return pathname;
+      }
+    } catch {
+      // Ignore malformed script URLs
+    }
+  }
+  return null;
+}
+
+function getCurrentEntryModulePath(): string | null {
+  if (typeof document === 'undefined') return null;
+  const scripts = document.querySelectorAll('script[type="module"][src]');
+  for (const script of Array.from(scripts)) {
+    const src = script.getAttribute('src');
+    if (!src) continue;
+    try {
+      const pathname = new URL(src, window.location.origin).pathname;
+      if (pathname.startsWith('/assets/') && pathname.endsWith('.js')) {
+        return pathname;
+      }
+    } catch {
+      // Ignore malformed script URLs
+    }
+  }
+  return null;
+}
+
+async function clearRuntimeCaches() {
+  if (typeof window === 'undefined' || !('caches' in window)) return;
+  try {
+    const keys = await window.caches.keys();
+    await Promise.all(keys.map((key) => window.caches.delete(key)));
+  } catch {
+    // Best-effort cache cleanup
+  }
+}
+
 export function PWAConnectivityAndUpdate() {
   const { lang } = useLang();
   const isKm = lang === 'km';
   const [isOnline, setIsOnline] = useState(
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
+  const [swRegistration, setSwRegistration] = useState<ServiceWorkerRegistration | null>(null);
+  const [hasNewBundle, setHasNewBundle] = useState(false);
+  const [remoteBundlePath, setRemoteBundlePath] = useState<string | null>(null);
+  const [dismissedBundlePath, setDismissedBundlePath] = useState<string | null>(null);
+  const [isUpdating, setIsUpdating] = useState(false);
 
   const {
     needRefresh: [needRefresh, setNeedRefresh],
     updateServiceWorker,
-  } = useRegisterSW();
+  } = useRegisterSW({
+    onRegisteredSW(_swUrl, registration) {
+      if (registration) {
+        setSwRegistration(registration);
+      }
+    },
+  });
 
   useEffect(() => {
     const onOnline = () => setIsOnline(true);
@@ -160,6 +218,111 @@ export function PWAConnectivityAndUpdate() {
       window.removeEventListener('offline', onOffline);
     };
   }, []);
+
+  useEffect(() => {
+    const checkForUpdates = async () => {
+      if (!navigator.onLine) return;
+
+      if (swRegistration) {
+        try {
+          await swRegistration.update();
+        } catch {
+          // Ignore transient SW check failures
+        }
+      }
+
+      if (import.meta.env.DEV) return;
+
+      const currentEntry = getCurrentEntryModulePath();
+      if (!currentEntry) return;
+
+      try {
+        const res = await fetch(`/index.html?_v=${Date.now()}`, {
+          cache: 'no-store',
+          headers: { Accept: 'text/html' },
+        });
+        if (!res.ok) return;
+        const html = await res.text();
+        const latestEntry = extractEntryModulePath(html);
+        if (latestEntry && latestEntry !== currentEntry) {
+          setRemoteBundlePath(latestEntry);
+          setHasNewBundle(true);
+        }
+      } catch {
+        // Ignore offline/network errors during version polling
+      }
+    };
+
+    const initialTimer = window.setTimeout(checkForUpdates, 5000);
+    const intervalId = window.setInterval(checkForUpdates, 60_000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void checkForUpdates();
+      }
+    };
+    const onOnlineCheck = () => {
+      void checkForUpdates();
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('online', onOnlineCheck);
+
+    return () => {
+      window.clearTimeout(initialTimer);
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('online', onOnlineCheck);
+    };
+  }, [swRegistration]);
+
+  const bundleAlertVisible = hasNewBundle && remoteBundlePath !== dismissedBundlePath;
+  const showUpdateAlert = needRefresh || bundleAlertVisible;
+
+  const handleApplyUpdate = async () => {
+    if (isUpdating) return;
+    setIsUpdating(true);
+
+    if (needRefresh) {
+      let reloaded = false;
+      const onControllerChange = () => {
+        if (reloaded) return;
+        reloaded = true;
+        window.location.reload();
+      };
+      navigator.serviceWorker?.addEventListener('controllerchange', onControllerChange, {
+        once: true,
+      });
+
+      window.setTimeout(async () => {
+        if (reloaded) return;
+        reloaded = true;
+        await clearRuntimeCaches();
+        window.location.reload();
+      }, 1500);
+
+      try {
+        await updateServiceWorker(true);
+      } catch {
+        if (!reloaded) {
+          reloaded = true;
+          await clearRuntimeCaches();
+          window.location.reload();
+        }
+      }
+      return;
+    }
+
+    await clearRuntimeCaches();
+    window.location.reload();
+  };
+
+  const handleDismissUpdate = () => {
+    setNeedRefresh(false);
+    if (remoteBundlePath) {
+      setDismissedBundlePath(remoteBundlePath);
+    }
+    setHasNewBundle(false);
+  };
 
   return (
     <>
@@ -177,9 +340,10 @@ export function PWAConnectivityAndUpdate() {
         </div>
       )}
 
-      {needRefresh && (
+      {showUpdateAlert && (
         <div
           role="status"
+          data-testid="pwa-update-banner"
           className="fixed bottom-20 md:bottom-4 right-4 z-50 flex items-center gap-3 rounded-2xl bg-white dark:bg-slate-900 border border-brand-200 dark:border-brand-800 px-4 py-3 text-xs shadow-xl"
         >
           <span className="font-semibold text-slate-800 dark:text-slate-100">
@@ -187,15 +351,16 @@ export function PWAConnectivityAndUpdate() {
           </span>
           <button
             type="button"
-            onClick={() => updateServiceWorker(true)}
-            className="btn-primary !px-3 !py-1.5 !min-h-[34px] text-xs"
+            onClick={() => void handleApplyUpdate()}
+            disabled={isUpdating}
+            className="btn-primary !px-3 !py-1.5 !min-h-[34px] text-xs disabled:opacity-70"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
+            <RefreshCw className={`w-3.5 h-3.5 ${isUpdating ? 'animate-spin' : ''}`} />
             {isKm ? 'អាប់ដេត' : 'Update'}
           </button>
           <button
             type="button"
-            onClick={() => setNeedRefresh(false)}
+            onClick={handleDismissUpdate}
             className="p-1 text-slate-400 hover:text-slate-600"
             aria-label="Dismiss update"
           >
