@@ -8,7 +8,6 @@ import {
   User,
   Shield,
   ChevronDown,
-  Camera,
   Bell,
   GraduationCap,
   CheckCheck,
@@ -24,7 +23,7 @@ import { WavingFlagIcon } from '@/components/WavingFlagToggle';
 import { getEmailDisplayName } from '@/lib/userAvatar';
 import { isAdminRole, isTeacherOrAdmin } from '@/lib/rbac';
 import { translateRoleLabel } from '@/lib/i18nCatalog';
-import { useToolPermissions } from '@/lib/useToolPermissions';
+import { useMobileScrollChrome } from '@/lib/useMobileScrollChrome';
 
 export default function Navbar() {
   const { pathname } = useLocation();
@@ -33,17 +32,19 @@ export default function Navbar() {
   const { theme, toggleTheme } = useTheme();
   const { lang, toggleLang, t } = useLang();
   const { notifications, unreadNotificationsCount, markNotificationsRead } = useEducation();
-  const [scrolled, setScrolled] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [dropdownNotifExpanded, setDropdownNotifExpanded] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const notifRef = useRef<HTMLDivElement>(null);
+
+  const { scrolled, headerVisible: mobileHeaderVisible } = useMobileScrollChrome(
+    profileOpen || notifOpen
+  );
 
   const isKm = lang === 'km';
   const isAdmin = isAdminRole(profile?.role);
   const isTeacher = isTeacherOrAdmin(profile?.role);
-  const { isVisibleInCatalog } = useToolPermissions();
-  const canUsePhotoStudio = isVisibleInCatalog('photo-studio');
   const userEmail = session?.user?.email ?? null;
   const userMetadata = (session?.user?.user_metadata as Record<string, unknown> | undefined) ?? null;
   const fullName =
@@ -61,35 +62,142 @@ export default function Navbar() {
   ];
 
   useEffect(() => {
-    const onScroll = () => setScrolled(window.scrollY > 10);
-    onScroll();
-    window.addEventListener('scroll', onScroll);
-    return () => window.removeEventListener('scroll', onScroll);
-  }, []);
-
-  useEffect(() => {
     setProfileOpen(false);
     setNotifOpen(false);
+    setDropdownNotifExpanded(false);
   }, [pathname]);
 
   useEffect(() => {
     function handleOutsideClick(e: MouseEvent) {
       if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
         setProfileOpen(false);
+        setDropdownNotifExpanded(false);
       }
       if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
         setNotifOpen(false);
       }
     }
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        setProfileOpen(false);
+        setNotifOpen(false);
+        setDropdownNotifExpanded(false);
+      }
+    }
     if (profileOpen || notifOpen) {
       document.addEventListener('mousedown', handleOutsideClick);
-      return () => document.removeEventListener('mousedown', handleOutsideClick);
+      document.addEventListener('keydown', handleKeyDown);
+      return () => {
+        document.removeEventListener('mousedown', handleOutsideClick);
+        document.removeEventListener('keydown', handleKeyDown);
+      };
     }
   }, [profileOpen, notifOpen]);
 
+  const dropdownUtilityBar = (
+    <div className="mb-2.5 pb-2.5 border-b border-slate-100 dark:border-slate-800 space-y-2">
+      <div className="grid grid-cols-3 gap-1.5">
+        <button
+          type="button"
+          onClick={toggleLang}
+          data-testid="desktop-dropdown-lang-btn"
+          className="inline-flex items-center justify-center gap-1 px-1.5 py-1.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200/70 dark:border-slate-700/70 transition"
+          title={lang === 'en' ? 'ប្តូរទៅភាសាខ្មែរ' : 'Switch to English'}
+        >
+          <WavingFlagIcon lang={lang} />
+          <span>{lang === 'en' ? 'EN' : 'KH'}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={toggleTheme}
+          data-testid="desktop-dropdown-theme-btn"
+          className="inline-flex items-center justify-center gap-1 px-1.5 py-1.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200/70 dark:border-slate-700/70 transition"
+          title={theme === 'light' ? (isKm ? 'ម៉ូដងងឹត' : 'Dark mode') : isKm ? 'ម៉ូដភ្លឺ' : 'Light mode'}
+        >
+          {theme === 'light' ? <Moon className="w-3.5 h-3.5 shrink-0" /> : <Sun className="w-3.5 h-3.5 shrink-0 text-amber-400" />}
+          <span className="truncate">
+            {theme === 'light' ? (isKm ? 'ងងឹត' : 'Dark') : isKm ? 'ភ្លឺ' : 'Light'}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setDropdownNotifExpanded((prev) => !prev)}
+          data-testid="desktop-dropdown-bell-btn"
+          aria-expanded={dropdownNotifExpanded}
+          className={`relative inline-flex items-center justify-center gap-1 px-1.5 py-1.5 rounded-xl text-xs font-semibold border transition ${
+            dropdownNotifExpanded
+              ? 'bg-brand-600 text-white border-brand-600'
+              : 'text-slate-700 dark:text-slate-200 bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 border-slate-200/70 dark:border-slate-700/70'
+          }`}
+          title={t('nav.notifications')}
+        >
+          <Bell className="w-3.5 h-3.5 shrink-0" />
+          <span className="whitespace-nowrap">{isKm ? 'ដំណឹង' : 'Alerts'}</span>
+          {unreadNotificationsCount > 0 && (
+            <span className="min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold grid place-items-center shrink-0">
+              {unreadNotificationsCount}
+            </span>
+          )}
+        </button>
+      </div>
+
+      {dropdownNotifExpanded && (
+        <div
+          data-testid="desktop-dropdown-notifications"
+          className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-950/70 p-2 space-y-1.5 max-h-56 overflow-y-auto"
+        >
+          <div className="flex items-center justify-between px-1 pb-1 border-b border-slate-200/70 dark:border-slate-800">
+            <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+              {t('nav.notifications')}
+            </span>
+            {unreadNotificationsCount > 0 && (
+              <button
+                type="button"
+                onClick={markNotificationsRead}
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-brand-600 dark:text-brand-400 hover:underline"
+              >
+                <CheckCheck className="w-3 h-3" />
+                {t('nav.markAllRead')}
+              </button>
+            )}
+          </div>
+          {notifications.map((n) => (
+            <Link
+              key={n.id}
+              to={n.to}
+              onClick={() => {
+                markNotificationsRead();
+                setDropdownNotifExpanded(false);
+                setProfileOpen(false);
+              }}
+              className={`block p-2 rounded-lg transition hover:bg-white dark:hover:bg-slate-800/80 ${
+                !n.read ? 'bg-white dark:bg-slate-900/90' : ''
+              }`}
+            >
+              <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                {isKm ? n.titleKm : n.titleEn}
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-2">
+                {isKm ? n.bodyKm : n.bodyEn}
+              </p>
+            </Link>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+
   return (
     <header
-      className={`fixed top-0 inset-x-0 z-50 pwa-safe-top transition-all duration-300 ${
+      data-testid="main-navbar"
+      data-mobile-visible={mobileHeaderVisible ? 'true' : 'false'}
+      className={`fixed top-0 inset-x-0 z-50 pwa-safe-top transition-all duration-300 ease-out will-change-transform ${
+        mobileHeaderVisible
+          ? 'translate-y-0 opacity-100'
+          : 'max-md:-translate-y-full max-md:opacity-0 max-md:pointer-events-none md:translate-y-0 md:opacity-100'
+      } ${
         scrolled
           ? 'glass-strong shadow-soft'
           : 'bg-white/95 dark:bg-slate-950/90 backdrop-blur-md border-b border-slate-200/50 dark:border-slate-800/50'
@@ -135,9 +243,11 @@ export default function Navbar() {
             <PWAInstallButton compact />
           </div>
 
-          {session && (
+          {/* Desktop Header Dashboard pill ONLY for non-admin signed-in users */}
+          {session && !isAdmin && (
             <Link
               to="/dashboard"
+              data-testid="desktop-header-dashboard-link"
               className={`hidden md:inline-flex items-center gap-1.5 px-2.5 lg:px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap shrink-0 transition border ${
                 pathname.startsWith('/dashboard')
                   ? 'bg-brand-600 text-white border-brand-600 shadow-sm'
@@ -149,24 +259,11 @@ export default function Navbar() {
             </Link>
           )}
 
-          {session && isAdmin && (
-            <Link
-              to="/admin"
-              className={`hidden md:inline-flex items-center gap-1.5 px-2.5 lg:px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap shrink-0 transition border ${
-                pathname.startsWith('/admin')
-                  ? 'bg-accent-600 text-white border-accent-600 shadow-sm'
-                  : 'bg-accent-50 dark:bg-accent-950/40 text-accent-700 dark:text-accent-300 border-accent-200/80 dark:border-accent-800/70 hover:bg-accent-100 dark:hover:bg-accent-900/50'
-              }`}
-            >
-              <Shield className="w-3.5 h-3.5" />
-              <span>{t('nav.admin')}</span>
-            </Link>
-          )}
-
+          {/* Mobile-only header utilities (moved inside Account dropdown on Desktop) */}
           <button
             type="button"
             onClick={toggleLang}
-            className="btn-ghost !px-2 sm:!px-2.5 !py-1.5 sm:!py-2 min-h-[36px] sm:min-h-[38px] gap-1.5 whitespace-nowrap shrink-0"
+            className="md:hidden btn-ghost !px-2 sm:!px-2.5 !py-1.5 sm:!py-2 min-h-[36px] sm:min-h-[38px] gap-1.5 whitespace-nowrap shrink-0"
             aria-label={lang === 'en' ? 'ប្តូរទៅភាសាខ្មែរ' : 'Switch to English'}
             title={lang === 'en' ? 'ប្តូរទៅភាសាខ្មែរ' : 'Switch to English'}
           >
@@ -177,18 +274,13 @@ export default function Navbar() {
           <button
             type="button"
             onClick={toggleTheme}
-            className="btn-ghost !p-1.5 sm:!p-2 min-h-[36px] sm:min-h-[38px] shrink-0"
+            className="md:hidden btn-ghost !p-1.5 sm:!p-2 min-h-[36px] sm:min-h-[38px] shrink-0"
             aria-label="Toggle theme"
           >
-            {theme === 'light' ? (
-              <Moon className="w-4 h-4" />
-            ) : (
-              <Sun className="w-4 h-4" />
-            )}
+            {theme === 'light' ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
           </button>
 
-          {/* Notifications Bell */}
-          <div ref={notifRef} className="relative">
+          <div ref={notifRef} className="md:hidden relative">
             <button
               type="button"
               onClick={() => {
@@ -208,7 +300,7 @@ export default function Navbar() {
             </button>
 
             {notifOpen && (
-              <div className="absolute right-0 mt-2 w-72 sm:w-80 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-3 z-50 animate-fade-in">
+              <div className="absolute right-0 mt-2 w-72 sm:w-80 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-3 z-50">
                 <div className="flex items-center justify-between pb-2.5 mb-2 border-b border-slate-100 dark:border-slate-800">
                   <span className="text-xs font-bold uppercase tracking-wide text-slate-500">
                     {t('nav.notifications')}
@@ -254,13 +346,14 @@ export default function Navbar() {
             <div ref={dropdownRef} className="hidden md:block relative">
               <button
                 type="button"
+                data-testid="desktop-profile-menu-btn"
                 onClick={() => {
                   setProfileOpen((o) => !o);
                   setNotifOpen(false);
                 }}
                 aria-expanded={profileOpen}
                 aria-label={t('nav.profile')}
-                className="flex items-center gap-1.5 pl-1 pr-2 py-1 rounded-full bg-white/90 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-700/80 hover:border-brand-500/40 transition shadow-sm"
+                className="relative flex items-center gap-1.5 pl-1 pr-2 py-1 rounded-full bg-white/90 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-700/80 hover:border-brand-500/40 transition shadow-sm"
               >
                 <UserAvatar
                   email={userEmail}
@@ -272,6 +365,12 @@ export default function Navbar() {
                 <span className="hidden xl:inline text-xs font-semibold text-slate-700 dark:text-slate-200 max-w-[100px] truncate">
                   {displayName}
                 </span>
+                {unreadNotificationsCount > 0 && (
+                  <span
+                    className="w-2 h-2 rounded-full bg-rose-500 shrink-0"
+                    title={t('nav.notifications')}
+                  />
+                )}
                 <ChevronDown
                   className={`w-3.5 h-3.5 text-slate-400 transition-transform ${
                     profileOpen ? 'rotate-180' : ''
@@ -280,8 +379,11 @@ export default function Navbar() {
               </button>
 
               {profileOpen && (
-                <div className="absolute right-0 mt-2 w-64 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-3 z-50 animate-fade-in">
-                  <div className="flex items-center gap-3 pb-3 mb-2 border-b border-slate-100 dark:border-slate-800">
+                <div
+                  data-testid="desktop-profile-dropdown"
+                  className="absolute right-0 mt-2 w-80 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-3 z-50"
+                >
+                  <div className="flex items-center gap-3 pb-3 mb-2.5 border-b border-slate-100 dark:border-slate-800">
                     <UserAvatar
                       email={userEmail}
                       fullName={fullName}
@@ -309,15 +411,19 @@ export default function Navbar() {
                     </div>
                   </div>
 
+                  {dropdownUtilityBar}
+
                   <div className="space-y-1">
-                    <Link
-                      to="/dashboard"
-                      onClick={() => setProfileOpen(false)}
-                      className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
-                    >
-                      <LayoutDashboard className="w-4 h-4 text-brand-500" />
-                      {isKm ? 'ផ្ទាំងគ្រប់គ្រងសិស្ស' : 'Student Dashboard'}
-                    </Link>
+                    {isAdmin && (
+                      <Link
+                        to="/dashboard"
+                        onClick={() => setProfileOpen(false)}
+                        className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                      >
+                        <LayoutDashboard className="w-4 h-4 text-brand-500" />
+                        {isKm ? 'ផ្ទាំងគ្រប់គ្រងសិស្ស' : 'Student Dashboard'}
+                      </Link>
+                    )}
                     <Link
                       to="/resources"
                       onClick={() => setProfileOpen(false)}
@@ -334,16 +440,6 @@ export default function Navbar() {
                       >
                         <GraduationCap className="w-4 h-4" />
                         {t('nav.teacher')}
-                      </Link>
-                    )}
-                    {canUsePhotoStudio && (
-                      <Link
-                        to="/photo-studio"
-                        onClick={() => setProfileOpen(false)}
-                        className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
-                      >
-                        <Camera className="w-4 h-4 text-accent-500" />
-                        {t('nav.photoStudio')}
                       </Link>
                     )}
                     {isAdmin && (
@@ -377,6 +473,7 @@ export default function Navbar() {
               <div ref={dropdownRef} className="relative">
                 <button
                   type="button"
+                  data-testid="desktop-profile-menu-btn"
                   onClick={() => {
                     setProfileOpen((o) => !o);
                     setNotifOpen(false);
@@ -387,6 +484,9 @@ export default function Navbar() {
                 >
                   <User className="w-4 h-4 text-brand-500" />
                   <span className="hidden sm:inline">{t('nav.profile')}</span>
+                  {unreadNotificationsCount > 0 && (
+                    <span className="w-2 h-2 rounded-full bg-rose-500 shrink-0" />
+                  )}
                   <ChevronDown
                     className={`w-3.5 h-3.5 text-slate-400 transition-transform ${
                       profileOpen ? 'rotate-180' : ''
@@ -395,18 +495,12 @@ export default function Navbar() {
                 </button>
 
                 {profileOpen && (
-                  <div className="absolute right-0 mt-2 w-64 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-3 z-50 animate-fade-in">
+                  <div
+                    data-testid="desktop-profile-dropdown"
+                    className="absolute right-0 mt-2 w-80 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-3 z-50"
+                  >
+                    {dropdownUtilityBar}
                     <div className="space-y-1">
-                      {canUsePhotoStudio && (
-                        <Link
-                          to="/photo-studio"
-                          onClick={() => setProfileOpen(false)}
-                          className="flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-semibold text-slate-800 dark:text-slate-100 bg-brand-50/70 dark:bg-brand-950/50 hover:bg-brand-100/80 dark:hover:bg-brand-900/60 transition"
-                        >
-                          <Camera className="w-4 h-4 text-brand-600 dark:text-brand-400" />
-                          {t('nav.photoStudio')}
-                        </Link>
-                      )}
                       <Link
                         to="/resources"
                         onClick={() => setProfileOpen(false)}

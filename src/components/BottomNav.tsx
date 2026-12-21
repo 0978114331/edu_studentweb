@@ -31,6 +31,7 @@ import { getEmailDisplayName } from '@/lib/userAvatar';
 import { isAdminRole, isTeacherOrAdmin } from '@/lib/rbac';
 import { translateRoleLabel } from '@/lib/i18nCatalog';
 import { useToolPermissions } from '@/lib/useToolPermissions';
+import { useMobileScrollChrome } from '@/lib/useMobileScrollChrome';
 
 export default function BottomNav() {
   const { pathname } = useLocation();
@@ -39,6 +40,7 @@ export default function BottomNav() {
   const { theme, toggleTheme } = useTheme();
   const { lang, toggleLang, t } = useLang();
   const [menuOpen, setMenuOpen] = useState(false);
+  const { footerVisible: mobileFooterVisible } = useMobileScrollChrome(menuOpen);
   const { isVisibleInCatalog } = useToolPermissions();
   const canUsePhotoStudio = isVisibleInCatalog('photo-studio');
 
@@ -80,10 +82,16 @@ export default function BottomNav() {
 
   return (
     <>
-      {/* Mobile App Bottom Dock matching iPhone reference */}
+      {/* Mobile App Bottom Dock matching iPhone reference with staggered Facebook scroll transition */}
       <nav
+        data-testid="mobile-bottom-nav"
+        data-mobile-visible={mobileFooterVisible ? 'true' : 'false'}
         aria-label={lang === 'km' ? 'របាររុករកខាងក្រោម' : 'Bottom Navigation'}
-        className="md:hidden fixed bottom-0 inset-x-0 z-40 pb-[env(safe-area-inset-bottom,0px)] bg-white/95 dark:bg-slate-950/95 backdrop-blur-xl border-t border-slate-200/80 dark:border-slate-800/80 shadow-[0_-8px_28px_rgba(15,23,42,0.08)] dark:shadow-[0_-8px_28px_rgba(0,0,0,0.45)]"
+        className={`md:hidden fixed bottom-0 inset-x-0 z-40 pb-[env(safe-area-inset-bottom,0px)] bg-white/95 dark:bg-slate-950/95 backdrop-blur-xl border-t border-slate-200/80 dark:border-slate-800/80 shadow-[0_-8px_28px_rgba(15,23,42,0.08)] dark:shadow-[0_-8px_28px_rgba(0,0,0,0.45)] transition-all duration-300 ease-out delay-75 will-change-transform ${
+          mobileFooterVisible
+            ? 'translate-y-0 opacity-100'
+            : 'translate-y-full opacity-0 pointer-events-none'
+        }`}
       >
         <div className="grid grid-cols-5 items-center h-16 px-1">
           {tabs.map((tab) => {

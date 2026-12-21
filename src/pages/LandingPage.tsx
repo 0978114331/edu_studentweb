@@ -661,12 +661,6 @@ export default function LandingPage() {
                   <Bot className="w-4 h-4 text-brand-600" />
                   {t('nav.aiTutor')}
                 </Link>
-                {isVisibleInCatalog('photo-studio') && (
-                  <Link to="/photo-studio" className="btn-ghost text-sm">
-                    <Camera className="w-4 h-4 text-accent-600" />
-                    {t('nav.photoStudio')}
-                  </Link>
-                )}
               </div>
             </div>
 

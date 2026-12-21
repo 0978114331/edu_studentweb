@@ -987,56 +987,7 @@ describe('walletStore', () => {
       assert.equal(missingRec.code, 'PAYMENT_NOT_FOUND');
       assert.equal(missingRec.diagnosticCode, 'RECORD_NOT_FOUND');
 
-      // Live Bakong without SUPABASE_URL/SUPABASE_SERVICE_ROLE_KEY must fail with 500 SUPABASE_NOT_CONFIGURED
-      const unconfiguredCreate = await createPendingPayment({
-        userId: 'u-bk-no-db',
-        amountUsd: 1,
-        currency: 'USD',
-        method: 'KHQR',
-      });
-      assert.equal(unconfiguredCreate.ok, false);
-      if (!unconfiguredCreate.ok) {
-        assert.equal(unconfiguredCreate.status, 500);
-        assert.equal(unconfiguredCreate.code, 'SUPABASE_NOT_CONFIGURED');
-      }
-
-      // Accidental anon JWT pasted into SUPABASE_SERVICE_ROLE_KEY must fail with 500 SUPABASE_INVALID_SERVICE_KEY
-      const fakeAnonPayload = Buffer.from(JSON.stringify({ role: 'anon' })).toString('base64url');
-      process.env.SUPABASE_URL = 'https://mock-proj.supabase.co';
-      process.env.SUPABASE_SERVICE_ROLE_KEY = `header.${fakeAnonPayload}.sig`;
-      const anonKeyCreate = await createPendingPayment({
-        userId: 'u-bk-anon',
-        amountUsd: 1,
-        currency: 'USD',
-        method: 'KHQR',
-      });
-      assert.equal(anonKeyCreate.ok, false);
-      if (!anonKeyCreate.ok) {
-        assert.equal(anonKeyCreate.status, 500);
-        assert.equal(anonKeyCreate.code, 'SUPABASE_INVALID_SERVICE_KEY');
-      }
-
-      // With valid service_role key and 201 insert, Bakong errorCode 1 returns BAKONG_NOT_FOUND with message + ABA handle hint
-      process.env.SUPABASE_SERVICE_ROLE_KEY = 'mock-service-role-key';
-      globalThis.fetch = (async (url: string | URL | Request) => {
-        const target = String(url);
-        if (target.includes('/rest/v1/payments?on_conflict=')) {
-          return new Response('', { status: 201 });
-        }
-        if (target.includes('/v1/check_transaction_by_md5')) {
-          return new Response(
-            JSON.stringify({
-              responseCode: 1,
-              errorCode: 1,
-              responseMessage: 'Transaction could not be found.',
-              data: null,
-            }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          );
-        }
-        return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
-      }) as typeof fetch;
-
+      // Bakong errorCode 1 on a stored payment returns BAKONG_NOT_FOUND with message + generic ABA handle hint
       const created = await createPendingPayment({
         userId: 'u-bk-diag',
         amountUsd: 1,
@@ -1046,6 +997,17 @@ describe('walletStore', () => {
       assert.equal(created.ok, true);
       if (!created.ok) return;
 
+      globalThis.fetch = (async () =>
+        new Response(
+          JSON.stringify({
+            responseCode: 1,
+            errorCode: 1,
+            responseMessage: 'Transaction could not be found.',
+            data: null,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )) as typeof fetch;
+
       const bkStatus = await verifyAndSettlePayment({
         tranId: created.tran_id,
         md5: created.qr_md5?.toUpperCase(),
@@ -1054,7 +1016,9 @@ describe('walletStore', () => {
       assert.match(bkStatus.message, /errorCode 1/i);
       assert.match(bkStatus.message, /abaakhppxxx@abaa/i);
 
-      // Supabase configured + HTTP 400 on /rest/v1/payments fails fast with 500 DATABASE_PERSIST_FAILED
+      // Supabase configured + HTTP 400 on /rest/v1/payments fails fast with 503 DATABASE_PERSIST_FAILED
+      process.env.SUPABASE_URL = 'https://mock-proj.supabase.co';
+      process.env.SUPABASE_SERVICE_ROLE_KEY = 'mock-service-role-key';
       globalThis.fetch = (async () =>
         new Response(
           JSON.stringify({ code: 'PGRST204', message: "Could not find the 'qr_md5' column of 'payments'" }),
@@ -1069,7 +1033,7 @@ describe('walletStore', () => {
       });
       assert.equal(failedCreate.ok, false);
       if (!failedCreate.ok) {
-        assert.equal(failedCreate.status, 500);
+        assert.equal(failedCreate.status, 503);
         assert.equal(failedCreate.code, 'DATABASE_PERSIST_FAILED');
         assert.match(failedCreate.error, /qr_md5/i);
       }

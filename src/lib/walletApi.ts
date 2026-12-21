@@ -74,6 +74,7 @@ export interface PaymentStatusResponse {
   credit?: number;
   credits?: number;
   creditsAdded?: number;
+  payment?: PendingPayment;
 }
 
 export interface ServerToolItem {

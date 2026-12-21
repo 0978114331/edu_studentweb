@@ -308,11 +308,7 @@ export default function KhqrPaymentModal({
             <div className="rounded-2xl border border-emerald-500/40 bg-emerald-50 p-6 dark:bg-emerald-500/10">
               <CheckCircle2 className="mx-auto h-12 w-12 text-emerald-500" />
               <p className="mt-2.5 text-base font-extrabold text-emerald-700 dark:text-emerald-300">
-                {diagnosticCode === 'ALREADY_CREDITED'
-                  ? lang === 'km'
-                    ? 'បានទូទាត់ និងបញ្ចូល Credit រួចរាល់'
-                    : 'Already Paid & Credited'
-                  : dict.topup.modalPaidTitle}
+                {dict.topup.modalPaidTitle}
               </p>
               {updatedWallet && (
                 <p className="mt-1.5 font-mono text-xs font-bold text-emerald-800 dark:text-emerald-200">
@@ -417,13 +413,7 @@ export default function KhqrPaymentModal({
                     </p>
                   )}
                   {!pollError && diagnosticMessage && (
-                    <p
-                      className={`max-w-sm rounded-lg border px-2.5 py-1.5 text-[11px] leading-relaxed ${
-                        diagnosticCode === 'RECORD_NOT_FOUND'
-                          ? 'border-rose-400/40 bg-rose-50 text-rose-800 dark:bg-rose-500/10 dark:text-rose-200'
-                          : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700/80 dark:bg-[#0B1220] dark:text-slate-300'
-                      }`}
-                    >
+                    <p className="max-w-sm rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] leading-relaxed text-slate-600 dark:border-slate-700/80 dark:bg-[#0B1220] dark:text-slate-300">
                       {diagnosticMessage}
                     </p>
                   )}

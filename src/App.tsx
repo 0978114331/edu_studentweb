@@ -85,7 +85,7 @@ function AppShell() {
       </main>
       {!isWorkspaceRoute && !isDashboardRoute && <Footer />}
       {!isDashboardRoute && <FloatingAiTutor />}
-      {!isDashboardRoute && <BottomNav />}
+      <BottomNav />
       <PWAConnectivityAndUpdate />
     </div>
   );
