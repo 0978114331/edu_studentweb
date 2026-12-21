@@ -35,6 +35,7 @@ import {
   handleStatelessBakongWebhook,
   handleStatelessPaymentWebhook,
   handleStatelessPayWayWebhook,
+  logWebhookEvent,
   setNoCacheHeaders,
 } from './_lib/webhookService';
 
@@ -58,15 +59,21 @@ app.use((req, _res, next) => {
   next();
 });
 
+const captureWebhookRawBody = (
+  req: express.Request,
+  _res: express.Response,
+  buf: Buffer
+) => {
+  const reqUrl = req.originalUrl || req.url || '';
+  if (reqUrl.startsWith('/api/payments/webhook') || reqUrl.startsWith('/api/webhooks/')) {
+    (req as express.Request & { rawBody?: Buffer }).rawBody = Buffer.from(buf);
+  }
+};
+
 app.use(
   express.json({
     limit: '16mb',
-    verify: (req, _res, buf) => {
-      const reqUrl = (req as express.Request).originalUrl || req.url || '';
-      if (reqUrl.startsWith('/api/payments/webhook') || reqUrl.startsWith('/api/webhooks/')) {
-        (req as express.Request & { rawBody?: Buffer }).rawBody = Buffer.from(buf);
-      }
-    },
+    verify: captureWebhookRawBody,
   })
 );
 
@@ -452,7 +459,7 @@ app.post('/api/bakong/verify-payment', handleBakongStatusCheck);
 
 app.post(
   '/api/payments/webhook',
-  express.urlencoded({ extended: false, limit: '1mb' }),
+  express.urlencoded({ extended: false, limit: '1mb', verify: captureWebhookRawBody }),
   async (req, res) => {
     setNoCacheHeaders(res);
     const result = await handleStatelessPaymentWebhook({
@@ -467,6 +474,7 @@ app.post(
 );
 
 async function handlePayWayCallback(req: express.Request, res: express.Response) {
+  setNoCacheHeaders(res);
   try {
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
       string,
@@ -481,6 +489,15 @@ async function handlePayWayCallback(req: express.Request, res: express.Response)
     ).trim();
 
     if (!tranId) {
+      await logWebhookEvent({
+        provider: 'payway',
+        tranId: null,
+        eventType: 'payway_callback',
+        outcome: 'invalid_payload',
+        httpStatus: 400,
+        payload: { body, query },
+        errorMessage: 'tran_id is required on PayWay callback.',
+      });
       res.status(400).json({
         ok: false,
         code: 'INVALID_PAYLOAD',
@@ -491,6 +508,15 @@ async function handlePayWayCallback(req: express.Request, res: express.Response)
 
     const readiness = getGatewayReadiness();
     if (readiness.provider === 'payway' && !readiness.configured) {
+      await logWebhookEvent({
+        provider: 'payway',
+        tranId,
+        eventType: 'payway_callback',
+        outcome: 'gateway_not_configured',
+        httpStatus: 503,
+        payload: { body, query },
+        errorMessage: readiness.message || 'ABA PayWay credentials are not configured on the server.',
+      });
       res.status(503).json({
         ok: false,
         code: 'GATEWAY_NOT_CONFIGURED',
@@ -504,6 +530,18 @@ async function handlePayWayCallback(req: express.Request, res: express.Response)
     const result = await verifyAndSettlePayment({
       tranId,
       allowGatewayQuery: true,
+    });
+
+    await logWebhookEvent({
+      provider: 'payway',
+      tranId: result.tran_id || tranId,
+      eventType: 'payway_callback',
+      outcome: result.alreadyProcessed
+        ? 'webhook_duplicate'
+        : String(result.paymentStatus || result.code || 'processed').toLowerCase(),
+      httpStatus: result.status,
+      payload: { method: req.method, query, body },
+      errorMessage: result.verificationError ?? null,
     });
 
     if (req.method === 'GET') {
@@ -520,6 +558,14 @@ async function handlePayWayCallback(req: express.Request, res: express.Response)
       alreadyProcessed: Boolean(result.alreadyProcessed),
     });
   } catch (err) {
+    await logWebhookEvent({
+      provider: 'payway',
+      tranId: null,
+      eventType: 'payway_callback',
+      outcome: 'error',
+      httpStatus: 500,
+      errorMessage: err instanceof Error ? err.message : 'Unable to process PayWay callback.',
+    });
     res.status(500).json({
       ok: false,
       code: 'PAYWAY_CALLBACK_ERROR',
@@ -539,7 +585,7 @@ app.get('/api/payments/payway/callback', handlePayWayCallback);
 // Accepts JSON or form-urlencoded payloads and never trusts client status/amount claims.
 app.post(
   '/api/webhooks/payway',
-  express.urlencoded({ extended: false, limit: '1mb' }),
+  express.urlencoded({ extended: false, limit: '1mb', verify: captureWebhookRawBody }),
   async (req, res) => {
     setNoCacheHeaders(res);
     const result = await handleStatelessPayWayWebhook({
@@ -558,7 +604,7 @@ app.post(
 // Resolves qr_md5 and verifies server-to-server via checkBakongTransactionByMd5 before settling.
 app.post(
   '/api/webhooks/bakong',
-  express.urlencoded({ extended: false, limit: '1mb' }),
+  express.urlencoded({ extended: false, limit: '1mb', verify: captureWebhookRawBody }),
   async (req, res) => {
     setNoCacheHeaders(res);
     const result = await handleStatelessBakongWebhook({

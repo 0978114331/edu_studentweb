@@ -162,17 +162,35 @@ export async function logWebhookEvent(entry: WebhookLogEntry): Promise<void> {
   }
 }
 
+function getNestedDataRecord(body: Record<string, unknown>): Record<string, unknown> {
+  const nested = body.data;
+  return nested && typeof nested === 'object' && !Array.isArray(nested)
+    ? (nested as Record<string, unknown>)
+    : {};
+}
+
 export function extractTranIdFromWebhookPayload(
   body: Record<string, unknown>,
   query: Record<string, unknown>
 ): string {
+  const data = getNestedDataRecord(body);
   return String(
     body.tran_id ??
       body.tranId ??
+      body.tran_no ??
+      body.transaction_id ??
+      body.transactionId ??
       body.unique_payment_id ??
       body.uniquePaymentId ??
       body.reference ??
       body.orderId ??
+      data.tran_id ??
+      data.tranId ??
+      data.tran_no ??
+      data.transaction_id ??
+      data.unique_payment_id ??
+      data.reference ??
+      data.orderId ??
       query.tran_id ??
       query.tranId ??
       query.unique_payment_id ??
@@ -186,10 +204,16 @@ export function extractQrMd5FromWebhookPayload(
   body: Record<string, unknown>,
   query: Record<string, unknown>
 ): string {
+  const data = getNestedDataRecord(body);
   return String(
     body.qr_md5 ??
       body.qrMd5 ??
       body.md5 ??
+      body.md5_hash ??
+      data.qr_md5 ??
+      data.qrMd5 ??
+      data.md5 ??
+      data.md5_hash ??
       query.qr_md5 ??
       query.qrMd5 ??
       query.md5 ??

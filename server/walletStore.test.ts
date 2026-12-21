@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { beforeEach, describe, it } from 'node:test';
+import { afterEach, beforeEach, describe, it } from 'node:test';
 import {
   changeUserPasswordInStore,
   createPendingPayment,
@@ -34,6 +34,10 @@ import {
 
 describe('walletStore', () => {
   beforeEach(() => {
+    resetWalletStoreForTests();
+  });
+
+  afterEach(() => {
     resetWalletStoreForTests();
   });
 
@@ -833,6 +837,73 @@ describe('walletStore', () => {
       assert.equal(bkDupRes.body.creditsAdded, 0);
       assert.equal(bkDupRes.body.alreadyProcessed, true);
       assert.equal(webhookLogs.at(-1)?.outcome, 'webhook_duplicate');
+    } finally {
+      globalThis.fetch = origFetch;
+      for (const [k, v] of Object.entries(savedEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
+
+  it('prevents false PayWay PAID on null/empty status codes, rejects non-2xx gateway responses, and extracts nested webhook fields', async () => {
+    const { checkPayWayTransaction } = await import('./paymentGateway.ts');
+    const { extractQrMd5FromWebhookPayload, extractTranIdFromWebhookPayload } = await import('./webhookService.ts');
+    const savedEnv = {
+      PAYWAY_MERCHANT_ID: process.env.PAYWAY_MERCHANT_ID,
+      PAYWAY_API_KEY: process.env.PAYWAY_API_KEY,
+      PAYWAY_BASE_URL: process.env.PAYWAY_BASE_URL,
+    };
+    const origFetch = globalThis.fetch;
+
+    try {
+      process.env.PAYWAY_MERCHANT_ID = 'test_merchant';
+      process.env.PAYWAY_API_KEY = 'test_api_key';
+      process.env.PAYWAY_BASE_URL = 'https://checkout-sandbox.payway.com.kh';
+
+      // null or "" payment_status_code must NOT coerce to 0 (PAID)
+      globalThis.fetch = (async () =>
+        new Response(
+          JSON.stringify({ data: { payment_status: 'PENDING', payment_status_code: null, total_amount: '' } }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )) as typeof fetch;
+      const pendingRes = await checkPayWayTransaction('EDUTESTNULLCODE');
+      assert.equal(pendingRes.verified, true);
+      assert.equal(pendingRes.status, 'PENDING');
+      assert.equal(pendingRes.amount, null);
+
+      // non-2xx JSON response must return verified: false
+      globalThis.fetch = (async () =>
+        new Response(
+          JSON.stringify({ status: { code: '01', message: 'Invalid hash' } }),
+          { status: 401, headers: { 'Content-Type': 'application/json' } }
+        )) as typeof fetch;
+      const errorRes = await checkPayWayTransaction('EDUTESTHTTP401');
+      assert.equal(errorRes.verified, false);
+      assert.equal(errorRes.status, 'PENDING');
+      assert.match(String(errorRes.error || ''), /Invalid hash/i);
+
+      // alternate PAID status with amount/currency fallback should verify as PAID
+      globalThis.fetch = (async () =>
+        new Response(
+          JSON.stringify({ data: { payment_status: 'PAID', amount: '10.00', currency: '840', apv: 'APV999' } }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )) as typeof fetch;
+      const paidRes = await checkPayWayTransaction('EDUTESTPAIDALT');
+      assert.equal(paidRes.verified, true);
+      assert.equal(paidRes.status, 'PAID');
+      assert.equal(paidRes.amount, 10);
+      assert.equal(paidRes.currency, 'USD');
+
+      // nested webhook field extraction
+      assert.equal(
+        extractTranIdFromWebhookPayload({ data: { transaction_id: 'EDUNESTED123' } }, {}),
+        'EDUNESTED123'
+      );
+      assert.equal(
+        extractQrMd5FromWebhookPayload({ data: { md5_hash: 'a'.repeat(32) } }, {}),
+        'a'.repeat(32)
+      );
     } finally {
       globalThis.fetch = origFetch;
       for (const [k, v] of Object.entries(savedEnv)) {

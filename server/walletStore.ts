@@ -665,8 +665,25 @@ async function trySettlePaymentViaSupabaseRpc(params: {
             creditsAdded: 0,
           };
         }
+        console.error(
+          JSON.stringify({
+            scope: 'wallet_settlement_rpc',
+            outcome: 'http_error',
+            httpStatus: res.status,
+            tranId: params.tranId,
+            code: errBody?.code ?? null,
+            message: String(errBody?.message || errBody?.error || '').slice(0, 240),
+          })
+        );
       } catch {
-        // Ignore error body parse failure
+        console.error(
+          JSON.stringify({
+            scope: 'wallet_settlement_rpc',
+            outcome: 'http_error',
+            httpStatus: res.status,
+            tranId: params.tranId,
+          })
+        );
       }
       return { handled: false };
     }
@@ -701,6 +718,15 @@ async function trySettlePaymentViaSupabaseRpc(params: {
       };
     }
     if (data.code !== 'CREDITED' && data.code !== 'FAILED_RECORDED') {
+      console.error(
+        JSON.stringify({
+          scope: 'wallet_settlement_rpc',
+          outcome: 'unhandled_rpc_code',
+          tranId: params.tranId,
+          code: data.code ?? null,
+          message: String(data.message || data.error || '').slice(0, 240),
+        })
+      );
       return { handled: false };
     }
     return {
@@ -714,7 +740,15 @@ async function trySettlePaymentViaSupabaseRpc(params: {
       balance: data.balance !== undefined ? Number(data.balance) : undefined,
       creditsAdded: typeof data.creditsAdded === 'number' ? data.creditsAdded : Number(data.creditsAdded ?? 0),
     };
-  } catch {
+  } catch (err) {
+    console.error(
+      JSON.stringify({
+        scope: 'wallet_settlement_rpc',
+        outcome: 'network_error',
+        tranId: params.tranId,
+        message: err instanceof Error ? err.message.slice(0, 240) : 'Unknown error',
+      })
+    );
     return { handled: false };
   }
 }
@@ -1151,7 +1185,7 @@ async function mirrorProfileToSupabase(user: WalletUserRecord): Promise<void> {
   const supa = getSupabaseServiceEnv();
   if (!supa) return;
   try {
-    await fetch(`${supa.url}/rest/v1/profiles?id=eq.${encodeURIComponent(user.userId)}`, {
+    const res = await fetch(`${supa.url}/rest/v1/profiles?id=eq.${encodeURIComponent(user.userId)}`, {
       method: 'PATCH',
       headers: {
         apikey: supa.serviceKey,
@@ -1169,8 +1203,23 @@ async function mirrorProfileToSupabase(user: WalletUserRecord): Promise<void> {
       }),
       signal: AbortSignal.timeout(3500),
     });
-  } catch {
-    // Non-blocking mirror; local ledger remains authoritative in preview
+    if (!res.ok) {
+      console.error(
+        JSON.stringify({
+          scope: 'supabase_mirror',
+          table: 'profiles',
+          httpStatus: res.status,
+        })
+      );
+    }
+  } catch (err) {
+    console.error(
+      JSON.stringify({
+        scope: 'supabase_mirror',
+        table: 'profiles',
+        message: err instanceof Error ? err.message.slice(0, 200) : 'network_error',
+      })
+    );
   }
 }
 
@@ -1178,7 +1227,7 @@ async function mirrorTransactionToSupabase(tx: WalletTransactionRecord): Promise
   const supa = getSupabaseServiceEnv();
   if (!supa) return;
   try {
-    await fetch(`${supa.url}/rest/v1/transactions`, {
+    const res = await fetch(`${supa.url}/rest/v1/transactions`, {
       method: 'POST',
       headers: {
         apikey: supa.serviceKey,
@@ -1196,8 +1245,23 @@ async function mirrorTransactionToSupabase(tx: WalletTransactionRecord): Promise
       }),
       signal: AbortSignal.timeout(3500),
     });
-  } catch {
-    // Non-blocking mirror
+    if (!res.ok) {
+      console.error(
+        JSON.stringify({
+          scope: 'supabase_mirror',
+          table: 'transactions',
+          httpStatus: res.status,
+        })
+      );
+    }
+  } catch (err) {
+    console.error(
+      JSON.stringify({
+        scope: 'supabase_mirror',
+        table: 'transactions',
+        message: err instanceof Error ? err.message.slice(0, 200) : 'network_error',
+      })
+    );
   }
 }
 
@@ -1210,7 +1274,7 @@ async function mirrorPaymentToSupabase(payment: PaymentRecord): Promise<void> {
     payment.qrMd5 ??
     (persistedProvider === 'bakong' && payment.qrString ? computeKhqrMd5(payment.qrString) : null);
   try {
-    await fetch(`${supa.url}/rest/v1/payments?on_conflict=unique_payment_id`, {
+    const res = await fetch(`${supa.url}/rest/v1/payments?on_conflict=unique_payment_id`, {
       method: 'POST',
       headers: {
         apikey: supa.serviceKey,
@@ -1241,8 +1305,25 @@ async function mirrorPaymentToSupabase(payment: PaymentRecord): Promise<void> {
       ]),
       signal: AbortSignal.timeout(3500),
     });
-  } catch {
-    // Non-blocking mirror
+    if (!res.ok) {
+      console.error(
+        JSON.stringify({
+          scope: 'supabase_mirror',
+          table: 'payments',
+          tranId: persistedTranId,
+          httpStatus: res.status,
+        })
+      );
+    }
+  } catch (err) {
+    console.error(
+      JSON.stringify({
+        scope: 'supabase_mirror',
+        table: 'payments',
+        tranId: persistedTranId,
+        message: err instanceof Error ? err.message.slice(0, 200) : 'network_error',
+      })
+    );
   }
 }
 

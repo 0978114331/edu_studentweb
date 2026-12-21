@@ -172,13 +172,14 @@ export default function KhqrPaymentModal({
     [tranId, qrMd5, payment?.provider, authHeaders, onPaid]
   );
 
-  // Poll backend verification every 3.5 seconds while modal is open, PENDING, and gateway configured
+  // Poll backend verification immediately on open, every 3.5s while PENDING,
+  // and during a 2-minute grace window every 10s if the client timer hits EXPIRED.
   useEffect(() => {
     if (
       !payment ||
       (!tranId && !qrMd5) ||
       !authHeaders.accessToken ||
-      status !== 'PENDING' ||
+      (status !== 'PENDING' && status !== 'EXPIRED') ||
       isGatewayUnconfigured
     ) {
       return;
@@ -186,14 +187,19 @@ export default function KhqrPaymentModal({
 
     let cancelled = false;
     let inFlight = false;
+    const graceStartedAt = status === 'EXPIRED' ? Date.now() : null;
+    const intervalMs = status === 'EXPIRED' ? 10_000 : 3500;
 
     const pollOnce = async () => {
       if (cancelled || inFlight) return;
+      if (graceStartedAt !== null && Date.now() - graceStartedAt > 120_000) {
+        return;
+      }
       inFlight = true;
       try {
         await runStatusCheck(() => cancelled);
       } catch {
-        if (!cancelled) {
+        if (!cancelled && status === 'PENDING') {
           setPollError(dict.topup.modalTimeoutNotice);
         }
       } finally {
@@ -201,7 +207,8 @@ export default function KhqrPaymentModal({
       }
     };
 
-    const intervalId = window.setInterval(pollOnce, 3500);
+    void pollOnce();
+    const intervalId = window.setInterval(pollOnce, intervalMs);
     return () => {
       cancelled = true;
       window.clearInterval(intervalId);
@@ -209,7 +216,7 @@ export default function KhqrPaymentModal({
   }, [payment, tranId, qrMd5, authHeaders, status, isGatewayUnconfigured, runStatusCheck, dict.topup.modalTimeoutNotice]);
 
   async function handleManualCheck() {
-    if (!tranId || checkingManual || isGatewayUnconfigured) return;
+    if ((!tranId && !qrMd5) || checkingManual || isGatewayUnconfigured) return;
     setCheckingManual(true);
     try {
       await runStatusCheck();
@@ -399,7 +406,7 @@ export default function KhqrPaymentModal({
           </div>
 
           <div className="flex flex-wrap items-center justify-center gap-2">
-            {status === 'PENDING' && !isGatewayUnconfigured && authHeaders.accessToken && (
+            {(status === 'PENDING' || status === 'EXPIRED') && !isGatewayUnconfigured && authHeaders.accessToken && (
               <button
                 type="button"
                 disabled={checkingManual}

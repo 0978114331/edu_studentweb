@@ -973,33 +973,66 @@ export async function checkPayWayTransaction(tranId: string): Promise<GatewayVer
     const json = (await res.json()) as {
       data?: {
         payment_status?: string;
-        payment_status_code?: number;
-        total_amount?: number | string;
-        payment_amount?: number | string;
-        payment_currency?: string;
-        apv?: string;
+        payment_status_code?: number | string | null;
+        total_amount?: number | string | null;
+        payment_amount?: number | string | null;
+        amount?: number | string | null;
+        payment_currency?: string | null;
+        currency?: string | null;
+        apv?: string | null;
       };
       status?: { code?: string; message?: string };
     };
 
-    const rawStatus = String(json?.data?.payment_status ?? '').toUpperCase();
-    const statusCode = Number(json?.data?.payment_status_code);
+    if (!res.ok) {
+      return {
+        verified: false,
+        provider: 'payway',
+        status: 'PENDING',
+        amount: null,
+        currency: null,
+        gatewayRef: null,
+        raw: json as unknown as Record<string, unknown>,
+        error: json?.status?.message || `PayWay verification failed (HTTP ${res.status}).`,
+      };
+    }
+
+    const rawStatus = String(json?.data?.payment_status ?? '').trim().toUpperCase();
+    const rawStatusCode = json?.data?.payment_status_code;
+    const isExplicitZeroCode =
+      rawStatusCode === 0 ||
+      (typeof rawStatusCode === 'string' && /^(0|00)$/.test(rawStatusCode.trim()));
     let status: GatewayCheckStatus = 'PENDING';
-    if (rawStatus === 'APPROVED' || statusCode === 0) {
+    if (
+      rawStatus === 'APPROVED' ||
+      rawStatus === 'PAID' ||
+      rawStatus === 'COMPLETED' ||
+      rawStatus === 'SUCCESS' ||
+      (rawStatus === '' && isExplicitZeroCode)
+    ) {
       status = 'PAID';
-    } else if (rawStatus === 'DECLINED' || rawStatus === 'CANCELLED' || rawStatus === 'FAILED') {
+    } else if (
+      rawStatus === 'DECLINED' ||
+      rawStatus === 'CANCELLED' ||
+      rawStatus === 'CANCELED' ||
+      rawStatus === 'FAILED' ||
+      rawStatus === 'REFUNDED' ||
+      rawStatus === 'EXPIRED'
+    ) {
       status = 'FAILED';
     }
 
-    const rawAmount = json?.data?.total_amount ?? json?.data?.payment_amount;
-    const parsedAmount = rawAmount !== undefined ? Number(rawAmount) : null;
+    const rawAmount = json?.data?.total_amount ?? json?.data?.payment_amount ?? json?.data?.amount;
+    const hasAmount = rawAmount !== undefined && rawAmount !== null && String(rawAmount).trim() !== '';
+    const parsedAmount = hasAmount ? Number(rawAmount) : null;
+    const rawCurrency = json?.data?.payment_currency ?? json?.data?.currency;
 
     return {
       verified: true,
       provider: 'payway',
       status,
       amount: parsedAmount !== null && Number.isFinite(parsedAmount) ? parsedAmount : null,
-      currency: json?.data?.payment_currency ? String(json.data.payment_currency).toUpperCase() : null,
+      currency: rawCurrency ? normalizeBakongCurrency(String(rawCurrency)) : null,
       gatewayRef: json?.data?.apv ? String(json.data.apv) : null,
       raw: json as unknown as Record<string, unknown>,
     };
@@ -1083,7 +1116,9 @@ export async function checkBakongTransactionByMd5(md5: string): Promise<GatewayV
     };
 
     if (json?.responseCode === 0 && json?.data) {
-      const parsedAmount = json.data.amount !== undefined ? Number(json.data.amount) : null;
+      const rawAmount = json.data.amount;
+      const hasAmount = rawAmount !== undefined && rawAmount !== null && String(rawAmount).trim() !== '';
+      const parsedAmount = hasAmount ? Number(rawAmount) : null;
       const recipientAccountId =
         json.data.toAccountId ||
         json.data.receivingAccountId ||

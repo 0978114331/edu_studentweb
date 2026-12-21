@@ -48,6 +48,7 @@ import { formatTemplate, getDashboardDict } from '@/lib/dashboardI18n';
 import {
   changeWalletPassword,
   createTopUpPayment,
+  fetchPaymentStatus,
   fetchWalletMe,
   fetchWalletTools,
   updateWalletSettings,
@@ -223,6 +224,7 @@ export default function DashboardPage() {
   const [updatingPassword, setUpdatingPassword] = useState(false);
 
   const prefsSyncedRef = useRef(false);
+  const handledReturnTranRef = useRef<string | null>(null);
 
   const loadWallet = useCallback(
     async (page = txPage) => {
@@ -372,9 +374,13 @@ export default function DashboardPage() {
             )
           : prev
       );
+      const displayCredits =
+        typeof result.creditsAdded === 'number' && result.creditsAdded > 0
+          ? result.creditsAdded
+          : (activeKhqrPayment?.credits ?? 0);
       showToast({
         title: formatTemplate(dict.topup.verifiedSuccess, {
-          credits: (result.creditsAdded ?? activeKhqrPayment?.credits ?? 0).toLocaleString(),
+          credits: displayCredits.toLocaleString(),
         }),
         variant: 'success',
       });
@@ -382,6 +388,61 @@ export default function DashboardPage() {
     },
     [activeKhqrPayment, dict.topup.verifiedSuccess, loadWallet, showToast]
   );
+
+  // Automatically verify payment status when returning from PayWay redirect (?tab=topup&tran_id=...)
+  useEffect(() => {
+    const returnTranId = searchParams.get('tran_id')?.trim() || '';
+    if (!returnTranId || !session?.access_token) return;
+    if (handledReturnTranRef.current === returnTranId) return;
+    handledReturnTranRef.current = returnTranId;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetchPaymentStatus(authHeaders, returnTranId);
+        if (cancelled) return;
+        const nextBalance = typeof res.balanceUsd === 'number' ? res.balanceUsd : res.balance;
+        const nextCredit = typeof res.credits === 'number' ? res.credits : res.credit;
+        if (typeof nextBalance === 'number') setBalanceUsd(nextBalance);
+        if (typeof nextCredit === 'number') setCredit(nextCredit);
+
+        const resolvedStatus = typeof res.status === 'string' ? res.status : res.paymentStatus;
+        if (resolvedStatus === 'PAID') {
+          const added =
+            typeof res.creditsAdded === 'number' && res.creditsAdded > 0
+              ? res.creditsAdded
+              : (res.payment?.credits ?? 0);
+          showToast({
+            title: formatTemplate(dict.topup.verifiedSuccess, {
+              credits: added.toLocaleString(),
+            }),
+            variant: 'success',
+          });
+        } else if (resolvedStatus === 'FAILED') {
+          showToast({
+            title: dict.topup.modalFailedTitle,
+            variant: 'error',
+          });
+        } else if (res.message) {
+          showToast({ title: res.message, variant: 'info' });
+        }
+        await loadWallet(1);
+      } catch {
+        // Leave wallet state untouched if network check fails
+      } finally {
+        if (!cancelled) {
+          const next = new URLSearchParams(searchParams);
+          next.delete('tran_id');
+          next.delete('status');
+          setSearchParams(next, { replace: true });
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [searchParams, setSearchParams, session?.access_token, authHeaders, dict.topup.verifiedSuccess, dict.topup.modalFailedTitle, loadWallet, showToast]);
 
   if (loading || signingOut) {
     return (
