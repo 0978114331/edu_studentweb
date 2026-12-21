@@ -29,24 +29,38 @@ export default function ToolsPage() {
   const category = searchParams.get('category') ?? '';
 
   useEffect(() => {
-    setLoading(true);
-    let query = supabase.from('ai_tools').select('*');
-    if (category) query = query.eq('category', category);
-    if (filterPro === 'free') query = query.eq('is_pro', false);
-    if (filterPro === 'pro') query = query.eq('is_pro', true);
-    query
-      .order(sort === 'rating' ? 'rating' : sort === 'newest' ? 'created_at' : 'name', {
-        ascending: sort === 'name',
-      })
-      .then(({ data }) => {
-        const merged = mergeToolsWithCatalog((data as AITool[]) ?? [], {
-          category,
-          filterPro,
-          sort,
+    let active = true;
+    const loadTools = () => {
+      setLoading(true);
+      let query = supabase.from('ai_tools').select('*');
+      if (category) query = query.eq('category', category);
+      if (filterPro === 'free') query = query.eq('is_pro', false);
+      if (filterPro === 'pro') query = query.eq('is_pro', true);
+      query
+        .order(sort === 'rating' ? 'rating' : sort === 'newest' ? 'created_at' : 'name', {
+          ascending: sort === 'name',
+        })
+        .then(({ data }) => {
+          if (!active) return;
+          const merged = mergeToolsWithCatalog((data as AITool[]) ?? [], {
+            category,
+            filterPro,
+            sort,
+          });
+          setTools(merged);
+          setLoading(false);
         });
-        setTools(merged);
-        setLoading(false);
-      });
+    };
+
+    loadTools();
+    const handleSync = () => loadTools();
+    window.addEventListener('edu-tool-settings-updated', handleSync);
+    window.addEventListener('edu-site-content-updated', handleSync);
+    return () => {
+      active = false;
+      window.removeEventListener('edu-tool-settings-updated', handleSync);
+      window.removeEventListener('edu-site-content-updated', handleSync);
+    };
   }, [category, filterPro, sort]);
 
   useEffect(() => {

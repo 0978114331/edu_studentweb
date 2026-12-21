@@ -34,10 +34,9 @@ export default function Navbar() {
   const { notifications, unreadNotificationsCount, markNotificationsRead } = useEducation();
   const [profileOpen, setProfileOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
-  const [dropdownNotifExpanded, setDropdownNotifExpanded] = useState(false);
+  const [dropdownNotifOpen, setDropdownNotifOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const notifRef = useRef<HTMLDivElement>(null);
-
   const { scrolled, headerVisible: mobileHeaderVisible } = useMobileScrollChrome(
     profileOpen || notifOpen
   );
@@ -64,92 +63,55 @@ export default function Navbar() {
   useEffect(() => {
     setProfileOpen(false);
     setNotifOpen(false);
-    setDropdownNotifExpanded(false);
+    setDropdownNotifOpen(false);
   }, [pathname]);
 
   useEffect(() => {
     function handleOutsideClick(e: MouseEvent) {
       if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
         setProfileOpen(false);
-        setDropdownNotifExpanded(false);
+        setDropdownNotifOpen(false);
       }
       if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
         setNotifOpen(false);
       }
     }
-    function handleKeyDown(e: KeyboardEvent) {
-      if (e.key === 'Escape') {
-        setProfileOpen(false);
-        setNotifOpen(false);
-        setDropdownNotifExpanded(false);
-      }
-    }
     if (profileOpen || notifOpen) {
       document.addEventListener('mousedown', handleOutsideClick);
-      document.addEventListener('keydown', handleKeyDown);
-      return () => {
-        document.removeEventListener('mousedown', handleOutsideClick);
-        document.removeEventListener('keydown', handleKeyDown);
-      };
+      return () => document.removeEventListener('mousedown', handleOutsideClick);
     }
   }, [profileOpen, notifOpen]);
 
-  const dropdownUtilityBar = (
-    <div className="mb-2.5 pb-2.5 border-b border-slate-100 dark:border-slate-800 space-y-2">
-      <div className="grid grid-cols-3 gap-1.5">
-        <button
-          type="button"
-          onClick={toggleLang}
-          data-testid="desktop-dropdown-lang-btn"
-          className="inline-flex items-center justify-center gap-1 px-1.5 py-1.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200/70 dark:border-slate-700/70 transition"
-          title={lang === 'en' ? 'ប្តូរទៅភាសាខ្មែរ' : 'Switch to English'}
-        >
-          <WavingFlagIcon lang={lang} />
-          <span>{lang === 'en' ? 'EN' : 'KH'}</span>
-        </button>
+  async function handleSignOut() {
+    setProfileOpen(false);
+    setDropdownNotifOpen(false);
+    await signOut();
+    navigate('/', { replace: true });
+  }
 
-        <button
-          type="button"
-          onClick={toggleTheme}
-          data-testid="desktop-dropdown-theme-btn"
-          className="inline-flex items-center justify-center gap-1 px-1.5 py-1.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200/70 dark:border-slate-700/70 transition"
-          title={theme === 'light' ? (isKm ? 'ម៉ូដងងឹត' : 'Dark mode') : isKm ? 'ម៉ូដភ្លឺ' : 'Light mode'}
-        >
-          {theme === 'light' ? <Moon className="w-3.5 h-3.5 shrink-0" /> : <Sun className="w-3.5 h-3.5 shrink-0 text-amber-400" />}
-          <span className="truncate">
-            {theme === 'light' ? (isKm ? 'ងងឹត' : 'Dark') : isKm ? 'ភ្លឺ' : 'Light'}
+  const renderDropdownPreferences = () => (
+    <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
+      <button
+        type="button"
+        onClick={() => setDropdownNotifOpen((prev) => !prev)}
+        aria-expanded={dropdownNotifOpen}
+        className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+      >
+        <span className="flex items-center gap-2.5">
+          <Bell className="w-4 h-4 text-brand-500" />
+          <span>{t('nav.notifications')}</span>
+        </span>
+        {unreadNotificationsCount > 0 && (
+          <span className="px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-bold leading-none tabular-nums">
+            {unreadNotificationsCount}
           </span>
-        </button>
+        )}
+      </button>
 
-        <button
-          type="button"
-          onClick={() => setDropdownNotifExpanded((prev) => !prev)}
-          data-testid="desktop-dropdown-bell-btn"
-          aria-expanded={dropdownNotifExpanded}
-          className={`relative inline-flex items-center justify-center gap-1 px-1.5 py-1.5 rounded-xl text-xs font-semibold border transition ${
-            dropdownNotifExpanded
-              ? 'bg-brand-600 text-white border-brand-600'
-              : 'text-slate-700 dark:text-slate-200 bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 border-slate-200/70 dark:border-slate-700/70'
-          }`}
-          title={t('nav.notifications')}
-        >
-          <Bell className="w-3.5 h-3.5 shrink-0" />
-          <span className="whitespace-nowrap">{isKm ? 'ដំណឹង' : 'Alerts'}</span>
-          {unreadNotificationsCount > 0 && (
-            <span className="min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold grid place-items-center shrink-0">
-              {unreadNotificationsCount}
-            </span>
-          )}
-        </button>
-      </div>
-
-      {dropdownNotifExpanded && (
-        <div
-          data-testid="desktop-dropdown-notifications"
-          className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-950/70 p-2 space-y-1.5 max-h-56 overflow-y-auto"
-        >
-          <div className="flex items-center justify-between px-1 pb-1 border-b border-slate-200/70 dark:border-slate-800">
-            <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+      {dropdownNotifOpen && (
+        <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 p-2.5 space-y-1.5">
+          <div className="flex items-center justify-between pb-1.5 border-b border-slate-200/70 dark:border-slate-800">
+            <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
               {t('nav.notifications')}
             </span>
             {unreadNotificationsCount > 0 && (
@@ -163,40 +125,73 @@ export default function Navbar() {
               </button>
             )}
           </div>
-          {notifications.map((n) => (
-            <Link
-              key={n.id}
-              to={n.to}
-              onClick={() => {
-                markNotificationsRead();
-                setDropdownNotifExpanded(false);
-                setProfileOpen(false);
-              }}
-              className={`block p-2 rounded-lg transition hover:bg-white dark:hover:bg-slate-800/80 ${
-                !n.read ? 'bg-white dark:bg-slate-900/90' : ''
-              }`}
-            >
-              <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                {isKm ? n.titleKm : n.titleEn}
-              </div>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-2">
-                {isKm ? n.bodyKm : n.bodyEn}
-              </p>
-            </Link>
-          ))}
+          <div className="space-y-1 max-h-48 overflow-y-auto">
+            {notifications.map((n) => (
+              <Link
+                key={n.id}
+                to={n.to}
+                onClick={() => {
+                  markNotificationsRead();
+                  setDropdownNotifOpen(false);
+                  setProfileOpen(false);
+                }}
+                className={`block p-2 rounded-lg transition hover:bg-white dark:hover:bg-slate-800/80 ${
+                  !n.read ? 'bg-brand-50/80 dark:bg-brand-950/40' : ''
+                }`}
+              >
+                <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  {isKm ? n.titleKm : n.titleEn}
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-2">
+                  {isKm ? n.bodyKm : n.bodyEn}
+                </p>
+              </Link>
+            ))}
+          </div>
         </div>
       )}
+
+      <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+        <button
+          type="button"
+          onClick={toggleLang}
+          className="flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border border-slate-200/80 dark:border-slate-700/80 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+          aria-label="Toggle language"
+        >
+          <WavingFlagIcon lang={lang} />
+          <span>{lang === 'en' ? 'EN → KH' : 'KH → EN'}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={toggleTheme}
+          className="flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border border-slate-200/80 dark:border-slate-700/80 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+          aria-label="Toggle theme"
+        >
+          {theme === 'light' ? (
+            <>
+              <Moon className="w-3.5 h-3.5 text-slate-600" />
+              <span>{isKm ? 'ងងឹត' : 'Dark'}</span>
+            </>
+          ) : (
+            <>
+              <Sun className="w-3.5 h-3.5 text-amber-400" />
+              <span>{isKm ? 'ភ្លឺ' : 'Light'}</span>
+            </>
+          )}
+        </button>
+      </div>
     </div>
   );
 
   return (
     <header
-      data-testid="main-navbar"
+      data-testid="top-navbar"
       data-mobile-visible={mobileHeaderVisible ? 'true' : 'false'}
       className={`fixed top-0 inset-x-0 z-50 pwa-safe-top transition-all duration-300 ease-out will-change-transform ${
         mobileHeaderVisible
           ? 'translate-y-0 opacity-100'
-          : 'max-md:-translate-y-full max-md:opacity-0 max-md:pointer-events-none md:translate-y-0 md:opacity-100'
+          : '-translate-y-full opacity-0 pointer-events-none md:translate-y-0 md:opacity-100 md:pointer-events-auto'
       } ${
         scrolled
           ? 'glass-strong shadow-soft'
@@ -238,37 +233,55 @@ export default function Navbar() {
           })}
         </ul>
 
-        <div className="flex items-center gap-0.5 sm:gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0 pr-0.5 sm:pr-0">
           <div className="hidden lg:block">
             <PWAInstallButton compact />
           </div>
 
-          {/* Desktop Header Dashboard pill for all signed-in users */}
-          {session && (
+          {/* Header Role CTA: Dashboard for standard Users, Admin for Admins */}
+          {session && !isAdmin && (
             <Link
               to="/dashboard"
-              data-testid="desktop-header-dashboard-link"
-              className={`hidden md:inline-flex items-center gap-1.5 px-2.5 lg:px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap shrink-0 transition border ${
+              data-testid="header-dashboard-btn"
+              className={`inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold whitespace-nowrap shrink-0 transition border ${
                 pathname.startsWith('/dashboard')
                   ? 'bg-brand-600 text-white border-brand-600 shadow-sm'
-                  : 'bg-brand-50 dark:bg-brand-950/40 text-brand-700 dark:text-brand-300 border-brand-200/80 dark:border-brand-800/70 hover:bg-brand-100 dark:hover:bg-brand-900/50'
+                  : 'bg-brand-50/90 dark:bg-brand-950/40 text-brand-700 dark:text-brand-300 border-brand-200/80 dark:border-brand-800/70 hover:bg-brand-100 dark:hover:bg-brand-900/50'
               }`}
             >
-              <LayoutDashboard className="w-3.5 h-3.5" />
-              <span>{isKm ? 'ផ្ទាំងគ្រប់គ្រង' : 'Dashboard'}</span>
+              <LayoutDashboard className="w-3.5 h-3.5 shrink-0" />
+              <span>{t('nav.dashboard')}</span>
             </Link>
           )}
 
-          {/* Mobile-only header utilities (moved inside Account dropdown on Desktop) */}
+          {session && isAdmin && (
+            <Link
+              to="/admin"
+              data-testid="header-admin-btn"
+              className={`inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold whitespace-nowrap shrink-0 transition border ${
+                pathname.startsWith('/admin')
+                  ? 'bg-accent-600 text-white border-accent-600 shadow-sm'
+                  : 'bg-accent-50/90 dark:bg-accent-950/40 text-accent-700 dark:text-accent-300 border-accent-200/80 dark:border-accent-800/70 hover:bg-accent-100 dark:hover:bg-accent-900/50'
+              }`}
+            >
+              <Shield className="w-3.5 h-3.5 shrink-0" />
+              <span>{t('nav.admin')}</span>
+            </Link>
+          )}
+
+          {/* Header Language Flag Toggle (Always visible on Header for Guest, User, and Admin) */}
           <button
             type="button"
+            data-testid="header-lang-flag-btn"
             onClick={toggleLang}
-            className="md:hidden btn-ghost !px-2 sm:!px-2.5 !py-1.5 sm:!py-2 min-h-[36px] sm:min-h-[38px] gap-1.5 whitespace-nowrap shrink-0"
-            aria-label={lang === 'en' ? 'ប្តូរទៅភាសាខ្មែរ' : 'Switch to English'}
+            className="inline-flex items-center gap-1 sm:gap-1.5 px-1.5 sm:px-2.5 py-1.5 min-h-[34px] sm:min-h-[36px] rounded-lg border border-slate-200/90 dark:border-slate-700/80 bg-white/95 dark:bg-slate-900/90 hover:border-brand-500/40 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-100 transition whitespace-nowrap shrink-0 shadow-xs"
+            aria-label={isKm ? 'ប្តូរភាសាទៅជាអង់គ្លេស' : 'Switch language to Khmer'}
             title={lang === 'en' ? 'ប្តូរទៅភាសាខ្មែរ' : 'Switch to English'}
           >
             <WavingFlagIcon lang={lang} />
-            <span className="text-[11px] sm:text-xs font-bold">{lang === 'en' ? 'EN' : 'KH'}</span>
+            <span className="text-[11px] sm:text-xs font-bold tracking-wide">
+              {lang === 'km' ? 'KH' : 'EN'}
+            </span>
           </button>
 
           <button
@@ -277,9 +290,14 @@ export default function Navbar() {
             className="md:hidden btn-ghost !p-1.5 sm:!p-2 min-h-[36px] sm:min-h-[38px] shrink-0"
             aria-label="Toggle theme"
           >
-            {theme === 'light' ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
+            {theme === 'light' ? (
+              <Moon className="w-4 h-4" />
+            ) : (
+              <Sun className="w-4 h-4" />
+            )}
           </button>
 
+          {/* Mobile-only Notifications Bell */}
           <div ref={notifRef} className="md:hidden relative">
             <button
               type="button"
@@ -300,7 +318,7 @@ export default function Navbar() {
             </button>
 
             {notifOpen && (
-              <div className="absolute right-0 mt-2 w-72 sm:w-80 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-3 z-50">
+              <div className="absolute right-0 mt-2 w-72 sm:w-80 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-3 z-50 animate-fade-in">
                 <div className="flex items-center justify-between pb-2.5 mb-2 border-b border-slate-100 dark:border-slate-800">
                   <span className="text-xs font-bold uppercase tracking-wide text-slate-500">
                     {t('nav.notifications')}
@@ -346,14 +364,13 @@ export default function Navbar() {
             <div ref={dropdownRef} className="hidden md:block relative">
               <button
                 type="button"
-                data-testid="desktop-profile-menu-btn"
                 onClick={() => {
                   setProfileOpen((o) => !o);
                   setNotifOpen(false);
                 }}
                 aria-expanded={profileOpen}
                 aria-label={t('nav.profile')}
-                className="relative flex items-center gap-1.5 pl-1 pr-2 py-1 rounded-full bg-white/90 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-700/80 hover:border-brand-500/40 transition shadow-sm"
+                className="relative flex items-center gap-1.5 pl-1 pr-2.5 py-1 rounded-full bg-white/90 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-700/80 hover:border-brand-500/40 transition shadow-sm"
               >
                 <UserAvatar
                   email={userEmail}
@@ -362,14 +379,16 @@ export default function Navbar() {
                   userMetadata={userMetadata}
                   size="xs"
                 />
-                <span className="hidden xl:inline text-xs font-semibold text-slate-700 dark:text-slate-200 max-w-[100px] truncate">
+                <span className="hidden xl:inline text-xs font-semibold text-slate-700 dark:text-slate-200 max-w-[110px] truncate">
                   {displayName}
                 </span>
                 {unreadNotificationsCount > 0 && (
                   <span
-                    className="w-2 h-2 rounded-full bg-rose-500 shrink-0"
-                    title={t('nav.notifications')}
-                  />
+                    aria-label={`${unreadNotificationsCount} unread notifications`}
+                    className="inline-grid place-items-center min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold leading-none tabular-nums"
+                  >
+                    {unreadNotificationsCount}
+                  </span>
                 )}
                 <ChevronDown
                   className={`w-3.5 h-3.5 text-slate-400 transition-transform ${
@@ -379,11 +398,8 @@ export default function Navbar() {
               </button>
 
               {profileOpen && (
-                <div
-                  data-testid="desktop-profile-dropdown"
-                  className="absolute right-0 mt-2 w-80 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-3 z-50"
-                >
-                  <div className="flex items-center gap-3 pb-3 mb-2.5 border-b border-slate-100 dark:border-slate-800">
+                <div className="absolute right-0 mt-2 w-72 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-3 z-50 animate-fade-in">
+                  <div className="flex items-center gap-3 pb-3 mb-2 border-b border-slate-100 dark:border-slate-800">
                     <UserAvatar
                       email={userEmail}
                       fullName={fullName}
@@ -410,8 +426,6 @@ export default function Navbar() {
                       </div>
                     </div>
                   </div>
-
-                  {dropdownUtilityBar}
 
                   <div className="space-y-1">
                     {isAdmin && (
@@ -452,13 +466,14 @@ export default function Navbar() {
                         {isKm ? 'ផ្ទាំងគ្រប់គ្រងអេដមីន' : 'Admin Dashboard'}
                       </Link>
                     )}
+                  </div>
+
+                  {renderDropdownPreferences()}
+
+                  <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800">
                     <button
                       type="button"
-                      onClick={async () => {
-                        setProfileOpen(false);
-                        navigate('/', { replace: true });
-                        await signOut();
-                      }}
+                      onClick={handleSignOut}
                       className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition"
                     >
                       <LogOut className="w-4 h-4" />
@@ -473,7 +488,6 @@ export default function Navbar() {
               <div ref={dropdownRef} className="relative">
                 <button
                   type="button"
-                  data-testid="desktop-profile-menu-btn"
                   onClick={() => {
                     setProfileOpen((o) => !o);
                     setNotifOpen(false);
@@ -485,7 +499,9 @@ export default function Navbar() {
                   <User className="w-4 h-4 text-brand-500" />
                   <span className="hidden sm:inline">{t('nav.profile')}</span>
                   {unreadNotificationsCount > 0 && (
-                    <span className="w-2 h-2 rounded-full bg-rose-500 shrink-0" />
+                    <span className="inline-grid place-items-center min-w-[16px] h-[16px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold leading-none tabular-nums">
+                      {unreadNotificationsCount}
+                    </span>
                   )}
                   <ChevronDown
                     className={`w-3.5 h-3.5 text-slate-400 transition-transform ${
@@ -495,11 +511,7 @@ export default function Navbar() {
                 </button>
 
                 {profileOpen && (
-                  <div
-                    data-testid="desktop-profile-dropdown"
-                    className="absolute right-0 mt-2 w-80 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-3 z-50"
-                  >
-                    {dropdownUtilityBar}
+                  <div className="absolute right-0 mt-2 w-72 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-3 z-50 animate-fade-in">
                     <div className="space-y-1">
                       <Link
                         to="/resources"
@@ -533,6 +545,8 @@ export default function Navbar() {
                         {t('nav.signup')}
                       </Link>
                     </div>
+
+                    {renderDropdownPreferences()}
                   </div>
                 )}
               </div>
@@ -546,4 +560,3 @@ export default function Navbar() {
     </header>
   );
 }
-

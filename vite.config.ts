@@ -13,7 +13,7 @@ export default defineConfig({
         'favicon.ico',
         'favicon-16x16.png',
         'favicon-32x32.png',
-        'favicon-48x48.png',
+        'favicon-192x192.png',
         'apple-touch-icon.png',
         'pwa-192x192.png',
         'pwa-512x512.png',

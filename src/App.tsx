@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
-import { BrowserRouter, Routes, Route, useLocation } from 'react-router-dom';
-import { AuthProvider } from '@/context/AuthContext';
+import { BrowserRouter, Routes, Route, useLocation, useNavigate } from 'react-router-dom';
+import { AuthProvider, useAuth } from '@/context/AuthContext';
 import { ThemeProvider } from '@/context/ThemeContext';
 import { LanguageProvider } from '@/context/LanguageContext';
 import { SiteContentProvider } from '@/context/SiteContentContext';
@@ -12,6 +12,7 @@ import BottomNav from '@/components/BottomNav';
 import FloatingAiTutor from '@/components/FloatingAiTutor';
 import PullToRefresh from '@/components/PullToRefresh';
 import { PWAConnectivityAndUpdate } from '@/components/PWAControls';
+import { sanitizeInternalRedirect } from '@/lib/pricingConfig';
 import LandingPage from '@/pages/LandingPage';
 import CoursesPage from '@/pages/CoursesPage';
 import CourseDetailPage from '@/pages/CourseDetailPage';
@@ -48,13 +49,29 @@ function ScrollToTop() {
 
 function AppShell() {
   const { pathname } = useLocation();
+  const navigate = useNavigate();
+  const { session } = useAuth();
   const isWorkspaceRoute = pathname === '/assistant' || pathname.startsWith('/tools/');
   const isDashboardRoute = pathname === '/dashboard' || pathname.startsWith('/dashboard/');
+  const isAdminRoute = pathname === '/admin' || pathname.startsWith('/admin/');
+
+  useEffect(() => {
+    if (!session || pathname === '/login' || pathname === '/signup') return;
+    try {
+      const pendingRedirect = sanitizeInternalRedirect(sessionStorage.getItem('edu_post_login_redirect'));
+      if (pendingRedirect) {
+        sessionStorage.removeItem('edu_post_login_redirect');
+        navigate(pendingRedirect, { replace: true });
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [session, pathname, navigate]);
 
   return (
     <div className="min-h-screen flex flex-col">
       <ScrollToTop />
-      {!isDashboardRoute && <PullToRefresh />}
+      {!isDashboardRoute && !isAdminRoute && <PullToRefresh />}
       {!isDashboardRoute && <Navbar />}
       <main
         className={`flex-1 flex flex-col ${
@@ -83,7 +100,7 @@ function AppShell() {
           <Route path="/admin" element={<AdminDashboardPage />} />
         </Routes>
       </main>
-      {!isWorkspaceRoute && !isDashboardRoute && <Footer />}
+      {!isWorkspaceRoute && !isDashboardRoute && !isAdminRoute && <Footer />}
       {!isDashboardRoute && <FloatingAiTutor />}
       <BottomNav />
       <PWAConnectivityAndUpdate />

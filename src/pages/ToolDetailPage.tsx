@@ -267,16 +267,26 @@ export default function ToolDetailPage() {
     setEditingMsgIdx(null);
     setRevealedEditIdx(null);
 
-    supabase
-      .from('ai_tools')
-      .select('*')
-      .eq('slug', slug)
-      .maybeSingle()
-      .then(({ data }) => {
-        const resolved = (data as AITool | null) ?? findFallbackCatalogToolBySlug(slug);
-        setTool(resolved);
-        setLoading(false);
-      });
+    const fetchToolRecord = () => {
+      supabase
+        .from('ai_tools')
+        .select('*')
+        .eq('slug', slug)
+        .maybeSingle()
+        .then(({ data }) => {
+          const resolved = (data as AITool | null) ?? findFallbackCatalogToolBySlug(slug);
+          setTool(resolved);
+          setLoading(false);
+        });
+    };
+
+    fetchToolRecord();
+    window.addEventListener('edu-tool-settings-updated', fetchToolRecord);
+    window.addEventListener('edu-site-content-updated', fetchToolRecord);
+    return () => {
+      window.removeEventListener('edu-tool-settings-updated', fetchToolRecord);
+      window.removeEventListener('edu-site-content-updated', fetchToolRecord);
+    };
   }, [slug, navigate]);
 
   // Restore persistent per-account, per-tool memory across devices & logins

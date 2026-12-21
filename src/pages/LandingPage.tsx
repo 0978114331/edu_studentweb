@@ -47,6 +47,7 @@ import { useSiteContent } from '@/context/SiteContentContext';
 import { useAuth } from '@/context/AuthContext';
 import { useEducation } from '@/context/EducationContext';
 import { useToolPermissions } from '@/lib/useToolPermissions';
+import { buildTopUpCheckoutUrl, DEFAULT_CREDITS_PER_USD, resolvePricingConfig } from '@/lib/pricingConfig';
 
 const STATS_SESSION_CACHE_KEY = 'edu_public_stats_cache_v1';
 const STATS_SESSION_TTL_MS = 45_000;
@@ -94,8 +95,8 @@ const SUBJECT_ICON_MAP = {
 
 export default function LandingPage() {
   const { lang, t } = useLang();
-  const { get: c } = useSiteContent();
-  const { profile } = useAuth();
+  const { get: c, content } = useSiteContent();
+  const { session, profile } = useAuth();
   const { courses } = useEducation();
   const { settings, isVisibleInCatalog } = useToolPermissions();
   const [query, setQuery] = useState('');
@@ -125,21 +126,25 @@ export default function LandingPage() {
   useEffect(() => {
     let active = true;
 
-    supabase
-      .from('testimonials')
-      .select('*')
-      .order('created_at', { ascending: false })
-      .then(({ data }) => {
-        if (active && data && data.length > 0) setCreators(data as Testimonial[]);
-      });
+    const loadCatalog = () => {
+      supabase
+        .from('testimonials')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .then(({ data }) => {
+          if (active && data && data.length > 0) setCreators(data as Testimonial[]);
+        });
 
-    supabase
-      .from('ai_tools')
-      .select('*')
-      .order('rating', { ascending: false })
-      .then(({ data }) => {
-        if (active && data) setRemoteTools(data as AITool[]);
-      });
+      supabase
+        .from('ai_tools')
+        .select('*')
+        .order('rating', { ascending: false })
+        .then(({ data }) => {
+          if (active && data) setRemoteTools(data as AITool[]);
+        });
+    };
+
+    loadCatalog();
 
     const loadLiveStats = async () => {
       try {
@@ -177,8 +182,16 @@ export default function LandingPage() {
 
     void loadLiveStats();
 
+    const handleSync = () => {
+      loadCatalog();
+    };
+    window.addEventListener('edu-tool-settings-updated', handleSync);
+    window.addEventListener('edu-site-content-updated', handleSync);
+
     return () => {
       active = false;
+      window.removeEventListener('edu-tool-settings-updated', handleSync);
+      window.removeEventListener('edu-site-content-updated', handleSync);
     };
   }, []);
 
@@ -837,25 +850,57 @@ export default function LandingPage() {
         </div>
       </section>
 
-      {/* Pricing Teaser (Preserved intact) */}
-      <section className="section py-12">
-        <div className="glass-strong rounded-3xl p-8 sm:p-12 text-center relative overflow-hidden">
-          <div className="relative">
-            <h2 className="text-2xl sm:text-3xl font-extrabold">{t('pricing.badge')}</h2>
-            <p className="text-slate-500 dark:text-slate-400 mt-2 max-w-xl mx-auto">
-              {t('pricing.subtitle')}
-            </p>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 max-w-3xl mx-auto mt-8">
-              <PlanCard name={t('pricing.guest')} price="$0" features={t('pricing.guestFeatures').split(', ')} />
-              <PlanCard name={t('pricing.free')} price="$0" features={t('pricing.freeFeatures').split(', ')} highlighted />
-              <PlanCard name={t('pricing.pro')} price={isKm ? '$9/ខែ' : '$9/mo'} features={t('pricing.proFeatures').split(', ')} />
+      {/* Pricing Teaser synced with Admin CMS & Credits */}
+      {(() => {
+        const homePricing = resolvePricingConfig(content, lang, '1m', DEFAULT_CREDITS_PER_USD);
+        return (
+          <section className="section py-12">
+            <div className="glass-strong rounded-3xl p-8 sm:p-12 text-center relative overflow-hidden">
+              <div className="relative">
+                <h2 className="text-2xl sm:text-3xl font-extrabold">{homePricing.badge}</h2>
+                <p className="text-slate-500 dark:text-slate-400 mt-2 max-w-2xl mx-auto">
+                  {homePricing.subtitle}
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 max-w-4xl mx-auto mt-8 items-stretch">
+                  {homePricing.plans.map((plan) => {
+                    const proCheckoutUrl = buildTopUpCheckoutUrl({
+                      amountUsd: plan.priceUsd,
+                      billingCycle: '1m',
+                      credits: plan.credits,
+                      planName: plan.name,
+                    });
+                    const targetTo = plan.isPro
+                      ? session
+                        ? proCheckoutUrl
+                        : `/login?redirect=${encodeURIComponent(proCheckoutUrl)}`
+                      : plan.id === 'free'
+                        ? session
+                          ? '/dashboard?tab=account'
+                          : '/signup'
+                        : '/tools';
+                    return (
+                      <PlanCard
+                        key={plan.id}
+                        name={plan.name}
+                        description={plan.description}
+                        price={`${plan.priceLabel}${plan.periodLabel}`}
+                        creditLabel={plan.creditLabel}
+                        features={plan.features}
+                        highlighted={plan.highlighted}
+                        ctaLabel={plan.ctaLabel}
+                        ctaTo={targetTo}
+                      />
+                    );
+                  })}
+                </div>
+                <Link to="/pricing" className="btn-primary mt-8 inline-flex">
+                  {homePricing.title} <ArrowRight className="w-4 h-4" />
+                </Link>
+              </div>
             </div>
-            <Link to="/pricing" className="btn-primary mt-8">
-              {t('pricing.title')} <ArrowRight className="w-4 h-4" />
-            </Link>
-          </div>
-        </div>
-      </section>
+          </section>
+        );
+      })()}
 
       {/* Contact (Preserved intact) */}
       <section id="contact" className="section py-12">
@@ -1030,33 +1075,61 @@ function ProofBannerStrip({
 
 function PlanCard({
   name,
+  description,
   price,
+  creditLabel,
   features,
   highlighted,
+  ctaLabel,
+  ctaTo,
 }: {
   name: string;
+  description: string;
   price: string;
+  creditLabel: string;
   features: string[];
   highlighted?: boolean;
+  ctaLabel: string;
+  ctaTo: string;
 }) {
   return (
     <div
-      className={`rounded-2xl p-6 text-left ${
+      className={`rounded-2xl p-6 text-left flex flex-col ${
         highlighted
           ? 'bg-gradient-to-br from-brand-600 to-brand-700 text-white shadow-xl shadow-brand-600/30'
           : 'glass'
       }`}
     >
-      <div className="text-sm font-semibold opacity-80">{name}</div>
-      <div className="text-3xl font-extrabold mt-1">{price}</div>
-      <ul className="space-y-2 mt-4">
+      <div className="text-sm font-bold opacity-90">{name}</div>
+      <div className="text-3xl font-extrabold mt-1 tabular-nums">{price}</div>
+      <p className={`text-xs mt-1 leading-relaxed ${highlighted ? 'text-white/80' : 'text-slate-500 dark:text-slate-400'}`}>
+        {description}
+      </p>
+      <div
+        className={`mt-3 rounded-lg px-2.5 py-1.5 text-xs font-bold tabular-nums ${
+          highlighted
+            ? 'bg-white/15 text-white'
+            : 'bg-brand-50 dark:bg-brand-950/50 text-brand-700 dark:text-brand-300'
+        }`}
+      >
+        {creditLabel}
+      </div>
+      <ul className="space-y-2 mt-4 flex-1">
         {features.map((f) => (
-          <li key={f} className="flex items-center gap-2 text-sm">
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-            {f}
+          <li key={f} className="flex items-start gap-2 text-xs sm:text-sm">
+            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{f}</span>
           </li>
         ))}
       </ul>
+      <Link
+        to={ctaTo}
+        className={`mt-5 btn !py-2 !px-3 text-xs w-full ${
+          highlighted ? 'bg-white text-brand-700 hover:bg-white/90 font-bold' : 'btn-outline'
+        }`}
+      >
+        {ctaLabel}
+      </Link>
     </div>
   );
 }

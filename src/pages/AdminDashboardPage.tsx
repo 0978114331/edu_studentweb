@@ -42,6 +42,7 @@ import {
   Shirt,
   Home,
   RotateCcw,
+  Menu,
 } from 'lucide-react';
 import type { AITool, Resource, Profile, Purchase, Testimonial, SiteContentRow, Role, UsageLog } from '@/lib/supabase';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
@@ -62,6 +63,7 @@ import {
 } from '@/lib/subscriptionEngine';
 import AdminAiNetworkGraph from '@/components/AdminAiNetworkGraph';
 import AdminPaymentsAuditPanel, { AdminPaymentAlertsBell } from '@/components/AdminPaymentsAuditPanel';
+import AdminPricingPlansEditor from '@/components/AdminPricingPlansEditor';
 import InvoiceModal from '@/components/InvoiceModal';
 import StudioTemplatesManagerCard from '@/components/StudioTemplatesManagerCard';
 import { resolveInvoiceConfig } from '@/lib/invoiceModel';
@@ -145,6 +147,7 @@ export default function AdminDashboardPage() {
     resolveReport,
   } = useEducation();
   const [tab, setTab] = useState<Tab>('overview');
+  const [adminDrawerOpen, setAdminDrawerOpen] = useState(false);
   const [tools, setTools] = useState<AITool[]>([]);
   const [resources, setResources] = useState<Resource[]>([]);
   const [users, setUsers] = useState<Profile[]>([]);
@@ -152,6 +155,15 @@ export default function AdminDashboardPage() {
   const [purchases, setPurchases] = useState<Purchase[]>([]);
   const [testimonials, setTestimonials] = useState<Testimonial[]>([]);
   const [dataLoading, setDataLoading] = useState(true);
+
+  useEffect(() => {
+    if (!adminDrawerOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setAdminDrawerOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [adminDrawerOpen]);
 
   // Admin code verification (persisted for current browser tab session)
   const [codeVerified, setCodeVerified] = useState(() => {
@@ -410,8 +422,8 @@ export default function AdminDashboardPage() {
   if (!session) return <Navigate to="/login" replace />;
   if (profile?.role !== 'admin') {
     return (
-      <div className="pt-16 min-h-screen flex items-center justify-center">
-        <div className="card p-8 text-center max-w-md">
+      <div className="px-4 pt-20 pb-24 min-h-screen flex items-center justify-center">
+        <div className="card p-8 text-center max-w-md w-full">
           <Shield className="w-12 h-12 text-rose-500 mx-auto mb-3" />
           <h2 className="text-xl font-bold">{t('admin.accessDenied')}</h2>
           <Link to="/dashboard" className="btn-primary mt-4">
@@ -425,7 +437,7 @@ export default function AdminDashboardPage() {
   // Admin code verification gate
   if (!codeVerified) {
     return (
-      <div className="pt-16 min-h-screen flex items-center justify-center">
+      <div className="px-4 pt-20 pb-24 min-h-screen flex items-center justify-center">
         <div className="card p-8 max-w-md w-full">
           <div className="grid place-items-center w-14 h-14 rounded-2xl bg-gradient-to-br from-accent-500 to-brand-500 text-white mx-auto mb-4">
             <Shield className="w-7 h-7" />
@@ -587,12 +599,15 @@ export default function AdminDashboardPage() {
       const nextHome = Array.isArray(toolSettings.homeToolSlugs)
         ? toolSettings.homeToolSlugs.filter((s) => s !== targetTool.slug)
         : toolSettings.homeToolSlugs ?? null;
-      void saveToolSettings({
+      await saveToolSettings({
         ...toolSettings,
         deletedTools: nextDeleted,
         homeToolSlugs: nextHome,
       });
+    } else {
+      window.dispatchEvent(new Event('edu-tool-settings-updated'));
     }
+    window.dispatchEvent(new Event('edu-site-content-updated'));
   }
 
   async function deleteResource(id: string) {
@@ -668,6 +683,7 @@ export default function AdminDashboardPage() {
     } else {
       setContentMsg(t('admin.codeChanged'));
       refreshContent();
+      window.dispatchEvent(new Event('edu-site-content-updated'));
     }
     setTimeout(() => setContentMsg(null), 3000);
   }
@@ -692,65 +708,214 @@ export default function AdminDashboardPage() {
     setContentMsg(t('admin.codeChanged'));
     setContentSection(section.trim());
     refreshContent();
+    window.dispatchEvent(new Event('edu-site-content-updated'));
     setTimeout(() => setContentMsg(null), 3000);
     return true;
   }
 
-  return (
-    <div className="pt-16 min-h-screen">
-      <div className="section py-10">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-8">
-          <div className="flex items-center gap-3">
-            <div className="grid place-items-center w-11 h-11 rounded-xl bg-gradient-to-br from-accent-500 to-brand-500 text-white shrink-0">
-              <Shield className="w-6 h-6" />
+  const sidebarGroups: { titleEn: string; titleKm: string; keys: Tab[] }[] = [
+    { titleEn: 'Workspace', titleKm: 'ទិដ្ឋភាពទូទៅ', keys: ['overview'] },
+    { titleEn: 'AI & Studio', titleKm: 'ឧបករណ៍ AI & ស្ទូឌីយោ', keys: ['tools', 'studio'] },
+    {
+      titleEn: 'Learning & Community',
+      titleKm: 'មេរៀន និងសហគមន៍',
+      keys: ['resources', 'courses', 'moderation', 'testimonials'],
+    },
+    {
+      titleEn: 'Billing, Users & Content',
+      titleKm: 'ការទូទាត់ អ្នកប្រើ និងខ្លឹមសារ',
+      keys: ['purchases', 'users', 'content'],
+    },
+    { titleEn: 'Platform', titleKm: 'ប្រព័ន្ធ', keys: ['system'] },
+  ];
+
+  const activeTabItem = tabs.find((item) => item.key === tab) ?? tabs[0];
+
+  function selectAdminTab(nextTab: Tab) {
+    setTab(nextTab);
+    setAdminDrawerOpen(false);
+  }
+
+  const renderSidebarNavigation = () => (
+    <div className="flex h-full flex-col justify-between p-4">
+      <div className="space-y-5">
+        <div className="flex items-center gap-3 px-2 pt-1 pb-3 border-b border-slate-200/80 dark:border-slate-800">
+          <div className="grid place-items-center w-9 h-9 rounded-xl bg-gradient-to-br from-accent-500 to-brand-500 text-white shrink-0">
+            <Shield className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-accent-600 dark:text-accent-400">
+              {t('nav.admin')}
             </div>
-            <div>
-              <div className="flex items-center gap-2 text-accent-600 dark:text-accent-400 mb-0.5">
-                <span className="text-sm font-semibold">{t('nav.admin')}</span>
+            <div className="text-sm font-extrabold text-slate-900 dark:text-slate-100 truncate">
+              {t('admin.title')}
+            </div>
+          </div>
+        </div>
+
+        <nav aria-label="Admin sections" className="space-y-4">
+          {sidebarGroups.map((group) => (
+            <div key={group.titleEn}>
+              <div className="px-2.5 mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                {lang === 'km' ? group.titleKm : group.titleEn}
               </div>
-              <h1 className="text-2xl sm:text-3xl font-extrabold">{t('admin.title')}</h1>
+              <div className="space-y-0.5">
+                {group.keys.map((key) => {
+                  const tb = tabs.find((item) => item.key === key);
+                  if (!tb) return null;
+                  const active = tab === tb.key;
+                  return (
+                    <button
+                      key={tb.key}
+                      type="button"
+                      data-testid={`admin-tab-${tb.key}`}
+                      onClick={() => selectAdminTab(tb.key)}
+                      className={`w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm font-medium transition ${
+                        active
+                          ? 'bg-brand-50 text-brand-700 font-semibold dark:bg-brand-950/50 dark:text-brand-300'
+                          : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      <tb.icon
+                        className={`w-4 h-4 shrink-0 ${
+                          active ? 'text-brand-600 dark:text-brand-400' : 'text-slate-400 dark:text-slate-500'
+                        }`}
+                      />
+                      <span className="truncate">{tb.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          </div>
-          <div className="flex items-center gap-2 flex-wrap">
-            <AdminPaymentAlertsBell onOpenAudit={() => setTab('purchases')} />
-            <Link to="/dashboard" className="btn-outline !py-2 !px-3.5 text-xs">
-              <LayoutDashboard className="w-4 h-4 text-brand-500" />
-              {lang === 'km' ? 'មើលផ្ទាំងសិស្ស' : 'Student View'}
-            </Link>
-            <Link to="/teacher" className="btn-outline !py-2 !px-3.5 text-xs">
-              <GraduationCap className="w-4 h-4 text-accent-500" />
-              {t('nav.teacher')}
-            </Link>
-          </div>
-        </div>
-
-        {/* Tabs */}
-        <div
-          data-testid="admin-tabs-bar"
-          className="flex items-center gap-1.5 overflow-x-auto md:flex-wrap md:overflow-visible no-scrollbar mb-6 border-b border-slate-200 dark:border-slate-800 pb-3"
-        >
-          {tabs.map((tb) => (
-            <button
-              key={tb.key}
-              data-testid={`admin-tab-${tb.key}`}
-              onClick={() => setTab(tb.key)}
-              className={`btn !rounded-lg !px-3 !py-1.5 text-xs sm:text-sm shrink-0 whitespace-nowrap min-h-[40px] ${
-                tab === tb.key
-                  ? 'bg-brand-600 text-white hover:bg-brand-700'
-                  : 'btn-ghost'
-              }`}
-            >
-              <tb.icon className="w-4 h-4 shrink-0" />
-              <span>{tb.label}</span>
-            </button>
           ))}
-        </div>
+        </nav>
+      </div>
 
-        {dataLoading ? (
-          <div className="flex items-center justify-center py-20">
-            <Loader2 className="w-8 h-8 animate-spin text-brand-500" />
+      <div className="mt-6 pt-4 border-t border-slate-200/80 dark:border-slate-800 space-y-1">
+        <button
+          type="button"
+          onClick={() => {
+            setTab('content');
+            setContentSection('pricing');
+            setAdminDrawerOpen(false);
+          }}
+          className="w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-amber-700 bg-amber-50 hover:bg-amber-100 dark:text-amber-300 dark:bg-amber-950/40 dark:hover:bg-amber-950/70 transition"
+        >
+          <Coins className="w-4 h-4 shrink-0" />
+          <span className="truncate">
+            {lang === 'km' ? 'កែតម្លៃ & Credit' : 'Pricing & Credits'}
+          </span>
+        </button>
+        <Link
+          to="/dashboard"
+          className="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-900 transition"
+        >
+          <LayoutDashboard className="w-4 h-4 text-brand-500 shrink-0" />
+          <span className="truncate">{lang === 'km' ? 'ផ្ទាំងគ្រប់គ្រងសិស្ស' : 'Student View'}</span>
+        </Link>
+        <Link
+          to="/teacher"
+          className="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-900 transition"
+        >
+          <GraduationCap className="w-4 h-4 text-accent-500 shrink-0" />
+          <span className="truncate">{t('nav.teacher')}</span>
+        </Link>
+        <Link
+          to="/"
+          className="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-900 transition"
+        >
+          <Home className="w-4 h-4 text-slate-400 shrink-0" />
+          <span className="truncate">{t('nav.home')}</span>
+        </Link>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="pt-14 md:pt-16 min-h-screen min-[760px]:h-screen min-[760px]:overflow-hidden flex flex-col bg-slate-50/70 dark:bg-slate-950">
+      <div className="mx-auto flex w-full max-w-[1440px] flex-1 min-[760px]:overflow-hidden">
+        {/* Desktop Independently Scrollable Left Sidebar */}
+        <aside
+          data-testid="admin-desktop-sidebar"
+          className="hidden w-64 shrink-0 border-r border-slate-200/80 bg-white min-[760px]:block min-[760px]:h-full overflow-y-auto dark:border-slate-800 dark:bg-slate-950"
+        >
+          {renderSidebarNavigation()}
+        </aside>
+
+        {/* Mobile Sidebar Drawer (<760px) */}
+        {adminDrawerOpen && (
+          <div className="fixed inset-0 z-50 min-[760px]:hidden flex">
+            <div
+              className="fixed inset-0 bg-slate-950/50 backdrop-blur-[1px]"
+              onClick={() => setAdminDrawerOpen(false)}
+            />
+            <aside
+              data-testid="admin-mobile-drawer"
+              className="relative z-10 w-72 max-w-[82vw] h-full overflow-y-auto bg-white dark:bg-slate-950 border-r border-slate-200 dark:border-slate-800"
+            >
+              <div className="flex items-center justify-end px-3 pt-3">
+                <button
+                  type="button"
+                  onClick={() => setAdminDrawerOpen(false)}
+                  className="p-2 rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-900"
+                  aria-label="Close navigation menu"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              {renderSidebarNavigation()}
+            </aside>
           </div>
-        ) : (
+        )}
+
+        {/* Right Independently Scrollable Main Content Viewport */}
+        <main
+          data-testid="admin-main-pane"
+          className="min-w-0 flex-1 min-[760px]:h-full min-[760px]:overflow-y-auto px-4 pt-5 pb-24 sm:px-6 lg:px-8 min-[760px]:pb-10"
+        >
+          <div className="max-w-6xl mx-auto">
+            {/* Compact Top Workspace Header */}
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-5 mb-6 border-b border-slate-200/80 dark:border-slate-800">
+              <div className="flex items-center gap-3 min-w-0">
+                <button
+                  type="button"
+                  data-testid="admin-mobile-drawer-btn"
+                  onClick={() => setAdminDrawerOpen(true)}
+                  className="min-[760px]:hidden grid place-items-center w-10 h-10 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 shrink-0"
+                  aria-label="Open admin navigation"
+                >
+                  <Menu className="w-5 h-5" />
+                </button>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-accent-600 dark:text-accent-400">
+                    <activeTabItem.icon className="w-3.5 h-3.5 shrink-0" />
+                    <span>{activeTabItem.label}</span>
+                  </div>
+                  <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-slate-100 truncate">
+                    {t('admin.title')}
+                  </h1>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <AdminPaymentAlertsBell onOpenAudit={() => setTab('purchases')} />
+                <Link to="/dashboard" className="btn-outline !py-2 !px-3 text-xs">
+                  <LayoutDashboard className="w-4 h-4 text-brand-500" />
+                  <span className="hidden sm:inline">
+                    {lang === 'km' ? 'មើលផ្ទាំងសិស្ស' : 'Student View'}
+                  </span>
+                </Link>
+                <Link to="/teacher" className="btn-outline !py-2 !px-3 text-xs">
+                  <GraduationCap className="w-4 h-4 text-accent-500" />
+                  <span className="hidden sm:inline">{t('nav.teacher')}</span>
+                </Link>
+              </div>
+            </div>
+
+            {dataLoading ? (
+              <div className="flex items-center justify-center py-20">
+                <Loader2 className="w-8 h-8 animate-spin text-brand-500" />
+              </div>
+            ) : (
           <>
             {/* Overview & Usage Analytics */}
             {tab === 'overview' && (
@@ -1856,7 +2021,10 @@ export default function AdminDashboardPage() {
               <StudioTemplatesManagerCard
                 content={content}
                 lang={lang}
-                onSaved={() => refreshContent()}
+                onSaved={() => {
+                  refreshContent();
+                  window.dispatchEvent(new Event('edu-site-content-updated'));
+                }}
               />
             )}
 
@@ -2543,6 +2711,38 @@ export default function AdminDashboardPage() {
             {/* Purchases & Digital Invoice QR Settings */}
             {tab === 'purchases' && (
               <div className="space-y-6">
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div className="grid place-items-center w-9 h-9 rounded-lg bg-amber-500/10 text-amber-600 dark:text-amber-400 shrink-0">
+                      <Coins className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                        {lang === 'km'
+                          ? 'តម្លៃកញ្ចប់ Pro និងចំនួន Credit (Pricing & Credits)'
+                          : 'Plan Prices & Credit Allocations'}
+                      </div>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {lang === 'km'
+                          ? 'កែប្រែតម្លៃ ចំនួន Credit និងអត្ថបទសម្រាប់ទំព័រតម្លៃ និង Pay QR។'
+                          : 'Customize USD rates, Credits, and plan descriptions synced with Pricing & Pay QR.'}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="admin-open-pricing-editor-btn"
+                    onClick={() => {
+                      setTab('content');
+                      setContentSection('pricing');
+                    }}
+                    className="btn-outline !py-2 !px-3.5 text-xs shrink-0"
+                  >
+                    <Coins className="w-4 h-4 text-amber-500" />
+                    {lang === 'km' ? 'កែប្រែតម្លៃ & Credit' : 'Edit Pricing & Credits'}
+                  </button>
+                </div>
+
                 <AdminPaymentsAuditPanel />
                 <InvoiceSettingsCard
                   content={content}
@@ -2586,6 +2786,7 @@ export default function AdminDashboardPage() {
                     setContentSaving(false);
                     if (!error) {
                       refreshContent();
+                      window.dispatchEvent(new Event('edu-site-content-updated'));
                     }
                     return error ? error.message : null;
                   }}
@@ -2874,6 +3075,7 @@ export default function AdminDashboardPage() {
                 msg={contentMsg}
                 onSave={saveContentRow}
                 onAddKey={addContentKey}
+                onRefreshContent={refreshContent}
               />
             )}
 
@@ -3101,6 +3303,8 @@ export default function AdminDashboardPage() {
             )}
           </>
         )}
+          </div>
+        </main>
       </div>
 
       {/* Tool edit modal */}
@@ -3108,7 +3312,7 @@ export default function AdminDashboardPage() {
         <ToolModal
           tool={editingTool}
           onClose={() => setShowToolModal(false)}
-          onSave={(saved) => {
+          onSave={async (saved) => {
             if (editingTool) {
               setTools((prev) => prev.map((t) => (t.id === saved.id ? saved : t)));
             } else {
@@ -3123,12 +3327,15 @@ export default function AdminDashboardPage() {
               const nextHome = hasCustomHome
                 ? Array.from(new Set([...(toolSettings.homeToolSlugs ?? []), saved.slug]))
                 : toolSettings.homeToolSlugs ?? null;
-              void saveToolSettings({
+              await saveToolSettings({
                 ...toolSettings,
                 deletedTools: nextDeleted,
                 homeToolSlugs: nextHome,
               });
+            } else {
+              window.dispatchEvent(new Event('edu-tool-settings-updated'));
             }
+            window.dispatchEvent(new Event('edu-site-content-updated'));
             setShowToolModal(false);
           }}
         />
@@ -3777,7 +3984,7 @@ const CONTENT_SECTIONS = [
   { key: 'photo_studio', labelEn: '4x6 Photo Studio', labelKm: 'ស្ទូឌីយោរូបថត 4x6' },
 ];
 
-function ContentCMSEditor({ content, contentSection, setContentSection, saving, msg, onSave, onAddKey }: {
+function ContentCMSEditor({ content, contentSection, setContentSection, saving, msg, onSave, onAddKey, onRefreshContent }: {
   content: Record<string, SiteContentRow>;
   contentSection: string;
   setContentSection: (s: string) => void;
@@ -3785,6 +3992,7 @@ function ContentCMSEditor({ content, contentSection, setContentSection, saving, 
   msg: string | null;
   onSave: (row: SiteContentRow, valueEn: string, valueKm: string) => void;
   onAddKey: (section: string, key: string, valueEn: string, valueKm: string) => Promise<boolean>;
+  onRefreshContent: () => void;
 }) {
   const { lang } = useLang();
   const [newKey, setNewKey] = useState('');
@@ -3852,8 +4060,14 @@ function ContentCMSEditor({ content, contentSection, setContentSection, saving, 
         ].map((s) => (
           <button
             key={s.key}
+            type="button"
+            data-testid={`cms-section-btn-${s.key}`}
             onClick={() => setContentSection(s.key)}
-            className={`badge shrink-0 whitespace-nowrap transition ${contentSection === s.key ? 'bg-brand-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-brand-100 dark:hover:bg-brand-900/40'}`}
+            className={`rounded-lg px-3 py-1.5 text-xs font-semibold shrink-0 whitespace-nowrap border ${
+              contentSection === s.key
+                ? 'bg-brand-600 text-white border-brand-600'
+                : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:border-brand-400 dark:hover:border-brand-600'
+            }`}
           >
             {lang === 'km' ? s.labelKm : s.labelEn}
           </button>
@@ -3916,11 +4130,19 @@ function ContentCMSEditor({ content, contentSection, setContentSection, saving, 
         </div>
       )}
 
+      {contentSection === 'pricing' && (
+        <AdminPricingPlansEditor
+          content={content}
+          lang={lang}
+          onSaved={onRefreshContent}
+        />
+      )}
+
       <div
         data-testid="admin-cms-scrollbox"
         className="max-h-[480px] overflow-y-auto pr-1 space-y-3"
       >
-        {sectionRows.length === 0 && (
+        {sectionRows.length === 0 && contentSection !== 'pricing' && (
           <div className="card p-6 text-center text-sm text-slate-500">
             {lang === 'km' ? 'មិនមានខ្លឹមសារសម្រាប់ផ្នែកនេះទេ។' : 'No content for this section.'}
           </div>

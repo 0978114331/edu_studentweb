@@ -467,19 +467,26 @@ export default function PhotoStudioPage() {
 
   useEffect(() => {
     let active = true;
-    supabase
-      .from('ai_tools')
-      .select('*')
-      .eq('slug', 'photo-studio')
-      .maybeSingle()
-      .then(({ data }) => {
-        if (!active) return;
-        if (data) {
-          setStudioTool(data as AITool);
-        }
-      });
+    const loadStudioTool = () => {
+      supabase
+        .from('ai_tools')
+        .select('*')
+        .eq('slug', 'photo-studio')
+        .maybeSingle()
+        .then(({ data }) => {
+          if (!active) return;
+          if (data) {
+            setStudioTool(data as AITool);
+          }
+        });
+    };
+    loadStudioTool();
+    window.addEventListener('edu-tool-settings-updated', loadStudioTool);
+    window.addEventListener('edu-site-content-updated', loadStudioTool);
     return () => {
       active = false;
+      window.removeEventListener('edu-tool-settings-updated', loadStudioTool);
+      window.removeEventListener('edu-site-content-updated', loadStudioTool);
     };
   }, []);
 
