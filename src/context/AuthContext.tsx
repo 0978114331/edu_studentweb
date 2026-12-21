@@ -27,6 +27,27 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
+function buildFallbackProfile(user: Session['user']): Profile {
+  const meta = (user.user_metadata as Record<string, unknown> | undefined) ?? {};
+  const fullName =
+    (typeof meta.full_name === 'string' && meta.full_name.trim()) ||
+    (typeof meta.name === 'string' && meta.name.trim()) ||
+    null;
+  const avatarUrl =
+    (typeof meta.avatar_url === 'string' && meta.avatar_url.trim()) ||
+    (typeof meta.picture === 'string' && meta.picture.trim()) ||
+    null;
+  return {
+    id: user.id,
+    email: user.email ?? null,
+    full_name: fullName,
+    avatar_url: avatarUrl,
+    plan: 'free',
+    role: 'user',
+    created_at: user.created_at || new Date().toISOString(),
+  };
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
@@ -35,15 +56,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     typeof window !== 'undefined' && window.location.hash.includes('type=recovery')
   );
 
-  async function loadProfile(userId: string) {
+  async function loadProfile(user: Session['user']) {
     const { data } = await supabase
       .from('profiles')
       .select('*')
-      .eq('id', userId)
+      .eq('id', user.id)
       .maybeSingle();
-    let loaded = data as Profile | null;
-    if (loaded && isSubscriptionExpired(loaded)) {
-      await supabase.from('profiles').update({ plan: 'free' }).eq('id', userId);
+    let loaded = (data as Profile | null) ?? buildFallbackProfile(user);
+    if (data && isSubscriptionExpired(loaded)) {
+      await supabase.from('profiles').update({ plan: 'free' }).eq('id', user.id);
       loaded = { ...loaded, plan: 'free' };
     }
     setProfile(loaded);
@@ -53,7 +74,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     supabase.auth.getSession().then(({ data }) => {
       setSession(data.session);
       if (data.session?.user) {
-        loadProfile(data.session.user.id).finally(() => setLoading(false));
+        setProfile((prev) =>
+          prev?.id === data.session!.user.id ? prev : buildFallbackProfile(data.session!.user)
+        );
+        loadProfile(data.session.user).finally(() => setLoading(false));
       } else {
         setLoading(false);
       }
@@ -65,7 +89,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       setSession(newSession);
       if (newSession?.user) {
-        loadProfile(newSession.user.id).finally(() => setLoading(false));
+        setProfile((prev) =>
+          prev?.id === newSession.user.id ? prev : buildFallbackProfile(newSession.user)
+        );
+        loadProfile(newSession.user).finally(() => setLoading(false));
       } else {
         setProfile(null);
         setLoading(false);
@@ -76,7 +103,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   async function refreshProfile() {
-    if (session?.user) await loadProfile(session.user.id);
+    if (session?.user) await loadProfile(session.user);
   }
 
   function clearPasswordRecovery() {

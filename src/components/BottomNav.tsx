@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link, useLocation } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   Home,
   Bot,
@@ -10,7 +10,6 @@ import {
   Shield,
   Wrench,
   CreditCard,
-  Languages,
   Sun,
   Moon,
   LogOut,
@@ -27,6 +26,7 @@ import { useTheme } from '@/context/ThemeContext';
 import { useLang } from '@/context/LanguageContext';
 import UserAvatar from '@/components/UserAvatar';
 import { PWAInstallButton } from '@/components/PWAControls';
+import { WavingFlagIcon } from '@/components/WavingFlagToggle';
 import { getEmailDisplayName } from '@/lib/userAvatar';
 import { isAdminRole, isTeacherOrAdmin } from '@/lib/rbac';
 import { translateRoleLabel } from '@/lib/i18nCatalog';
@@ -34,6 +34,7 @@ import { useToolPermissions } from '@/lib/useToolPermissions';
 
 export default function BottomNav() {
   const { pathname } = useLocation();
+  const navigate = useNavigate();
   const { session, profile, signOut } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const { lang, toggleLang, t } = useLang();
@@ -63,10 +64,11 @@ export default function BottomNav() {
       active: pathname === '/toolai' || pathname === '/tools',
     },
     {
-      to: '/courses',
-      label: t('nav.courses'),
-      icon: BookOpen,
-      active: pathname.startsWith('/courses'),
+      to: session ? '/dashboard' : '/login',
+      label: lang === 'km' ? 'គ្រប់គ្រង' : 'Manage',
+      icon: LayoutDashboard,
+      active: pathname.startsWith('/dashboard'),
+      featured: true,
     },
     {
       to: '/toolmore',
@@ -94,17 +96,27 @@ export default function BottomNav() {
                 className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition-colors ${
                   tab.active
                     ? 'text-brand-600 dark:text-brand-400'
-                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                    : tab.featured
+                      ? 'text-brand-600 dark:text-brand-300'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                 }`}
               >
                 <span
-                  className={`grid place-items-center w-9 h-6 rounded-full transition-colors ${
-                    tab.active ? 'bg-brand-500/12 dark:bg-brand-500/20' : ''
+                  className={`grid place-items-center transition-all ${
+                    tab.featured
+                      ? tab.active
+                        ? 'w-11 h-7 rounded-xl bg-gradient-to-r from-[#0088FF] to-brand-600 text-white shadow-sm shadow-[#0088FF]/30'
+                        : 'w-11 h-7 rounded-xl bg-gradient-to-r from-[#0088FF]/15 to-brand-500/15 ring-1 ring-[#0088FF]/30 text-[#0088FF] dark:text-sky-300'
+                      : `w-9 h-6 rounded-full ${tab.active ? 'bg-brand-500/12 dark:bg-brand-500/20' : ''}`
                   }`}
                 >
-                  <Icon className="w-[19px] h-[19px]" />
+                  <Icon className={tab.featured ? 'w-[18px] h-[18px]' : 'w-[19px] h-[19px]'} />
                 </span>
-                <span className="text-[10px] font-semibold leading-tight truncate max-w-[68px]">
+                <span
+                  className={`text-[10px] leading-tight truncate max-w-[68px] ${
+                    tab.featured ? 'font-bold' : 'font-semibold'
+                  }`}
+                >
                   {tab.label}
                 </span>
               </Link>
@@ -234,9 +246,10 @@ export default function BottomNav() {
                   ) : (
                     <button
                       type="button"
-                      onClick={() => {
-                        signOut();
+                      onClick={async () => {
                         setMenuOpen(false);
+                        navigate('/', { replace: true });
+                        await signOut();
                       }}
                       className="btn-outline !py-2.5 !px-3 text-xs"
                     >
@@ -268,6 +281,12 @@ export default function BottomNav() {
             )}
 
             <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-2xl border border-slate-200/80 dark:border-slate-800 overflow-hidden mb-4">
+              <SheetLink
+                to="/courses"
+                icon={BookOpen}
+                label={t('nav.courses')}
+                onSelect={() => setMenuOpen(false)}
+              />
               <SheetLink
                 to="/assistant"
                 icon={Bot}
@@ -303,9 +322,10 @@ export default function BottomNav() {
               {session && (isAdmin || isTeacher) && (
                 <button
                   type="button"
-                  onClick={() => {
-                    signOut();
+                  onClick={async () => {
                     setMenuOpen(false);
+                    navigate('/', { replace: true });
+                    await signOut();
                   }}
                   className="w-full min-h-[48px] px-4 flex items-center justify-between text-sm font-medium text-rose-600 dark:text-rose-400 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition"
                 >
@@ -327,8 +347,8 @@ export default function BottomNav() {
                 onClick={toggleLang}
                 className="btn-outline !py-2.5 text-xs"
               >
-                <Languages className="w-4 h-4" />
-                {lang === 'en' ? 'ភាសាខ្មែរ (KH)' : 'English (EN)'}
+                <WavingFlagIcon lang={lang} />
+                <span>{lang === 'en' ? 'English (EN)' : 'ភាសាខ្មែរ (KH)'}</span>
               </button>
               <button
                 type="button"

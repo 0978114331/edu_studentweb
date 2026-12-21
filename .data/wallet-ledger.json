@@ -9,36 +9,36 @@
       "language": "km",
       "theme": "dark",
       "notificationsEnabled": true,
-      "createdAt": "2026-12-20T17:12:27.302Z",
-      "updatedAt": "2026-12-20T17:12:27.303Z"
+      "createdAt": "2026-12-21T02:18:42.582Z",
+      "updatedAt": "2026-12-21T02:18:42.584Z"
     }
   },
   "transactions": [
     {
-      "id": "6c12fa0f-ee47-42ad-aea0-e3895e7a3477",
+      "id": "436e57c0-52b8-4476-be8e-814497bd7124",
       "userId": "user-micro",
       "type": "topup",
       "description": "Top up $0.10 (KHQR)",
       "creditDelta": 10,
       "amountUsd": 0.1,
-      "createdAt": "2026-12-20T17:12:27.303Z"
+      "createdAt": "2026-12-21T02:18:42.584Z"
     }
   ],
   "payments": [
     {
-      "id": "372d5210-a997-4636-be88-86a402415f1e",
+      "id": "dc3fb133-0a54-406b-aecf-9c4326b44212",
       "userId": "user-micro",
       "userName": "Student",
       "userEmail": "",
-      "uniquePaymentId": "EDUMXW3T86EF6DF0F",
-      "tranId": "EDUMXW3T86EF6DF0F",
+      "uniquePaymentId": "EDUMXWNBPQT473CAD",
+      "tranId": "EDUMXWNBPQT473CAD",
       "amountUsd": 0.01,
       "currency": "USD",
       "provider": "sandbox",
-      "qrString": "00020101021229450016abaakhppxxx@abaa01090179581070208ABA Bank52045999530384054040.015802KH5911SOPHEAK PHY6010Phnom Penh62320117EDUMXW3T86EF6DF0F0707EDU-WEB9934001317977867473020113179778734730263046417",
+      "qrString": "00020101021229450016abaakhppxxx@abaa01090179581070208ABA Bank52045999530384054040.015802KH5911SOPHEAK PHY6010Phnom Penh62320117EDUMXWNBPQT473CAD0707EDU-WEB993400131797819522581011317978201225816304DD86",
       "checkoutUrl": null,
-      "qrMd5": "0dce4a538b0ad553fb6141a4f21baa51",
-      "expiresAt": "2026-12-20T17:22:27.302Z",
+      "qrMd5": "d4474a5ac1c858b08690b5328a206e28",
+      "expiresAt": "2026-12-21T02:28:42.581Z",
       "gatewayRef": null,
       "gatewayConfigured": true,
       "missingEnvVars": [],
@@ -50,23 +50,23 @@
       "webhookPayload": {
         "rejectedReason": "amount_mismatch"
       },
-      "webhookVerifiedAt": "2026-12-20T17:12:27.303Z",
-      "createdAt": "2026-12-20T17:12:27.302Z"
+      "webhookVerifiedAt": "2026-12-21T02:18:42.583Z",
+      "createdAt": "2026-12-21T02:18:42.581Z"
     },
     {
-      "id": "262cb410-15f7-451a-bd83-c8bb6c7d5bcb",
+      "id": "601dbfa4-21fd-4d2c-9fa7-d18083f5d558",
       "userId": "user-micro",
       "userName": "Student",
       "userEmail": "",
-      "uniquePaymentId": "EDUMXW3T86E46B95D",
-      "tranId": "EDUMXW3T86E46B95D",
+      "uniquePaymentId": "EDUMXWNBPQU0624C9",
+      "tranId": "EDUMXWNBPQU0624C9",
       "amountUsd": 0.1,
       "currency": "USD",
       "provider": "sandbox",
-      "qrString": "00020101021229450016abaakhppxxx@abaa01090179581070208ABA Bank52045999530384054040.105802KH5911SOPHEAK PHY6010Phnom Penh62320117EDUMXW3T86E46B95D0707EDU-WEB993400131797786747303011317977873473036304DDDC",
+      "qrString": "00020101021229450016abaakhppxxx@abaa01090179581070208ABA Bank52045999530384054040.105802KH5911SOPHEAK PHY6010Phnom Penh62320117EDUMXWNBPQU0624C90707EDU-WEB9934001317978195225820113179782012258263041FB9",
       "checkoutUrl": null,
-      "qrMd5": "039a8ef799a4179b399f913076d2605b",
-      "expiresAt": "2026-12-20T17:22:27.303Z",
+      "qrMd5": "a985da929216372bce6b3384d3e77193",
+      "expiresAt": "2026-12-21T02:28:42.582Z",
       "gatewayRef": null,
       "gatewayConfigured": true,
       "missingEnvVars": [],
@@ -78,32 +78,32 @@
       "webhookPayload": {
         "status": "paid",
         "gateway_ref": null,
-        "received_at": "2026-12-20T17:12:27.303Z"
+        "received_at": "2026-12-21T02:18:42.584Z"
       },
-      "webhookVerifiedAt": "2026-12-20T17:12:27.303Z",
-      "createdAt": "2026-12-20T17:12:27.303Z"
+      "webhookVerifiedAt": "2026-12-21T02:18:42.584Z",
+      "createdAt": "2026-12-21T02:18:42.582Z"
     }
   ],
   "alerts": [
     {
-      "id": "250658ed-573e-45fb-a3d0-0e8fdadc5249",
+      "id": "21a34317-2c68-4dd3-94e5-c03c1d57d9e9",
       "type": "payment_success",
-      "paymentId": "EDUMXW3T86E46B95D",
+      "paymentId": "EDUMXWNBPQU0624C9",
       "userId": "user-micro",
       "userName": "Student",
       "message": "Student paid $0.10 (+10 Credit) via KHQR.",
       "isRead": false,
-      "createdAt": "2026-12-20T17:12:27.303Z"
+      "createdAt": "2026-12-21T02:18:42.584Z"
     },
     {
-      "id": "0a48bf14-24a0-4913-98dd-a9b40d3eb220",
+      "id": "d8d79826-2aac-448d-8bdc-09adcee2acee",
       "type": "payment_failed",
-      "paymentId": "EDUMXW3T86EF6DF0F",
+      "paymentId": "EDUMXWNBPQT473CAD",
       "userId": "user-micro",
       "userName": "Student",
-      "message": "Payment EDUMXW3T86EF6DF0F failed: gateway amount mismatch.",
+      "message": "Payment EDUMXWNBPQT473CAD failed: gateway amount mismatch.",
       "isRead": false,
-      "createdAt": "2026-12-20T17:12:27.303Z"
+      "createdAt": "2026-12-21T02:18:42.583Z"
     }
   ],
   "bankInfo": {

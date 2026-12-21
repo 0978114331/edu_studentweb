@@ -1,12 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link, useLocation } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   Sun,
   Moon,
   LayoutDashboard,
   LogOut,
   User,
-  Languages,
   Shield,
   ChevronDown,
   Camera,
@@ -21,6 +20,7 @@ import { useLang } from '@/context/LanguageContext';
 import { useEducation } from '@/context/EducationContext';
 import UserAvatar from '@/components/UserAvatar';
 import { PWAInstallButton } from '@/components/PWAControls';
+import { WavingFlagIcon } from '@/components/WavingFlagToggle';
 import { getEmailDisplayName } from '@/lib/userAvatar';
 import { isAdminRole, isTeacherOrAdmin } from '@/lib/rbac';
 import { translateRoleLabel } from '@/lib/i18nCatalog';
@@ -28,6 +28,7 @@ import { useToolPermissions } from '@/lib/useToolPermissions';
 
 export default function Navbar() {
   const { pathname } = useLocation();
+  const navigate = useNavigate();
   const { session, profile, signOut } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const { lang, toggleLang, t } = useLang();
@@ -134,10 +135,24 @@ export default function Navbar() {
             <PWAInstallButton compact />
           </div>
 
+          {session && (
+            <Link
+              to="/dashboard"
+              className={`hidden md:inline-flex items-center gap-1.5 px-2.5 lg:px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap shrink-0 transition border ${
+                pathname.startsWith('/dashboard')
+                  ? 'bg-brand-600 text-white border-brand-600 shadow-sm'
+                  : 'bg-brand-50 dark:bg-brand-950/40 text-brand-700 dark:text-brand-300 border-brand-200/80 dark:border-brand-800/70 hover:bg-brand-100 dark:hover:bg-brand-900/50'
+              }`}
+            >
+              <LayoutDashboard className="w-3.5 h-3.5" />
+              <span>{isKm ? 'ផ្ទាំងគ្រប់គ្រង' : 'Dashboard'}</span>
+            </Link>
+          )}
+
           {session && isAdmin && (
             <Link
               to="/admin"
-              className={`hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap shrink-0 transition border ${
+              className={`hidden md:inline-flex items-center gap-1.5 px-2.5 lg:px-3 py-1.5 rounded-full text-xs font-bold whitespace-nowrap shrink-0 transition border ${
                 pathname.startsWith('/admin')
                   ? 'bg-accent-600 text-white border-accent-600 shadow-sm'
                   : 'bg-accent-50 dark:bg-accent-950/40 text-accent-700 dark:text-accent-300 border-accent-200/80 dark:border-accent-800/70 hover:bg-accent-100 dark:hover:bg-accent-900/50'
@@ -151,12 +166,12 @@ export default function Navbar() {
           <button
             type="button"
             onClick={toggleLang}
-            className="btn-ghost !px-1.5 sm:!px-2 !py-1.5 sm:!py-2 min-h-[36px] sm:min-h-[38px] whitespace-nowrap shrink-0"
-            aria-label="Toggle language"
-            title={lang === 'en' ? 'ភាសាខ្មែរ' : 'English'}
+            className="btn-ghost !px-2 sm:!px-2.5 !py-1.5 sm:!py-2 min-h-[36px] sm:min-h-[38px] gap-1.5 whitespace-nowrap shrink-0"
+            aria-label={lang === 'en' ? 'ប្តូរទៅភាសាខ្មែរ' : 'Switch to English'}
+            title={lang === 'en' ? 'ប្តូរទៅភាសាខ្មែរ' : 'Switch to English'}
           >
-            <Languages className="w-4 h-4" />
-            <span className="text-[11px] sm:text-xs font-bold ml-0.5">{lang === 'en' ? 'EN' : 'KH'}</span>
+            <WavingFlagIcon lang={lang} />
+            <span className="text-[11px] sm:text-xs font-bold">{lang === 'en' ? 'EN' : 'KH'}</span>
           </button>
 
           <button
@@ -343,9 +358,10 @@ export default function Navbar() {
                     )}
                     <button
                       type="button"
-                      onClick={() => {
-                        signOut();
+                      onClick={async () => {
                         setProfileOpen(false);
+                        navigate('/', { replace: true });
+                        await signOut();
                       }}
                       className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition"
                     >

@@ -234,6 +234,52 @@ html {
   animation: eduPopoverEnter 0.24s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+@keyframes eduFlagWave {
+  0%, 100% {
+    transform: perspective(110px) rotateY(0deg) skewY(0deg) scaleX(1);
+  }
+  25% {
+    transform: perspective(110px) rotateY(10deg) skewY(-2.4deg) scaleX(0.97);
+  }
+  50% {
+    transform: perspective(110px) rotateY(-6deg) skewY(2.2deg) scaleX(1.01);
+  }
+  75% {
+    transform: perspective(110px) rotateY(8deg) skewY(-1.8deg) scaleX(0.98);
+  }
+}
+
+@keyframes eduFlagRipple {
+  0% {
+    transform: translate3d(-110%, 0, 0);
+  }
+  100% {
+    transform: translate3d(130%, 0, 0);
+  }
+}
+
+.edu-flag-cloth {
+  transform-origin: left center;
+  animation: eduFlagWave 2.4s ease-in-out infinite;
+  will-change: transform;
+}
+
+.edu-flag-sheen {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    105deg,
+    transparent 15%,
+    rgba(255, 255, 255, 0.32) 34%,
+    rgba(15, 23, 42, 0.16) 52%,
+    rgba(255, 255, 255, 0.24) 70%,
+    transparent 88%
+  );
+  animation: eduFlagRipple 2.4s ease-in-out infinite;
+  will-change: transform;
+}
+
 .no-scrollbar {
   -ms-overflow-style: none;
   scrollbar-width: none;

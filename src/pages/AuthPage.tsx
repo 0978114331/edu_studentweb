@@ -83,6 +83,19 @@ export default function AuthPage({ mode }: AuthShellProps) {
   );
   const canUseGoogleSignIn = Boolean(isSupabaseConfigured || hasValidGoogleClientId);
 
+  const gisCallbacksRef = useRef({
+    signInWithGoogleCredential,
+    navigate,
+    t,
+    isKm,
+  });
+  gisCallbacksRef.current = {
+    signInWithGoogleCredential,
+    navigate,
+    t,
+    isKm,
+  };
+
   useEffect(() => {
     if (passwordRecovery) {
       setView('recovery');
@@ -91,7 +104,7 @@ export default function AuthPage({ mode }: AuthShellProps) {
     }
   }, [passwordRecovery]);
 
-  // Direct Google Identity Services (shows App Name "EDU" directly instead of Supabase domain)
+  // Direct Google Identity Services (shows App Name directly instead of Supabase domain)
   useEffect(() => {
     if (!useDirectGoogleGis || view !== 'auth') {
       setGisReady(false);
@@ -101,28 +114,34 @@ export default function AuthPage({ mode }: AuthShellProps) {
     let cancelled = false;
     const mountGis = () => {
       if (cancelled || !window.google?.accounts?.id || !googleBtnHostRef.current) return;
+      const hostWidth = googleBtnHostRef.current.parentElement?.clientWidth || 360;
+      const buttonWidth = Math.min(400, Math.max(240, hostWidth));
+
       window.google.accounts.id.initialize({
         client_id: googleClientId,
         callback: async (response) => {
+          const { signInWithGoogleCredential: doGoogleCred, navigate: go, t: tr } =
+            gisCallbacksRef.current;
           if (!response.credential) {
-            setError(t('auth.googleError'));
+            setError(tr('auth.googleError'));
             return;
           }
           setError(null);
           setGoogleLoading(true);
-          const res = await signInWithGoogleCredential(response.credential);
+          const res = await doGoogleCred(response.credential);
+          if (cancelled) return;
           setGoogleLoading(false);
           if (res.error) {
             setError(res.error);
           } else {
-            navigate('/', { replace: true });
+            go('/', { replace: true });
           }
         },
         error_callback: () => {
           setGisFailed(true);
           setGisReady(false);
           setError(
-            isKm
+            gisCallbacksRef.current.isKm
               ? 'ការចូល Google ផ្ទាល់មិនអនុញ្ញាតលើអាសយដ្ឋាននេះទេ។ សូមចុចប៊ូតុង Google ខាងក្រោមដើម្បីចូលបន្ត។'
               : 'Direct Google popup is not authorized for this origin. Please use the Google sign-in button below.'
           );
@@ -133,7 +152,7 @@ export default function AuthPage({ mode }: AuthShellProps) {
       window.google.accounts.id.renderButton(googleBtnHostRef.current, {
         theme: theme === 'dark' ? 'filled_black' : 'outline',
         size: 'large',
-        width: googleBtnHostRef.current.offsetWidth || 360,
+        width: buttonWidth,
         text: 'continue_with',
         shape: 'rectangular',
       });
@@ -168,7 +187,7 @@ export default function AuthPage({ mode }: AuthShellProps) {
       cancelled = true;
       script.removeEventListener('load', mountGis);
     };
-  }, [useDirectGoogleGis, googleClientId, view, navigate, signInWithGoogleCredential, t, isKm, theme]);
+  }, [useDirectGoogleGis, googleClientId, view, theme]);
 
   function switchAuthTab(nextMode: 'login' | 'signup') {
     setError(null);
@@ -632,7 +651,7 @@ export default function AuthPage({ mode }: AuthShellProps) {
                 {useDirectGoogleGis && (
                   <div
                     ref={googleBtnHostRef}
-                    className={`w-full flex justify-center ${gisReady ? 'min-h-[44px]' : 'hidden'}`}
+                    className={`w-full flex justify-center min-h-[44px] ${gisReady ? '' : 'sr-only'}`}
                   />
                 )}
 

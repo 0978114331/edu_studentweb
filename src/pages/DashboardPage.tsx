@@ -15,7 +15,6 @@ import {
   GraduationCap,
   Home,
   Image as ImageIcon,
-  Languages,
   Loader2,
   Lock,
   LogOut,
@@ -65,6 +64,7 @@ import EverydayToolDialog, {
 import InvoiceModal from '@/components/InvoiceModal';
 import KhqrPaymentModal from '@/components/KhqrPaymentModal';
 import BankReceivingCard from '@/components/BankReceivingCard';
+import { WavingFlagIcon } from '@/components/WavingFlagToggle';
 
 type DashboardTab = 'topup' | 'account' | 'free' | 'pro' | 'settings';
 
@@ -383,21 +383,23 @@ export default function DashboardPage() {
     [activeKhqrPayment, dict.topup.verifiedSuccess, loadWallet, showToast]
   );
 
-  if (loading) {
+  if (loading || signingOut) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-50 dark:bg-[#0B1220]">
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 dark:bg-slate-950">
         <Loader2 className="h-8 w-8 animate-spin text-[#0088FF]" />
       </div>
     );
   }
 
-  if (!session || !profile) {
+  if (!session) {
     return <Navigate to="/login" replace />;
   }
 
-  const isAdmin = isAdminRole(profile.role);
-  const isTeacher = isTeacherOrAdmin(profile.role);
-  const isProPlan = profile.plan === 'pro' || isAdmin;
+  const effectiveRole = profile?.role ?? 'user';
+  const effectivePlan = profile?.plan ?? 'free';
+  const isAdmin = isAdminRole(effectiveRole);
+  const isTeacher = isTeacherOrAdmin(effectiveRole);
+  const isProPlan = effectivePlan === 'pro' || isAdmin;
   const displayedName = accountName || derivedAccountName;
 
   async function handleToggleLanguage() {
@@ -617,12 +619,12 @@ export default function DashboardPage() {
 
   async function handleConfirmSignOut() {
     setSigningOut(true);
+    setSignOutModalOpen(false);
     try {
+      navigate('/', { replace: true });
       await signOut();
-      navigate('/login', { replace: true });
     } finally {
       setSigningOut(false);
-      setSignOutModalOpen(false);
     }
   }
 
@@ -832,10 +834,10 @@ export default function DashboardPage() {
               type="button"
               onClick={handleToggleLanguage}
               aria-label={dict.header.toggleLanguage}
-              className="inline-flex h-9 items-center gap-1 rounded-full border border-slate-200 bg-slate-100 px-2.5 text-xs font-bold text-slate-700 transition hover:border-[#0088FF]/50 focus:outline-none focus:ring-2 focus:ring-[#0088FF]/50 dark:border-slate-700 dark:bg-[#111A2E] dark:text-slate-200"
+              className="inline-flex h-9 items-center gap-1.5 rounded-full border border-slate-200 bg-slate-100 px-2.5 text-xs font-bold text-slate-700 transition hover:border-[#0088FF]/50 focus:outline-none focus:ring-2 focus:ring-[#0088FF]/50 dark:border-slate-700 dark:bg-[#111A2E] dark:text-slate-200"
             >
-              <Languages className="h-3.5 w-3.5 shrink-0 text-[#0088FF]" />
-              <span>{lang === 'km' ? dict.header.switchToEn : dict.header.switchToKm}</span>
+              <WavingFlagIcon lang={lang} />
+              <span>{lang === 'km' ? 'KH' : 'EN'}</span>
             </button>
 
             {/* Instant Theme Toggle */}
@@ -1553,9 +1555,10 @@ export default function DashboardPage() {
                   <button
                     type="button"
                     onClick={handleToggleLanguage}
-                    className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-2 text-sm font-semibold text-slate-800 transition hover:border-[#0088FF] dark:border-slate-700 dark:bg-[#0B1220] dark:text-slate-100"
+                    className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2 text-sm font-semibold text-slate-800 transition hover:border-[#0088FF] dark:border-slate-700 dark:bg-[#0B1220] dark:text-slate-100"
                   >
-                    {dict.settings.languageSwitch}
+                    <WavingFlagIcon lang={lang} />
+                    <span>{lang === 'km' ? 'ភាសាខ្មែរ (KH)' : 'English (EN)'}</span>
                   </button>
                 </div>
               </div>

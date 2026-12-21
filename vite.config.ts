@@ -13,6 +13,7 @@ export default defineConfig({
         'favicon.ico',
         'favicon-16x16.png',
         'favicon-32x32.png',
+        'favicon-48x48.png',
         'apple-touch-icon.png',
         'pwa-192x192.png',
         'pwa-512x512.png',
@@ -20,7 +21,7 @@ export default defineConfig({
       ],
       manifest: {
         id: '/',
-        name: 'EDU — AI-Powered Learning Platform',
+        name: 'EDUCATION',
         short_name: 'EDU',
         description: 'Learn Smarter. Grow Further. All-in-one AI learning platform for students and teachers.',
         theme_color: '#2475F5',
