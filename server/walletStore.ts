@@ -347,12 +347,77 @@ function getEffectiveWebhookSecret(): string {
   return EPHEMERAL_PREVIEW_WEBHOOK_SECRET;
 }
 
-function getSupabaseServiceEnv(): { url: string; serviceKey: string } | null {
-  const url = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '')
+function isLikelySupabaseAnonKey(key: string): boolean {
+  const clean = key.trim();
+  if (!clean) return false;
+  const anonEnv = (process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || '').trim();
+  if (anonEnv && clean === anonEnv) return true;
+  const parts = clean.split('.');
+  if (parts.length === 3) {
+    try {
+      const payloadJson = Buffer.from(parts[1], 'base64url').toString('utf8');
+      const payload = JSON.parse(payloadJson) as { role?: string };
+      if (String(payload?.role || '').toLowerCase() === 'anon') return true;
+    } catch {
+      // Not a JWT (e.g. sb_secret_... key format)
+    }
+  }
+  return false;
+}
+
+export function validateSupabaseServiceConfig(): {
+  configured: boolean;
+  urlPresent: boolean;
+  serviceKeyPresent: boolean;
+  isAnonKey: boolean;
+  missingVars: string[];
+  error: string | null;
+} {
+  const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '')
     .trim()
     .replace(/\/+$/, '');
   const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
-  if (!url || !serviceKey) return null;
+  const missingVars: string[] = [];
+  if (!url) missingVars.push('SUPABASE_URL');
+  if (!serviceKey) missingVars.push('SUPABASE_SERVICE_ROLE_KEY');
+  if (missingVars.length > 0) {
+    return {
+      configured: false,
+      urlPresent: Boolean(url),
+      serviceKeyPresent: Boolean(serviceKey),
+      isAnonKey: false,
+      missingVars,
+      error: `Missing Supabase server configuration: ${missingVars.join(', ')}.`,
+    };
+  }
+  if (isLikelySupabaseAnonKey(serviceKey)) {
+    return {
+      configured: false,
+      urlPresent: true,
+      serviceKeyPresent: true,
+      isAnonKey: true,
+      missingVars: ['SUPABASE_SERVICE_ROLE_KEY'],
+      error:
+        'SUPABASE_SERVICE_ROLE_KEY appears to be the public anon key, not the service_role key. Server writes to public.payments require the service_role key to bypass RLS.',
+    };
+  }
+  return {
+    configured: true,
+    urlPresent: true,
+    serviceKeyPresent: true,
+    isAnonKey: false,
+    missingVars: [],
+    error: null,
+  };
+}
+
+function getSupabaseServiceEnv(): { url: string; serviceKey: string } | null {
+  const status = validateSupabaseServiceConfig();
+  if (!status.configured) return null;
+  const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '')
+    .trim()
+    .replace(/\/+$/, '');
+  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
   return { url, serviceKey };
 }
 
@@ -523,7 +588,8 @@ async function findPaidConflictInSupabase(params: {
   const supa = getSupabaseServiceEnv();
   if (!supa) return false;
   const filters: string[] = [];
-  if (params.qrMd5) filters.push(`qr_md5.eq.${encodeURIComponent(params.qrMd5)}`);
+  const normalizedMd5 = params.qrMd5 ? params.qrMd5.trim().toLowerCase() : '';
+  if (normalizedMd5) filters.push(`qr_md5.eq.${encodeURIComponent(normalizedMd5)}`);
   if (params.gatewayRef) filters.push(`gateway_ref.eq.${encodeURIComponent(params.gatewayRef)}`);
   if (filters.length === 0) return false;
 
@@ -606,7 +672,7 @@ export async function findStoredPaymentSnapshot(identifier: {
   md5?: string | null;
 }): Promise<PaymentRecord | null> {
   const cleanTranId = String(identifier.tranId || '').trim();
-  const cleanMd5 = String(identifier.md5 || '').trim();
+  const cleanMd5 = String(identifier.md5 || '').trim().toLowerCase();
   if (!cleanTranId && !cleanMd5) return null;
 
   const store = loadLedger();
@@ -1783,13 +1849,61 @@ export async function createPendingPayment(params: {
       createdAt: now,
     };
 
-    const mirrorRes = await mirrorPaymentToSupabase(payment);
-    if (!mirrorRes.ok) {
+    const supaStatus = validateSupabaseServiceConfig();
+    const requireSupabase =
+      Boolean(process.env.VERCEL) ||
+      process.env.NODE_ENV === 'production' ||
+      isLiveGatewayConfigured();
+    if (supaStatus.isAnonKey) {
+      console.error(
+        JSON.stringify({
+          scope: 'payment_initiate',
+          tranId,
+          code: 'SUPABASE_INVALID_SERVICE_KEY',
+          error: supaStatus.error,
+        })
+      );
       return {
         ok: false,
-        status: 503,
+        status: 500,
+        code: 'SUPABASE_INVALID_SERVICE_KEY',
+        error: supaStatus.error || 'SUPABASE_SERVICE_ROLE_KEY must be the service_role key.',
+      };
+    }
+    if (!supaStatus.configured && requireSupabase) {
+      console.error(
+        JSON.stringify({
+          scope: 'payment_initiate',
+          tranId,
+          code: 'SUPABASE_NOT_CONFIGURED',
+          missingVars: supaStatus.missingVars,
+        })
+      );
+      return {
+        ok: false,
+        status: 500,
+        code: 'SUPABASE_NOT_CONFIGURED',
+        error:
+          supaStatus.error ||
+          'Database is not configured for payment creation. Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY on the server.',
+      };
+    }
+
+    const mirrorRes = await mirrorPaymentToSupabase(payment);
+    if (!mirrorRes.ok) {
+      console.error(
+        JSON.stringify({
+          scope: 'payment_initiate',
+          tranId,
+          code: 'DATABASE_PERSIST_FAILED',
+          error: mirrorRes.error ?? 'write_failed',
+        })
+      );
+      return {
+        ok: false,
+        status: 500,
         code: 'DATABASE_PERSIST_FAILED',
-        error: `Unable to save payment record to database (${mirrorRes.error || 'write failed'}). Please verify Supabase migrations and SUPABASE_SERVICE_ROLE_KEY.`,
+        error: `Unable to save payment record to database (${mirrorRes.error || 'write failed'}). Verify Supabase migrations and SUPABASE_SERVICE_ROLE_KEY.`,
       };
     }
 
@@ -2568,7 +2682,7 @@ export async function getPaymentStatusForOwner(params: {
   md5?: string;
 }): Promise<WebhookProcessResult> {
   const cleanTranId = String(params.tranId || '').trim();
-  const cleanMd5 = String(params.md5 || '').trim();
+  const cleanMd5 = String(params.md5 || '').trim().toLowerCase();
   let store = loadLedger();
   let payment =
     (cleanTranId ? findPaymentById(store, cleanTranId) : undefined) ||
@@ -2586,8 +2700,8 @@ export async function getPaymentStatusForOwner(params: {
       ok: false,
       status: 404,
       code: 'PAYMENT_NOT_FOUND',
-      diagnosticCode: 'NOT_FOUND',
-      message: 'Payment record not found.',
+      diagnosticCode: 'RECORD_NOT_FOUND',
+      message: 'Payment record not found in server database.',
     };
   }
   if (payment.userId !== params.userId) {

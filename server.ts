@@ -72,6 +72,7 @@ import {
   updateBankReceivingInfo,
   updateUserPreferences,
   consumeProToolAtomically,
+  validateSupabaseServiceConfig,
   verifyAndSettlePayment,
   verifySandboxPaymentForOwner,
 } from './server/walletStore.ts';
@@ -2109,6 +2110,19 @@ async function startServer() {
 
   httpServer.listen(port, '0.0.0.0', () => {
     console.log(`EDU server listening on http://0.0.0.0:${port}`);
+    const supaCheck = validateSupabaseServiceConfig();
+    if (!supaCheck.configured) {
+      console.warn(
+        JSON.stringify({
+          scope: 'startup_check',
+          service: 'supabase',
+          configured: false,
+          isAnonKey: supaCheck.isAnonKey,
+          missingVars: supaCheck.missingVars,
+          message: supaCheck.error,
+        })
+      );
+    }
     startPayWayReconciliationWorker();
   });
 }
