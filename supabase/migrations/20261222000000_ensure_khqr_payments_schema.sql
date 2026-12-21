@@ -1,8 +1,69 @@
--- Idempotent additive migration ensuring public.payments matches KHQR create/status endpoints
--- and public.settle_payment_atomic is locked down to service_role with lowercase MD5 + 23505 handling.
--- Safe to run multiple times; does NOT drop, truncate, or reset existing data.
+-- Complete idempotent additive migration for EDU KHQR / Bakong / PayWay payments.
+-- Creates or repairs public.profiles wallet columns, public.transactions, public.payments,
+-- public.admin_alerts, public.payment_webhook_logs, and public.settle_payment_atomic.
+-- Safe to run multiple times in Supabase Dashboard -> SQL Editor; never drops or resets data.
 
--- 1. Ensure public.payments table exists with the exact columns used by server/walletStore.ts
+-- 1. Ensure public.profiles exists with wallet & preference columns (additive)
+ALTER TABLE public.profiles
+  ADD COLUMN IF NOT EXISTS full_name text,
+  ADD COLUMN IF NOT EXISTS role text NOT NULL DEFAULT 'user',
+  ADD COLUMN IF NOT EXISTS credit integer NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS balance numeric(12,2) NOT NULL DEFAULT 0.00,
+  ADD COLUMN IF NOT EXISTS language text NOT NULL DEFAULT 'km',
+  ADD COLUMN IF NOT EXISTS theme text NOT NULL DEFAULT 'dark',
+  ADD COLUMN IF NOT EXISTS notifications_enabled boolean NOT NULL DEFAULT true;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'profiles_language_check'
+  ) THEN
+    ALTER TABLE public.profiles
+      ADD CONSTRAINT profiles_language_check CHECK (language IN ('km', 'en'));
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'profiles_theme_check'
+  ) THEN
+    ALTER TABLE public.profiles
+      ADD CONSTRAINT profiles_theme_check CHECK (theme IN ('dark', 'light'));
+  END IF;
+END $$;
+
+-- 2. Credit transactions ledger
+CREATE TABLE IF NOT EXISTS public.transactions (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  type text NOT NULL CHECK (type IN ('topup', 'tool_use', 'admin_adjust')),
+  description text NOT NULL,
+  credit_delta integer NOT NULL,
+  amount_usd numeric(12,2),
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_transactions_user_created
+  ON public.transactions (user_id, created_at DESC);
+
+ALTER TABLE public.transactions ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Users can view own transactions" ON public.transactions;
+CREATE POLICY "Users can view own transactions"
+  ON public.transactions FOR SELECT
+  TO authenticated
+  USING (auth.uid() = user_id);
+
+DROP POLICY IF EXISTS "Admins can view all transactions" ON public.transactions;
+CREATE POLICY "Admins can view all transactions"
+  ON public.transactions FOR SELECT
+  TO authenticated
+  USING (
+    EXISTS (
+      SELECT 1 FROM public.profiles p
+      WHERE p.id = auth.uid() AND p.role = 'admin'
+    )
+  );
+
+-- 3. Payments table matching create-KHQR, check-status, and webhook endpoints
 CREATE TABLE IF NOT EXISTS public.payments (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
@@ -24,7 +85,6 @@ CREATE TABLE IF NOT EXISTS public.payments (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
--- 2. Add any missing columns on older databases without altering existing data
 ALTER TABLE public.payments
   ADD COLUMN IF NOT EXISTS tran_id text,
   ADD COLUMN IF NOT EXISTS currency text NOT NULL DEFAULT 'USD',
@@ -38,7 +98,6 @@ ALTER TABLE public.payments
   ADD COLUMN IF NOT EXISTS webhook_verified_at timestamptz,
   ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now();
 
--- 3. Backfill tran_id and normalize existing qr_md5 hashes to lowercase
 UPDATE public.payments
 SET tran_id = unique_payment_id
 WHERE tran_id IS NULL OR BTRIM(tran_id) = '';
@@ -47,7 +106,6 @@ UPDATE public.payments
 SET qr_md5 = LOWER(BTRIM(qr_md5))
 WHERE qr_md5 IS NOT NULL AND qr_md5 <> LOWER(BTRIM(qr_md5));
 
--- 4. Ensure indexes & idempotency constraints exist
 CREATE INDEX IF NOT EXISTS idx_payments_user_created
   ON public.payments (user_id, created_at DESC);
 
@@ -76,7 +134,6 @@ BEGIN
   END IF;
 END $$;
 
--- 5. RLS: read-only for owner/admin; server inserts/updates require SUPABASE_SERVICE_ROLE_KEY
 ALTER TABLE public.payments ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Users can view own payments" ON public.payments;
@@ -96,7 +153,79 @@ CREATE POLICY "Admins can view all payments"
     )
   );
 
--- 6. Atomic idempotent settlement RPC (handles 23505 unique_violation, exact cent matching, lowercase MD5)
+-- 4. Admin alerts table
+CREATE TABLE IF NOT EXISTS public.admin_alerts (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  type text NOT NULL CHECK (type IN ('payment_success', 'payment_failed', 'webhook_duplicate')),
+  payment_id text NOT NULL,
+  user_id uuid REFERENCES auth.users(id) ON DELETE SET NULL,
+  message text NOT NULL,
+  is_read boolean NOT NULL DEFAULT false,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_admin_alerts_created
+  ON public.admin_alerts (created_at DESC);
+
+ALTER TABLE public.admin_alerts ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Admins can view admin alerts" ON public.admin_alerts;
+CREATE POLICY "Admins can view admin alerts"
+  ON public.admin_alerts FOR SELECT
+  TO authenticated
+  USING (
+    EXISTS (
+      SELECT 1 FROM public.profiles p
+      WHERE p.id = auth.uid() AND p.role = 'admin'
+    )
+  );
+
+DROP POLICY IF EXISTS "Admins can update admin alerts" ON public.admin_alerts;
+CREATE POLICY "Admins can update admin alerts"
+  ON public.admin_alerts FOR UPDATE
+  TO authenticated
+  USING (
+    EXISTS (
+      SELECT 1 FROM public.profiles p
+      WHERE p.id = auth.uid() AND p.role = 'admin'
+    )
+  );
+
+-- 5. Payment webhook audit logs table
+CREATE TABLE IF NOT EXISTS public.payment_webhook_logs (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  provider text NOT NULL DEFAULT 'payway',
+  tran_id text,
+  event_type text NOT NULL DEFAULT 'webhook',
+  signature_valid boolean,
+  outcome text NOT NULL DEFAULT 'received',
+  http_status integer,
+  sanitized_payload jsonb,
+  error_message text,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_payment_webhook_logs_created
+  ON public.payment_webhook_logs (created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_payment_webhook_logs_tran_id_created
+  ON public.payment_webhook_logs (tran_id, created_at DESC)
+  WHERE tran_id IS NOT NULL;
+
+ALTER TABLE public.payment_webhook_logs ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Admins can view payment webhook logs" ON public.payment_webhook_logs;
+CREATE POLICY "Admins can view payment webhook logs"
+  ON public.payment_webhook_logs FOR SELECT
+  TO authenticated
+  USING (
+    EXISTS (
+      SELECT 1 FROM public.profiles p
+      WHERE p.id = auth.uid() AND p.role = 'admin'
+    )
+  );
+
+-- 6. Atomic idempotent payment settlement RPC (server service_role only)
 CREATE OR REPLACE FUNCTION public.settle_payment_atomic(
   p_tran_id text,
   p_verified_status text,
@@ -276,9 +405,8 @@ BEGIN
 END;
 $$;
 
--- Restrict atomic settlement RPC strictly to server-side service_role
 REVOKE ALL ON FUNCTION public.settle_payment_atomic(text, text, numeric, text, text, jsonb, integer) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.settle_payment_atomic(text, text, numeric, text, text, jsonb, integer) TO service_role;
 
--- Refresh PostgREST schema cache so newly added columns/functions are visible immediately
+-- Refresh PostgREST schema cache immediately
 NOTIFY pgrst, 'reload schema';
