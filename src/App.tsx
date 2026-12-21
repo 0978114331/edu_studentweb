@@ -29,6 +29,8 @@ import PricingPage from '@/pages/PricingPage';
 import AuthPage from '@/pages/AuthPage';
 import DashboardPage from '@/pages/DashboardPage';
 import AdminDashboardPage from '@/pages/AdminDashboardPage';
+import AnalyticsPage from '@/pages/AnalyticsPage';
+import TelegramBotPage from '@/pages/TelegramBotPage';
 
 function ScrollToTop() {
   const { pathname, search, hash } = useLocation();
@@ -53,7 +55,10 @@ function AppShell() {
   const { session } = useAuth();
   const isWorkspaceRoute = pathname === '/assistant' || pathname.startsWith('/tools/');
   const isDashboardRoute = pathname === '/dashboard' || pathname.startsWith('/dashboard/');
+  const isAnalyticsRoute = pathname === '/analytics' || pathname.startsWith('/analytics/');
+  const isTelegramRoute = pathname === '/telegram-bot' || pathname.startsWith('/telegram-bot/');
   const isAdminRoute = pathname === '/admin' || pathname.startsWith('/admin/');
+  const hideGlobalNavbar = isDashboardRoute || isAnalyticsRoute;
 
   useEffect(() => {
     if (!session || pathname === '/login' || pathname === '/signup') return;
@@ -71,11 +76,11 @@ function AppShell() {
   return (
     <div className="min-h-screen flex flex-col">
       <ScrollToTop />
-      {!isDashboardRoute && !isAdminRoute && <PullToRefresh />}
-      {!isDashboardRoute && <Navbar />}
+      {!hideGlobalNavbar && !isAdminRoute && <PullToRefresh />}
+      {!hideGlobalNavbar && <Navbar />}
       <main
         className={`flex-1 flex flex-col ${
-          !isDashboardRoute && !isWorkspaceRoute ? 'pt-[env(safe-area-inset-top,0px)]' : ''
+          !hideGlobalNavbar && !isWorkspaceRoute ? 'pt-[env(safe-area-inset-top,0px)]' : ''
         }`}
       >
         <Routes>
@@ -97,11 +102,13 @@ function AppShell() {
           <Route path="/login" element={<AuthPage mode="login" />} />
           <Route path="/signup" element={<AuthPage mode="signup" />} />
           <Route path="/dashboard" element={<DashboardPage />} />
+          <Route path="/analytics" element={<AnalyticsPage />} />
+          <Route path="/telegram-bot" element={<TelegramBotPage />} />
           <Route path="/admin" element={<AdminDashboardPage />} />
         </Routes>
       </main>
-      {!isWorkspaceRoute && !isDashboardRoute && !isAdminRoute && <Footer />}
-      {!isDashboardRoute && <FloatingAiTutor />}
+      {!isWorkspaceRoute && !hideGlobalNavbar && !isAdminRoute && !isTelegramRoute && <Footer />}
+      {!hideGlobalNavbar && !isTelegramRoute && <FloatingAiTutor />}
       <BottomNav />
       <PWAConnectivityAndUpdate />
     </div>

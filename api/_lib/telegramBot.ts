@@ -1,0 +1,463 @@
+export type TelegramMenuActionType = 'reply' | 'link' | 'ai_prompt';
+
+export interface TelegramMenuButton {
+  id: string;
+  emoji: string;
+  labelKm: string;
+  labelEn: string;
+  callbackData: string;
+  actionType: TelegramMenuActionType;
+  replyTextKm: string;
+  replyTextEn: string;
+  linkPath?: string;
+}
+
+export interface TelegramAutoReplyRule {
+  id: string;
+  keyword: string;
+  matchMode: 'contains' | 'exact';
+  replyKm: string;
+  replyEn: string;
+  attachMainMenu: boolean;
+}
+
+export interface TelegramBotConfig {
+  enabled: boolean;
+  botName: string;
+  botUsername: string;
+  defaultLang: 'km' | 'en';
+  welcomeMessageKm: string;
+  welcomeMessageEn: string;
+  aiFallbackEnabled: boolean;
+  menuColumns: 1 | 2;
+  menuButtons: TelegramMenuButton[];
+  autoReplies: TelegramAutoReplyRule[];
+  updatedAt: string;
+}
+
+export interface TelegramInlineButton {
+  text: string;
+  callback_data?: string;
+  url?: string;
+  internalPath?: string;
+}
+
+export interface TelegramBuiltReply {
+  text: string;
+  inlineKeyboard: TelegramInlineButton[][];
+  matchedType: 'welcome' | 'menu' | 'rule' | 'ai_fallback' | 'default';
+  matchedLabel?: string;
+  shouldCallAi?: boolean;
+}
+
+export const DEFAULT_TELEGRAM_BOT_CONFIG: TelegramBotConfig = {
+  enabled: true,
+  botName: 'EDU Assistant Bot',
+  botUsername: 'edu_studentweb_bot',
+  defaultLang: 'km',
+  welcomeMessageKm:
+    'សួស្តី! សូមស្វាគមន៍មកកាន់ EDU Assistant Bot 🎓\nសូមជ្រើសរើសម៉ឺនុយខាងក្រោម ឬវាយសំណួររបស់អ្នកមកកាន់ខ្ញុំ៖',
+  welcomeMessageEn:
+    'Welcome to EDU Assistant Bot 🎓\nChoose a menu option below or send me your study question anytime:',
+  aiFallbackEnabled: true,
+  menuColumns: 2,
+  menuButtons: [
+    {
+      id: 'btn_courses',
+      emoji: '📚',
+      labelKm: 'មេរៀនសិក្សា',
+      labelEn: 'Courses',
+      callbackData: 'menu_courses',
+      actionType: 'reply',
+      replyTextKm:
+        '📚 មេរៀនសិក្សារបស់ EDU គ្របដណ្តប់ គណិតវិទ្យា អង់គ្លេស កូដ និងជំនាញឌីជីថល។\nចូលទៅកាន់ទំព័រមេរៀនដើម្បីចាប់ផ្តើមរៀនឥឡូវនេះ!',
+      replyTextEn:
+        '📚 Explore EDU interactive courses across Math, English, Coding, and Digital Skills.',
+      linkPath: '/courses',
+    },
+    {
+      id: 'btn_toolai',
+      emoji: '🤖',
+      labelKm: 'ឧបករណ៍ AI',
+      labelEn: 'AI Tools',
+      callbackData: 'menu_toolai',
+      actionType: 'reply',
+      replyTextKm:
+        '🤖 ប្រព័ន្ធ EDU មានឧបករណ៍ AI ជំនួយការសិក្សា ១៦+ ប្រភេទ (សរសេរអត្ថបទ បកប្រែខ្មែរ-អង់គ្លេស ដោះស្រាយលំហាត់ និងថតរូប AI)។',
+      replyTextEn:
+        '🤖 Access 16+ EDU AI tools for essays, Khmer-English translation, step-by-step math solving, and Photo Studio.',
+      linkPath: '/toolai',
+    },
+    {
+      id: 'btn_pricing',
+      emoji: '💳',
+      labelKm: 'គម្រោង & Credit',
+      labelEn: 'Plans & Credit',
+      callbackData: 'menu_pricing',
+      actionType: 'reply',
+      replyTextKm:
+        '💳 គម្រោង Pro និងការបញ្ចូល Credit អាចទូទាត់រហ័សតាម ABA Pay, KHQR, Wing ឬ Visa ($1.00 = 100 Credit)។',
+      replyTextEn:
+        '💳 Upgrade to Pro or top up Credits quickly via ABA Pay, KHQR, Wing, or Visa ($1.00 = 100 Credits).',
+      linkPath: '/pricing',
+    },
+    {
+      id: 'btn_analysis',
+      emoji: '📊',
+      labelKm: 'វិភាគការប្រើប្រាស់',
+      labelEn: 'Analytics',
+      callbackData: 'menu_analysis',
+      actionType: 'reply',
+      replyTextKm:
+        '📊 ពិនិត្យមើលរបាយការណ៍ប្រើប្រាស់ Credit សរុប និងឧបករណ៍ AI របស់អ្នកក្នុងទំព័រ Analysis។',
+      replyTextEn:
+        '📊 Track your real-time credit usage, spend telemetry, and AI tool activity in EDU Analytics.',
+      linkPath: '/analytics',
+    },
+    {
+      id: 'btn_tutor',
+      emoji: '✨',
+      labelKm: 'សួរ AI Tutor',
+      labelEn: 'Ask AI Tutor',
+      callbackData: 'menu_tutor',
+      actionType: 'ai_prompt',
+      replyTextKm:
+        '✨ សូមផ្ញើសំណួរមេរៀន ឬលំហាត់របស់អ្នកមកឥឡូវនេះ — ប្រព័ន្ធ AI Tutor នឹងជួយឆ្លើយតបភ្លាមៗ!',
+      replyTextEn:
+        '✨ Send your study question or homework prompt now — AI Tutor is ready to help!',
+      linkPath: '/assistant',
+    },
+    {
+      id: 'btn_support',
+      emoji: '📞',
+      labelKm: 'ទំនាក់ទំនង Admin',
+      labelEn: 'Contact Support',
+      callbackData: 'menu_support',
+      actionType: 'reply',
+      replyTextKm:
+        '📞 ត្រូវការជំនួយបញ្ចូល Credit ឬប្រើប្រាស់គណនី? សូមផ្ញើសារ ឬអ៊ីមែលមកក្រុមការងារ EDU ផ្ទាល់។',
+      replyTextEn:
+        '📞 Need help with Credits or your account? Send a message here or reach out to the EDU team.',
+    },
+  ],
+  autoReplies: [
+    {
+      id: 'rule_price',
+      keyword: 'តម្លៃ',
+      matchMode: 'contains',
+      replyKm:
+        '💎 អត្រាបញ្ចូល Credit គឺ $1.00 = 100 Credit។ អ្នកអាចពិនិត្យកញ្ចប់គម្រោង Pro នៅទំព័រ Pricing បាន។',
+      replyEn: '💎 Standard rate is $1.00 = 100 Credits. Check the Pricing page for Pro plans.',
+      attachMainMenu: true,
+    },
+    {
+      id: 'rule_credit',
+      keyword: 'credit',
+      matchMode: 'contains',
+      replyKm:
+        '🪙 អ្នកអាចបញ្ចូល Credit តាម KHQR / ABA Pay / Wing និងតាមដានប្រវត្តិ Credit ក្នុង Dashboard របស់អ្នក។',
+      replyEn:
+        '🪙 You can top up Credits via KHQR, ABA Pay, or Wing and track every transaction in your Dashboard.',
+      attachMainMenu: true,
+    },
+    {
+      id: 'rule_help',
+      keyword: 'ជំនួយ',
+      matchMode: 'contains',
+      replyKm:
+        '🙋‍♂️ សូមចុចលើប៊ូតុងម៉ឺនុយខាងក្រោមដើម្បីបើកមេរៀន ឧបករណ៍ AI ឬទាក់ទងក្រុមការងារ EDU។',
+      replyEn:
+        '🙋‍♂️ Use the menu buttons below to browse courses, launch AI tools, or contact EDU support.',
+      attachMainMenu: true,
+    },
+  ],
+  updatedAt: '2026-12-21T00:00:00.000Z',
+};
+
+function sanitizeString(value: unknown, fallback: string, maxLen: number): string {
+  if (typeof value !== 'string') return fallback;
+  const trimmed = value.trim();
+  if (!trimmed) return fallback;
+  return trimmed.slice(0, maxLen);
+}
+
+export function sanitizeBotLinkPath(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    return trimmed.slice(0, 160);
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString().slice(0, 260);
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function sanitizeCallbackData(value: unknown, fallbackIndex: number): string {
+  const raw = typeof value === 'string' ? value.trim() : '';
+  const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48);
+  return cleaned || `menu_item_${fallbackIndex + 1}`;
+}
+
+export function normalizeTelegramBotConfig(input: unknown): TelegramBotConfig {
+  const raw = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+  const defaults = DEFAULT_TELEGRAM_BOT_CONFIG;
+
+  const rawButtons = Array.isArray(raw.menuButtons) ? raw.menuButtons : defaults.menuButtons;
+  const seenCallbacks = new Set<string>();
+  const menuButtons: TelegramMenuButton[] = rawButtons
+    .slice(0, 12)
+    .map((item, idx) => {
+      const row = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+      let callbackData = sanitizeCallbackData(row.callbackData, idx);
+      while (seenCallbacks.has(callbackData)) {
+        callbackData = `${callbackData.slice(0, 40)}_${idx}`;
+      }
+      seenCallbacks.add(callbackData);
+      const actionType: TelegramMenuActionType =
+        row.actionType === 'link' || row.actionType === 'ai_prompt' ? row.actionType : 'reply';
+
+      return {
+        id: sanitizeString(row.id, `btn_${idx + 1}`, 48),
+        emoji: sanitizeString(row.emoji, '📌', 8),
+        labelKm: sanitizeString(row.labelKm, `ម៉ឺនុយ ${idx + 1}`, 40),
+        labelEn: sanitizeString(row.labelEn, `Menu ${idx + 1}`, 40),
+        callbackData,
+        actionType,
+        replyTextKm: sanitizeString(row.replyTextKm, 'សូមអរគុណសម្រាប់ការជ្រើសរើសម៉ឺនុយនេះ។', 600),
+        replyTextEn: sanitizeString(row.replyTextEn, 'Thank you for choosing this menu option.', 600),
+        linkPath: sanitizeBotLinkPath(row.linkPath),
+      };
+    });
+
+  const rawRules = Array.isArray(raw.autoReplies) ? raw.autoReplies : defaults.autoReplies;
+  const autoReplies: TelegramAutoReplyRule[] = rawRules
+    .slice(0, 20)
+    .map((item, idx) => {
+      const row = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+      return {
+        id: sanitizeString(row.id, `rule_${idx + 1}`, 48),
+        keyword: sanitizeString(row.keyword, `keyword_${idx + 1}`, 60),
+        matchMode: row.matchMode === 'exact' ? 'exact' : 'contains',
+        replyKm: sanitizeString(row.replyKm, 'សូមអរគុណសម្រាប់សាររបស់អ្នក។', 600),
+        replyEn: sanitizeString(row.replyEn, 'Thank you for your message.', 600),
+        attachMainMenu: row.attachMainMenu !== false,
+      };
+    });
+
+  return {
+    enabled: raw.enabled !== false,
+    botName: sanitizeString(raw.botName, defaults.botName, 60),
+    botUsername: sanitizeString(raw.botUsername, defaults.botUsername, 48).replace(/^@/, ''),
+    defaultLang: raw.defaultLang === 'en' ? 'en' : 'km',
+    welcomeMessageKm: sanitizeString(raw.welcomeMessageKm, defaults.welcomeMessageKm, 800),
+    welcomeMessageEn: sanitizeString(raw.welcomeMessageEn, defaults.welcomeMessageEn, 800),
+    aiFallbackEnabled: raw.aiFallbackEnabled !== false,
+    menuColumns: raw.menuColumns === 1 ? 1 : 2,
+    menuButtons: menuButtons.length > 0 ? menuButtons : defaults.menuButtons,
+    autoReplies,
+    updatedAt:
+      typeof raw.updatedAt === 'string' && raw.updatedAt.trim()
+        ? raw.updatedAt.trim()
+        : new Date().toISOString(),
+  };
+}
+
+export function resolveTelegramAbsoluteUrl(linkPath: string | undefined, baseUrl?: string): string | undefined {
+  if (!linkPath) return undefined;
+  if (linkPath.startsWith('https://') || linkPath.startsWith('http://')) {
+    return linkPath;
+  }
+  if (!baseUrl) return undefined;
+  try {
+    const cleanBase = baseUrl.replace(/\/+$/, '');
+    const parsed = new URL(`${cleanBase}${linkPath}`);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+export function buildTelegramMainMenuKeyboard(
+  config: TelegramBotConfig,
+  options?: { baseUrl?: string; lang?: 'km' | 'en' }
+): TelegramInlineButton[][] {
+  const lang = options?.lang ?? config.defaultLang;
+  const cols = config.menuColumns === 1 ? 1 : 2;
+  const buttons: TelegramInlineButton[] = config.menuButtons.map((btn) => {
+    const label = `${btn.emoji ? `${btn.emoji} ` : ''}${lang === 'km' ? btn.labelKm : btn.labelEn}`.trim();
+    if (btn.actionType === 'link') {
+      const resolvedUrl = resolveTelegramAbsoluteUrl(btn.linkPath, options?.baseUrl);
+      if (resolvedUrl) {
+        return {
+          text: label,
+          url: resolvedUrl,
+          internalPath: btn.linkPath,
+        };
+      }
+      if (btn.linkPath) {
+        return {
+          text: label,
+          callback_data: btn.callbackData,
+          internalPath: btn.linkPath,
+        };
+      }
+    }
+    return {
+      text: label,
+      callback_data: btn.callbackData,
+      internalPath: btn.linkPath,
+    };
+  });
+
+  const rows: TelegramInlineButton[][] = [];
+  for (let i = 0; i < buttons.length; i += cols) {
+    rows.push(buttons.slice(i, i + cols));
+  }
+  return rows;
+}
+
+export function buildTelegramReplyPayload(
+  rawConfig: TelegramBotConfig,
+  options: {
+    text?: string;
+    callbackData?: string;
+    baseUrl?: string;
+    lang?: 'km' | 'en';
+  }
+): TelegramBuiltReply {
+  const config = normalizeTelegramBotConfig(rawConfig);
+  const lang = options.lang ?? config.defaultLang;
+  const callbackData = (options.callbackData || '').trim();
+  const text = (options.text || '').trim();
+  const lowerText = text.toLowerCase();
+  const mainKeyboard = buildTelegramMainMenuKeyboard(config, {
+    baseUrl: options.baseUrl,
+    lang,
+  });
+
+  const homeRow: TelegramInlineButton[] = [
+    {
+      text: lang === 'km' ? '🏠 ម៉ឺនុយដើម' : '🏠 Main Menu',
+      callback_data: 'menu_home',
+    },
+  ];
+
+  // 1. Handle callback queries from inline buttons
+  if (callbackData) {
+    if (callbackData === 'menu_home') {
+      return {
+        text: lang === 'km' ? config.welcomeMessageKm : config.welcomeMessageEn,
+        inlineKeyboard: mainKeyboard,
+        matchedType: 'welcome',
+      };
+    }
+
+    const btn = config.menuButtons.find((item) => item.callbackData === callbackData);
+    if (btn) {
+      const replyBody = lang === 'km' ? btn.replyTextKm : btn.replyTextEn;
+      const urlBtn: TelegramInlineButton[] = [];
+      const absUrl = resolveTelegramAbsoluteUrl(btn.linkPath, options.baseUrl);
+      if (btn.linkPath && absUrl) {
+        urlBtn.push({
+          text: lang === 'km' ? '🔗 បើកក្នុង EDU Website' : '🔗 Open on EDU',
+          url: absUrl,
+          internalPath: btn.linkPath,
+        });
+      } else if (btn.linkPath) {
+        urlBtn.push({
+          text: lang === 'km' ? `🔗 បើក ${btn.linkPath}` : `🔗 Open ${btn.linkPath}`,
+          internalPath: btn.linkPath,
+          callback_data: 'menu_home',
+        });
+      }
+      return {
+        text: replyBody,
+        inlineKeyboard: urlBtn.length > 0 ? [urlBtn, homeRow] : [homeRow],
+        matchedType: 'menu',
+        matchedLabel: lang === 'km' ? btn.labelKm : btn.labelEn,
+        shouldCallAi: btn.actionType === 'ai_prompt',
+      };
+    }
+  }
+
+  // 2. Handle /start, /menu, or greeting commands
+  if (
+    !text ||
+    lowerText === '/start' ||
+    lowerText.startsWith('/start ') ||
+    lowerText === '/menu' ||
+    lowerText === 'menu' ||
+    text === 'ម៉ឺនុយ'
+  ) {
+    return {
+      text: lang === 'km' ? config.welcomeMessageKm : config.welcomeMessageEn,
+      inlineKeyboard: mainKeyboard,
+      matchedType: 'welcome',
+    };
+  }
+
+  // 3. Handle /help command
+  if (lowerText === '/help' || lowerText === 'help') {
+    const commandLines = config.menuButtons
+      .map((b) => `• ${b.emoji} ${lang === 'km' ? b.labelKm : b.labelEn}`)
+      .join('\n');
+    return {
+      text:
+        lang === 'km'
+          ? `📌 មុខងារ និងបញ្ជីម៉ឺនុយរបស់ ${config.botName}៖\n${commandLines}`
+          : `📌 ${config.botName} available menu commands:\n${commandLines}`,
+      inlineKeyboard: mainKeyboard,
+      matchedType: 'welcome',
+    };
+  }
+
+  // 4. Handle menu button label clicked or typed directly
+  const labelMatchedBtn = config.menuButtons.find((btn) => {
+    const lKm = btn.labelKm.toLowerCase();
+    const lEn = btn.labelEn.toLowerCase();
+    return lowerText === lKm || lowerText === lEn || lowerText === `/${btn.callbackData.replace(/^menu_/, '')}`;
+  });
+  if (labelMatchedBtn) {
+    return buildTelegramReplyPayload(config, {
+      callbackData: labelMatchedBtn.callbackData,
+      baseUrl: options.baseUrl,
+      lang,
+    });
+  }
+
+  // 5. Handle custom auto-reply keyword rules
+  const matchedRule = config.autoReplies.find((rule) => {
+    const kw = rule.keyword.trim().toLowerCase();
+    if (!kw) return false;
+    return rule.matchMode === 'exact' ? lowerText === kw : lowerText.includes(kw);
+  });
+  if (matchedRule) {
+    return {
+      text: lang === 'km' ? matchedRule.replyKm : matchedRule.replyEn,
+      inlineKeyboard: matchedRule.attachMainMenu ? mainKeyboard : [homeRow],
+      matchedType: 'rule',
+      matchedLabel: matchedRule.keyword,
+    };
+  }
+
+  // 6. AI fallback flag or helpful default response with menu
+  return {
+    text:
+      lang === 'km'
+        ? `🤖 ខ្ញុំបានទទួលសារ៖ "${text.slice(0, 120)}"\nសូមជ្រើសរើសម៉ឺនុយខាងក្រោមដើម្បីទទួលបានព័ត៌មានរហ័ស ឬបន្តសន្ទនាជាមួយ AI Tutor។`
+        : `🤖 Received: "${text.slice(0, 120)}"\nSelect an option from the menu below or continue chatting with AI Tutor.`,
+    inlineKeyboard: mainKeyboard,
+    matchedType: config.aiFallbackEnabled ? 'ai_fallback' : 'default',
+    shouldCallAi: config.aiFallbackEnabled,
+  };
+}

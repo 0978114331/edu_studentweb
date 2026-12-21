@@ -98,6 +98,17 @@ import {
   cleanBilingualTranscript,
   detectTranscriptLanguage,
 } from './src/lib/transcriptClean.ts';
+import {
+  buildTelegramReplyPayload,
+  normalizeTelegramBotConfig,
+} from './src/lib/telegramBot.ts';
+import {
+  getSafeTelegramBotSnapshot,
+  processTelegramWebhookUpdate,
+  saveTelegramBotSettings,
+  syncTelegramCommandsAndWebhook,
+  verifyTelegramWebhookSecretHeader,
+} from './server/telegramBotStore.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1771,6 +1782,161 @@ async function startServer() {
 
   app.post('/api/admin/bank-info', handleSaveBankInfo);
   app.patch('/api/admin/bank-info', handleSaveBankInfo);
+
+  // ---------------------------------------------------------------------------
+  // Telegram Bot Configuration, Menu Builder, Simulator & Live Webhook
+  // ---------------------------------------------------------------------------
+
+  app.get('/api/telegram/config', async (req, res) => {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    const snapshot = getSafeTelegramBotSnapshot();
+    if (!auth.ok) {
+      res.json({
+        ok: true,
+        canEditServer: false,
+        config: snapshot.config,
+        tokenConfigured: snapshot.tokenConfigured,
+        webhookSecretConfigured: snapshot.webhookSecretConfigured,
+        tokenPreview: null,
+        recentLogs: [],
+      });
+      return;
+    }
+    res.json({
+      ok: true,
+      canEditServer: true,
+      ...snapshot,
+    });
+  });
+
+  app.post('/api/telegram/config', async (req, res) => {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(auth.status).json({
+        ok: false,
+        code: auth.status === 401 ? 'UNAUTHORIZED' : 'FORBIDDEN',
+        error: auth.error,
+      });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const saved = saveTelegramBotSettings({
+      config: body.config,
+      botToken: typeof body.botToken === 'string' ? body.botToken : undefined,
+      clearBotToken: body.clearBotToken === true,
+      webhookSecret: typeof body.webhookSecret === 'string' ? body.webhookSecret : undefined,
+      clearWebhookSecret: body.clearWebhookSecret === true,
+    });
+    res.json({ ok: true, canEditServer: true, ...saved });
+  });
+
+  app.post('/api/telegram/sync-commands', async (req, res) => {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(auth.status).json({
+        ok: false,
+        code: auth.status === 401 ? 'UNAUTHORIZED' : 'FORBIDDEN',
+        error: auth.error,
+      });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const webhookUrl = typeof body.webhookUrl === 'string' ? body.webhookUrl.trim() : undefined;
+    const syncResult = await syncTelegramCommandsAndWebhook({ webhookUrl });
+    res.status(syncResult.ok ? 200 : 400).json(syncResult);
+  });
+
+  app.post('/api/telegram/test', async (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const snapshot = getSafeTelegramBotSnapshot();
+    const effectiveConfig = body.config ? normalizeTelegramBotConfig(body.config) : snapshot.config;
+    const text = typeof body.text === 'string' ? body.text : undefined;
+    const callbackData = typeof body.callbackData === 'string' ? body.callbackData : undefined;
+    const lang = body.lang === 'en' ? 'en' : body.lang === 'km' ? 'km' : effectiveConfig.defaultLang;
+    const baseUrl = (process.env.APP_URL || '').trim() || undefined;
+
+    const reply = buildTelegramReplyPayload(effectiveConfig, {
+      text,
+      callbackData,
+      baseUrl,
+      lang,
+    });
+
+    if (reply.shouldCallAi && text && !callbackData) {
+      try {
+        const settings = await getAuthoritativeAdminSettings();
+        const available: CollabEngine[] = [];
+        if (settings.enabledEngines.gemini && isGeminiConfigured()) available.push('gemini');
+        if (settings.enabledEngines.openai && isOpenAiConfigured()) available.push('openai');
+        if (settings.enabledEngines.anthropic && isAnthropicConfigured()) available.push('anthropic');
+        if (available.length > 0) {
+          const aiText = await runResilientTextEngines({
+            engines: available,
+            prompt: `You are ${effectiveConfig.botName}, a concise, friendly EDU Telegram study assistant. Reply in ${lang === 'km' ? 'Khmer' : 'English'} (under 120 words).\n\nStudent message: ${text}`,
+            systemInstruction:
+              'Answer clearly and concisely like a helpful Telegram educational bot.',
+            timeoutMs: 12000,
+            callEngine: async (engine, p, sys) => {
+              if (engine === 'gemini') return runToolPrompt('telegram-bot', p, sys);
+              if (engine === 'openai') return runOpenAiPrompt(p, sys);
+              return runAnthropicPrompt(p, sys);
+            },
+          });
+          if (aiText && aiText.trim()) {
+            reply.text = aiText.trim();
+          }
+        }
+      } catch {
+        // Keep clean fallback text
+      }
+    }
+
+    res.json({ ok: true, reply });
+  });
+
+  app.post('/api/telegram/webhook', async (req, res) => {
+    if (!verifyTelegramWebhookSecretHeader(req.headers['x-telegram-bot-api-secret-token'])) {
+      res.status(401).json({ ok: false, code: 'INVALID_TELEGRAM_SECRET', error: 'Invalid webhook secret.' });
+      return;
+    }
+    const update = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const baseUrl = (process.env.APP_URL || '').trim() || undefined;
+    const outcome = await processTelegramWebhookUpdate(update, {
+      baseUrl,
+      aiResponder: async (promptText) => {
+        const settings = await getAuthoritativeAdminSettings();
+        const available: CollabEngine[] = [];
+        if (settings.enabledEngines.gemini && isGeminiConfigured()) available.push('gemini');
+        if (settings.enabledEngines.openai && isOpenAiConfigured()) available.push('openai');
+        if (settings.enabledEngines.anthropic && isAnthropicConfigured()) available.push('anthropic');
+        if (available.length === 0) return null;
+        return runResilientTextEngines({
+          engines: available,
+          prompt: `You are EDU Assistant Telegram Bot. Answer this student clearly in their language (under 140 words):\n\n${promptText}`,
+          systemInstruction: 'Concise, polite EDU Assistant Telegram Bot.',
+          timeoutMs: 10000,
+          callEngine: async (engine, p, sys) => {
+            if (engine === 'gemini') return runToolPrompt('telegram-bot', p, sys);
+            if (engine === 'openai') return runOpenAiPrompt(p, sys);
+            return runAnthropicPrompt(p, sys);
+          },
+        });
+      },
+    });
+    res.json(outcome);
+  });
 
   const httpServer = createServer(app);
   const liveWss = new WebSocketServer({ noServer: true });

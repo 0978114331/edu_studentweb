@@ -1,0 +1,167 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Link, Navigate, useNavigate } from 'react-router-dom';
+import { ArrowLeft, Loader2, Moon, Sun } from 'lucide-react';
+import { useAuth } from '@/context/AuthContext';
+import { useLang } from '@/context/LanguageContext';
+import { useTheme } from '@/context/ThemeContext';
+import DashboardAnalyticsView, {
+  type SystemHealthSummary,
+} from '@/components/DashboardAnalyticsView';
+import UserAvatar from '@/components/UserAvatar';
+import { WavingFlagIcon } from '@/components/WavingFlagToggle';
+import { getEmailDisplayName } from '@/lib/userAvatar';
+import {
+  fetchWalletMe,
+  type PendingPayment,
+  type WalletTransaction,
+} from '@/lib/walletApi';
+
+export default function AnalyticsPage() {
+  const { session, profile, loading } = useAuth();
+  const { lang, toggleLang } = useLang();
+  const { theme, toggleTheme } = useTheme();
+  const navigate = useNavigate();
+
+  const isKm = lang === 'km';
+  const userEmail = session?.user?.email ?? '';
+  const userMetadata =
+    (session?.user?.user_metadata as Record<string, unknown> | undefined) ?? null;
+  const fallbackFullName =
+    profile?.full_name ||
+    (typeof userMetadata?.full_name === 'string' ? userMetadata.full_name : null);
+  const displayedName = getEmailDisplayName(userEmail || null, fallbackFullName);
+  const isProPlan = profile?.plan === 'pro';
+
+  const [balanceUsd, setBalanceUsd] = useState(0);
+  const [credit, setCredit] = useState(0);
+  const [creditPerUsd, setCreditPerUsd] = useState(100);
+  const [transactions, setTransactions] = useState<WalletTransaction[]>([]);
+  const [pendingPayments, setPendingPayments] = useState<PendingPayment[]>([]);
+  const [health, setHealth] = useState<SystemHealthSummary | null>(null);
+  const [walletLoading, setWalletLoading] = useState(true);
+
+  const loadTelemetry = useCallback(async () => {
+    if (!session) return;
+    setWalletLoading(true);
+    try {
+      const [walletData, healthResp] = await Promise.all([
+        fetchWalletMe({
+          page: 1,
+          pageSize: 100,
+          accountName: displayedName,
+          email: userEmail,
+          bearerToken: session.access_token,
+        }),
+        fetch('/api/health').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+      ]);
+
+      setBalanceUsd(Number(walletData.balance) || 0);
+      setCredit(Number(walletData.credit) || 0);
+      setCreditPerUsd(Number(walletData.creditPerUsd) || 100);
+      setTransactions(Array.isArray(walletData.transactions) ? walletData.transactions : []);
+      setPendingPayments(Array.isArray(walletData.pendingPayments) ? walletData.pendingPayments : []);
+      if (healthResp && typeof healthResp === 'object') {
+        setHealth(healthResp as SystemHealthSummary);
+      }
+    } catch {
+      // keep existing state cleanly on transient failures
+    } finally {
+      setWalletLoading(false);
+    }
+  }, [session, displayedName, userEmail]);
+
+  useEffect(() => {
+    loadTelemetry();
+  }, [loadTelemetry]);
+
+  if (loading) {
+    return (
+      <div className="grid min-h-screen place-items-center bg-[#F8FAFC] dark:bg-[#171717]">
+        <Loader2 className="h-8 w-8 animate-spin text-[#0088FF]" />
+      </div>
+    );
+  }
+
+  if (!session) {
+    return <Navigate to="/login?redirect=%2Fanalytics" replace />;
+  }
+
+  return (
+    <div
+      data-testid="standalone-analytics-page"
+      className="min-h-screen bg-[#F8FAFC] font-sans text-slate-900 dark:bg-[#171717] dark:text-zinc-100"
+    >
+      {/* Dedicated Minimal Standalone Analytics Header (separate from Dashboard tab buttons) */}
+      <header className="sticky top-0 z-40 pwa-safe-top border-b border-slate-200/80 bg-white/95 backdrop-blur-md dark:border-white/[0.08] dark:bg-[#171717]/95">
+        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-3 px-4 sm:px-6">
+          <div className="flex items-center gap-3 min-w-0">
+            <Link
+              to="/dashboard"
+              data-testid="analytics-back-dashboard-btn"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200/80 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 dark:border-white/[0.1] dark:bg-[#1E1E1E] dark:text-zinc-200 dark:hover:bg-[#262626]"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>{isKm ? 'ត្រឡប់ទៅផ្ទាំងគ្រប់គ្រង' : 'Back to project'}</span>
+            </Link>
+          </div>
+
+          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label={isKm ? 'ប្តូរពន្លឺ' : 'Toggle theme'}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-600 transition hover:bg-slate-100 dark:text-zinc-300 dark:hover:bg-white/[0.06]"
+            >
+              {theme === 'dark' ? (
+                <Sun className="h-4 w-4 text-amber-400" />
+              ) : (
+                <Moon className="h-4 w-4" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleLang}
+              aria-label={isKm ? 'ប្តូរភាសា' : 'Toggle language'}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-xs font-bold text-slate-700 transition hover:bg-slate-100 dark:text-zinc-200 dark:hover:bg-white/[0.06]"
+            >
+              <WavingFlagIcon lang={lang} />
+              <span>{lang === 'km' ? 'KH' : 'EN'}</span>
+            </button>
+
+            <Link
+              to="/dashboard"
+              className="hidden sm:inline-flex items-center gap-2 rounded-lg px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:text-zinc-200 dark:hover:bg-white/[0.06]"
+            >
+              <UserAvatar
+                email={userEmail || null}
+                fullName={displayedName}
+                profileAvatarUrl={profile?.avatar_url}
+                userMetadata={userMetadata}
+                size="xs"
+              />
+              <span className="max-w-[110px] truncate">{displayedName}</span>
+            </Link>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-6xl px-4 pt-6 pb-24 sm:px-6 lg:px-8 md:pb-12">
+        <DashboardAnalyticsView
+          isKm={isKm}
+          isProPlan={isProPlan}
+          balanceUsd={balanceUsd}
+          credit={credit}
+          creditPerUsd={creditPerUsd}
+          transactions={transactions}
+          pendingPayments={pendingPayments}
+          loading={walletLoading}
+          health={health}
+          onRefresh={loadTelemetry}
+          onOpenTopUp={() => navigate('/dashboard?tab=topup')}
+          onOpenProTools={() => navigate('/dashboard?tab=pro')}
+        />
+      </main>
+    </div>
+  );
+}

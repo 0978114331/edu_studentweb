@@ -38,6 +38,17 @@ import {
   logWebhookEvent,
   setNoCacheHeaders,
 } from './_lib/webhookService';
+import {
+  buildTelegramReplyPayload,
+  normalizeTelegramBotConfig,
+} from './_lib/telegramBot';
+import {
+  getSafeTelegramBotSnapshot,
+  processTelegramWebhookUpdate,
+  saveTelegramBotSettings,
+  syncTelegramCommandsAndWebhook,
+  verifyTelegramWebhookSecretHeader,
+} from './_lib/telegramBotStore';
 
 const app = express();
 
@@ -749,6 +760,109 @@ async function handleSaveBankInfo(req: express.Request, res: express.Response) {
 
 app.post('/api/admin/bank-info', handleSaveBankInfo);
 app.patch('/api/admin/bank-info', handleSaveBankInfo);
+
+// ---------------------------------------------------------------------------
+// Telegram Bot Configuration, Sync, Simulator & Webhook (Vercel)
+// ---------------------------------------------------------------------------
+
+app.get('/api/telegram/config', async (req, res) => {
+  const auth = await isCallerAuthorizedAdmin(req.headers);
+  const snapshot = getSafeTelegramBotSnapshot();
+  if (!auth.ok) {
+    res.json({
+      ok: true,
+      canEditServer: false,
+      config: snapshot.config,
+      tokenConfigured: snapshot.tokenConfigured,
+      webhookSecretConfigured: snapshot.webhookSecretConfigured,
+      tokenPreview: null,
+      recentLogs: [],
+    });
+    return;
+  }
+  res.json({
+    ok: true,
+    canEditServer: true,
+    ...snapshot,
+  });
+});
+
+app.post('/api/telegram/config', async (req, res) => {
+  const auth = await isCallerAuthorizedAdmin(req.headers);
+  if (!auth.ok) {
+    res.status(auth.status).json({
+      ok: false,
+      code: auth.status === 401 ? 'UNAUTHORIZED' : 'FORBIDDEN',
+      error: auth.error,
+    });
+    return;
+  }
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+    string,
+    unknown
+  >;
+  const saved = saveTelegramBotSettings({
+    config: body.config,
+    botToken: typeof body.botToken === 'string' ? body.botToken : undefined,
+    clearBotToken: body.clearBotToken === true,
+    webhookSecret: typeof body.webhookSecret === 'string' ? body.webhookSecret : undefined,
+    clearWebhookSecret: body.clearWebhookSecret === true,
+  });
+  res.json({ ok: true, canEditServer: true, ...saved });
+});
+
+app.post('/api/telegram/sync-commands', async (req, res) => {
+  const auth = await isCallerAuthorizedAdmin(req.headers);
+  if (!auth.ok) {
+    res.status(auth.status).json({
+      ok: false,
+      code: auth.status === 401 ? 'UNAUTHORIZED' : 'FORBIDDEN',
+      error: auth.error,
+    });
+    return;
+  }
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+    string,
+    unknown
+  >;
+  const webhookUrl = typeof body.webhookUrl === 'string' ? body.webhookUrl.trim() : undefined;
+  const syncResult = await syncTelegramCommandsAndWebhook({ webhookUrl });
+  res.status(syncResult.ok ? 200 : 400).json(syncResult);
+});
+
+app.post('/api/telegram/test', async (req, res) => {
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+    string,
+    unknown
+  >;
+  const snapshot = getSafeTelegramBotSnapshot();
+  const effectiveConfig = body.config ? normalizeTelegramBotConfig(body.config) : snapshot.config;
+  const text = typeof body.text === 'string' ? body.text : undefined;
+  const callbackData = typeof body.callbackData === 'string' ? body.callbackData : undefined;
+  const lang = body.lang === 'en' ? 'en' : body.lang === 'km' ? 'km' : effectiveConfig.defaultLang;
+  const baseUrl = (process.env.APP_URL || '').trim() || undefined;
+  const reply = buildTelegramReplyPayload(effectiveConfig, {
+    text,
+    callbackData,
+    baseUrl,
+    lang,
+  });
+  res.json({ ok: true, reply });
+});
+
+app.post('/api/telegram/webhook', async (req, res) => {
+  if (!verifyTelegramWebhookSecretHeader(req.headers['x-telegram-bot-api-secret-token'])) {
+    res.status(401).json({ ok: false, code: 'INVALID_TELEGRAM_SECRET', error: 'Invalid webhook secret.' });
+    return;
+  }
+  const update = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+    string,
+    unknown
+  >;
+  const baseUrl = (process.env.APP_URL || '').trim() || undefined;
+  const outcome = await processTelegramWebhookUpdate(update, { baseUrl });
+  res.json(outcome);
+});
 
 // Scoped JSON-only 404 handler for unknown /api/* routes (never returns HTML)
 app.use('/api', (req, res) => {

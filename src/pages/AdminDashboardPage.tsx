@@ -174,6 +174,7 @@ export default function AdminDashboardPage() {
     }
   });
   const [codeInput, setCodeInput] = useState('');
+  const [showCodeInput, setShowCodeInput] = useState(false);
   const [codeError, setCodeError] = useState<string | null>(null);
   const [codeVerifying, setCodeVerifying] = useState(false);
 
@@ -438,9 +439,13 @@ export default function AdminDashboardPage() {
   if (!codeVerified) {
     return (
       <div className="px-4 pt-20 pb-24 min-h-screen flex items-center justify-center">
-        <div className="card p-8 max-w-md w-full">
-          <div className="grid place-items-center w-14 h-14 rounded-2xl bg-gradient-to-br from-accent-500 to-brand-500 text-white mx-auto mb-4">
-            <Shield className="w-7 h-7" />
+        <div data-testid="admin-code-gate" className="card p-8 max-w-md w-full">
+          <div className="grid place-items-center w-16 h-16 rounded-2xl bg-slate-100/90 dark:bg-white/[0.06] border border-slate-200/80 dark:border-white/[0.08] p-2.5 mx-auto mb-4 shadow-sm">
+            <img
+              src="/assets/aistudio/c27be6ea-8cd8-4d42-82c5-7d46549d0957_0d84879e.png"
+              alt="EDUCATION"
+              className="w-full h-full object-contain"
+            />
           </div>
           <h2 className="text-xl font-bold text-center">{t('admin.code.title')}</h2>
           <p className="text-sm text-slate-500 dark:text-slate-400 text-center mt-1">{t('admin.code.desc')}</p>
@@ -464,14 +469,45 @@ export default function AdminDashboardPage() {
             }}
             className="mt-6 space-y-4"
           >
-            <input
-              required
-              value={codeInput}
-              onChange={(e) => setCodeInput(e.target.value)}
-              placeholder={t('admin.code.placeholder')}
-              className="input text-center font-mono"
-              autoFocus
-            />
+            <div className="relative">
+              <input
+                required
+                type={showCodeInput ? 'text' : 'password'}
+                autoComplete="current-password"
+                data-testid="admin-code-input"
+                value={codeInput}
+                onChange={(e) => setCodeInput(e.target.value)}
+                placeholder={t('admin.code.placeholder')}
+                className="input text-center font-mono px-11"
+                autoFocus
+              />
+              <button
+                type="button"
+                data-testid="admin-code-toggle-btn"
+                onClick={() => setShowCodeInput((prev) => !prev)}
+                aria-label={
+                  showCodeInput
+                    ? lang === 'km'
+                      ? 'លាក់លេខកូដ'
+                      : 'Hide code'
+                    : lang === 'km'
+                      ? 'បង្ហាញលេខកូដ'
+                      : 'Show code'
+                }
+                title={
+                  showCodeInput
+                    ? lang === 'km'
+                      ? 'បិទ (Hide)'
+                      : 'Hide'
+                    : lang === 'km'
+                      ? 'បង្ហាញ (Show)'
+                      : 'Show'
+                }
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 grid place-items-center h-8 w-8 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:text-slate-200 dark:hover:bg-white/[0.08] transition"
+              >
+                {showCodeInput ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
             {codeError && (
               <div className="text-sm text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 rounded-lg p-3 text-center">
                 {codeError}

@@ -32,6 +32,7 @@ import { isAdminRole, isTeacherOrAdmin } from '@/lib/rbac';
 import { translateRoleLabel } from '@/lib/i18nCatalog';
 import { useToolPermissions } from '@/lib/useToolPermissions';
 import { useMobileScrollChrome } from '@/lib/useMobileScrollChrome';
+import { TelegramPlaneIcon } from '@/pages/TelegramBotPage';
 
 export default function BottomNav() {
   const { pathname } = useLocation();
@@ -323,6 +324,12 @@ export default function BottomNav() {
                 to="/teacher"
                 icon={GraduationCap}
                 label={t('nav.teacher')}
+                onSelect={() => setMenuOpen(false)}
+              />
+              <SheetLink
+                to="/telegram-bot"
+                icon={TelegramPlaneIcon as unknown as typeof BookOpen}
+                label="Telegram Bot"
                 onSelect={() => setMenuOpen(false)}
               />
               <SheetLink

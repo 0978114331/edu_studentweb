@@ -24,6 +24,7 @@ import { getEmailDisplayName } from '@/lib/userAvatar';
 import { isAdminRole, isTeacherOrAdmin } from '@/lib/rbac';
 import { translateRoleLabel } from '@/lib/i18nCatalog';
 import { useMobileScrollChrome } from '@/lib/useMobileScrollChrome';
+import { TelegramPlaneIcon } from '@/pages/TelegramBotPage';
 
 export default function Navbar() {
   const { pathname } = useLocation();
@@ -76,9 +77,20 @@ export default function Navbar() {
         setNotifOpen(false);
       }
     }
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        setProfileOpen(false);
+        setNotifOpen(false);
+        setDropdownNotifOpen(false);
+      }
+    }
     if (profileOpen || notifOpen) {
       document.addEventListener('mousedown', handleOutsideClick);
-      return () => document.removeEventListener('mousedown', handleOutsideClick);
+      document.addEventListener('keydown', handleKeyDown);
+      return () => {
+        document.removeEventListener('mousedown', handleOutsideClick);
+        document.removeEventListener('keydown', handleKeyDown);
+      };
     }
   }, [profileOpen, notifOpen]);
 
@@ -439,6 +451,15 @@ export default function Navbar() {
                       </Link>
                     )}
                     <Link
+                      to="/telegram-bot"
+                      data-testid="account-menu-telegram-btn"
+                      onClick={() => setProfileOpen(false)}
+                      className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                    >
+                      <TelegramPlaneIcon className="w-4 h-4 text-[#229ED9]" />
+                      Telegram Bot
+                    </Link>
+                    <Link
                       to="/resources"
                       onClick={() => setProfileOpen(false)}
                       className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
@@ -513,6 +534,15 @@ export default function Navbar() {
                 {profileOpen && (
                   <div className="absolute right-0 mt-2 w-72 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-3 z-50 animate-fade-in">
                     <div className="space-y-1">
+                      <Link
+                        to="/telegram-bot"
+                        data-testid="account-menu-telegram-btn"
+                        onClick={() => setProfileOpen(false)}
+                        className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                      >
+                        <TelegramPlaneIcon className="w-4 h-4 text-[#229ED9]" />
+                        Telegram Bot
+                      </Link>
                       <Link
                         to="/resources"
                         onClick={() => setProfileOpen(false)}
