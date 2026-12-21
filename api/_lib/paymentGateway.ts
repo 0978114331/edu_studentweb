@@ -199,6 +199,8 @@ export interface GatewayVerifyResult {
   transactionHash?: string | null;
   recipientAccountId?: string | null;
   notFound?: boolean;
+  errorCode?: number | string | null;
+  gatewayMessage?: string | null;
   raw: Record<string, unknown> | null;
   error?: string;
 }
@@ -1072,6 +1074,27 @@ export async function checkBakongTransactionByMd5(md5: string): Promise<GatewayV
     };
   }
 
+  const cleanMd5 = String(md5 || '').trim().toLowerCase();
+  if (!/^[a-f0-9]{32}$/.test(cleanMd5)) {
+    return {
+      verified: false,
+      provider: 'bakong',
+      status: 'PENDING',
+      amount: null,
+      currency: null,
+      gatewayRef: null,
+      raw: null,
+      error: 'Invalid KHQR MD5 hash format (expected 32 hex characters).',
+    };
+  }
+
+  let baseUrlHost = 'bakong-api';
+  try {
+    baseUrlHost = new URL(cfg.bakongBaseUrl).host;
+  } catch {
+    // keep fallback label
+  }
+
   try {
     const res = await fetch(`${cfg.bakongBaseUrl}/v1/check_transaction_by_md5`, {
       method: 'POST',
@@ -1079,13 +1102,22 @@ export async function checkBakongTransactionByMd5(md5: string): Promise<GatewayV
         'Content-Type': 'application/json',
         Authorization: `Bearer ${cfg.bakongToken}`,
       },
-      body: JSON.stringify({ md5 }),
+      body: JSON.stringify({ md5: cleanMd5 }),
       cache: 'no-store',
       signal: AbortSignal.timeout(10_000),
     });
 
     const contentType = res.headers.get('content-type') || '';
     if (!contentType.includes('application/json')) {
+      console.error(
+        JSON.stringify({
+          scope: 'bakong_check',
+          baseUrlHost,
+          httpStatus: res.status,
+          md5Prefix: cleanMd5.slice(0, 8),
+          error: 'non_json_response',
+        })
+      );
       return {
         verified: false,
         provider: 'bakong',
@@ -1101,7 +1133,7 @@ export async function checkBakongTransactionByMd5(md5: string): Promise<GatewayV
     const json = (await res.json()) as {
       responseCode?: number;
       responseMessage?: string;
-      errorCode?: number;
+      errorCode?: number | string;
       data?: {
         hash?: string;
         amount?: number | string;
@@ -1141,6 +1173,24 @@ export async function checkBakongTransactionByMd5(md5: string): Promise<GatewayV
       };
     }
 
+    const gatewayMessage = json?.responseMessage
+      ? String(json.responseMessage).trim().slice(0, 240)
+      : null;
+    const errorCode =
+      json?.errorCode !== undefined && json?.errorCode !== null ? json.errorCode : null;
+
+    console.warn(
+      JSON.stringify({
+        scope: 'bakong_check',
+        baseUrlHost,
+        httpStatus: res.status,
+        responseCode: json?.responseCode ?? null,
+        errorCode,
+        responseMessage: gatewayMessage,
+        md5Prefix: cleanMd5.slice(0, 8),
+      })
+    );
+
     if (res.status === 401 || res.status === 403) {
       return {
         verified: false,
@@ -1149,14 +1199,38 @@ export async function checkBakongTransactionByMd5(md5: string): Promise<GatewayV
         amount: null,
         currency: null,
         gatewayRef: null,
+        errorCode,
+        gatewayMessage,
         raw: null,
         error: `Bakong Open API rejected server token (HTTP ${res.status}). Check BAKONG_API_TOKEN and BAKONG_BASE_URL.`,
       };
     }
 
-    const msg = String(json?.responseMessage || '').toLowerCase();
+    if (res.status === 429 || !res.ok) {
+      return {
+        verified: false,
+        provider: 'bakong',
+        status: 'PENDING',
+        amount: null,
+        currency: null,
+        gatewayRef: null,
+        errorCode,
+        gatewayMessage,
+        raw: json as unknown as Record<string, unknown>,
+        error:
+          res.status === 429
+            ? 'Bakong Open API rate limit reached (HTTP 429). Retrying automatically.'
+            : `Bakong Open API error (HTTP ${res.status})${gatewayMessage ? `: ${gatewayMessage}` : '.'}`,
+      };
+    }
+
+    const msg = (gatewayMessage || '').toLowerCase();
     const isNotFound =
-      json?.responseCode === 1 || json?.errorCode === 1 || msg.includes('not be found') || msg.includes('not found');
+      json?.responseCode === 1 ||
+      json?.errorCode === 1 ||
+      String(json?.errorCode ?? '') === '1' ||
+      msg.includes('not be found') ||
+      msg.includes('not found');
 
     return {
       verified: true,
@@ -1166,6 +1240,8 @@ export async function checkBakongTransactionByMd5(md5: string): Promise<GatewayV
       currency: null,
       gatewayRef: null,
       notFound: isNotFound,
+      errorCode,
+      gatewayMessage,
       raw: json as unknown as Record<string, unknown>,
     };
   } catch (err) {

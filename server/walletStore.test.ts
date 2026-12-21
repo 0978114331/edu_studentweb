@@ -912,4 +912,137 @@ describe('walletStore', () => {
       }
     }
   });
+
+  it('normalizes Bakong MD5, handles 429/500 errors, distinguishes BAKONG_NOT_FOUND vs RECORD_NOT_FOUND, and fails fast when Supabase refuses payment save', async () => {
+    const { checkBakongTransactionByMd5 } = await import('./paymentGateway.ts');
+    const savedEnv = {
+      PAYMENT_PROVIDER: process.env.PAYMENT_PROVIDER,
+      BAKONG_ACCOUNT_ID: process.env.BAKONG_ACCOUNT_ID,
+      BAKONG_API_TOKEN: process.env.BAKONG_API_TOKEN,
+      BAKONG_BASE_URL: process.env.BAKONG_BASE_URL,
+      SUPABASE_URL: process.env.SUPABASE_URL,
+      SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+    };
+    const origFetch = globalThis.fetch;
+
+    try {
+      process.env.PAYMENT_PROVIDER = 'bakong';
+      process.env.BAKONG_ACCOUNT_ID = 'abaakhppxxx@abaa';
+      process.env.BAKONG_API_TOKEN = 'test-bakong-token';
+      process.env.BAKONG_BASE_URL = 'https://api-bakong.nbc.gov.kh';
+      delete process.env.SUPABASE_URL;
+      delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+      // Invalid MD5 rejected before calling Bakong
+      const badMd5 = await checkBakongTransactionByMd5('not-an-md5');
+      assert.equal(badMd5.verified, false);
+      assert.match(String(badMd5.error || ''), /32 hex/i);
+
+      // Uppercase MD5 is lowercased before sending, and responseCode 1 preserves errorCode/gatewayMessage
+      let sentBody: { md5?: string } | null = null;
+      const upperMd5 = 'ABCDEF0123456789ABCDEF0123456789';
+      globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+        sentBody = init?.body ? JSON.parse(String(init.body)) : null;
+        return new Response(
+          JSON.stringify({
+            responseCode: 1,
+            errorCode: 1,
+            responseMessage: 'Transaction could not be found. Please check and try again.',
+            data: null,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }) as typeof fetch;
+
+      const nf = await checkBakongTransactionByMd5(upperMd5);
+      assert.equal(sentBody?.md5, upperMd5.toLowerCase());
+      assert.equal(nf.verified, true);
+      assert.equal(nf.status, 'PENDING');
+      assert.equal(nf.notFound, true);
+      assert.equal(nf.errorCode, 1);
+      assert.match(String(nf.gatewayMessage || ''), /could not be found/i);
+
+      // HTTP 429 JSON response returns verified: false with rate limit message
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ responseMessage: 'Too Many Requests' }), {
+          status: 429,
+          headers: { 'Content-Type': 'application/json' },
+        })) as typeof fetch;
+      const limited = await checkBakongTransactionByMd5(upperMd5);
+      assert.equal(limited.verified, false);
+      assert.match(String(limited.error || ''), /429/i);
+
+      // HTTP 500 JSON response returns verified: false
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ responseMessage: 'Upstream error' }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/json' },
+        })) as typeof fetch;
+      const srvErr = await checkBakongTransactionByMd5(upperMd5);
+      assert.equal(srvErr.verified, false);
+      assert.match(String(srvErr.error || ''), /500/i);
+
+      // Missing DB record returns RECORD_NOT_FOUND
+      const missingRec = await verifyAndSettlePayment({ tranId: 'EDUMISSING99999' });
+      assert.equal(missingRec.code, 'PAYMENT_NOT_FOUND');
+      assert.equal(missingRec.diagnosticCode, 'RECORD_NOT_FOUND');
+
+      // Bakong errorCode 1 on a stored payment returns BAKONG_NOT_FOUND with message + generic ABA handle hint
+      const created = await createPendingPayment({
+        userId: 'u-bk-diag',
+        amountUsd: 1,
+        currency: 'USD',
+        method: 'KHQR',
+      });
+      assert.equal(created.ok, true);
+      if (!created.ok) return;
+
+      globalThis.fetch = (async () =>
+        new Response(
+          JSON.stringify({
+            responseCode: 1,
+            errorCode: 1,
+            responseMessage: 'Transaction could not be found.',
+            data: null,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )) as typeof fetch;
+
+      const bkStatus = await verifyAndSettlePayment({
+        tranId: created.tran_id,
+        md5: created.qr_md5?.toUpperCase(),
+      });
+      assert.equal(bkStatus.diagnosticCode, 'BAKONG_NOT_FOUND');
+      assert.match(bkStatus.message, /errorCode 1/i);
+      assert.match(bkStatus.message, /abaakhppxxx@abaa/i);
+
+      // Supabase configured + HTTP 400 on /rest/v1/payments fails fast with 503 DATABASE_PERSIST_FAILED
+      process.env.SUPABASE_URL = 'https://mock-proj.supabase.co';
+      process.env.SUPABASE_SERVICE_ROLE_KEY = 'mock-service-role-key';
+      globalThis.fetch = (async () =>
+        new Response(
+          JSON.stringify({ code: 'PGRST204', message: "Could not find the 'qr_md5' column of 'payments'" }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } }
+        )) as typeof fetch;
+
+      const failedCreate = await createPendingPayment({
+        userId: 'u-db-fail',
+        amountUsd: 1,
+        currency: 'USD',
+        method: 'KHQR',
+      });
+      assert.equal(failedCreate.ok, false);
+      if (!failedCreate.ok) {
+        assert.equal(failedCreate.status, 503);
+        assert.equal(failedCreate.code, 'DATABASE_PERSIST_FAILED');
+        assert.match(failedCreate.error, /qr_md5/i);
+      }
+    } finally {
+      globalThis.fetch = origFetch;
+      for (const [k, v] of Object.entries(savedEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
 });

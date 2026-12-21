@@ -331,17 +331,26 @@ async function handleGetPaymentStatus(req: express.Request, res: express.Respons
       return;
     }
     if (result.code === 'PAYMENT_NOT_FOUND') {
+      console.warn(
+        JSON.stringify({
+          scope: 'payment_status',
+          outcome: 'record_not_found',
+          tranId: tranId || null,
+          md5Prefix: md5 ? md5.slice(0, 8) : null,
+        })
+      );
       res.status(200).json({
         ok: true,
         code: 'PENDING',
         status: 'PENDING',
         paymentStatus: 'PENDING',
-        diagnosticCode: 'NOT_FOUND',
+        diagnosticCode: 'RECORD_NOT_FOUND',
         credited: false,
         alreadyProcessed: false,
         tran_id: tranId || undefined,
         md5: md5 || null,
-        message: 'Payment record is pending confirmation.',
+        message:
+          'Payment record was not found in the server database. Verify Supabase migrations and SUPABASE_SERVICE_ROLE_KEY.',
       });
       return;
     }
@@ -417,17 +426,26 @@ async function handleBakongStatusCheck(req: express.Request, res: express.Respon
       return;
     }
     if (result.code === 'PAYMENT_NOT_FOUND') {
+      console.warn(
+        JSON.stringify({
+          scope: 'payment_status',
+          outcome: 'record_not_found',
+          tranId: tranId || null,
+          md5Prefix: md5 ? md5.slice(0, 8) : null,
+        })
+      );
       res.status(200).json({
         ok: true,
         code: 'PENDING',
         status: 'PENDING',
         paymentStatus: 'PENDING',
-        diagnosticCode: 'NOT_FOUND',
+        diagnosticCode: 'RECORD_NOT_FOUND',
         credited: false,
         alreadyProcessed: false,
         tran_id: tranId || undefined,
         md5: md5 || null,
-        message: 'Payment record is pending confirmation.',
+        message:
+          'Payment record was not found in the server database. Verify Supabase migrations and SUPABASE_SERVICE_ROLE_KEY.',
       });
       return;
     }

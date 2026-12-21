@@ -47,6 +47,8 @@ export interface PaymentStatusResponse {
   diagnosticCode?:
     | 'PENDING'
     | 'NOT_FOUND'
+    | 'RECORD_NOT_FOUND'
+    | 'BAKONG_NOT_FOUND'
     | 'AMOUNT_MISMATCH'
     | 'CURRENCY_MISMATCH'
     | 'RECIPIENT_MISMATCH'

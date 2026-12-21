@@ -128,17 +128,26 @@ export default async function handler(
 
     // Never return 404 while polling if the payment record has not yet synced across serverless instances
     if (result.code === 'PAYMENT_NOT_FOUND') {
+      console.warn(
+        JSON.stringify({
+          scope: 'payment_status',
+          outcome: 'record_not_found',
+          tranId: reference || null,
+          md5Prefix: md5 ? md5.slice(0, 8) : null,
+        })
+      );
       sendJson(res, 200, {
         ok: true,
         code: 'PENDING',
         status: 'PENDING',
         paymentStatus: 'PENDING',
-        diagnosticCode: 'NOT_FOUND',
+        diagnosticCode: 'RECORD_NOT_FOUND',
         credited: false,
         alreadyProcessed: false,
         tran_id: reference || undefined,
         md5: md5 || null,
-        message: 'Payment record is pending confirmation.',
+        message:
+          'Payment record was not found in the server database. Verify Supabase migrations and SUPABASE_SERVICE_ROLE_KEY.',
       });
       return;
     }

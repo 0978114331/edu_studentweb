@@ -452,7 +452,7 @@ async function hydratePaymentFromSupabase(identifier: {
   const supa = getSupabaseServiceEnv();
   if (!supa) return null;
   const cleanTranId = String(identifier.tranId || '').trim();
-  const cleanMd5 = String(identifier.md5 || '').trim();
+  const cleanMd5 = String(identifier.md5 || '').trim().toLowerCase();
   const filters: string[] = [];
   if (cleanTranId) {
     const enc = encodeURIComponent(cleanTranId);
@@ -474,7 +474,26 @@ async function hydratePaymentFromSupabase(identifier: {
         signal: AbortSignal.timeout(4000),
       }
     );
-    if (!res.ok) return null;
+    if (!res.ok) {
+      let detail = '';
+      try {
+        const text = await res.text();
+        detail = text.trim().slice(0, 200);
+      } catch {
+        // ignore body read error
+      }
+      console.error(
+        JSON.stringify({
+          scope: 'supabase_hydrate',
+          table: 'payments',
+          tranId: cleanTranId || null,
+          md5Prefix: cleanMd5 ? cleanMd5.slice(0, 8) : null,
+          httpStatus: res.status,
+          detail: detail || null,
+        })
+      );
+      return null;
+    }
     const rows = (await res.json()) as SupabasePaymentRow[];
     if (!Array.isArray(rows) || rows.length === 0) return null;
     const mapped = mapSupabasePaymentRow(rows[0]);
@@ -482,7 +501,16 @@ async function hydratePaymentFromSupabase(identifier: {
     const merged = upsertPaymentInStore(store, mapped);
     saveLedger(store);
     return merged;
-  } catch {
+  } catch (err) {
+    console.error(
+      JSON.stringify({
+        scope: 'supabase_hydrate',
+        table: 'payments',
+        tranId: cleanTranId || null,
+        md5Prefix: cleanMd5 ? cleanMd5.slice(0, 8) : null,
+        message: err instanceof Error ? err.message.slice(0, 200) : 'network_error',
+      })
+    );
     return null;
   }
 }
@@ -1265,14 +1293,17 @@ async function mirrorTransactionToSupabase(tx: WalletTransactionRecord): Promise
   }
 }
 
-async function mirrorPaymentToSupabase(payment: PaymentRecord): Promise<void> {
+async function mirrorPaymentToSupabase(
+  payment: PaymentRecord
+): Promise<{ ok: boolean; error?: string }> {
   const supa = getSupabaseServiceEnv();
-  if (!supa) return;
+  if (!supa) return { ok: true };
   const persistedProvider = resolvePersistedPaymentProvider(payment);
   const persistedTranId = String(payment.tranId || payment.uniquePaymentId || '').trim();
-  const persistedQrMd5 =
+  const persistedQrMd5Raw =
     payment.qrMd5 ??
     (persistedProvider === 'bakong' && payment.qrString ? computeKhqrMd5(payment.qrString) : null);
+  const persistedQrMd5 = persistedQrMd5Raw ? persistedQrMd5Raw.trim().toLowerCase() : null;
   try {
     const res = await fetch(`${supa.url}/rest/v1/payments?on_conflict=unique_payment_id`, {
       method: 'POST',
@@ -1306,24 +1337,39 @@ async function mirrorPaymentToSupabase(payment: PaymentRecord): Promise<void> {
       signal: AbortSignal.timeout(3500),
     });
     if (!res.ok) {
+      let detail = '';
+      try {
+        const text = await res.text();
+        detail = text.trim().slice(0, 240);
+      } catch {
+        // ignore body read error
+      }
       console.error(
         JSON.stringify({
           scope: 'supabase_mirror',
           table: 'payments',
           tranId: persistedTranId,
           httpStatus: res.status,
+          detail: detail || null,
         })
       );
+      return {
+        ok: false,
+        error: `Supabase returned HTTP ${res.status}${detail ? `: ${detail}` : '.'}`,
+      };
     }
+    return { ok: true };
   } catch (err) {
+    const message = err instanceof Error ? err.message.slice(0, 200) : 'network_error';
     console.error(
       JSON.stringify({
         scope: 'supabase_mirror',
         table: 'payments',
         tranId: persistedTranId,
-        message: err instanceof Error ? err.message.slice(0, 200) : 'network_error',
+        message,
       })
     );
+    return { ok: false, error: message };
   }
 }
 
@@ -1703,11 +1749,12 @@ export async function createPendingPayment(params: {
       provider: gatewayInit.provider,
       method: methodCandidate,
     });
-    const resolvedQrMd5 =
+    const rawQrMd5 =
       gatewayInit.qrMd5 ??
       (persistedProvider === 'bakong' && gatewayInit.qrString
         ? computeKhqrMd5(gatewayInit.qrString)
         : null);
+    const resolvedQrMd5 = rawQrMd5 ? rawQrMd5.trim().toLowerCase() : null;
 
     const payment: PaymentRecord = {
       id: crypto.randomUUID(),
@@ -1736,9 +1783,18 @@ export async function createPendingPayment(params: {
       createdAt: now,
     };
 
+    const mirrorRes = await mirrorPaymentToSupabase(payment);
+    if (!mirrorRes.ok) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'DATABASE_PERSIST_FAILED',
+        error: `Unable to save payment record to database (${mirrorRes.error || 'write failed'}). Please verify Supabase migrations and SUPABASE_SERVICE_ROLE_KEY.`,
+      };
+    }
+
     store.payments.push(payment);
     saveLedger(store);
-    await mirrorPaymentToSupabase(payment);
 
     return {
       ok: true,
@@ -1804,6 +1860,8 @@ export function verifyWebhookSignature(rawBody: string | Buffer, signatureHeader
 export type PaymentDiagnosticCode =
   | 'PENDING'
   | 'NOT_FOUND'
+  | 'RECORD_NOT_FOUND'
+  | 'BAKONG_NOT_FOUND'
   | 'AMOUNT_MISMATCH'
   | 'CURRENCY_MISMATCH'
   | 'RECIPIENT_MISMATCH'
@@ -1845,15 +1903,19 @@ export interface WebhookProcessResult {
 }
 
 function findPaymentById(store: WalletLedgerStore, id: string): PaymentRecord | undefined {
+  const lower = id.trim().toLowerCase();
   return store.payments.find(
-    (p) => p.uniquePaymentId === id || p.tranId === id || (p.qrMd5 && p.qrMd5 === id)
+    (p) =>
+      p.uniquePaymentId === id ||
+      p.tranId === id ||
+      (p.qrMd5 && p.qrMd5.trim().toLowerCase() === lower)
   );
 }
 
 function findPaymentByMd5(store: WalletLedgerStore, md5: string): PaymentRecord | undefined {
-  const clean = md5.trim();
+  const clean = md5.trim().toLowerCase();
   if (!clean) return undefined;
-  return store.payments.find((p) => p.qrMd5 && p.qrMd5 === clean);
+  return store.payments.find((p) => p.qrMd5 && p.qrMd5.trim().toLowerCase() === clean);
 }
 
 /**
@@ -1873,7 +1935,7 @@ export async function verifyAndSettlePayment(params: {
   logDuplicateAlert?: boolean;
 }): Promise<WebhookProcessResult> {
   const tranId = String(params.tranId || '').trim();
-  const explicitMd5 = String(params.md5 || '').trim();
+  const explicitMd5 = String(params.md5 || '').trim().toLowerCase();
   if (!tranId && !explicitMd5) {
     return {
       ok: false,
@@ -1898,13 +1960,13 @@ export async function verifyAndSettlePayment(params: {
       ok: false,
       status: 404,
       code: 'PAYMENT_NOT_FOUND',
-      diagnosticCode: 'NOT_FOUND',
-      message: 'Payment record not found.',
+      diagnosticCode: 'RECORD_NOT_FOUND',
+      message: 'Payment record not found in server database.',
     };
   }
 
   const lookupTranId = snapshot.tranId || snapshot.uniquePaymentId;
-  const lookupMd5 = snapshot.qrMd5 || explicitMd5 || null;
+  const lookupMd5 = (snapshot.qrMd5 || explicitMd5 || '').trim().toLowerCase() || null;
 
   let gatewayVerifiedStatus: 'paid' | 'failed' | 'pending' | null =
     params.trustedWebhookStatus ?? null;
@@ -1913,6 +1975,8 @@ export async function verifyAndSettlePayment(params: {
   let gatewayRef: string | null = params.gatewayRef ?? null;
   let gatewayRecipientId: string | null = params.trustedRecipientAccountId ?? null;
   let gatewayNotFound = false;
+  let gatewayMessage: string | null = null;
+  let gatewayErrorCode: number | string | null = null;
   let rawGatewayPayload: Record<string, unknown> | null = params.webhookPayload ?? null;
   let verificationError: string | null = null;
 
@@ -1966,6 +2030,8 @@ export async function verifyAndSettlePayment(params: {
       if (check.gatewayRef) gatewayRef = check.gatewayRef;
       if (check.recipientAccountId) gatewayRecipientId = check.recipientAccountId;
       if (check.notFound) gatewayNotFound = true;
+      if (check.gatewayMessage) gatewayMessage = check.gatewayMessage;
+      if (check.errorCode !== undefined && check.errorCode !== null) gatewayErrorCode = check.errorCode;
       rawGatewayPayload = check.raw;
     } else if (check && !check.verified) {
       gatewayVerifiedStatus = 'pending';
@@ -2123,11 +2189,28 @@ export async function verifyAndSettlePayment(params: {
 
     // Still pending at gateway (or waiting for signed webhook)
     if (!gatewayVerifiedStatus || gatewayVerifiedStatus === 'pending') {
+      const bakongCfg = getGatewayConfig();
+      const usingGenericAbaHandle =
+        payment.provider === 'bakong' &&
+        bakongCfg.bakongAccountId.trim().toLowerCase() === DEFAULT_BAKONG_ACCOUNT_ID.toLowerCase();
+      const bakongDetailParts: string[] = [];
+      if (gatewayNotFound) {
+        bakongDetailParts.push(
+          gatewayMessage
+            ? `Bakong: ${gatewayMessage}${gatewayErrorCode !== null ? ` (errorCode ${gatewayErrorCode})` : ''}.`
+            : `Transaction not yet found on Bakong${gatewayErrorCode !== null ? ` (errorCode ${gatewayErrorCode})` : ''}.`
+        );
+        if (usingGenericAbaHandle) {
+          bakongDetailParts.push(
+            'Note: BAKONG_ACCOUNT_ID is set to the generic ABA handle (abaakhppxxx@abaa), which may settle internally without Bakong MD5 lookup.'
+          );
+        }
+      }
       return {
         ok: true,
         status: 200,
         code: 'PENDING',
-        diagnosticCode: gatewayNotFound ? 'NOT_FOUND' : 'PENDING',
+        diagnosticCode: gatewayNotFound ? 'BAKONG_NOT_FOUND' : 'PENDING',
         paymentStatus: 'PENDING',
         alreadyProcessed: false,
         tran_id: canonicalTranId,
@@ -2135,7 +2218,7 @@ export async function verifyAndSettlePayment(params: {
         message:
           verificationError ||
           (gatewayNotFound
-            ? 'Transaction not yet found on Bakong. Please complete payment or wait a few seconds.'
+            ? bakongDetailParts.join(' ')
             : 'Payment is still pending confirmation.'),
         verificationError,
         payment,

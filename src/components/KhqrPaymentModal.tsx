@@ -47,13 +47,14 @@ export default function KhqrPaymentModal({
   } | null>(null);
   const [pollError, setPollError] = useState<string | null>(null);
   const [diagnosticCode, setDiagnosticCode] = useState<string | null>(null);
+  const [diagnosticMessage, setDiagnosticMessage] = useState<string | null>(null);
   const [mismatchReason, setMismatchReason] = useState<string | null>(null);
   const [updatedWallet, setUpdatedWallet] = useState<{ balanceUsd: number; credits: number } | null>(null);
   const [checkingManual, setCheckingManual] = useState(false);
   const paidNotifiedRef = useRef<string | null>(null);
 
   const tranId = payment?.tran_id || payment?.uniquePaymentId || '';
-  const qrMd5 = payment?.qr_md5 || null;
+  const qrMd5 = payment?.qr_md5 ? payment.qr_md5.trim().toLowerCase() : null;
   const qrString = payment?.qr_string || '';
   const expiresAtIso = payment?.expires_at || '';
   const isGatewayUnconfigured = payment?.gatewayConfigured === false || Boolean(configNotice);
@@ -89,6 +90,7 @@ export default function KhqrPaymentModal({
     setStatus(payment.status === 'paid' ? 'PAID' : payment.status === 'failed' ? 'FAILED' : 'PENDING');
     setPollError(null);
     setDiagnosticCode(null);
+    setDiagnosticMessage(null);
     setMismatchReason(null);
     setUpdatedWallet(null);
     paidNotifiedRef.current = payment.status === 'paid' ? tranId : null;
@@ -126,9 +128,11 @@ export default function KhqrPaymentModal({
           ? await checkBakongPaymentStatus(authHeaders, { md5: qrMd5, tranId })
           : await fetchPaymentStatus(authHeaders, tranId, qrMd5);
       if (isCancelled?.()) return;
-      setDiagnosticCode(res.diagnosticCode ?? res.code ?? res.paymentStatus ?? null);
+      const nextDiagnosticCode = res.diagnosticCode ?? res.code ?? res.paymentStatus ?? null;
+      setDiagnosticCode(nextDiagnosticCode);
       if (res.code === 'GATEWAY_NOT_CONFIGURED') {
         setPollError(null);
+        setDiagnosticMessage(null);
         setConfigNotice({
           message: res.message ?? res.error ?? null,
           missingEnvVars: res.missingEnvVars ?? [],
@@ -139,6 +143,7 @@ export default function KhqrPaymentModal({
         typeof res.status === 'string' ? res.status : res.paymentStatus;
       if (resolvedStatus === 'PAID') {
         setPollError(null);
+        setDiagnosticMessage(null);
         setMismatchReason(null);
         setStatus('PAID');
         const nextBalance = typeof res.balanceUsd === 'number' ? res.balanceUsd : res.balance;
@@ -158,15 +163,27 @@ export default function KhqrPaymentModal({
         }
       } else if (resolvedStatus === 'EXPIRED') {
         setPollError(null);
+        setDiagnosticMessage(null);
         setStatus('EXPIRED');
       } else if (resolvedStatus === 'FAILED') {
         setPollError(null);
+        setDiagnosticMessage(null);
         setMismatchReason(res.mismatchReason ?? null);
         setStatus('FAILED');
       } else if (res.verificationError) {
         setPollError(res.verificationError);
+        setDiagnosticMessage(null);
+      } else if (
+        (nextDiagnosticCode === 'RECORD_NOT_FOUND' ||
+          nextDiagnosticCode === 'BAKONG_NOT_FOUND' ||
+          nextDiagnosticCode === 'NOT_FOUND') &&
+        res.message
+      ) {
+        setPollError(null);
+        setDiagnosticMessage(res.message);
       } else {
         setPollError(null);
+        setDiagnosticMessage(null);
       }
     },
     [tranId, qrMd5, payment?.provider, authHeaders, onPaid]
@@ -393,6 +410,11 @@ export default function KhqrPaymentModal({
                   {pollError && (
                     <p className="rounded-lg border border-amber-400/30 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800 dark:bg-amber-500/10 dark:text-amber-200">
                       {pollError}
+                    </p>
+                  )}
+                  {!pollError && diagnosticMessage && (
+                    <p className="max-w-sm rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] leading-relaxed text-slate-600 dark:border-slate-700/80 dark:bg-[#0B1220] dark:text-slate-300">
+                      {diagnosticMessage}
                     </p>
                   )}
                 </div>

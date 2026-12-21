@@ -526,11 +526,16 @@ export async function handleStatelessBakongWebhook(
       };
     }
 
-    const stored = await findStoredPaymentSnapshot({ tranId: tranId || null, md5: rawMd5 || null });
-    if (stored?.qrMd5 && rawMd5 && stored.qrMd5 !== rawMd5) {
+    const normalizedRawMd5 = rawMd5.trim().toLowerCase();
+    const stored = await findStoredPaymentSnapshot({
+      tranId: tranId || null,
+      md5: normalizedRawMd5 || null,
+    });
+    const storedMd5 = stored?.qrMd5 ? stored.qrMd5.trim().toLowerCase() : '';
+    if (storedMd5 && normalizedRawMd5 && storedMd5 !== normalizedRawMd5) {
       await logWebhookEvent({
         provider,
-        tranId: stored.tranId || stored.uniquePaymentId || tranId || null,
+        tranId: stored?.tranId || stored?.uniquePaymentId || tranId || null,
         eventType,
         signatureValid: hasValidSignature ? true : null,
         outcome: 'invalid_payload',
@@ -548,7 +553,7 @@ export async function handleStatelessBakongWebhook(
       };
     }
     const resolvedTranId = stored?.tranId || stored?.uniquePaymentId || tranId;
-    const resolvedMd5 = stored?.qrMd5 || rawMd5 || '';
+    const resolvedMd5 = storedMd5 || normalizedRawMd5 || '';
 
     const bakongReady = hasBakongCredentials();
     if (!bakongReady) {
@@ -655,7 +660,7 @@ export async function handleStatelessBakongWebhook(
         body: {
           ok: true,
           code: 'PENDING',
-          diagnosticCode: check.notFound ? 'NOT_FOUND' : 'PENDING',
+          diagnosticCode: check.notFound ? 'BAKONG_NOT_FOUND' : 'PENDING',
           paymentStatus: 'PENDING',
           alreadyProcessed: false,
           tran_id: resolvedTranId || undefined,
@@ -664,7 +669,9 @@ export async function handleStatelessBakongWebhook(
           message:
             check.error ||
             (check.notFound
-              ? 'Transaction not yet found on Bakong.'
+              ? check.gatewayMessage
+                ? `Bakong: ${check.gatewayMessage}${check.errorCode !== undefined && check.errorCode !== null ? ` (errorCode ${check.errorCode})` : ''}.`
+                : 'Transaction not yet found on Bakong.'
               : 'Bakong transaction is still pending confirmation.'),
           verificationError: check.error ?? null,
         },
