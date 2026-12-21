@@ -243,10 +243,10 @@ export default function Navbar() {
             <Link
               to="/dashboard"
               data-testid="header-dashboard-btn"
-              className={`inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold whitespace-nowrap shrink-0 transition border ${
+              className={`inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg text-[12px] sm:text-sm font-semibold whitespace-nowrap shrink-0 transition ${
                 pathname.startsWith('/dashboard')
-                  ? 'bg-brand-600 text-white border-brand-600 shadow-sm'
-                  : 'bg-brand-50/90 dark:bg-brand-950/40 text-brand-700 dark:text-brand-300 border-brand-200/80 dark:border-brand-800/70 hover:bg-brand-100 dark:hover:bg-brand-900/50'
+                  ? 'text-brand-600 dark:text-brand-400'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-brand-600 dark:hover:text-brand-400 hover:bg-slate-100/70 dark:hover:bg-slate-800/60'
               }`}
             >
               <LayoutDashboard className="w-3.5 h-3.5 shrink-0" />
@@ -258,10 +258,10 @@ export default function Navbar() {
             <Link
               to="/admin"
               data-testid="header-admin-btn"
-              className={`inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold whitespace-nowrap shrink-0 transition border ${
+              className={`inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg text-[12px] sm:text-sm font-semibold whitespace-nowrap shrink-0 transition ${
                 pathname.startsWith('/admin')
-                  ? 'bg-accent-600 text-white border-accent-600 shadow-sm'
-                  : 'bg-accent-50/90 dark:bg-accent-950/40 text-accent-700 dark:text-accent-300 border-accent-200/80 dark:border-accent-800/70 hover:bg-accent-100 dark:hover:bg-accent-900/50'
+                  ? 'text-accent-600 dark:text-accent-400'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-accent-600 dark:hover:text-accent-400 hover:bg-slate-100/70 dark:hover:bg-slate-800/60'
               }`}
             >
               <Shield className="w-3.5 h-3.5 shrink-0" />
@@ -269,17 +269,17 @@ export default function Navbar() {
             </Link>
           )}
 
-          {/* Header Language Flag Toggle (Always visible on Header for Guest, User, and Admin) */}
+          {/* Header Language Flag Toggle (Plain, unboxed style for Guest, User, and Admin) */}
           <button
             type="button"
             data-testid="header-lang-flag-btn"
             onClick={toggleLang}
-            className="inline-flex items-center gap-1 sm:gap-1.5 px-1.5 sm:px-2.5 py-1.5 min-h-[34px] sm:min-h-[36px] rounded-lg border border-slate-200/90 dark:border-slate-700/80 bg-white/95 dark:bg-slate-900/90 hover:border-brand-500/40 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-100 transition whitespace-nowrap shrink-0 shadow-xs"
+            className="inline-flex items-center gap-1.5 px-1.5 sm:px-2 py-1.5 min-h-[34px] sm:min-h-[36px] rounded-lg bg-transparent hover:bg-slate-100/70 dark:hover:bg-slate-800/60 text-slate-700 dark:text-slate-100 transition whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/40"
             aria-label={isKm ? 'ប្តូរភាសាទៅជាអង់គ្លេស' : 'Switch language to Khmer'}
             title={lang === 'en' ? 'ប្តូរទៅភាសាខ្មែរ' : 'Switch to English'}
           >
             <WavingFlagIcon lang={lang} />
-            <span className="text-[11px] sm:text-xs font-bold tracking-wide">
+            <span className="text-xs font-bold tracking-wide">
               {lang === 'km' ? 'KH' : 'EN'}
             </span>
           </button>
