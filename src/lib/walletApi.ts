@@ -334,10 +334,18 @@ export async function fetchPaymentStatus(
   tranId: string,
   md5?: string | null
 ): Promise<PaymentStatusResponse> {
-  const qs = md5 ? `?md5=${encodeURIComponent(md5)}` : '';
+  const params = new URLSearchParams();
+  if (md5) params.set('md5', md5);
+  params.set('_t', String(Date.now()));
   const { res, data, parseError } = await safeFetchJson<PaymentStatusResponse>(
-    `/api/payments/status/${encodeURIComponent(tranId)}${qs}`,
-    { headers: buildHeaders(auth) }
+    `/api/payments/status/${encodeURIComponent(tranId)}?${params.toString()}`,
+    {
+      cache: 'no-store',
+      headers: {
+        ...buildHeaders(auth),
+        'Cache-Control': 'no-cache',
+      },
+    }
   );
   if (!res.ok || !data) {
     throw new Error(extractApiError(data, parseError, 'Failed to check payment status'));
@@ -350,10 +358,14 @@ export async function checkBakongPaymentStatus(
   payload: { md5?: string | null; tranId?: string | null }
 ): Promise<PaymentStatusResponse> {
   const { res, data, parseError } = await safeFetchJson<PaymentStatusResponse>(
-    '/api/bakong/check-status',
+    `/api/bakong/check-status?_t=${Date.now()}`,
     {
       method: 'POST',
-      headers: buildHeaders(auth),
+      cache: 'no-store',
+      headers: {
+        ...buildHeaders(auth),
+        'Cache-Control': 'no-cache',
+      },
       body: JSON.stringify({
         md5: payload.md5 ?? undefined,
         tranId: payload.tranId ?? undefined,

@@ -952,6 +952,7 @@ export async function checkPayWayTransaction(tranId: string): Promise<GatewayVer
         tran_id: tranId,
         hash,
       }),
+      cache: 'no-store',
       signal: AbortSignal.timeout(10_000),
     });
 
@@ -1046,6 +1047,7 @@ export async function checkBakongTransactionByMd5(md5: string): Promise<GatewayV
         Authorization: `Bearer ${cfg.bakongToken}`,
       },
       body: JSON.stringify({ md5 }),
+      cache: 'no-store',
       signal: AbortSignal.timeout(10_000),
     });
 

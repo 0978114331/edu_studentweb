@@ -36,6 +36,10 @@ import {
   verifySandboxPaymentForOwner,
   verifyWebhookSignature,
 } from './_lib/walletStore';
+import {
+  handleStatelessPayWayWebhook,
+  setNoCacheHeaders,
+} from './_lib/webhookService';
 
 const app = express();
 
@@ -62,7 +66,7 @@ app.use(
     limit: '16mb',
     verify: (req, _res, buf) => {
       const reqUrl = (req as express.Request).originalUrl || req.url || '';
-      if (reqUrl.startsWith('/api/payments/webhook')) {
+      if (reqUrl.startsWith('/api/payments/webhook') || reqUrl.startsWith('/api/webhooks/')) {
         (req as express.Request & { rawBody?: Buffer }).rawBody = Buffer.from(buf);
       }
     },
@@ -294,7 +298,8 @@ async function handleInitiatePayment(req: express.Request, res: express.Response
 app.post('/api/payments/initiate', handleInitiatePayment);
 app.post('/api/payments/create', handleInitiatePayment);
 
-app.get('/api/payments/status/:tranId', async (req, res) => {
+async function handleGetPaymentStatus(req: express.Request, res: express.Response) {
+  setNoCacheHeaders(res);
   try {
     const caller = await verifyCallerIdentity(req.headers);
     if (!caller.authenticated || !caller.userId) {
@@ -355,9 +360,13 @@ app.get('/api/payments/status/:tranId', async (req, res) => {
       error: err instanceof Error ? err.message : 'Unable to check payment status.',
     });
   }
-});
+}
+
+app.get('/api/payments/status/:tranId', handleGetPaymentStatus);
+app.get('/api/payments/:tranId/status', handleGetPaymentStatus);
 
 async function handleBakongStatusCheck(req: express.Request, res: express.Response) {
+  setNoCacheHeaders(res);
   try {
     const caller = await verifyCallerIdentity(req.headers);
     if (!caller.authenticated || !caller.userId) {
@@ -594,6 +603,25 @@ app.post(
   handlePayWayCallback
 );
 app.get('/api/payments/payway/callback', handlePayWayCallback);
+
+// Dedicated stateless PayWay webhook route outside the /api/payments rate limiter.
+// Accepts JSON or form-urlencoded payloads and never trusts client status/amount claims.
+app.post(
+  '/api/webhooks/payway',
+  express.urlencoded({ extended: false, limit: '1mb' }),
+  async (req, res) => {
+    setNoCacheHeaders(res);
+    const result = await handleStatelessPayWayWebhook({
+      provider: 'payway',
+      eventType: 'payway_webhook',
+      headers: req.headers,
+      body: (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>,
+      query: (req.query && typeof req.query === 'object' ? req.query : {}) as Record<string, unknown>,
+      rawBody: (req as express.Request & { rawBody?: Buffer }).rawBody,
+    });
+    res.status(result.status).json(result.body);
+  }
+);
 
 app.post('/api/payments/:uniquePaymentId/verify-sandbox', async (req, res) => {
   const caller = await verifyCallerIdentity(req.headers);

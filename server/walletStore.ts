@@ -561,7 +561,34 @@ async function trySettlePaymentViaSupabaseRpc(params: {
       }),
       signal: AbortSignal.timeout(5000),
     });
-    if (!res.ok) return { handled: false };
+    if (!res.ok) {
+      if (res.status === 409) {
+        return {
+          handled: true,
+          ok: true,
+          code: 'DUPLICATE_BLOCKED',
+          alreadyProcessed: true,
+          paymentStatus: 'PAID',
+          creditsAdded: 0,
+        };
+      }
+      try {
+        const errBody = (await res.json()) as { code?: string; message?: string };
+        if (errBody?.code === '23505' || /duplicate key/i.test(String(errBody?.message || ''))) {
+          return {
+            handled: true,
+            ok: true,
+            code: 'DUPLICATE_BLOCKED',
+            alreadyProcessed: true,
+            paymentStatus: 'PAID',
+            creditsAdded: 0,
+          };
+        }
+      } catch {
+        // Ignore error body parse failure
+      }
+      return { handled: false };
+    }
     const data = (await res.json()) as {
       ok?: boolean;
       code?: string;
@@ -580,8 +607,8 @@ async function trySettlePaymentViaSupabaseRpc(params: {
       code: data.code,
       alreadyProcessed: Boolean(data.alreadyProcessed),
       paymentStatus: data.paymentStatus === 'FAILED' ? 'FAILED' : 'PAID',
-      credit: typeof data.credit === 'number' ? data.credit : Number(data.credit ?? 0),
-      balance: typeof data.balance === 'number' ? data.balance : Number(data.balance ?? 0),
+      credit: data.credit !== undefined ? Number(data.credit) : undefined,
+      balance: data.balance !== undefined ? Number(data.balance) : undefined,
       creditsAdded: typeof data.creditsAdded === 'number' ? data.creditsAdded : Number(data.creditsAdded ?? 0),
     };
   } catch {
@@ -2091,7 +2118,7 @@ export async function verifyAndSettlePayment(params: {
           balanceUsd: user.balance,
           credit: user.credit,
           credits: user.credit,
-          creditsAdded: rpc.creditsAdded ?? payment.credits,
+          creditsAdded: rpc.alreadyProcessed ? 0 : (rpc.creditsAdded ?? payment.credits),
         };
       }
     }
