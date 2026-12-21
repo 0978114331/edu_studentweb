@@ -2022,7 +2022,35 @@ async function startServer() {
     }
   );
 
+  // Never serve index.html (text/html) for missing hashed JS/CSS/WASM module assets
+  app.use((req, res, next) => {
+    const reqPath = req.path || '';
+    if (/^\/assets\/[^/]+\.(?:js|mjs|css|wasm|map)$/i.test(reqPath)) {
+      const publicRoot = path.resolve(__dirname, 'public');
+      const distRoot = path.resolve(__dirname, 'dist');
+      const publicFile = path.resolve(publicRoot, `.${reqPath}`);
+      const distFile = path.resolve(distRoot, `.${reqPath}`);
+      const inPublic = publicFile.startsWith(`${publicRoot}${path.sep}`) && fs.existsSync(publicFile);
+      const inDist = distFile.startsWith(`${distRoot}${path.sep}`) && fs.existsSync(distFile);
+      if (!inPublic && !inDist) {
+        res.status(404).type('text/plain').send('Asset not found.');
+        return;
+      }
+    }
+    next();
+  });
+
   if (!isProd) {
+    // Uninstall any stale dev-mode service worker left over in the browser cache
+    app.get('/sw.js', (_req, res) => {
+      setNoCacheHeaders(res);
+      res
+        .status(200)
+        .type('application/javascript')
+        .send(
+          `self.addEventListener('install',()=>self.skipWaiting());self.addEventListener('activate',(e)=>{e.waitUntil(caches.keys().then((ks)=>Promise.all(ks.map((k)=>caches.delete(k)))).then(()=>self.registration.unregister()).then(()=>self.clients.matchAll({type:'window'})).then((cs)=>cs.forEach((c)=>c.navigate(c.url))));});`
+        );
+    });
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -2031,10 +2059,28 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
-    app.get('/{*splat}', (_req, res) => {
+    app.use(
+      express.static(distDir, {
+        setHeaders: (res, filePath) => {
+          const base = path.basename(filePath);
+          if (base === 'sw.js') {
+            setNoCacheHeaders(res);
+          } else if (base === 'index.html') {
+            res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+          } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        },
+      })
+    );
+    app.get('/{*splat}', (req, res) => {
+      if (/\.(?:js|mjs|css|wasm|map)$/i.test(req.path || '')) {
+        res.status(404).type('text/plain').send('Asset not found.');
+        return;
+      }
       const indexPath = path.join(distDir, 'index.html');
       if (fs.existsSync(indexPath)) {
+        res.setHeader('Cache-Control', 'no-cache, must-revalidate');
         res.sendFile(indexPath);
       } else {
         res.status(404).send('Build output not found.');
