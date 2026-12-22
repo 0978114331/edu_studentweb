@@ -233,7 +233,7 @@ CREATE OR REPLACE FUNCTION public.settle_payment_atomic(
   p_paid_currency text,
   p_gateway_ref text DEFAULT NULL,
   p_webhook_payload jsonb DEFAULT NULL,
-  p_rate integer DEFAULT 100
+  p_rate integer DEFAULT 20
 )
 RETURNS jsonb
 LANGUAGE plpgsql

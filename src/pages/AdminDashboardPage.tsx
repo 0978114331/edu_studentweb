@@ -44,6 +44,8 @@ import {
   RotateCcw,
   Menu,
   Send,
+  ChevronRight,
+  Gift,
 } from 'lucide-react';
 import type { AITool, Resource, Profile, Purchase, Testimonial, SiteContentRow, Role, UsageLog } from '@/lib/supabase';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
@@ -68,7 +70,6 @@ import AdminPricingPlansEditor from '@/components/AdminPricingPlansEditor';
 import InvoiceModal from '@/components/InvoiceModal';
 import StudioTemplatesManagerCard from '@/components/StudioTemplatesManagerCard';
 import AdminTelegramBotManager from '@/components/AdminTelegramBotManager';
-import AdminSystemAlertsPanel from '@/components/AdminSystemAlertsPanel';
 import { resolveInvoiceConfig } from '@/lib/invoiceModel';
 import {
   DEFAULT_HOME_TOOL_SLUGS,
@@ -99,6 +100,14 @@ import {
   translateSubjectSlug,
   translateTool,
 } from '@/lib/i18nCatalog';
+import { DEFAULT_CREDITS_PER_USD } from '@/lib/pricingConfig';
+import {
+  adminManageUserProAndCredits,
+  fetchAdminUserWallets,
+  updateAdminCreditRate,
+  type AdminManageUserResponse,
+  type AdminUserWalletItem,
+} from '@/lib/walletApi';
 
 const MONTHLY_ARCHIVES_LS_KEY = 'edu_admin_monthly_archives_v1';
 
@@ -207,6 +216,28 @@ export default function AdminDashboardPage() {
   const [resourceSearch, setResourceSearch] = useState('');
   const [userCohort, setUserCohort] = useState<UserCohort>('all');
   const [sqlCopied, setSqlCopied] = useState(false);
+  const [userWallets, setUserWallets] = useState<Record<string, AdminUserWalletItem>>({});
+  const [walletRate, setWalletRate] = useState<number>(DEFAULT_CREDITS_PER_USD);
+  const [verifiedAdminCode, setVerifiedAdminCode] = useState<string | null>(() => {
+    try {
+      return typeof window !== 'undefined' ? sessionStorage.getItem('edu_admin_code_value') : null;
+    } catch {
+      return null;
+    }
+  });
+  const [adminEmailInput, setAdminEmailInput] = useState('');
+  const [adminCreditMode, setAdminCreditMode] = useState<'add' | 'deduct' | 'set' | 'none'>('add');
+  const [adminCreditInput, setAdminCreditInput] = useState('20');
+  const [adminProDuration, setAdminProDuration] = useState<'none' | '1m' | '1y' | 'permanent' | 'clear'>('1m');
+  const [adminManageNote, setAdminManageNote] = useState('');
+  const [adminPreserveUsd, setAdminPreserveUsd] = useState(false);
+  const [adminManageSaving, setAdminManageSaving] = useState(false);
+  const [adminManageStatus, setAdminManageStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [adminRateInput, setAdminRateInput] = useState<string>(() =>
+    String(DEFAULT_CREDITS_PER_USD)
+  );
+  const [adminRateSaving, setAdminRateSaving] = useState(false);
+  const [adminRateNotice, setAdminRateNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Analytics rollover, hover tooltips, and invoices
   const currentMonthKey = getMonthKey();
@@ -373,6 +404,100 @@ export default function AdminDashboardPage() {
     });
   }, [session, profile]);
 
+  async function refreshUserWallets() {
+    if (!session?.user || profile?.role !== 'admin') return;
+    try {
+      const res = await fetchAdminUserWallets({
+        accessToken: session.access_token,
+        userEmail: profile.email,
+        userName: profile.full_name,
+        adminCode: verifiedAdminCode,
+      });
+      if (typeof res.creditPerUsd === 'number' && res.creditPerUsd > 0) {
+        setWalletRate(res.creditPerUsd);
+        setAdminRateInput(String(res.creditPerUsd));
+      }
+      const nextMap: Record<string, AdminUserWalletItem> = {};
+      for (const item of res.users) {
+        nextMap[item.userId] = item;
+      }
+      setUserWallets(nextMap);
+    } catch {
+      // Wallet endpoint unavailable in purely static mode
+    }
+  }
+
+  async function handleSaveAdminCreditRate(targetRate: number | null) {
+    setAdminRateSaving(true);
+    setAdminRateNotice(null);
+    try {
+      const res = await updateAdminCreditRate(
+        {
+          accessToken: session?.access_token,
+          userEmail: profile?.email,
+          userName: profile?.full_name,
+          adminCode: verifiedAdminCode,
+        },
+        targetRate
+      );
+      setWalletRate(res.creditPerUsd);
+      setAdminRateInput(String(res.creditPerUsd));
+      await refreshUserWallets();
+      setAdminRateNotice({
+        ok: true,
+        text:
+          lang === 'km'
+            ? `បានកំណត់អត្រាថ្មី៖ $1.00 = ${res.creditPerUsd} Credit (លំនាំដើមប្រព័ន្ធ = ${res.defaultCreditPerUsd} Credit)`
+            : `Active rate updated to $1.00 = ${res.creditPerUsd} Credits (System default: ${res.defaultCreditPerUsd} Credits)`,
+      });
+    } catch (err) {
+      setAdminRateNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Unable to update credit rate.',
+      });
+    } finally {
+      setAdminRateSaving(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!session?.user || profile?.role !== 'admin' || !codeVerified) return;
+    void refreshUserWallets();
+  }, [session?.access_token, session?.user?.id, profile?.role, codeVerified, verifiedAdminCode]);
+
+  function applyManagedUserResult(result: AdminManageUserResponse) {
+    if (typeof result.creditPerUsd === 'number' && result.creditPerUsd > 0) {
+      setWalletRate(result.creditPerUsd);
+      setAdminRateInput(String(result.creditPerUsd));
+    }
+    setUserWallets((prev) => ({
+      ...prev,
+      [result.user.userId]: result.user,
+    }));
+    const targetEmail = (result.user.email || '').trim().toLowerCase();
+    setUsers((prev) =>
+      prev.map((u) => {
+        const emailMatches =
+          targetEmail.length > 0 && (u.email || '').trim().toLowerCase() === targetEmail;
+        if (u.id !== result.user.userId && !emailMatches) return u;
+        return {
+          ...u,
+          full_name: result.user.accountName || u.full_name,
+          plan: result.user.plan ?? u.plan,
+          pro_expires_at:
+            result.user.pro_expires_at !== undefined
+              ? result.user.pro_expires_at
+              : u.pro_expires_at,
+          pro_daily_limit:
+            result.user.pro_daily_limit !== undefined
+              ? result.user.pro_daily_limit
+              : u.pro_daily_limit,
+          role: result.user.role ?? u.role,
+        };
+      })
+    );
+  }
+
   // Sync archived months from site_content and auto-rollover past months
   useEffect(() => {
     if (dataLoading) return;
@@ -465,11 +590,16 @@ export default function AdminDashboardPage() {
               const { data } = await supabase.rpc('verify_admin_code', { input_code: codeInput });
               setCodeVerifying(false);
               if (data) {
+                const trimmedCode = codeInput.trim();
                 try {
                   sessionStorage.setItem('edu_admin_code_verified', '1');
+                  if (trimmedCode) {
+                    sessionStorage.setItem('edu_admin_code_value', trimmedCode);
+                  }
                 } catch {
                   // ignore storage errors
                 }
+                if (trimmedCode) setVerifiedAdminCode(trimmedCode);
                 setCodeVerified(true);
               } else {
                 setCodeError(t('admin.code.invalid'));
@@ -675,6 +805,27 @@ export default function AdminDashboardPage() {
           : u
       )
     );
+    try {
+      const targetUser = users.find((u) => u.id === uid);
+      const managed = await adminManageUserProAndCredits(
+        {
+          accessToken: session?.access_token,
+          userEmail: profile?.email,
+          userName: profile?.full_name,
+          adminCode: verifiedAdminCode,
+        },
+        {
+          userId: uid,
+          email: targetUser?.email || undefined,
+          creditMode: 'none',
+          plan,
+          proDuration: plan === 'free' ? 'clear' : 'none',
+        }
+      );
+      applyManagedUserResult(managed);
+    } catch {
+      // ignore if offline/local
+    }
   }
 
   async function extendUserPro(user: Profile, cycle: '1m' | '1y') {
@@ -691,11 +842,124 @@ export default function AdminDashboardPage() {
         u.id === user.id ? { ...u, plan: 'pro', pro_expires_at: nextExpiry } : u
       )
     );
+    try {
+      const managed = await adminManageUserProAndCredits(
+        {
+          accessToken: session?.access_token,
+          userEmail: profile?.email,
+          userName: profile?.full_name,
+          adminCode: verifiedAdminCode,
+        },
+        {
+          userId: user.id,
+          email: user.email || undefined,
+          creditMode: 'none',
+          plan: 'pro',
+          proDuration: cycle,
+        }
+      );
+      applyManagedUserResult(managed);
+    } catch {
+      // ignore if offline/local
+    }
   }
 
   async function updateUserRole(uid: string, role: Role) {
     await supabase.from('profiles').update({ role }).eq('id', uid);
     setUsers((prev) => prev.map((u) => (u.id === uid ? { ...u, role } : u)));
+  }
+
+  async function handleQuickEmailManage(e: React.FormEvent) {
+    e.preventDefault();
+    const normalizedEmail = adminEmailInput.trim().toLowerCase();
+    if (!normalizedEmail) {
+      setAdminManageStatus({
+        ok: false,
+        text: lang === 'km' ? 'សូមបញ្ចូលអ៊ីមែលអ្នកប្រើជាមុន' : 'Please enter a user email address.',
+      });
+      return;
+    }
+
+    const parsedNumeric = Math.floor(Math.abs(Number(adminCreditInput) || 0));
+    const serverCreditMode: 'none' | 'add' | 'set' =
+      adminCreditMode === 'none' ? 'none' : adminCreditMode === 'set' ? 'set' : 'add';
+    const serverCreditAmount =
+      adminCreditMode === 'deduct'
+        ? -parsedNumeric
+        : adminCreditMode === 'none'
+          ? 0
+          : parsedNumeric;
+
+    if (adminCreditMode === 'none' && adminProDuration === 'none') {
+      setAdminManageStatus({
+        ok: false,
+        text:
+          lang === 'km'
+            ? 'សូមជ្រើសរើសការកំណត់ Credit ឬកញ្ចប់ Pro'
+            : 'Select a credit change or a Pro plan action.',
+      });
+      return;
+    }
+
+    const matchedProfile = users.find(
+      (u) => (u.email || '').trim().toLowerCase() === normalizedEmail
+    );
+
+    setAdminManageSaving(true);
+    setAdminManageStatus(null);
+    try {
+      const res = await adminManageUserProAndCredits(
+        {
+          accessToken: session?.access_token,
+          userEmail: profile?.email,
+          userName: profile?.full_name,
+          adminCode: verifiedAdminCode,
+        },
+        {
+          userId: matchedProfile?.id,
+          email: normalizedEmail,
+          fullName: matchedProfile?.full_name || undefined,
+          creditMode: serverCreditMode,
+          creditAmount: serverCreditAmount,
+          preserveUsd: adminPreserveUsd,
+          proDuration: adminProDuration,
+          note: adminManageNote.trim() || undefined,
+        }
+      );
+
+      // Keep Supabase client profile in sync as well if matched locally
+      if (matchedProfile) {
+        const profileUpdate: Record<string, unknown> = {
+          credit: res.user.credit,
+          balance: res.user.balance,
+        };
+        if (adminProDuration !== 'none') {
+          profileUpdate.plan = adminProDuration === 'clear' ? 'free' : 'pro';
+          profileUpdate.pro_expires_at =
+            adminProDuration === '1m' || adminProDuration === '1y'
+              ? computeProExpiryIso(adminProDuration, new Date(), matchedProfile.pro_expires_at)
+              : null;
+        }
+        await supabase.from('profiles').update(profileUpdate).eq('id', matchedProfile.id);
+      }
+
+      applyManagedUserResult(res);
+      setAdminManageNote('');
+      setAdminManageStatus({
+        ok: true,
+        text:
+          lang === 'km'
+            ? `បានធ្វើបច្ចុប្បន្នភាព ${res.user.email || normalizedEmail} ជោគជ័យ · សមតុល្យថ្មី៖ ${res.user.credit.toLocaleString()} Credit ($${res.user.balance.toFixed(2)})`
+            : `Updated ${res.user.email || normalizedEmail} · New balance: ${res.user.credit.toLocaleString()} Credits ($${res.user.balance.toFixed(2)})`,
+      });
+    } catch (err) {
+      setAdminManageStatus({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Unable to update user credits or Pro status.',
+      });
+    } finally {
+      setAdminManageSaving(false);
+    }
   }
 
   async function deleteTestimonial(id: string) {
@@ -782,14 +1046,14 @@ export default function AdminDashboardPage() {
   }
 
   const renderSidebarNavigation = () => (
-    <div className="flex h-full flex-col justify-between p-4">
+    <div className="flex min-h-full flex-col justify-between p-4 pb-24 md:pb-4">
       <div className="space-y-5">
-        <div className="flex items-center gap-3 px-2 pt-1 pb-3 border-b border-slate-200/80 dark:border-slate-800">
-          <div className="grid place-items-center w-9 h-9 rounded-xl bg-gradient-to-br from-accent-500 to-brand-500 text-white shrink-0">
+        <div className="flex items-center gap-3 px-2 pt-1 pb-3.5 border-b border-slate-200/80 dark:border-slate-800/80">
+          <div className="grid place-items-center w-9 h-9 rounded-xl bg-gradient-to-br from-brand-500 to-accent-500 text-white shadow-xs shrink-0">
             <Shield className="w-5 h-5" />
           </div>
           <div className="min-w-0">
-            <div className="text-[11px] font-bold uppercase tracking-wider text-accent-600 dark:text-accent-400">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-brand-600 dark:text-brand-400">
               {t('nav.admin')}
             </div>
             <div className="text-sm font-extrabold text-slate-900 dark:text-slate-100 truncate">
@@ -801,7 +1065,7 @@ export default function AdminDashboardPage() {
         <nav aria-label="Admin sections" className="space-y-4">
           {sidebarGroups.map((group) => (
             <div key={group.titleEn}>
-              <div className="px-2.5 mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500/90 dark:text-slate-400/80">
+              <div className="px-2.5 mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500/85 dark:text-slate-400/80">
                 {lang === 'km' ? group.titleKm : group.titleEn}
               </div>
               <div className="space-y-1">
@@ -815,25 +1079,29 @@ export default function AdminDashboardPage() {
                       type="button"
                       data-testid={`admin-tab-${tb.key}`}
                       onClick={() => selectAdminTab(tb.key)}
-                      className={`group w-full flex items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-sm font-medium transition-all duration-150 ease-out active:scale-[0.98] ${
+                      className={`group w-full flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-sm font-medium transition-all duration-150 ease-out active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/50 ${
                         active
-                          ? 'bg-white text-brand-700 font-semibold shadow-sm ring-1 ring-slate-200/80 dark:bg-[#273549] dark:text-white dark:ring-[#3B82F6]/35'
-                          : 'text-slate-700 hover:translate-x-1 hover:bg-white/90 hover:text-slate-950 hover:shadow-sm dark:text-slate-300 dark:hover:bg-[#263246] dark:hover:text-white'
+                          ? 'bg-white text-brand-700 font-semibold shadow-xs ring-1 ring-brand-500/20 dark:bg-brand-500/15 dark:text-brand-200 dark:ring-1 dark:ring-brand-400/30'
+                          : 'text-slate-600 hover:bg-white hover:text-slate-900 hover:shadow-xs hover:translate-x-0.5 dark:text-slate-300 dark:hover:bg-slate-800/85 dark:hover:text-white'
                       }`}
                     >
-                      <span className="flex min-w-0 items-center gap-2.5">
-                        <tb.icon
-                          className={`w-4 h-4 shrink-0 transition-transform duration-150 group-hover:scale-110 ${
-                            active
-                              ? 'text-brand-600 dark:text-sky-400'
-                              : 'text-slate-500 group-hover:text-brand-600 dark:text-slate-400 dark:group-hover:text-sky-300'
-                          }`}
-                        />
-                        <span className="truncate">{tb.label}</span>
+                      <span
+                        className={`grid place-items-center w-7 h-7 rounded-lg shrink-0 transition-all duration-150 ${
+                          active
+                            ? 'bg-brand-50 text-brand-600 dark:bg-brand-500/25 dark:text-brand-300'
+                            : 'bg-slate-200/65 text-slate-500 group-hover:bg-brand-50 group-hover:text-brand-600 group-hover:scale-105 dark:bg-slate-800/90 dark:text-slate-400 dark:group-hover:bg-slate-700/80 dark:group-hover:text-brand-300'
+                        }`}
+                      >
+                        <tb.icon className="w-4 h-4" />
                       </span>
-                      {active && (
-                        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-brand-600 dark:bg-sky-400" />
-                      )}
+                      <span className="truncate flex-1">{tb.label}</span>
+                      <ChevronRight
+                        className={`w-3.5 h-3.5 shrink-0 transition-all duration-150 ${
+                          active
+                            ? 'opacity-90 translate-x-0 text-brand-500 dark:text-brand-300'
+                            : 'opacity-0 -translate-x-1 text-slate-400 group-hover:opacity-75 group-hover:translate-x-0'
+                        }`}
+                      />
                     </button>
                   );
                 })}
@@ -843,7 +1111,7 @@ export default function AdminDashboardPage() {
         </nav>
       </div>
 
-      <div className="mt-6 pt-4 border-t border-slate-200/90 dark:border-slate-800/80 space-y-1">
+      <div className="mt-6 pt-4 border-t border-slate-200/80 dark:border-slate-800/80 space-y-1.5">
         <button
           type="button"
           onClick={() => {
@@ -851,32 +1119,41 @@ export default function AdminDashboardPage() {
             setContentSection('pricing');
             setAdminDrawerOpen(false);
           }}
-          className="group w-full flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs font-semibold text-amber-700 bg-amber-50 hover:translate-x-1 hover:bg-amber-100 active:scale-[0.98] dark:text-amber-300 dark:bg-amber-950/40 dark:hover:bg-amber-950/70 transition-all duration-150"
+          className="group w-full flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs font-semibold text-amber-800 bg-amber-100/70 hover:bg-amber-100 hover:shadow-xs hover:translate-x-0.5 active:scale-[0.98] dark:text-amber-200 dark:bg-amber-500/15 dark:hover:bg-amber-500/25 transition-all duration-150"
         >
-          <Coins className="w-4 h-4 shrink-0 transition-transform duration-150 group-hover:scale-110" />
-          <span className="truncate">
+          <span className="grid place-items-center w-6 h-6 rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-300 shrink-0 transition-transform duration-150 group-hover:scale-105">
+            <Coins className="w-3.5 h-3.5" />
+          </span>
+          <span className="truncate flex-1">
             {lang === 'km' ? 'កែតម្លៃ & Credit' : 'Pricing & Credits'}
           </span>
+          <ChevronRight className="w-3.5 h-3.5 opacity-60 group-hover:translate-x-0.5 transition-transform duration-150 shrink-0" />
         </button>
         <Link
           to="/dashboard"
-          className="group flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-xs font-medium text-slate-700 hover:translate-x-1 hover:bg-white hover:text-slate-950 hover:shadow-sm active:scale-[0.98] dark:text-slate-300 dark:hover:bg-[#263246] dark:hover:text-white transition-all duration-150"
+          className="group flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-xs font-medium text-slate-600 hover:bg-white hover:text-slate-900 hover:shadow-xs hover:translate-x-0.5 active:scale-[0.98] dark:text-slate-300 dark:hover:bg-slate-800/85 dark:hover:text-white transition-all duration-150"
         >
-          <LayoutDashboard className="w-4 h-4 text-brand-500 shrink-0 transition-transform duration-150 group-hover:scale-110" />
+          <span className="grid place-items-center w-6 h-6 rounded-lg bg-slate-200/60 text-brand-600 dark:bg-slate-800 dark:text-brand-400 shrink-0 transition-transform duration-150 group-hover:scale-105">
+            <LayoutDashboard className="w-3.5 h-3.5" />
+          </span>
           <span className="truncate">{lang === 'km' ? 'ផ្ទាំងគ្រប់គ្រងសិស្ស' : 'Student View'}</span>
         </Link>
         <Link
           to="/teacher"
-          className="group flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-xs font-medium text-slate-700 hover:translate-x-1 hover:bg-white hover:text-slate-950 hover:shadow-sm active:scale-[0.98] dark:text-slate-300 dark:hover:bg-[#263246] dark:hover:text-white transition-all duration-150"
+          className="group flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-xs font-medium text-slate-600 hover:bg-white hover:text-slate-900 hover:shadow-xs hover:translate-x-0.5 active:scale-[0.98] dark:text-slate-300 dark:hover:bg-slate-800/85 dark:hover:text-white transition-all duration-150"
         >
-          <GraduationCap className="w-4 h-4 text-accent-500 shrink-0 transition-transform duration-150 group-hover:scale-110" />
+          <span className="grid place-items-center w-6 h-6 rounded-lg bg-slate-200/60 text-accent-600 dark:bg-slate-800 dark:text-accent-400 shrink-0 transition-transform duration-150 group-hover:scale-105">
+            <GraduationCap className="w-3.5 h-3.5" />
+          </span>
           <span className="truncate">{t('nav.teacher')}</span>
         </Link>
         <Link
           to="/"
-          className="group flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-xs font-medium text-slate-700 hover:translate-x-1 hover:bg-white hover:text-slate-950 hover:shadow-sm active:scale-[0.98] dark:text-slate-300 dark:hover:bg-[#263246] dark:hover:text-white transition-all duration-150"
+          className="group flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-xs font-medium text-slate-600 hover:bg-white hover:text-slate-900 hover:shadow-xs hover:translate-x-0.5 active:scale-[0.98] dark:text-slate-300 dark:hover:bg-slate-800/85 dark:hover:text-white transition-all duration-150"
         >
-          <Home className="w-4 h-4 text-slate-500 shrink-0 transition-transform duration-150 group-hover:scale-110 dark:text-slate-400" />
+          <span className="grid place-items-center w-6 h-6 rounded-lg bg-slate-200/60 text-slate-500 dark:bg-slate-800 dark:text-slate-400 shrink-0 transition-transform duration-150 group-hover:scale-105">
+            <Home className="w-3.5 h-3.5" />
+          </span>
           <span className="truncate">{t('nav.home')}</span>
         </Link>
       </div>
@@ -884,48 +1161,48 @@ export default function AdminDashboardPage() {
   );
 
   return (
-    <div className="pt-14 md:pt-16 min-h-screen min-[760px]:h-screen min-[760px]:overflow-hidden flex flex-col bg-slate-50/70 dark:bg-[#131720]">
-      <div className="flex w-full flex-1 min-[760px]:overflow-hidden">
-        {/* Desktop Independently Scrollable Left Sidebar */}
-        <aside
-          data-testid="admin-desktop-sidebar"
-          className="hidden w-64 shrink-0 border-r border-slate-200/90 bg-slate-100/90 min-[760px]:block min-[760px]:h-full overflow-y-auto dark:border-slate-800/90 dark:bg-[#1B2230]"
-        >
-          {renderSidebarNavigation()}
-        </aside>
+    <div className="pt-14 md:pt-16 min-h-screen bg-slate-50/70 dark:bg-slate-950 overflow-x-hidden">
+      {/* Left-Edge Pinned Admin Sidebar (Desktop, iPad, Large Phones >=600px, Zoom-In & Zoom-Out Proof) */}
+      <aside
+        data-testid="admin-desktop-sidebar"
+        className="hidden min-[600px]:block fixed left-0 top-14 md:top-16 bottom-0 z-30 w-52 lg:w-64 overflow-y-auto border-r border-slate-200/90 bg-slate-50/95 backdrop-blur-md dark:border-slate-800/85 dark:bg-[#0B1120]"
+      >
+        {renderSidebarNavigation()}
+      </aside>
 
-        {/* Mobile Sidebar Drawer (<760px) */}
-        {adminDrawerOpen && (
-          <div className="fixed inset-0 z-50 min-[760px]:hidden flex">
-            <div
-              className="fixed inset-0 bg-slate-950/50 backdrop-blur-[1px]"
-              onClick={() => setAdminDrawerOpen(false)}
-            />
-            <aside
-              data-testid="admin-mobile-drawer"
-              className="relative z-10 w-72 max-w-[82vw] h-full overflow-y-auto bg-slate-100 dark:bg-[#1B2230] border-r border-slate-200 dark:border-slate-800"
-            >
-              <div className="flex items-center justify-end px-3 pt-3">
-                <button
-                  type="button"
-                  onClick={() => setAdminDrawerOpen(false)}
-                  className="p-2 rounded-lg text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-900"
-                  aria-label="Close navigation menu"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-              {renderSidebarNavigation()}
-            </aside>
-          </div>
-        )}
+      {/* Mobile Sidebar Drawer (<600px) */}
+      {adminDrawerOpen && (
+        <div className="fixed inset-0 z-50 min-[600px]:hidden flex">
+          <div
+            className="fixed inset-0 bg-slate-950/50 backdrop-blur-[1px]"
+            onClick={() => setAdminDrawerOpen(false)}
+          />
+          <aside
+            data-testid="admin-mobile-drawer"
+            className="relative z-10 w-72 max-w-[82vw] h-full overflow-y-auto bg-slate-50 dark:bg-[#0B1120] border-r border-slate-200 dark:border-slate-800"
+          >
+            <div className="flex items-center justify-end px-3 pt-3">
+              <button
+                type="button"
+                onClick={() => setAdminDrawerOpen(false)}
+                className="p-2 rounded-lg text-slate-500 hover:bg-white hover:text-slate-900 active:scale-95 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white transition-all duration-150"
+                aria-label="Close navigation menu"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {renderSidebarNavigation()}
+          </aside>
+        </div>
+      )}
 
-        {/* Right Independently Scrollable Main Content Viewport */}
-        <main
-          data-testid="admin-main-pane"
-          className="min-w-0 flex-1 min-[760px]:h-full min-[760px]:overflow-y-auto px-4 pt-5 pb-24 sm:px-6 lg:px-8 min-[760px]:pb-10"
-        >
-          <div className="max-w-6xl mx-auto">
+      {/* Main Content Pane offset cleanly by the left-pinned sidebar */}
+      <main
+        data-testid="admin-main-pane"
+        className="min-w-0 w-full min-[600px]:pl-52 lg:pl-64"
+      >
+        <div className="px-3.5 pt-5 pb-24 sm:px-6 lg:px-8 min-[600px]:pb-10">
+          <div className="max-w-7xl mx-auto">
             {/* Compact Top Workspace Header */}
             <div className="flex flex-wrap items-center justify-between gap-3 pb-5 mb-6 border-b border-slate-200/80 dark:border-slate-800">
               <div className="flex items-center gap-3 min-w-0">
@@ -933,7 +1210,7 @@ export default function AdminDashboardPage() {
                   type="button"
                   data-testid="admin-mobile-drawer-btn"
                   onClick={() => setAdminDrawerOpen(true)}
-                  className="min-[760px]:hidden grid place-items-center w-10 h-10 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 shrink-0"
+                  className="min-[600px]:hidden grid place-items-center w-10 h-10 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 active:scale-95 transition-all duration-150 shrink-0"
                   aria-label="Open admin navigation"
                 >
                   <Menu className="w-5 h-5" />
@@ -950,13 +1227,19 @@ export default function AdminDashboardPage() {
               </div>
               <div className="flex items-center gap-2 flex-wrap">
                 <AdminPaymentAlertsBell onOpenAudit={() => setTab('purchases')} />
-                <Link to="/dashboard" className="btn-outline !py-2 !px-3 text-xs">
+                <Link
+                  to="/dashboard"
+                  className="btn-outline !py-2 !px-3 text-xs transition-all duration-150 hover:-translate-y-0.5 hover:border-brand-400 active:scale-[0.98]"
+                >
                   <LayoutDashboard className="w-4 h-4 text-brand-500" />
                   <span className="hidden sm:inline">
                     {lang === 'km' ? 'មើលផ្ទាំងសិស្ស' : 'Student View'}
                   </span>
                 </Link>
-                <Link to="/teacher" className="btn-outline !py-2 !px-3 text-xs">
+                <Link
+                  to="/teacher"
+                  className="btn-outline !py-2 !px-3 text-xs transition-all duration-150 hover:-translate-y-0.5 hover:border-accent-400 active:scale-[0.98]"
+                >
                   <GraduationCap className="w-4 h-4 text-accent-500" />
                   <span className="hidden sm:inline">{t('nav.teacher')}</span>
                 </Link>
@@ -1409,8 +1692,6 @@ export default function AdminDashboardPage() {
                     </div>
                   </div>
                 </div>
-
-                <AdminSystemAlertsPanel onOpenTelegramSettings={() => setTab('telegram')} />
 
                 <div className="card p-6">
                   <h3 className="font-bold mb-4 flex items-center gap-2">
@@ -2404,13 +2685,383 @@ export default function AdminDashboardPage() {
             )}
 
             {/* Users */}
-            {tab === 'users' && (
+            {tab === 'users' && (() => {
+              const walletByEmail = new Map<string, AdminUserWalletItem>();
+              for (const item of Object.values(userWallets)) {
+                const em = (item.email || '').trim().toLowerCase();
+                if (em) walletByEmail.set(em, item);
+              }
+              const findWalletForUser = (u: Profile): AdminUserWalletItem | undefined =>
+                userWallets[u.id] ??
+                (u.email ? walletByEmail.get(u.email.trim().toLowerCase()) : undefined);
+
+              const normalizedTypedEmail = adminEmailInput.trim().toLowerCase();
+              const matchedTypedProfile = normalizedTypedEmail
+                ? users.find((u) => (u.email || '').trim().toLowerCase() === normalizedTypedEmail)
+                : undefined;
+              const matchedTypedWallet = normalizedTypedEmail
+                ? (matchedTypedProfile ? findWalletForUser(matchedTypedProfile) : undefined) ??
+                  walletByEmail.get(normalizedTypedEmail)
+                : undefined;
+              const allKnownEmails = Array.from(
+                new Set(
+                  [
+                    ...users.map((u) => (u.email || '').trim()),
+                    ...Object.values(userWallets).map((w) => (w.email || '').trim()),
+                  ].filter(Boolean)
+                )
+              );
+              const numericCreditPreview = Math.floor(Math.abs(Number(adminCreditInput) || 0));
+              const usdPreview = (numericCreditPreview / Math.max(1, walletRate)).toFixed(2);
+              const parsedAdminRate = Math.floor(Number(adminRateInput) || 0);
+
+              return (
               <div>
                 <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
                   <h2 className="text-xl font-bold">
                     {t('admin.users')} ({users.length})
                   </h2>
+                  <div className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 rounded-xl px-3 py-1.5 tabular-nums">
+                    {lang === 'km'
+                      ? `អត្រាបច្ចុប្បន្ន៖ $1.00 = ${walletRate} Credit · លំនាំដើមប្រព័ន្ធ = ${DEFAULT_CREDITS_PER_USD} Credit`
+                      : `Active Rate: $1.00 = ${walletRate} Credits · System default = ${DEFAULT_CREDITS_PER_USD}`}
+                  </div>
                 </div>
+
+                {/* Flexible Credit Rate & Promo Multiplier Bar */}
+                <div
+                  data-testid="admin-credit-rate-card"
+                  className="card p-4 mb-4 border-amber-500/20 space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="grid place-items-center w-7 h-7 rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-300 shrink-0">
+                          <Sparkles className="w-4 h-4" />
+                        </span>
+                        <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                          {lang === 'km'
+                            ? 'កែប្រែអត្រា Credit (សម្រាប់ប្រមូលសិន VIP ឬពេលថ្លៃ API ប្រែប្រួល)'
+                            : 'Flexible Credit Rate ($1.00 Conversion for Promos, VIP & Cost Changes)'}
+                        </h3>
+                      </div>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                        {lang === 'km'
+                          ? `អត្រាគោលប្រព័ន្ធរក្សា $1.00 = ${DEFAULT_CREDITS_PER_USD} Credit ដដែល ($0.05/រូប) · អ្នកអាចដំឡើងទៅ 30 ឬ 40 Credit ដោយមិនឡើងតម្លៃ USD។`
+                          : `System baseline remains $1.00 = ${DEFAULT_CREDITS_PER_USD} Credits ($0.05/image). Switch temporarily to 30 or 40 Credits per $1 without raising USD prices.`}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {[
+                        { rate: 20, labelKm: '20 (គោល)', labelEn: '20 (Default)' },
+                        { rate: 30, labelKm: '30 (ប្រមូលសិន)', labelEn: '30 (Promo)' },
+                        { rate: 40, labelKm: '40 (VIP)', labelEn: '40 (VIP)' },
+                      ].map((preset) => {
+                        const isSelected = walletRate === preset.rate;
+                        return (
+                          <button
+                            key={preset.rate}
+                            type="button"
+                            disabled={adminRateSaving}
+                            data-testid={`admin-rate-preset-${preset.rate}`}
+                            onClick={() => void handleSaveAdminCreditRate(preset.rate)}
+                            className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold border transition-all duration-150 active:scale-[0.97] tabular-nums ${
+                              isSelected
+                                ? 'bg-amber-500 text-white border-amber-500 shadow-xs'
+                                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-amber-400 hover:bg-amber-50/70 dark:hover:bg-amber-500/10'
+                            }`}
+                          >
+                            {lang === 'km' ? preset.labelKm : preset.labelEn}
+                          </button>
+                        );
+                      })}
+
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          min="1"
+                          max="10000"
+                          step="1"
+                          aria-label={lang === 'km' ? 'ចំនួន Credit ក្នុង $1' : 'Credits per $1 USD'}
+                          data-testid="admin-rate-input"
+                          value={adminRateInput}
+                          onChange={(e) => setAdminRateInput(e.target.value)}
+                          className="input !w-20 !py-1.5 text-xs font-bold tabular-nums text-center"
+                        />
+                        <button
+                          type="button"
+                          disabled={adminRateSaving || parsedAdminRate < 1}
+                          data-testid="admin-rate-save-btn"
+                          onClick={() => void handleSaveAdminCreditRate(parsedAdminRate)}
+                          className="btn-primary !py-1.5 !px-3 text-xs transition-all duration-150 active:scale-[0.97]"
+                        >
+                          {adminRateSaving ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Save className="w-3.5 h-3.5" />
+                          )}
+                          {lang === 'km' ? 'អនុវត្ត' : 'Apply'}
+                        </button>
+                        {walletRate !== DEFAULT_CREDITS_PER_USD && (
+                          <button
+                            type="button"
+                            disabled={adminRateSaving}
+                            data-testid="admin-rate-reset-btn"
+                            onClick={() => void handleSaveAdminCreditRate(null)}
+                            className="btn-outline !py-1.5 !px-2.5 text-xs transition-all duration-150 hover:border-slate-400 active:scale-[0.97]"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            {lang === 'km' ? 'ត្រឡប់ទៅ 20' : 'Reset to 20'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {adminRateNotice && (
+                    <div
+                      data-testid="admin-rate-notice"
+                      className={`text-xs font-semibold rounded-xl px-3 py-2 ${
+                        adminRateNotice.ok
+                          ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20'
+                          : 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20'
+                      }`}
+                    >
+                      {adminRateNotice.text}
+                    </div>
+                  )}
+                </div>
+
+                {/* Quick Pro & Credit Management by Email */}
+                <form
+                  onSubmit={handleQuickEmailManage}
+                  data-testid="admin-email-credit-card"
+                  className="card p-4 sm:p-5 mb-5 space-y-4 border-brand-500/20"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5">
+                      <div className="grid place-items-center w-9 h-9 rounded-xl bg-brand-500/15 text-brand-600 dark:text-brand-400 shrink-0">
+                        <Coins className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100">
+                          {lang === 'km'
+                            ? 'គ្រប់គ្រងសមាជិក Pro និងកំណត់ Credit តាមរយៈ Email'
+                            : 'Manage Pro Status & Credits by User Email'}
+                        </h3>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          {lang === 'km'
+                            ? 'បញ្ចូល Email អ្នកប្រើដើម្បីបើកកញ្ចប់ Pro និងបន្ថែម Credit ឬផ្តល់ Credit ប្រមូលសិន/VIP ដោយមិនឡើងចំនួនលុយ USD។'
+                            : 'Enter any user email to activate Pro, adjust Credits, or grant Promo / VIP bonus Credits without raising USD.'}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+                    <div className="md:col-span-5">
+                      <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        {lang === 'km' ? 'អ៊ីមែលអ្នកប្រើប្រាស់ (User Email)' : 'User Email'}
+                      </label>
+                      <input
+                        type="email"
+                        required
+                        list="admin-user-emails"
+                        data-testid="admin-manage-email-input"
+                        value={adminEmailInput}
+                        onChange={(e) => setAdminEmailInput(e.target.value)}
+                        placeholder="student@example.com"
+                        className="input text-sm"
+                      />
+                      <datalist id="admin-user-emails">
+                        {allKnownEmails.map((em) => (
+                          <option key={em} value={em} />
+                        ))}
+                      </datalist>
+                    </div>
+
+                    <div className="md:col-span-4">
+                      <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        {lang === 'km' ? 'សកម្មភាព Credit' : 'Credit Action'}
+                      </label>
+                      <div className="flex gap-2">
+                        <select
+                          aria-label={lang === 'km' ? 'សកម្មភាព Credit' : 'Credit Action'}
+                          data-testid="admin-manage-credit-mode"
+                          value={adminCreditMode}
+                          onChange={(e) =>
+                            setAdminCreditMode(e.target.value as 'add' | 'deduct' | 'set' | 'none')
+                          }
+                          className="input !w-auto text-xs sm:text-sm"
+                        >
+                          <option value="add">{lang === 'km' ? '+ បន្ថែម' : '+ Add'}</option>
+                          <option value="deduct">{lang === 'km' ? '- ដកចេញ' : '- Deduct'}</option>
+                          <option value="set">{lang === 'km' ? '= កំណត់' : '= Set Exact'}</option>
+                          <option value="none">{lang === 'km' ? 'រក្សាទុកដដែល' : 'No Change'}</option>
+                        </select>
+                        <input
+                          type="number"
+                          min="0"
+                          step="1"
+                          disabled={adminCreditMode === 'none'}
+                          data-testid="admin-manage-credit-input"
+                          value={adminCreditInput}
+                          onChange={(e) => setAdminCreditInput(e.target.value)}
+                          placeholder="20"
+                          className="input flex-1 text-sm tabular-nums"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="md:col-span-3">
+                      <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        {lang === 'km' ? 'កញ្ចប់សមាជិក Pro' : 'Pro Plan Status'}
+                      </label>
+                      <select
+                        aria-label={lang === 'km' ? 'កញ្ចប់សមាជិក Pro' : 'Pro Plan Status'}
+                        data-testid="admin-manage-pro-select"
+                        value={adminProDuration}
+                        onChange={(e) =>
+                          setAdminProDuration(
+                            e.target.value as 'none' | '1m' | '1y' | 'permanent' | 'clear'
+                          )
+                        }
+                        className="input text-xs sm:text-sm"
+                      >
+                        <option value="none">{lang === 'km' ? 'រក្សាកញ្ចប់ដដែល' : 'Keep Current Plan'}</option>
+                        <option value="1m">{lang === 'km' ? 'បើក Pro +1 ខែ' : 'Grant Pro (+1 Month)'}</option>
+                        <option value="1y">{lang === 'km' ? 'បើក Pro +1 ឆ្នាំ' : 'Grant Pro (+1 Year)'}</option>
+                        <option value="permanent">{lang === 'km' ? 'បើក Pro អចិន្ត្រៃយ៍' : 'Grant Pro (Permanent)'}</option>
+                        <option value="clear">{lang === 'km' ? 'ប្តូរទៅ Free វិញ' : 'Set to Free'}</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Quick Credit Presets & Promo/VIP Bonus Mode */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {[
+                        { credits: 20, label: '20 ($1)', bonusOnly: false },
+                        {
+                          credits: 30,
+                          label: lang === 'km' ? '30 (ប្រមូលសិន)' : '30 (Promo)',
+                          bonusOnly: true,
+                        },
+                        {
+                          credits: 40,
+                          label: lang === 'km' ? '40 (VIP)' : '40 (VIP)',
+                          bonusOnly: true,
+                        },
+                        { credits: 100, label: '100 ($5)', bonusOnly: false },
+                        { credits: 180, label: '180 ($9 Pro)', bonusOnly: false },
+                        { credits: 1580, label: '1,580 ($79 Pro)', bonusOnly: false },
+                      ].map((preset) => (
+                        <button
+                          key={preset.credits}
+                          type="button"
+                          onClick={() => {
+                            if (adminCreditMode === 'none') setAdminCreditMode('add');
+                            setAdminCreditInput(String(preset.credits));
+                            if (preset.bonusOnly) setAdminPreserveUsd(true);
+                          }}
+                          className={`btn-outline !py-1 !px-2.5 text-xs tabular-nums transition-all duration-150 active:scale-[0.97] ${
+                            preset.bonusOnly
+                              ? 'border-amber-400/50 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-500/10'
+                              : 'hover:border-brand-400'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                      {adminCreditMode !== 'none' && (
+                        <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums ml-1">
+                          {adminPreserveUsd
+                            ? lang === 'km'
+                              ? 'មិនបន្ថែមប្រាក់ USD ($0.00)'
+                              : 'USD balance unchanged ($0.00 added)'
+                            : `≈ $${usdPreview} USD`}
+                        </span>
+                      )}
+                    </div>
+
+                    {(matchedTypedProfile || matchedTypedWallet) && (
+                      <div
+                        data-testid="admin-matched-user-preview"
+                        className="flex items-center gap-2 text-xs rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-3 py-1.5"
+                      >
+                        <span className="font-semibold text-slate-700 dark:text-slate-200 truncate max-w-[160px]">
+                          {matchedTypedProfile?.full_name || matchedTypedWallet?.accountName || normalizedTypedEmail}
+                        </span>
+                        <span className={(matchedTypedProfile?.plan ?? matchedTypedWallet?.plan) === 'pro' ? 'badge-pro' : 'badge-free'}>
+                          {(matchedTypedProfile?.plan ?? matchedTypedWallet?.plan ?? 'free').toUpperCase()}
+                        </span>
+                        <span className="font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                          {(matchedTypedWallet?.credit ?? 0).toLocaleString()} Credit ($
+                          {(matchedTypedWallet?.balance ?? 0).toFixed(2)})
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Preserve USD Checkbox for Promo / VIP Grants */}
+                  <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      data-testid="admin-manage-preserve-usd"
+                      disabled={adminCreditMode === 'none'}
+                      checked={adminPreserveUsd}
+                      onChange={(e) => setAdminPreserveUsd(e.target.checked)}
+                      className="rounded border-slate-300 text-amber-500 focus:ring-amber-500"
+                    />
+                    <Gift className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                    <span>
+                      {lang === 'km'
+                        ? 'ប្រាក់ USD នៅដដែល (ផ្តល់ Credit បន្ថែមសម្រាប់ប្រមូលសិន ឬ VIP ដោយមិនឡើងចំនួនលុយ USD)'
+                        : 'Promo / VIP Bonus (Keep user USD balance unchanged without raising money)'}
+                    </span>
+                  </label>
+
+                  <div className="flex flex-wrap items-center gap-3">
+                    <input
+                      type="text"
+                      value={adminManageNote}
+                      onChange={(e) => setAdminManageNote(e.target.value)}
+                      placeholder={
+                        lang === 'km'
+                          ? 'កំណត់សម្គាល់ (ស្រេចចិត្ត) ឧ. ប្រមូលសិន VIP ឬទូទាត់ KHQR រួចរាល់...'
+                          : 'Optional note (e.g. VIP Promo bonus or Manual KHQR activation)...'
+                      }
+                      className="input flex-1 min-w-[200px] text-xs sm:text-sm"
+                    />
+                    <button
+                      type="submit"
+                      disabled={adminManageSaving}
+                      data-testid="admin-manage-submit-btn"
+                      className="btn-primary !py-2.5 !px-5 text-xs sm:text-sm whitespace-nowrap transition-all duration-150 hover:shadow-sm active:scale-[0.98]"
+                    >
+                      {adminManageSaving ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Save className="w-4 h-4" />
+                      )}
+                      {lang === 'km' ? 'រក្សាទុក & កំណត់ Credit' : 'Apply Credits & Pro'}
+                    </button>
+                  </div>
+
+                  {adminManageStatus && (
+                    <div
+                      data-testid="admin-manage-status"
+                      className={`text-xs font-semibold rounded-xl px-3.5 py-2.5 ${
+                        adminManageStatus.ok
+                          ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20'
+                          : 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20'
+                      }`}
+                    >
+                      {adminManageStatus.text}
+                    </div>
+                  )}
+                </form>
 
                 {/* User Cohort Filter Tabs */}
                 <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-3 mb-3">
@@ -2512,6 +3163,7 @@ export default function AdminDashboardPage() {
                             <tr>
                               <th className="p-3">{t('common.name')}</th>
                               <th className="p-3">{t('admin.userPlan')}</th>
+                              <th className="p-3">{lang === 'km' ? 'Credit & ទឹកប្រាក់' : 'Credits & USD'}</th>
                               <th className="p-3">{lang === 'km' ? 'សុពលភាព & កម្រិតប្រចាំថ្ងៃ' : 'Expiry & Daily Cap'}</th>
                               <th className="p-3">{t('admin.userRole')}</th>
                               <th className="p-3">{t('common.actions')}</th>
@@ -2520,7 +3172,7 @@ export default function AdminDashboardPage() {
                           <tbody>
                             {filteredUsers.length === 0 ? (
                               <tr>
-                                <td colSpan={5} className="p-8 text-center text-sm text-slate-500">
+                                <td colSpan={6} className="p-8 text-center text-sm text-slate-500">
                                   {lang === 'km'
                                     ? 'រកមិនឃើញអ្នកប្រើដែលត្រូវនឹង Email ឬឈ្មោះនេះទេ។'
                                     : 'No users matched that email, name, or ID.'}
@@ -2529,6 +3181,7 @@ export default function AdminDashboardPage() {
                             ) : (
                               filteredUsers.map((u) => {
                                 const userInfo = userCohortAnalysis.perUser.get(u.id);
+                                const wallet = findWalletForUser(u);
                                 const daysLeft = computeDaysRemaining(u.pro_expires_at);
                                 const userSettingsCap = toolSettings.userDailyLimits[u.id] ?? null;
                                 const effectiveUserCap =
@@ -2553,6 +3206,14 @@ export default function AdminDashboardPage() {
                                     </td>
                                     <td className="p-3">
                                       {u.plan === 'pro' ? <span className="badge-pro">{t('common.pro')}</span> : <span className="badge-free">{t('common.free')}</span>}
+                                    </td>
+                                    <td className="p-3 text-xs tabular-nums">
+                                      <div className="font-bold text-emerald-600 dark:text-emerald-400">
+                                        {(wallet?.credit ?? 0).toLocaleString()} Credit
+                                      </div>
+                                      <div className="text-slate-400">
+                                        ${(wallet?.balance ?? 0).toFixed(2)}
+                                      </div>
                                     </td>
                                     <td className="p-3 text-xs tabular-nums">
                                       <div className="font-semibold text-slate-700 dark:text-slate-200">
@@ -2670,6 +3331,7 @@ export default function AdminDashboardPage() {
                           ) : (
                             filteredUsers.map((u) => {
                               const userInfo = userCohortAnalysis.perUser.get(u.id);
+                              const wallet = findWalletForUser(u);
                               const daysLeft = computeDaysRemaining(u.pro_expires_at);
                               const mobileUserCap =
                                 u.plan === 'pro'
@@ -2688,6 +3350,11 @@ export default function AdminDashboardPage() {
                                         </div>
                                       )}
                                       <div className="text-xs text-slate-400 tabular-nums mt-0.5">
+                                        <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                                          {(wallet?.credit ?? 0).toLocaleString()} Credit ($
+                                          {(wallet?.balance ?? 0).toFixed(2)})
+                                        </span>
+                                        {' · '}
                                         {userInfo?.usageCount ?? 0} {lang === 'km' ? 'ដង' : 'runs'} ·{' '}
                                         {u.plan === 'pro'
                                           ? daysLeft !== null && daysLeft > 0
@@ -2760,7 +3427,8 @@ export default function AdminDashboardPage() {
                   );
                 })()}
               </div>
-            )}
+              );
+            })()}
 
             {/* Purchases & Digital Invoice QR Settings */}
             {tab === 'purchases' && (
@@ -2881,60 +3549,124 @@ export default function AdminDashboardPage() {
               </div>
             )}
 
-            {/* Testimonials */}
+            {/* Creators (អ្នកបង្កើត) */}
             {tab === 'testimonials' && (
               <div>
-                <div className="flex items-center justify-between mb-4">
-                  <h2 className="text-xl font-bold">{t('admin.testimonials')}</h2>
+                <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
+                  <div>
+                    <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100">
+                      {t('admin.testimonials')} ({testimonials.length})
+                    </h2>
+                    <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
+                      {lang === 'km'
+                        ? 'គ្រប់គ្រងឈ្មោះ តួនាទី និងពាក្យពេចន៍អ្នកបង្កើតជា ២ ភាសា (ខ្មែរ និងអង់គ្លេស) សម្រាប់បង្ហាញលើទំព័រដើម។'
+                        : 'Manage creators, roles, and quotes in both English and Khmer shown on the homepage.'}
+                    </p>
+                  </div>
                   <button
+                    type="button"
+                    data-testid="admin-add-creator-btn"
                     onClick={() => { setEditingTestimonial(null); setShowTestimonialModal(true); }}
-                    className="btn-primary"
+                    className="btn-primary transition-all duration-150 hover:shadow-sm active:scale-[0.98]"
                   >
                     <Plus className="w-4 h-4" /> {t('admin.addTestimonial')}
                   </button>
                 </div>
-                <div className="max-h-[440px] overflow-y-auto pr-1 grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {testimonials.map((tm) => {
-                    const trTm = translateCreator(tm, lang);
-                    return (
-                    <div key={tm.id} className="card p-5">
-                      <div className="flex items-start justify-between">
-                        <div className="flex items-center gap-3">
-                          {tm.avatar_url && (
-                            <img src={tm.avatar_url} alt={tm.name} className="w-10 h-10 rounded-full object-cover" />
-                          )}
+
+                {testimonials.length === 0 ? (
+                  <div className="card p-8 text-center text-sm text-slate-500 dark:text-slate-400">
+                    {lang === 'km'
+                      ? 'មិនទាន់មានទិន្នន័យអ្នកបង្កើតនៅឡើយទេ។ សូមចុច "បន្ថែមអ្នកបង្កើត" ដើម្បីបង្កើតថ្មី។'
+                      : 'No creators added yet. Click "Add Creator" to create the first entry.'}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                    {testimonials.map((tm) => {
+                      const trEn = translateCreator(tm, 'en', content);
+                      const trKm = translateCreator(tm, 'km', content);
+                      const trCurrent = lang === 'km' ? trKm : trEn;
+                      return (
+                        <div
+                          key={tm.id}
+                          data-testid={`admin-creator-card-${tm.id}`}
+                          className="card p-5 flex flex-col justify-between gap-3 hover:border-brand-300 dark:hover:border-brand-700 transition-colors"
+                        >
                           <div>
-                            <div className="font-semibold text-sm">{tm.name}</div>
-                            <div className="text-xs text-slate-500">{trTm.role}</div>
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="flex items-center gap-3 min-w-0">
+                                {tm.avatar_url ? (
+                                  <img
+                                    src={tm.avatar_url}
+                                    alt={tm.name}
+                                    referrerPolicy="no-referrer"
+                                    className="w-11 h-11 rounded-full object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                                  />
+                                ) : (
+                                  <div className="w-11 h-11 rounded-full grid place-items-center bg-brand-50 text-brand-700 dark:bg-brand-500/20 dark:text-brand-300 font-bold text-sm shrink-0">
+                                    {(tm.name || 'ED').slice(0, 2).toUpperCase()}
+                                  </div>
+                                )}
+                                <div className="min-w-0">
+                                  <div className="font-bold text-sm text-slate-900 dark:text-slate-100 truncate">
+                                    {tm.name}
+                                  </div>
+                                  <div className="text-xs font-medium text-brand-600 dark:text-brand-400 truncate">
+                                    {trCurrent.role}
+                                  </div>
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => { setEditingTestimonial(tm); setShowTestimonialModal(true); }}
+                                  className="btn-ghost !p-2 hover:bg-slate-100 dark:hover:bg-slate-800 active:scale-95 transition-all duration-150"
+                                  aria-label={`${t('common.edit')} ${tm.name}`}
+                                >
+                                  <Pencil className="w-4 h-4" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => deleteTestimonial(tm.id)}
+                                  className="btn-ghost !p-2 text-rose-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 active:scale-95 transition-all duration-150"
+                                  aria-label={`${t('common.delete')} ${tm.name}`}
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1 mt-2.5">
+                              {Array.from({ length: 5 }).map((_, i) => (
+                                <Star
+                                  key={i}
+                                  className={`w-3.5 h-3.5 ${
+                                    i < tm.rating ? 'fill-amber-400 text-amber-400' : 'text-slate-300 dark:text-slate-700'
+                                  }`}
+                                />
+                              ))}
+                            </div>
+
+                            <p className="text-sm text-slate-700 dark:text-slate-200 mt-2.5 leading-relaxed">
+                              "{trCurrent.text}"
+                            </p>
+                          </div>
+
+                          <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800/80 text-xs text-slate-500 dark:text-slate-400 space-y-0.5">
+                            <div className="truncate">
+                              <span className="font-semibold text-slate-600 dark:text-slate-300">
+                                {lang === 'km' ? 'EN:' : 'KH:'}
+                              </span>{' '}
+                              {lang === 'km' ? trEn.role : trKm.role}
+                            </div>
+                            <div className="line-clamp-2">
+                              "{lang === 'km' ? trEn.text : trKm.text}"
+                            </div>
                           </div>
                         </div>
-                        <div className="flex items-center gap-1">
-                          <button
-                            onClick={() => { setEditingTestimonial(tm); setShowTestimonialModal(true); }}
-                            className="btn-ghost !p-2"
-                            aria-label={`${t('common.edit')} ${tm.name}`}
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
-                          <button
-                            onClick={() => deleteTestimonial(tm.id)}
-                            className="btn-ghost !p-2 text-rose-500 hover:text-rose-600"
-                            aria-label={`${t('common.delete')} ${tm.name}`}
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </div>
-                      <div className="flex gap-1 mt-2">
-                        {Array.from({ length: 5 }).map((_, i) => (
-                          <Star key={i} className={`w-3 h-3 ${i < tm.rating ? 'fill-amber-400 text-amber-400' : 'text-slate-300'}`} />
-                        ))}
-                      </div>
-                      <p className="text-sm text-slate-600 dark:text-slate-300 mt-2">"{trTm.text}"</p>
-                    </div>
-                    );
-                  })}
-                </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
 
@@ -3130,6 +3862,17 @@ export default function AdminDashboardPage() {
                 onSave={saveContentRow}
                 onAddKey={addContentKey}
                 onRefreshContent={refreshContent}
+                authHeaders={{
+                  accessToken: session.access_token,
+                  userEmail: profile?.email,
+                  userName: profile?.full_name,
+                  adminCode: verifiedAdminCode,
+                }}
+                onRateUpdated={(nextRate) => {
+                  setWalletRate(nextRate);
+                  setAdminRateInput(String(nextRate));
+                  void refreshUserWallets();
+                }}
               />
             )}
 
@@ -3138,9 +3881,7 @@ export default function AdminDashboardPage() {
 
             {/* System */}
             {tab === 'system' && (
-              <div className="space-y-6">
-                <AdminSystemAlertsPanel onOpenTelegramSettings={() => setTab('telegram')} />
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                 <div className="card p-6 space-y-3">
                   <h2 className="text-lg font-bold">
                     {lang === 'km' ? 'ការកំណត់ AI Engines' : 'AI Engine Configuration'}
@@ -3358,14 +4099,13 @@ export default function AdminDashboardPage() {
                     <code>{ADMIN_SUPABASE_SQL}</code>
                   </pre>
                 </div>
-                </div>
               </div>
             )}
           </>
         )}
           </div>
-        </main>
-      </div>
+        </div>
+      </main>
 
       {/* Tool edit modal */}
       {showToolModal && (
@@ -3417,11 +4157,16 @@ export default function AdminDashboardPage() {
         />
       )}
 
-      {/* Testimonial edit modal */}
+      {/* Creators (អ្នកបង្កើត) edit modal */}
       {showTestimonialModal && (
         <TestimonialModal
           testimonial={editingTestimonial}
+          siteContent={content}
           onClose={() => setShowTestimonialModal(false)}
+          onSavedContent={() => {
+            refreshContent();
+            window.dispatchEvent(new Event('edu-site-content-updated'));
+          }}
           onSave={(saved) => {
             if (editingTestimonial) {
               setTestimonials((prev) => prev.map((tm) => (tm.id === saved.id ? saved : tm)));
@@ -3457,6 +4202,23 @@ export default function AdminDashboardPage() {
         <EditUserModal
           user={editingUser}
           userSettingsLimit={toolSettings.userDailyLimits[editingUser.id] ?? null}
+          wallet={
+            userWallets[editingUser.id] ??
+            Object.values(userWallets).find(
+              (w) =>
+                Boolean(editingUser.email) &&
+                w.email.trim().toLowerCase() === editingUser.email!.trim().toLowerCase()
+            ) ??
+            null
+          }
+          creditPerUsd={walletRate}
+          authHeaders={{
+            accessToken: session.access_token,
+            userEmail: profile?.email,
+            userName: profile?.full_name,
+            adminCode: verifiedAdminCode,
+          }}
+          onWalletManaged={applyManagedUserResult}
           onClose={() => setShowUserModal(false)}
           onSave={async (saved, nextUserLimit) => {
             setUsers((prev) => prev.map((u) => (u.id === saved.id ? saved : u)));
@@ -4044,7 +4806,18 @@ const CONTENT_SECTIONS = [
   { key: 'photo_studio', labelEn: '4x6 Photo Studio', labelKm: 'ស្ទូឌីយោរូបថត 4x6' },
 ];
 
-function ContentCMSEditor({ content, contentSection, setContentSection, saving, msg, onSave, onAddKey, onRefreshContent }: {
+function ContentCMSEditor({
+  content,
+  contentSection,
+  setContentSection,
+  saving,
+  msg,
+  onSave,
+  onAddKey,
+  onRefreshContent,
+  authHeaders,
+  onRateUpdated,
+}: {
   content: Record<string, SiteContentRow>;
   contentSection: string;
   setContentSection: (s: string) => void;
@@ -4053,6 +4826,13 @@ function ContentCMSEditor({ content, contentSection, setContentSection, saving, 
   onSave: (row: SiteContentRow, valueEn: string, valueKm: string) => void;
   onAddKey: (section: string, key: string, valueEn: string, valueKm: string) => Promise<boolean>;
   onRefreshContent: () => void;
+  authHeaders?: {
+    accessToken?: string | null;
+    userEmail?: string | null;
+    userName?: string | null;
+    adminCode?: string | null;
+  };
+  onRateUpdated?: (nextRate: number) => void;
 }) {
   const { lang } = useLang();
   const [newKey, setNewKey] = useState('');
@@ -4195,6 +4975,8 @@ function ContentCMSEditor({ content, contentSection, setContentSection, saving, 
           content={content}
           lang={lang}
           onSaved={onRefreshContent}
+          authHeaders={authHeaders}
+          onRateUpdated={onRateUpdated}
         />
       )}
 
@@ -4284,13 +5066,32 @@ function ContentRowEditor({ row, saving, onSave }: { row: SiteContentRow; saving
   );
 }
 
-function TestimonialModal({ testimonial, onClose, onSave }: { testimonial: Testimonial | null; onClose: () => void; onSave: (tm: Testimonial) => void }) {
-  const { t, lang } = useLang();
+function TestimonialModal({
+  testimonial,
+  siteContent,
+  onClose,
+  onSavedContent,
+  onSave,
+}: {
+  testimonial: Testimonial | null;
+  siteContent: Record<string, SiteContentRow>;
+  onClose: () => void;
+  onSavedContent: () => void;
+  onSave: (tm: Testimonial) => void;
+}) {
+  const { t } = useLang();
+  const initialKm = testimonial ? translateCreator(testimonial, 'km', siteContent) : null;
   const [form, setForm] = useState({
     name: testimonial?.name ?? '',
     role: testimonial?.role ?? '',
+    role_km:
+      testimonial?.role_km ??
+      (testimonial ? siteContent[`creators.item.${testimonial.id}.role`]?.value_km ?? initialKm?.role ?? '' : ''),
     avatar_url: testimonial?.avatar_url ?? '',
     text: testimonial?.text ?? '',
+    text_km:
+      testimonial?.text_km ??
+      (testimonial ? siteContent[`creators.item.${testimonial.id}.text`]?.value_km ?? initialKm?.text ?? '' : ''),
     rating: testimonial?.rating ?? 5,
   });
   const [saving, setSaving] = useState(false);
@@ -4300,54 +5101,156 @@ function TestimonialModal({ testimonial, onClose, onSave }: { testimonial: Testi
     e.preventDefault();
     setSaving(true);
     setError(null);
-    const payload = {
-      name: form.name,
-      role: form.role,
-      avatar_url: form.avatar_url,
-      text: form.text,
+    const trimmedRoleEn = form.role.trim();
+    const trimmedRoleKm = form.role_km.trim();
+    const trimmedTextEn = form.text.trim();
+    const trimmedTextKm = form.text_km.trim();
+
+    const basePayload = {
+      name: form.name.trim(),
+      role: trimmedRoleEn,
+      avatar_url: form.avatar_url.trim(),
+      text: trimmedTextEn,
       rating: Number(form.rating),
     };
-    let result;
-    if (testimonial) {
-      result = await supabase.from('testimonials').update(payload).eq('id', testimonial.id).select().maybeSingle();
-    } else {
-      result = await supabase.from('testimonials').insert(payload).select().maybeSingle();
+    const fullPayload = {
+      ...basePayload,
+      role_km: trimmedRoleKm || trimmedRoleEn,
+      text_km: trimmedTextKm || trimmedTextEn,
+    };
+
+    let result = testimonial
+      ? await supabase.from('testimonials').update(fullPayload).eq('id', testimonial.id).select().maybeSingle()
+      : await supabase.from('testimonials').insert(fullPayload).select().maybeSingle();
+
+    if (result.error && /column|schema|role_km|text_km/i.test(result.error.message)) {
+      result = testimonial
+        ? await supabase.from('testimonials').update(basePayload).eq('id', testimonial.id).select().maybeSingle()
+        : await supabase.from('testimonials').insert(basePayload).select().maybeSingle();
     }
-    setSaving(false);
+
     if (result.error) {
+      setSaving(false);
       setError(result.error.message);
       return;
     }
-    onSave(result.data as Testimonial);
+
+    const savedRow: Testimonial = (result.data as Testimonial | null) ?? {
+      ...(testimonial ?? { id: `creator-${Date.now()}`, created_at: new Date().toISOString() }),
+      ...fullPayload,
+    };
+
+    try {
+      const now = new Date().toISOString();
+      await supabase.from('site_content').upsert(
+        [
+          {
+            section: 'creators',
+            key: `item.${savedRow.id}.role`,
+            value_en: trimmedRoleEn,
+            value_km: trimmedRoleKm || trimmedRoleEn,
+            updated_at: now,
+          },
+          {
+            section: 'creators',
+            key: `item.${savedRow.id}.text`,
+            value_en: trimmedTextEn,
+            value_km: trimmedTextKm || trimmedTextEn,
+            updated_at: now,
+          },
+        ],
+        { onConflict: 'section,key' }
+      );
+      onSavedContent();
+    } catch {
+      // ignore if site_content table lacks creators write support
+    }
+
+    setSaving(false);
+    onSave({
+      ...savedRow,
+      role_km: trimmedRoleKm || trimmedRoleEn,
+      text_km: trimmedTextKm || trimmedTextEn,
+    });
   }
 
   return (
     <ModalShell title={testimonial ? t('admin.editTestimonial') : t('admin.addTestimonial')} onClose={onClose}>
       <form onSubmit={handleSave} className="space-y-3">
         <Field label={t('admin.testimonialName')}>
-          <input required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="input" />
-        </Field>
-        <Field label={t('admin.testimonialRole')}>
           <input
-            value={form.role}
-            onChange={(e) => setForm({ ...form, role: e.target.value })}
+            required
+            data-testid="creator-name-input"
+            value={form.name}
+            onChange={(e) => setForm({ ...form, name: e.target.value })}
             className="input"
-            placeholder={lang === 'km' ? 'និស្សិតវិទ្យាសាស្ត្រកុំព្យូទ័រ' : 'Computer Science Student'}
           />
         </Field>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <Field label={`${t('admin.testimonialRole')} (EN)`}>
+            <input
+              data-testid="creator-role-en-input"
+              value={form.role}
+              onChange={(e) => setForm({ ...form, role: e.target.value })}
+              className="input"
+              placeholder="Frontend Engineer & UI Designer"
+            />
+          </Field>
+          <Field label={`${t('admin.testimonialRole')} (ខ្មែរ)`}>
+            <input
+              data-testid="creator-role-km-input"
+              value={form.role_km}
+              onChange={(e) => setForm({ ...form, role_km: e.target.value })}
+              className="input"
+              placeholder="វិស្វករ Frontend និងរចនា UI"
+            />
+          </Field>
+        </div>
         <Field label={t('admin.testimonialAvatar')}>
-          <input value={form.avatar_url} onChange={(e) => setForm({ ...form, avatar_url: e.target.value })} className="input" placeholder="https://..." />
+          <input
+            value={form.avatar_url}
+            onChange={(e) => setForm({ ...form, avatar_url: e.target.value })}
+            className="input"
+            placeholder="https://..."
+          />
         </Field>
-        <Field label={t('admin.testimonialText')}>
-          <textarea required value={form.text} onChange={(e) => setForm({ ...form, text: e.target.value })} rows={3} className="input resize-none" />
-        </Field>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <Field label={`${t('admin.testimonialText')} (EN)`}>
+            <textarea
+              required
+              data-testid="creator-text-en-input"
+              value={form.text}
+              onChange={(e) => setForm({ ...form, text: e.target.value })}
+              rows={3}
+              className="input resize-none"
+              placeholder="English bio or quote..."
+            />
+          </Field>
+          <Field label={`${t('admin.testimonialText')} (ខ្មែរ)`}>
+            <textarea
+              data-testid="creator-text-km-input"
+              value={form.text_km}
+              onChange={(e) => setForm({ ...form, text_km: e.target.value })}
+              rows={3}
+              className="input resize-none"
+              placeholder="មតិ ឬការពិពណ៌នាជាភាសាខ្មែរ..."
+            />
+          </Field>
+        </div>
         <Field label={t('admin.testimonialRating')}>
-          <input type="number" min="1" max="5" value={form.rating} onChange={(e) => setForm({ ...form, rating: Number(e.target.value) })} className="input" />
+          <input
+            type="number"
+            min="1"
+            max="5"
+            value={form.rating}
+            onChange={(e) => setForm({ ...form, rating: Number(e.target.value) })}
+            className="input"
+          />
         </Field>
         {error && <div className="text-sm text-rose-600 bg-rose-50 dark:bg-rose-950/40 rounded-lg p-2">{error}</div>}
         <div className="flex gap-2 pt-2">
           <button type="button" onClick={onClose} className="btn-outline flex-1">{t('common.cancel')}</button>
-          <button type="submit" disabled={saving} className="btn-primary flex-1">
+          <button type="submit" disabled={saving} data-testid="creator-save-btn" className="btn-primary flex-1">
             {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : t('common.save')}
           </button>
         </div>
@@ -4560,11 +5463,24 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 function EditUserModal({
   user,
   userSettingsLimit,
+  wallet,
+  creditPerUsd,
+  authHeaders,
+  onWalletManaged,
   onClose,
   onSave,
 }: {
   user: Profile;
   userSettingsLimit: number | null;
+  wallet: AdminUserWalletItem | null;
+  creditPerUsd: number;
+  authHeaders: {
+    accessToken?: string | null;
+    userEmail?: string | null;
+    userName?: string | null;
+    adminCode?: string | null;
+  };
+  onWalletManaged: (res: AdminManageUserResponse) => void;
   onClose: () => void;
   onSave: (u: Profile, nextUserLimit: number | null) => void | Promise<void>;
 }) {
@@ -4575,6 +5491,9 @@ function EditUserModal({
   const [expiresDate, setExpiresDate] = useState(
     user.pro_expires_at ? user.pro_expires_at.slice(0, 10) : ''
   );
+  const [creditAction, setCreditAction] = useState<'none' | 'add' | 'deduct' | 'set'>('none');
+  const [creditValue, setCreditValue] = useState('20');
+  const [preserveUsd, setPreserveUsd] = useState(false);
   const initialLimit =
     user.plan === 'pro' && typeof user.pro_daily_limit === 'number' && user.pro_daily_limit >= 0
       ? user.pro_daily_limit
@@ -4584,6 +5503,10 @@ function EditUserModal({
   const [dailyLimit, setDailyLimit] = useState(initialLimit !== null ? String(initialLimit) : '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const currentCredit = wallet?.credit ?? 0;
+  const currentUsd = wallet?.balance ?? 0;
+  const numericCreditInput = Math.floor(Math.abs(Number(creditValue) || 0));
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -4631,6 +5554,48 @@ function EditUserModal({
       setError(err.message);
       return;
     }
+
+    const serverCreditMode: 'none' | 'add' | 'set' =
+      creditAction === 'none' ? 'none' : creditAction === 'set' ? 'set' : 'add';
+    const serverCreditAmount =
+      creditAction === 'deduct'
+        ? -numericCreditInput
+        : creditAction === 'none'
+          ? 0
+          : numericCreditInput;
+
+    try {
+      const managed = await adminManageUserProAndCredits(authHeaders, {
+        userId: user.id,
+        email: user.email || undefined,
+        fullName: fullName.trim() || undefined,
+        creditMode: serverCreditMode,
+        creditAmount: serverCreditAmount,
+        preserveUsd,
+        plan,
+        proDuration:
+          plan === 'free'
+            ? 'clear'
+            : parsedExpiry
+              ? 'custom'
+              : 'permanent',
+        proExpiresAt: parsedExpiry,
+        proDailyLimit: plan === 'pro' ? parsedLimit : null,
+        role,
+      });
+      onWalletManaged(managed);
+    } catch (walletErr) {
+      if (creditAction !== 'none') {
+        setSaving(false);
+        setError(
+          walletErr instanceof Error
+            ? walletErr.message
+            : 'Unable to update user credits.'
+        );
+        return;
+      }
+    }
+
     await onSave(
       (data as Profile) ?? {
         ...user,
@@ -4644,12 +5609,24 @@ function EditUserModal({
   return (
     <ModalShell title={lang === 'km' ? 'កែប្រែព័ត៌មានអ្នកប្រើប្រាស់' : 'Edit User Profile'} onClose={onClose}>
       <form onSubmit={handleSubmit} className="space-y-3">
-        {user.email && (
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/50 px-3 py-2 text-xs">
-            <div className="text-[11px] font-semibold text-slate-500">{lang === 'km' ? 'អ៊ីមែលគណនី' : 'Account Email'}</div>
-            <div className="font-semibold text-brand-600 dark:text-brand-400 break-all">{user.email}</div>
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/50 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="min-w-0">
+            <div className="text-[11px] font-semibold text-slate-500">
+              {lang === 'km' ? 'អ៊ីមែលគណនី' : 'Account Email'}
+            </div>
+            <div className="font-semibold text-brand-600 dark:text-brand-400 break-all">
+              {user.email || user.id}
+            </div>
           </div>
-        )}
+          <div className="text-right tabular-nums">
+            <div className="text-[11px] text-slate-500">
+              {lang === 'km' ? 'សមតុល្យបច្ចុប្បន្ន' : 'Current Credits'}
+            </div>
+            <div className="font-bold text-emerald-600 dark:text-emerald-400">
+              {currentCredit.toLocaleString()} Credit (${currentUsd.toFixed(2)})
+            </div>
+          </div>
+        </div>
         <Field label={t('common.name')}>
           <input
             value={fullName}
@@ -4681,6 +5658,66 @@ function EditUserModal({
             </select>
           </Field>
         </div>
+
+        <Field
+          label={
+            lang === 'km'
+              ? `កែប្រែ Credit ($1 = ${creditPerUsd} Credit)`
+              : `Adjust Credits ($1 = ${creditPerUsd} Credits)`
+          }
+        >
+          <div className="flex gap-2">
+            <select
+              data-testid="edit-user-credit-mode"
+              value={creditAction}
+              onChange={(e) =>
+                setCreditAction(e.target.value as 'none' | 'add' | 'deduct' | 'set')
+              }
+              className="input !w-auto text-xs sm:text-sm"
+            >
+              <option value="none">{lang === 'km' ? 'រក្សាទុកដដែល' : 'Keep Current'}</option>
+              <option value="add">{lang === 'km' ? '+ បន្ថែម' : '+ Add'}</option>
+              <option value="deduct">{lang === 'km' ? '- ដកចេញ' : '- Deduct'}</option>
+              <option value="set">{lang === 'km' ? '= កំណត់' : '= Set Exact'}</option>
+            </select>
+            <input
+              type="number"
+              min="0"
+              step="1"
+              disabled={creditAction === 'none'}
+              data-testid="edit-user-credit-amount"
+              value={creditValue}
+              onChange={(e) => setCreditValue(e.target.value)}
+              className="input flex-1 tabular-nums"
+            />
+          </div>
+          {creditAction !== 'none' && (
+            <div className="text-[11px] text-slate-500 mt-1 tabular-nums">
+              {preserveUsd
+                ? lang === 'km'
+                  ? 'ប្រាក់ USD នៅដដែល ($0.00 បន្ថែម)'
+                  : 'USD balance unchanged ($0.00 added)'
+                : `≈ $${(numericCreditInput / Math.max(1, creditPerUsd)).toFixed(2)} USD`}
+            </div>
+          )}
+          <label className="mt-2 inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              data-testid="edit-user-preserve-usd"
+              disabled={creditAction === 'none'}
+              checked={preserveUsd}
+              onChange={(e) => setPreserveUsd(e.target.checked)}
+              className="rounded border-slate-300 text-amber-500 focus:ring-amber-500"
+            />
+            <Gift className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+            <span>
+              {lang === 'km'
+                ? 'ប្រមូលសិន / VIP (រក្សាប្រាក់ USD នៅដដែល)'
+                : 'Promo / VIP Bonus (Keep USD unchanged)'}
+            </span>
+          </label>
+        </Field>
+
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
           {plan === 'pro' && (
             <Field label={lang === 'km' ? 'ថ្ងៃផុតកំណត់ Pro (ទំនេរ = គ្មាន)' : 'Pro Expiry Date (optional)'}>

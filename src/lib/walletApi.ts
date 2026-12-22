@@ -6,6 +6,8 @@ export interface WalletUser {
   email: string;
   credit: number;
   balance: number;
+  plan?: 'free' | 'pro';
+  proExpiresAt?: string | null;
   language: 'km' | 'en';
   theme: 'dark' | 'light';
   notificationsEnabled: boolean;
@@ -228,10 +230,16 @@ function extractApiError(
   return parseError || fallback;
 }
 
-export async function fetchWalletTools(): Promise<{ creditPerUsd: number; tools: ServerToolItem[] }> {
-  const { res, data, parseError } = await safeFetchJson<{ creditPerUsd: number; tools: ServerToolItem[] }>(
-    '/api/wallet/tools'
-  );
+export async function fetchWalletTools(): Promise<{
+  creditPerUsd: number;
+  defaultCreditPerUsd?: number;
+  tools: ServerToolItem[];
+}> {
+  const { res, data, parseError } = await safeFetchJson<{
+    creditPerUsd: number;
+    defaultCreditPerUsd?: number;
+    tools: ServerToolItem[];
+  }>('/api/wallet/tools');
   if (!res.ok || !data) {
     throw new Error(extractApiError(data, parseError, 'Failed to load tool catalog'));
   }
@@ -311,7 +319,12 @@ export interface InitiatePaymentResponse {
 
 export async function createTopUpPayment(
   auth: AuthHeadersInput,
-  payload: { amountUsd: number; method: PaymentMethod; currency?: 'USD' | 'KHR' }
+  payload: {
+    amountUsd: number;
+    method: PaymentMethod;
+    currency?: 'USD' | 'KHR';
+    billingCycle?: '1m' | '1y';
+  }
 ): Promise<InitiatePaymentResponse> {
   const { res, data, parseError } = await safeFetchJson<InitiatePaymentResponse>(
     '/api/payments/initiate',
@@ -323,6 +336,7 @@ export async function createTopUpPayment(
         amountUsd: payload.amountUsd,
         currency: payload.currency ?? 'USD',
         method: payload.method,
+        ...(payload.billingCycle ? { billingCycle: payload.billingCycle } : {}),
       }),
     }
   );
@@ -563,4 +577,105 @@ export async function saveAdminBankReceivingInfo(
     throw new Error(extractApiError(data, parseError, 'Failed to save bank details'));
   }
   return data.bankInfo;
+}
+
+export interface AdminUserWalletItem {
+  userId: string;
+  email: string;
+  accountName: string;
+  credit: number;
+  balance: number;
+  plan?: 'free' | 'pro';
+  pro_expires_at?: string | null;
+  pro_daily_limit?: number | null;
+  role?: 'user' | 'teacher' | 'admin';
+  updatedAt: string;
+}
+
+export interface AdminUserWalletsResponse {
+  ok: true;
+  creditPerUsd: number;
+  users: AdminUserWalletItem[];
+}
+
+export async function fetchAdminUserWallets(
+  auth: AuthHeadersInput
+): Promise<AdminUserWalletsResponse> {
+  const { res, data, parseError } = await safeFetchJson<AdminUserWalletsResponse>(
+    '/api/admin/users/wallets',
+    {
+      cache: 'no-store',
+      headers: buildHeaders(auth),
+    }
+  );
+  if (!res.ok || !data) {
+    throw new Error(extractApiError(data, parseError, 'Failed to load user wallets'));
+  }
+  return data;
+}
+
+export interface AdminManageUserPayload {
+  userId?: string;
+  email?: string;
+  fullName?: string;
+  creditMode?: 'none' | 'add' | 'set';
+  creditAmount?: number;
+  preserveUsd?: boolean;
+  plan?: 'free' | 'pro';
+  proDuration?: 'none' | '1m' | '1y' | 'permanent' | 'clear' | 'custom';
+  proExpiresAt?: string | null;
+  proDailyLimit?: number | null;
+  role?: 'user' | 'teacher' | 'admin';
+  note?: string;
+}
+
+export interface AdminManageUserResponse {
+  ok: true;
+  creditPerUsd: number;
+  creditDelta: number;
+  user: AdminUserWalletItem;
+  transaction: WalletTransaction | null;
+}
+
+export async function adminManageUserProAndCredits(
+  auth: AuthHeadersInput,
+  payload: AdminManageUserPayload
+): Promise<AdminManageUserResponse> {
+  const { res, data, parseError } = await safeFetchJson<AdminManageUserResponse>(
+    '/api/admin/users/manage',
+    {
+      method: 'POST',
+      headers: buildHeaders(auth),
+      body: JSON.stringify(payload),
+    }
+  );
+  if (!res.ok || !data) {
+    throw new Error(extractApiError(data, parseError, 'Failed to update user Pro plan & credits'));
+  }
+  return data;
+}
+
+export interface AdminCreditRateResponse {
+  ok: true;
+  creditPerUsd: number;
+  defaultCreditPerUsd: number;
+  isCustomRate: boolean;
+}
+
+export async function updateAdminCreditRate(
+  auth: AuthHeadersInput,
+  creditPerUsd: number | null
+): Promise<AdminCreditRateResponse> {
+  const { res, data, parseError } = await safeFetchJson<AdminCreditRateResponse>(
+    '/api/admin/wallet/rate',
+    {
+      method: 'POST',
+      headers: buildHeaders(auth),
+      body: JSON.stringify(creditPerUsd === null ? { reset: true } : { creditPerUsd }),
+    }
+  );
+  if (!res.ok || !data) {
+    throw new Error(extractApiError(data, parseError, 'Failed to update credit exchange rate'));
+  }
+  return data;
 }

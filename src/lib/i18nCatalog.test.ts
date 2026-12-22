@@ -131,3 +131,30 @@ test('all 17 AI tools including ai-voice-report and grade 7-12 translate cleanly
   assert.equal(mod.translateGradeLevel(12, 'km'), 'ថ្នាក់ទី ១២');
   assert.equal(mod.translateGradeLevel(10, 'en'), 'Grade 10');
 });
+
+test('translateCreator supports explicit Khmer fields and bilingual siteContent overrides', () => {
+  const customKm = translateCreator(
+    {
+      id: 'c-1',
+      name: 'New Creator',
+      role: 'AI Engineer',
+      role_km: 'វិស្វករ AI',
+      text: 'Builds intelligent study workflows.',
+      text_km: 'អភិវឌ្ឍប្រព័ន្ធសិក្សា AI ឆ្លាតវៃ។',
+    },
+    'km'
+  );
+  assert.equal(customKm.role, 'វិស្វករ AI');
+  assert.equal(customKm.text, 'អភិវឌ្ឍប្រព័ន្ធសិក្សា AI ឆ្លាតវៃ។');
+
+  const cmsEn = translateCreator(
+    { id: 'c-2', name: 'Kean Sinuon', role: 'Old Role', text: 'Old Bio' },
+    'en',
+    {
+      'creators.item.c-2.role': { value_en: 'Lead Architect', value_km: 'ស្ថាបត្យករស្នូល' },
+      'creators.item.c-2.text': { value_en: 'Updated EN bio', value_km: 'ប្រវត្តិថ្មី' },
+    }
+  );
+  assert.equal(cmsEn.role, 'Lead Architect');
+  assert.equal(cmsEn.text, 'Updated EN bio');
+});

@@ -830,7 +830,7 @@ export default function LandingPage() {
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           {creators.map((member, idx) => {
-            const trMember = translateCreator(member, lang);
+            const trMember = translateCreator(member, lang, content);
             return (
               <article
                 key={member.id ?? `${member.name}-${idx}`}

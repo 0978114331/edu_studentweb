@@ -98,8 +98,10 @@ export interface Testimonial {
   id: string;
   name: string;
   role: string | null;
+  role_km?: string | null;
   avatar_url: string | null;
   text: string;
+  text_km?: string | null;
   rating: number;
   created_at: string;
 }

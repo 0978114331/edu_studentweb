@@ -15,6 +15,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useLang } from '@/context/LanguageContext';
 import { sanitizeInternalRedirect } from '@/lib/pricingConfig';
 import { isSupabaseConfigured } from '@/lib/supabase';
+import { parseOAuthCallbackError } from '@/lib/authRedirect';
 
 const POST_LOGIN_REDIRECT_KEY = 'edu_post_login_redirect';
 
@@ -88,6 +89,17 @@ export default function AuthPage({ mode }: AuthShellProps) {
       setInfo(null);
     }
   }, [passwordRecovery]);
+
+  useEffect(() => {
+    const callbackError = parseOAuthCallbackError(
+      window.location.search,
+      window.location.hash,
+      lang
+    );
+    if (callbackError) {
+      setError(callbackError);
+    }
+  }, [lang]);
 
   function switchAuthTab(nextMode: 'login' | 'signup') {
     setError(null);

@@ -44,6 +44,8 @@ export interface WalletUserRecord {
   email: string;
   credit: number;
   balance: number;
+  plan?: 'free' | 'pro';
+  proExpiresAt?: string | null;
   language: WalletLanguage;
   theme: WalletTheme;
   notificationsEnabled: boolean;
@@ -84,6 +86,7 @@ export interface PaymentRecord {
   credits: number;
   method: PaymentMethod;
   status: PaymentStatus;
+  billingCycle?: '1m' | '1y' | null;
   webhookStatus: string;
   webhookPayload: Record<string, unknown> | null;
   webhookVerifiedAt: string | null;
@@ -125,6 +128,7 @@ interface WalletLedgerStore {
   payments: PaymentRecord[];
   alerts: AdminAlertRecord[];
   bankInfo?: BankReceivingInfo;
+  creditPerUsd?: number;
 }
 
 const DATA_DIR = process.env.VERCEL ? path.resolve(os.tmpdir(), 'edu-data') : path.resolve(process.cwd(), '.data');
@@ -251,7 +255,7 @@ export const SERVER_TOOLS: readonly ServerToolDefinition[] = [
     name: 'AI PDF Reader',
     description: 'Extract and understand content from PDF documents.',
     is_pro: true,
-    cost: 10,
+    cost: 2,
     active: true,
     route: '/tools/ai-pdf-reader',
   },
@@ -260,7 +264,7 @@ export const SERVER_TOOLS: readonly ServerToolDefinition[] = [
     name: 'AI Document Summarizer',
     description: 'Summarize long documents into key points.',
     is_pro: true,
-    cost: 10,
+    cost: 2,
     active: true,
     route: '/tools/ai-doc-summarizer',
   },
@@ -269,7 +273,7 @@ export const SERVER_TOOLS: readonly ServerToolDefinition[] = [
     name: 'AI Image Generator',
     description: 'Create stunning images from text prompts.',
     is_pro: true,
-    cost: 20,
+    cost: 1,
     active: true,
     route: '/tools/ai-image-generator',
   },
@@ -278,7 +282,7 @@ export const SERVER_TOOLS: readonly ServerToolDefinition[] = [
     name: 'AI Logo Generator',
     description: 'Design professional logos in seconds.',
     is_pro: true,
-    cost: 20,
+    cost: 1,
     active: true,
     route: '/tools/ai-logo-generator',
   },
@@ -287,7 +291,7 @@ export const SERVER_TOOLS: readonly ServerToolDefinition[] = [
     name: 'AI Presentation Generator',
     description: 'Build slide decks from a topic outline.',
     is_pro: true,
-    cost: 15,
+    cost: 3,
     active: true,
     route: '/tools/ai-presentation',
   },
@@ -296,7 +300,7 @@ export const SERVER_TOOLS: readonly ServerToolDefinition[] = [
     name: 'AI Research Assistant',
     description: 'Find and organize research sources.',
     is_pro: true,
-    cost: 10,
+    cost: 2,
     active: true,
     route: '/tools/ai-research',
   },
@@ -320,12 +324,143 @@ function withTxLock<T>(fn: () => Promise<T>): Promise<T> {
   return next;
 }
 
-export function getCreditPerUsd(): number {
+export const SYSTEM_DEFAULT_CREDIT_PER_USD = 20;
+
+export function getDefaultCreditPerUsd(): number {
   const raw = Number(process.env.CREDIT_PER_USD);
   if (Number.isFinite(raw) && raw >= 1 && raw <= 10_000) {
     return Math.round(raw);
   }
-  return 100;
+  return SYSTEM_DEFAULT_CREDIT_PER_USD;
+}
+
+export function getCreditPerUsd(): number {
+  const store = loadLedger();
+  if (
+    typeof store.creditPerUsd === 'number' &&
+    Number.isFinite(store.creditPerUsd) &&
+    store.creditPerUsd >= 1 &&
+    store.creditPerUsd <= 10_000
+  ) {
+    return Math.round(store.creditPerUsd);
+  }
+  return getDefaultCreditPerUsd();
+}
+
+export async function hydrateCreditRateFromSupabase(): Promise<number> {
+  const supa = getSupabaseServiceEnv();
+  if (!supa) return getCreditPerUsd();
+  try {
+    const res = await fetch(
+      `${supa.url}/rest/v1/site_content?id=eq.wallet.credit_per_usd&select=value_en&limit=1`,
+      {
+        headers: {
+          apikey: supa.serviceKey,
+          Authorization: `Bearer ${supa.serviceKey}`,
+        },
+        signal: AbortSignal.timeout(3000),
+      }
+    );
+    if (res.ok) {
+      const rows = (await res.json()) as Array<{ value_en?: string | null }>;
+      const raw = Number(rows?.[0]?.value_en);
+      if (Number.isFinite(raw) && raw >= 1 && raw <= 10_000) {
+        const store = loadLedger();
+        const rounded = Math.round(raw);
+        if (store.creditPerUsd !== rounded) {
+          store.creditPerUsd = rounded;
+          saveLedger(store);
+        }
+        return rounded;
+      }
+    }
+  } catch {
+    // Non-blocking remote read fallback
+  }
+  return getCreditPerUsd();
+}
+
+export async function setAdminCreditPerUsd(
+  rateInput: unknown
+): Promise<
+  | {
+      ok: true;
+      status: number;
+      creditPerUsd: number;
+      defaultCreditPerUsd: number;
+      isCustomRate: boolean;
+    }
+  | { ok: false; status: number; code: string; error: string }
+> {
+  const defaultRate = getDefaultCreditPerUsd();
+  const isReset =
+    rateInput === null ||
+    rateInput === undefined ||
+    String(rateInput).trim() === '' ||
+    String(rateInput).trim().toLowerCase() === 'default';
+
+  let nextCustomRate: number | undefined;
+  if (!isReset) {
+    const parsed = Number(rateInput);
+    if (!Number.isFinite(parsed) || parsed < 1 || parsed > 10_000) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_RATE',
+        error: 'Credit per $1.00 must be a number between 1 and 10,000.',
+      };
+    }
+    const rounded = Math.round(parsed);
+    if (rounded !== defaultRate) {
+      nextCustomRate = rounded;
+    }
+  }
+
+  return withTxLock(async () => {
+    const store = loadLedger();
+    if (nextCustomRate !== undefined) {
+      store.creditPerUsd = nextCustomRate;
+    } else {
+      delete store.creditPerUsd;
+    }
+    saveLedger(store);
+
+    const effectiveRate = nextCustomRate ?? defaultRate;
+    const supa = getSupabaseServiceEnv();
+    if (supa) {
+      try {
+        await fetch(`${supa.url}/rest/v1/site_content?on_conflict=id`, {
+          method: 'POST',
+          headers: {
+            apikey: supa.serviceKey,
+            Authorization: `Bearer ${supa.serviceKey}`,
+            'Content-Type': 'application/json',
+            Prefer: 'resolution=merge-duplicates,return=minimal',
+          },
+          body: JSON.stringify([
+            {
+              id: 'wallet.credit_per_usd',
+              section: 'wallet',
+              value_en: String(effectiveRate),
+              value_km: String(effectiveRate),
+              updated_at: new Date().toISOString(),
+            },
+          ]),
+          signal: AbortSignal.timeout(3500),
+        });
+      } catch {
+        // Non-blocking remote sync
+      }
+    }
+
+    return {
+      ok: true,
+      status: 200,
+      creditPerUsd: effectiveRate,
+      defaultCreditPerUsd: defaultRate,
+      isCustomRate: effectiveRate !== defaultRate,
+    };
+  });
 }
 
 export function creditsToUsd(credits: number, rate = getCreditPerUsd()): number {
@@ -389,6 +524,12 @@ function mapSupabasePaymentRow(row: SupabasePaymentRow): PaymentRecord {
   const rawMethod = String(row.method || 'KHQR') as PaymentMethod;
   const method: PaymentMethod = ALLOWED_PAYMENT_METHODS.has(rawMethod) ? rawMethod : 'KHQR';
   const tranId = String(row.tran_id || row.unique_payment_id).trim();
+  const payloadBillingCycle =
+    row.webhook_payload &&
+    typeof row.webhook_payload === 'object' &&
+    (row.webhook_payload.planBillingCycle === '1m' || row.webhook_payload.planBillingCycle === '1y')
+      ? (row.webhook_payload.planBillingCycle as '1m' | '1y')
+      : null;
   return {
     id: row.id || crypto.randomUUID(),
     userId: row.user_id,
@@ -410,6 +551,7 @@ function mapSupabasePaymentRow(row: SupabasePaymentRow): PaymentRecord {
     credits: Number(row.credits) || 0,
     method,
     status,
+    billingCycle: payloadBillingCycle,
     webhookStatus: status === 'paid' ? 'verified_paid' : status === 'failed' ? 'failed' : 'awaiting_webhook',
     webhookPayload: row.webhook_payload ?? null,
     webhookVerifiedAt: row.webhook_verified_at ?? null,
@@ -792,7 +934,7 @@ async function hydrateUserWalletFromSupabase(
   try {
     const [profRes, txRes, payRes] = await Promise.all([
       fetch(
-        `${supa.url}/rest/v1/profiles?id=eq.${encUser}&select=id,full_name,credit,balance,language,theme,notifications_enabled&limit=1`,
+        `${supa.url}/rest/v1/profiles?id=eq.${encUser}&select=id,full_name,credit,balance,plan,pro_expires_at,language,theme,notifications_enabled&limit=1`,
         {
           headers: { apikey: supa.serviceKey, Authorization: `Bearer ${supa.serviceKey}` },
           signal: AbortSignal.timeout(3500),
@@ -823,6 +965,8 @@ async function hydrateUserWalletFromSupabase(
         full_name?: string | null;
         credit?: number | string | null;
         balance?: number | string | null;
+        plan?: string | null;
+        pro_expires_at?: string | null;
         language?: string | null;
         theme?: string | null;
         notifications_enabled?: boolean | null;
@@ -842,6 +986,11 @@ async function hydrateUserWalletFromSupabase(
             user.balance = Math.round(remoteBalance * 100) / 100;
             dirty = true;
           }
+        }
+        if (prof.plan === 'pro' || prof.plan === 'free') {
+          user.plan = prof.plan;
+          user.proExpiresAt = prof.pro_expires_at ?? null;
+          dirty = true;
         }
         if (prof.full_name && (!user.accountName || user.accountName === 'Student')) {
           user.accountName = prof.full_name;
@@ -1129,6 +1278,12 @@ function loadLedger(): WalletLedgerStore {
                   typeof parsed.bankInfo.updatedAt === 'string' ? parsed.bankInfo.updatedAt : '',
               }
             : { ...DEFAULT_BANK_RECEIVING_INFO },
+        ...(typeof parsed.creditPerUsd === 'number' &&
+        Number.isFinite(parsed.creditPerUsd) &&
+        parsed.creditPerUsd >= 1 &&
+        parsed.creditPerUsd <= 10_000
+          ? { creditPerUsd: Math.round(parsed.creditPerUsd) }
+          : {}),
       };
       return cachedLedger;
     }
@@ -1155,11 +1310,30 @@ function saveLedger(store: WalletLedgerStore): void {
   }
 }
 
+function resolveActiveWalletPlan(user: Pick<WalletUserRecord, 'plan' | 'proExpiresAt'>): 'free' | 'pro' | undefined {
+  if (!user.plan) return undefined;
+  if (user.plan === 'pro') {
+    if (user.proExpiresAt) {
+      const expiryMs = Date.parse(user.proExpiresAt);
+      if (Number.isFinite(expiryMs) && expiryMs <= Date.now()) {
+        return 'free';
+      }
+    }
+    return 'pro';
+  }
+  return 'free';
+}
+
 function ensureUserRecord(
   store: WalletLedgerStore,
   userId: string,
   defaults?: { accountName?: string | null; email?: string | null }
 ): WalletUserRecord {
+  const normalizedEmail = (defaults?.email || '').trim().toLowerCase().slice(0, 160);
+  const emailAliasKey = normalizedEmail ? `email:${normalizedEmail}` : '';
+  const pendingEmailRecord =
+    emailAliasKey && emailAliasKey !== userId ? store.users[emailAliasKey] : undefined;
+
   const existing = store.users[userId];
   if (existing) {
     let changed = false;
@@ -1171,6 +1345,27 @@ function ensureUserRecord(
       existing.email = defaults.email.trim().slice(0, 160);
       changed = true;
     }
+    if (pendingEmailRecord) {
+      existing.credit = Math.max(0, existing.credit + Math.max(0, pendingEmailRecord.credit || 0));
+      existing.balance =
+        Math.round(
+          (Math.max(0, Number(existing.balance) || 0) +
+            Math.max(0, Number(pendingEmailRecord.balance) || 0)) *
+            100
+        ) / 100;
+      if (pendingEmailRecord.plan) {
+        existing.plan = pendingEmailRecord.plan;
+        existing.proExpiresAt = pendingEmailRecord.proExpiresAt ?? null;
+      }
+      for (const tx of store.transactions) {
+        if (tx.userId === emailAliasKey) tx.userId = userId;
+      }
+      for (const p of store.payments) {
+        if (p.userId === emailAliasKey) p.userId = userId;
+      }
+      delete store.users[emailAliasKey];
+      changed = true;
+    }
     if (changed) {
       existing.updatedAt = new Date().toISOString();
       saveLedger(store);
@@ -1179,30 +1374,56 @@ function ensureUserRecord(
   }
 
   const now = new Date().toISOString();
+  const rate = getCreditPerUsd();
+  const initialCredit = pendingEmailRecord ? Math.max(0, pendingEmailRecord.credit || 0) : 0;
   const created: WalletUserRecord = {
     userId,
-    accountName: (defaults?.accountName || '').trim().slice(0, 80) || 'Student',
-    email: (defaults?.email || '').trim().slice(0, 160),
-    credit: 0,
-    balance: 0,
-    language: 'km',
-    theme: 'dark',
-    notificationsEnabled: true,
-    createdAt: now,
+    accountName:
+      (defaults?.accountName || '').trim().slice(0, 80) ||
+      (pendingEmailRecord?.accountName && pendingEmailRecord.accountName !== 'Student'
+        ? pendingEmailRecord.accountName
+        : 'Student'),
+    email: (defaults?.email || '').trim().slice(0, 160) || pendingEmailRecord?.email || '',
+    credit: initialCredit,
+    balance: pendingEmailRecord
+      ? Math.max(0, Math.round((Number(pendingEmailRecord.balance) || 0) * 100) / 100)
+      : creditsToUsd(initialCredit, rate),
+    ...(pendingEmailRecord?.plan
+      ? {
+          plan: pendingEmailRecord.plan,
+          proExpiresAt: pendingEmailRecord.proExpiresAt ?? null,
+        }
+      : {}),
+    language: pendingEmailRecord?.language ?? 'km',
+    theme: pendingEmailRecord?.theme ?? 'dark',
+    notificationsEnabled: pendingEmailRecord?.notificationsEnabled ?? true,
+    createdAt: pendingEmailRecord?.createdAt || now,
     updatedAt: now,
   };
   store.users[userId] = created;
+  if (pendingEmailRecord) {
+    for (const tx of store.transactions) {
+      if (tx.userId === emailAliasKey) tx.userId = userId;
+    }
+    for (const p of store.payments) {
+      if (p.userId === emailAliasKey) p.userId = userId;
+    }
+    delete store.users[emailAliasKey];
+  }
   saveLedger(store);
   return created;
 }
 
 function safePublicUser(user: WalletUserRecord) {
+  const activePlan = resolveActiveWalletPlan(user);
   return {
     userId: user.userId,
     accountName: user.accountName,
     email: user.email,
     credit: user.credit,
     balance: user.balance,
+    ...(activePlan ? { plan: activePlan } : {}),
+    ...(user.proExpiresAt !== undefined ? { proExpiresAt: user.proExpiresAt } : {}),
     language: user.language,
     theme: user.theme,
     notificationsEnabled: user.notificationsEnabled,
@@ -1404,6 +1625,7 @@ async function mirrorAlertToSupabase(alert: AdminAlertRecord): Promise<void> {
 export function getPublicToolCatalog() {
   return {
     creditPerUsd: getCreditPerUsd(),
+    defaultCreditPerUsd: getDefaultCreditPerUsd(),
     tools: SERVER_TOOLS.filter((tool) => tool.active),
   };
 }
@@ -1620,6 +1842,7 @@ export async function createPendingPayment(params: {
   amountUsd: unknown;
   currency?: unknown;
   method: unknown;
+  billingCycle?: unknown;
   accountName?: string | null;
   email?: string | null;
 }): Promise<
@@ -1757,6 +1980,9 @@ export async function createPendingPayment(params: {
         : null);
     const resolvedQrMd5 = rawQrMd5 ? rawQrMd5.trim().toLowerCase() : null;
 
+    const billingCycle: '1m' | '1y' | null =
+      params.billingCycle === '1y' ? '1y' : params.billingCycle === '1m' ? '1m' : null;
+
     const payment: PaymentRecord = {
       id: crypto.randomUUID(),
       userId: params.userId,
@@ -1778,8 +2004,9 @@ export async function createPendingPayment(params: {
       credits,
       method: methodCandidate,
       status: 'pending',
+      ...(billingCycle ? { billingCycle } : {}),
       webhookStatus: gatewayInit.configured ? 'awaiting_webhook' : 'gateway_not_configured',
-      webhookPayload: null,
+      webhookPayload: billingCycle ? { planBillingCycle: billingCycle } : null,
       webhookVerifiedAt: null,
       createdAt: now,
     };
@@ -1802,7 +2029,7 @@ export async function createPendingPayment(params: {
       tran_id: tranId,
       qr_string: gatewayInit.qrString,
       checkout_url: gatewayInit.checkoutUrl,
-      qr_md5: payment.qrMd5,
+      qr_md5: payment.qrMd5 ?? null,
       amount: roundedAmount,
       currency,
       provider: gatewayInit.provider,
@@ -1819,7 +2046,7 @@ export async function createPendingPayment(params: {
         provider: gatewayInit.provider,
         qr_string: gatewayInit.qrString,
         checkout_url: gatewayInit.checkoutUrl,
-        qr_md5: payment.qrMd5,
+        qr_md5: payment.qrMd5 ?? null,
         expires_at: expiresAt,
         gatewayConfigured: gatewayInit.configured,
         missingEnvVars: gatewayInit.missingEnvVars,
@@ -2392,6 +2619,15 @@ export async function verifyAndSettlePayment(params: {
       };
     }
 
+    const billingCycleForUpgrade: '1m' | '1y' | null =
+      payment.billingCycle === '1m' || payment.billingCycle === '1y'
+        ? payment.billingCycle
+        : payment.webhookPayload &&
+            typeof payment.webhookPayload === 'object' &&
+            (payment.webhookPayload.planBillingCycle === '1m' || payment.webhookPayload.planBillingCycle === '1y')
+          ? (payment.webhookPayload.planBillingCycle as '1m' | '1y')
+          : null;
+
     // Verified PAID: try DB-side atomic RPC first (true multi-instance locking on Vercel),
     // then fall back to local locked settlement + mirrored Supabase updates.
     const rate = getCreditPerUsd();
@@ -2420,6 +2656,12 @@ export async function verifyAndSettlePayment(params: {
           }
         }
         user.updatedAt = now;
+
+        if (!isDup && billingCycleForUpgrade) {
+          user.plan = 'pro';
+          user.proExpiresAt = addSubscriptionDurationIso(billingCycleForUpgrade, user.proExpiresAt ?? null);
+          await activateProSubscriptionOnSupabase(payment.userId, billingCycleForUpgrade);
+        }
 
         let duplicateAlert: AdminAlertRecord | undefined;
         if (isDup && rpc.needsDuplicateAlert && params.logDuplicateAlert !== false) {
@@ -2466,7 +2708,12 @@ export async function verifyAndSettlePayment(params: {
     payment.status = 'paid';
     payment.webhookStatus = 'verified_paid';
     user.credit += payment.credits;
-    user.balance = creditsToUsd(user.credit, rate);
+    const paidUsd = toNormalizedUsd(payment.amountUsd, payment.currency);
+    user.balance = Math.round((Math.max(0, Number(user.balance) || 0) + paidUsd) * 100) / 100;
+    if (billingCycleForUpgrade) {
+      user.plan = 'pro';
+      user.proExpiresAt = addSubscriptionDurationIso(billingCycleForUpgrade, user.proExpiresAt ?? null);
+    }
     user.updatedAt = now;
 
     const amountLabel =
@@ -2504,6 +2751,9 @@ export async function verifyAndSettlePayment(params: {
       mirrorTransactionToSupabase(tx),
       mirrorPaymentToSupabase(payment),
       mirrorAlertToSupabase(successAlert),
+      ...(billingCycleForUpgrade
+        ? [activateProSubscriptionOnSupabase(user.userId, billingCycleForUpgrade)]
+        : []),
     ]);
 
     return {
@@ -2757,8 +3007,12 @@ export async function consumeProToolAtomically(params: {
 
     const rate = getCreditPerUsd();
     const now = new Date().toISOString();
+    const beforeBalance = Math.max(0, Number(user.balance) || 0);
     user.credit -= tool.cost;
-    user.balance = creditsToUsd(user.credit, rate);
+    user.balance =
+      user.credit <= 0
+        ? 0
+        : Math.max(0, Math.round(Math.min(beforeBalance, creditsToUsd(user.credit, rate)) * 100) / 100);
     user.updatedAt = now;
 
     const tx: WalletTransactionRecord = {
@@ -3007,6 +3261,577 @@ export async function updateBankReceivingInfo(input: {
     store.bankInfo = updated;
     saveLedger(store);
     return { ok: true, bankInfo: updated };
+  });
+}
+
+function addSubscriptionDurationIso(cycle: '1m' | '1y', existingExpiry?: string | null): string {
+  const nowMs = Date.now();
+  const baseMs = existingExpiry ? Math.max(nowMs, Date.parse(existingExpiry) || nowMs) : nowMs;
+  const days = cycle === '1y' ? 365 : 30;
+  return new Date(baseMs + days * 24 * 60 * 60 * 1000).toISOString();
+}
+
+async function activateProSubscriptionOnSupabase(
+  userId: string,
+  cycle: '1m' | '1y'
+): Promise<void> {
+  const supa = getSupabaseServiceEnv();
+  if (!supa || !userId || userId.startsWith('email:')) return;
+  try {
+    let existingExpiry: string | null = null;
+    const readRes = await fetch(
+      `${supa.url}/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}&select=pro_expires_at&limit=1`,
+      {
+        headers: { apikey: supa.serviceKey, Authorization: `Bearer ${supa.serviceKey}` },
+        signal: AbortSignal.timeout(3500),
+      }
+    );
+    if (readRes.ok) {
+      const rows = (await readRes.json()) as Array<{ pro_expires_at?: string | null }>;
+      existingExpiry = rows?.[0]?.pro_expires_at ?? null;
+    }
+    const nextExpiry = addSubscriptionDurationIso(cycle, existingExpiry);
+    const patchRes = await fetch(`${supa.url}/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}`, {
+      method: 'PATCH',
+      headers: {
+        apikey: supa.serviceKey,
+        Authorization: `Bearer ${supa.serviceKey}`,
+        'Content-Type': 'application/json',
+        Prefer: 'return=minimal',
+      },
+      body: JSON.stringify({ plan: 'pro', pro_expires_at: nextExpiry }),
+      signal: AbortSignal.timeout(3500),
+    });
+    if (!patchRes.ok) {
+      await fetch(`${supa.url}/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}`, {
+        method: 'PATCH',
+        headers: {
+          apikey: supa.serviceKey,
+          Authorization: `Bearer ${supa.serviceKey}`,
+          'Content-Type': 'application/json',
+          Prefer: 'return=minimal',
+        },
+        body: JSON.stringify({ plan: 'pro' }),
+        signal: AbortSignal.timeout(3500),
+      });
+    }
+  } catch {
+    // Non-blocking best-effort Pro sync after payment settlement
+  }
+}
+
+export interface AdminManagedUserRecord {
+  userId: string;
+  email: string;
+  accountName: string;
+  credit: number;
+  balance: number;
+  plan?: 'free' | 'pro';
+  pro_expires_at?: string | null;
+  pro_daily_limit?: number | null;
+  role?: 'user' | 'teacher' | 'admin';
+  updatedAt: string;
+}
+
+interface SupabaseAuthUserSummary {
+  id: string;
+  email?: string | null;
+  user_metadata?: { full_name?: string | null; name?: string | null } | null;
+}
+
+async function fetchSupabaseAdminAuthUsersMap(): Promise<{
+  byId: Map<string, SupabaseAuthUserSummary>;
+  byEmail: Map<string, SupabaseAuthUserSummary>;
+}> {
+  const byId = new Map<string, SupabaseAuthUserSummary>();
+  const byEmail = new Map<string, SupabaseAuthUserSummary>();
+  const supa = getSupabaseServiceEnv();
+  if (!supa) return { byId, byEmail };
+  try {
+    const res = await fetch(`${supa.url}/auth/v1/admin/users?page=1&per_page=1000`, {
+      headers: {
+        apikey: supa.serviceKey,
+        Authorization: `Bearer ${supa.serviceKey}`,
+      },
+      signal: AbortSignal.timeout(4500),
+    });
+    if (!res.ok) return { byId, byEmail };
+    const payload = (await res.json()) as { users?: SupabaseAuthUserSummary[] } | SupabaseAuthUserSummary[];
+    const list = Array.isArray(payload) ? payload : Array.isArray(payload?.users) ? payload.users : [];
+    for (const u of list) {
+      if (!u?.id) continue;
+      byId.set(u.id, u);
+      const cleanEmail = typeof u.email === 'string' ? u.email.trim().toLowerCase() : '';
+      if (cleanEmail) {
+        byEmail.set(cleanEmail, u);
+      }
+    }
+  } catch {
+    // Non-blocking lookup fallback
+  }
+  return { byId, byEmail };
+}
+
+export async function listAdminUserWallets(): Promise<{
+  ok: true;
+  creditPerUsd: number;
+  users: AdminManagedUserRecord[];
+}> {
+  const rate = getCreditPerUsd();
+  const store = loadLedger();
+  const byUserId = new Map<string, AdminManagedUserRecord>();
+
+  for (const user of Object.values(store.users)) {
+    const activePlan = resolveActiveWalletPlan(user);
+    const creditVal = Math.max(0, Number(user.credit) || 0);
+    const storedBal = Number(user.balance);
+    byUserId.set(user.userId, {
+      userId: user.userId,
+      email: user.email || '',
+      accountName: user.accountName || 'Student',
+      credit: creditVal,
+      balance: Number.isFinite(storedBal)
+        ? Math.max(0, Math.round(storedBal * 100) / 100)
+        : creditsToUsd(creditVal, rate),
+      ...(activePlan ? { plan: activePlan } : {}),
+      ...(user.proExpiresAt !== undefined ? { pro_expires_at: user.proExpiresAt } : {}),
+      updatedAt: user.updatedAt || user.createdAt || new Date().toISOString(),
+    });
+  }
+
+  const supa = getSupabaseServiceEnv();
+  if (supa) {
+    try {
+      const [{ byId: authById }, profRes] = await Promise.all([
+        fetchSupabaseAdminAuthUsersMap(),
+        fetch(
+          `${supa.url}/rest/v1/profiles?select=id,full_name,credit,balance,plan,pro_expires_at,pro_daily_limit,role&limit=1000`,
+          {
+            headers: {
+              apikey: supa.serviceKey,
+              Authorization: `Bearer ${supa.serviceKey}`,
+            },
+            signal: AbortSignal.timeout(4500),
+          }
+        ),
+      ]);
+      if (profRes.ok) {
+        const rows = (await profRes.json()) as Array<{
+          id: string;
+          full_name?: string | null;
+          credit?: number | string | null;
+          balance?: number | string | null;
+          plan?: string | null;
+          pro_expires_at?: string | null;
+          pro_daily_limit?: number | null;
+          role?: string | null;
+        }>;
+        if (Array.isArray(rows)) {
+          for (const row of rows) {
+            if (!row?.id) continue;
+            const local = byUserId.get(row.id);
+            const authUser = authById.get(row.id);
+            const remoteCredit = Number(row.credit);
+            const resolvedCredit = Number.isFinite(remoteCredit)
+              ? Math.max(0, Math.round(remoteCredit))
+              : (local?.credit ?? 0);
+            const remoteBalance = Number(row.balance);
+            const resolvedBalance = Number.isFinite(remoteBalance)
+              ? Math.max(0, Math.round(remoteBalance * 100) / 100)
+              : (local?.balance ?? creditsToUsd(resolvedCredit, rate));
+            byUserId.set(row.id, {
+              userId: row.id,
+              email: authUser?.email || local?.email || '',
+              accountName:
+                row.full_name ||
+                authUser?.user_metadata?.full_name ||
+                authUser?.user_metadata?.name ||
+                local?.accountName ||
+                'Student',
+              credit: resolvedCredit,
+              balance: resolvedBalance,
+              plan: row.plan === 'pro' ? 'pro' : 'free',
+              pro_expires_at: row.pro_expires_at ?? null,
+              pro_daily_limit:
+                typeof row.pro_daily_limit === 'number' ? row.pro_daily_limit : null,
+              role:
+                row.role === 'admin' || row.role === 'teacher' ? row.role : 'user',
+              updatedAt: local?.updatedAt || new Date().toISOString(),
+            });
+          }
+        }
+      }
+    } catch {
+      // Return local store records gracefully
+    }
+  }
+
+  return {
+    ok: true,
+    creditPerUsd: rate,
+    users: Array.from(byUserId.values()),
+  };
+}
+
+export async function adminManageUserProAndCredits(input: {
+  userId?: unknown;
+  email?: unknown;
+  fullName?: unknown;
+  creditMode?: unknown;
+  creditAmount?: unknown;
+  preserveUsd?: unknown;
+  plan?: unknown;
+  proDuration?: unknown;
+  proExpiresAt?: unknown;
+  proDailyLimit?: unknown;
+  role?: unknown;
+  note?: unknown;
+}): Promise<
+  | {
+      ok: true;
+      status: number;
+      creditPerUsd: number;
+      creditDelta: number;
+      user: AdminManagedUserRecord;
+      transaction: WalletTransactionRecord | null;
+    }
+  | { ok: false; status: number; code: string; error: string }
+> {
+  const rawUserId = typeof input.userId === 'string' ? input.userId.trim() : '';
+  const rawEmail = typeof input.email === 'string' ? input.email.trim().toLowerCase() : '';
+  if (!rawUserId && !rawEmail) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'USER_IDENTIFIER_REQUIRED',
+      error: 'Please provide a user Email or User ID.',
+    };
+  }
+  if (rawEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_EMAIL',
+      error: 'Please enter a valid user email address.',
+    };
+  }
+
+  const creditMode: 'none' | 'add' | 'set' =
+    input.creditMode === 'add' || input.creditMode === 'set' ? input.creditMode : 'none';
+  const rawCreditAmount =
+    input.creditAmount !== undefined && input.creditAmount !== null && input.creditAmount !== ''
+      ? Number(input.creditAmount)
+      : 0;
+  if (creditMode !== 'none' && (!Number.isFinite(rawCreditAmount) || Math.abs(rawCreditAmount) > 10_000_000)) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_CREDIT_AMOUNT',
+      error: 'Credit amount must be a valid finite number.',
+    };
+  }
+  const roundedCreditAmount = Math.round(rawCreditAmount);
+  if (creditMode === 'set' && roundedCreditAmount < 0) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_CREDIT_AMOUNT',
+      error: 'Exact credit balance cannot be negative.',
+    };
+  }
+
+  let resolvedUserId = rawUserId;
+  let resolvedEmail = rawEmail;
+  let resolvedName = typeof input.fullName === 'string' ? input.fullName.trim().slice(0, 80) : '';
+
+  const preStore = loadLedger();
+  if (!resolvedUserId && resolvedEmail) {
+    const matchedLocal = Object.values(preStore.users).find(
+      (u) => u.email && u.email.trim().toLowerCase() === resolvedEmail
+    );
+    if (matchedLocal) {
+      resolvedUserId = matchedLocal.userId;
+      resolvedName = resolvedName || matchedLocal.accountName;
+    }
+  }
+
+  const supa = getSupabaseServiceEnv();
+  if (supa) {
+    const { byId, byEmail } = await fetchSupabaseAdminAuthUsersMap();
+    if (!resolvedUserId && resolvedEmail) {
+      const matchedAuth = byEmail.get(resolvedEmail);
+      if (matchedAuth) {
+        resolvedUserId = matchedAuth.id;
+        resolvedName =
+          resolvedName ||
+          matchedAuth.user_metadata?.full_name ||
+          matchedAuth.user_metadata?.name ||
+          '';
+      }
+    } else if (resolvedUserId && !resolvedEmail) {
+      const matchedAuth = byId.get(resolvedUserId);
+      if (matchedAuth?.email) {
+        resolvedEmail = matchedAuth.email.trim().toLowerCase();
+      }
+    }
+    if (resolvedUserId) {
+      const remoteBal = await hydrateUserBalanceFromSupabase(resolvedUserId);
+      if (remoteBal) {
+        const localRec = preStore.users[resolvedUserId];
+        if (localRec) {
+          localRec.credit = remoteBal.credit;
+          localRec.balance = remoteBal.balance;
+        }
+      }
+    }
+  }
+
+  if (!resolvedUserId) {
+    if (supa && resolvedEmail) {
+      return {
+        ok: false,
+        status: 404,
+        code: 'USER_NOT_FOUND',
+        error: `No registered account found for email "${resolvedEmail}".`,
+      };
+    }
+    resolvedUserId = `email:${resolvedEmail}`;
+  }
+
+  return withTxLock(async () => {
+    const store = loadLedger();
+    const rate = getCreditPerUsd();
+    const user = ensureUserRecord(store, resolvedUserId, {
+      accountName: resolvedName || undefined,
+      email: resolvedEmail || undefined,
+    });
+    if (resolvedName) {
+      user.accountName = resolvedName;
+    }
+    if (resolvedEmail && !user.email) {
+      user.email = resolvedEmail;
+    }
+
+    const beforeCredit = Math.max(0, Number(user.credit) || 0);
+    const beforeBalance = Math.max(0, Number(user.balance) || 0);
+    let afterCredit = beforeCredit;
+    if (creditMode === 'set') {
+      afterCredit = Math.max(0, roundedCreditAmount);
+    } else if (creditMode === 'add') {
+      afterCredit = Math.max(0, beforeCredit + roundedCreditAmount);
+    }
+
+    const preserveUsd = input.preserveUsd === true || input.preserveUsd === 'true';
+    const creditDelta = afterCredit - beforeCredit;
+    const now = new Date().toISOString();
+    user.credit = afterCredit;
+    if (preserveUsd || creditMode === 'none') {
+      user.balance = Math.round(beforeBalance * 100) / 100;
+    } else {
+      user.balance = creditsToUsd(afterCredit, rate);
+    }
+    user.updatedAt = now;
+
+    let tx: WalletTransactionRecord | null = null;
+    if (creditDelta !== 0) {
+      const note = sanitizeText(input.note, 140);
+      const description =
+        note ||
+        (preserveUsd
+          ? creditMode === 'set'
+            ? `Admin Promo/VIP set credit to ${afterCredit} Credit (USD preserved)`
+            : creditDelta > 0
+              ? `Admin Promo/VIP granted +${creditDelta} Credit (no USD charge)`
+              : `Admin deducted ${Math.abs(creditDelta)} Credit`
+          : creditMode === 'set'
+            ? `Admin set credit to ${afterCredit} Credit`
+            : creditDelta > 0
+              ? `Admin granted +${creditDelta} Credit`
+              : `Admin deducted ${Math.abs(creditDelta)} Credit`);
+      tx = {
+        id: crypto.randomUUID(),
+        userId: user.userId,
+        type: 'admin_adjust',
+        description,
+        creditDelta,
+        amountUsd: preserveUsd ? 0 : creditsToUsd(creditDelta, rate),
+        createdAt: now,
+      };
+      store.transactions.unshift(tx);
+    }
+
+    saveLedger(store);
+
+    const requestedPlan: 'free' | 'pro' | undefined =
+      input.plan === 'pro' ? 'pro' : input.plan === 'free' ? 'free' : undefined;
+    const proDuration: 'none' | '1m' | '1y' | 'permanent' | 'clear' | 'custom' =
+      input.proDuration === '1m' ||
+      input.proDuration === '1y' ||
+      input.proDuration === 'permanent' ||
+      input.proDuration === 'clear' ||
+      input.proDuration === 'custom'
+        ? input.proDuration
+        : 'none';
+
+    let finalPlan: 'free' | 'pro' | undefined = requestedPlan;
+    let finalExpiry: string | null | undefined;
+    let currentRemotePlan: 'free' | 'pro' = 'free';
+    let currentRemoteExpiry: string | null = null;
+    let currentRemoteCap: number | null = null;
+    let currentRemoteRole: 'user' | 'teacher' | 'admin' = 'user';
+
+    if (supa && !user.userId.startsWith('email:')) {
+      try {
+        const readProf = await fetch(
+          `${supa.url}/rest/v1/profiles?id=eq.${encodeURIComponent(user.userId)}&select=plan,pro_expires_at,pro_daily_limit,role&limit=1`,
+          {
+            headers: { apikey: supa.serviceKey, Authorization: `Bearer ${supa.serviceKey}` },
+            signal: AbortSignal.timeout(3500),
+          }
+        );
+        if (readProf.ok) {
+          const rows = (await readProf.json()) as Array<{
+            plan?: string | null;
+            pro_expires_at?: string | null;
+            pro_daily_limit?: number | null;
+            role?: string | null;
+          }>;
+          const p = rows?.[0];
+          if (p) {
+            currentRemotePlan = p.plan === 'pro' ? 'pro' : 'free';
+            currentRemoteExpiry = p.pro_expires_at ?? null;
+            currentRemoteCap =
+              typeof p.pro_daily_limit === 'number' ? p.pro_daily_limit : null;
+            currentRemoteRole =
+              p.role === 'admin' || p.role === 'teacher' ? p.role : 'user';
+          }
+        }
+      } catch {
+        // Ignore remote profile pre-read failure
+      }
+    }
+
+    if (proDuration === '1m' || proDuration === '1y') {
+      finalPlan = 'pro';
+      finalExpiry = addSubscriptionDurationIso(proDuration, currentRemoteExpiry ?? user.proExpiresAt ?? null);
+    } else if (proDuration === 'permanent') {
+      finalPlan = 'pro';
+      finalExpiry = null;
+    } else if (proDuration === 'clear' || finalPlan === 'free') {
+      finalPlan = 'free';
+      finalExpiry = null;
+    } else if (proDuration === 'custom' && typeof input.proExpiresAt === 'string') {
+      finalPlan = finalPlan ?? 'pro';
+      const trimmed = input.proExpiresAt.trim();
+      finalExpiry = trimmed
+        ? trimmed.includes('T')
+          ? trimmed
+          : new Date(`${trimmed}T23:59:59.000Z`).toISOString()
+        : null;
+    }
+
+    if (finalPlan) {
+      user.plan = finalPlan;
+    }
+    if (finalExpiry !== undefined) {
+      user.proExpiresAt = finalExpiry;
+    }
+    if (finalPlan || finalExpiry !== undefined) {
+      user.updatedAt = now;
+      saveLedger(store);
+    }
+
+    const parsedRole: 'user' | 'teacher' | 'admin' | undefined =
+      input.role === 'admin' || input.role === 'teacher' || input.role === 'user'
+        ? input.role
+        : undefined;
+    const parsedDailyCap: number | null | undefined =
+      input.proDailyLimit === null
+        ? null
+        : typeof input.proDailyLimit === 'number' && Number.isFinite(input.proDailyLimit) && input.proDailyLimit >= 0
+          ? Math.floor(input.proDailyLimit)
+          : undefined;
+
+    if (supa && !user.userId.startsWith('email:')) {
+      const profilePatch: Record<string, unknown> = {
+        full_name: user.accountName,
+        credit: user.credit,
+        balance: user.balance,
+      };
+      if (finalPlan) profilePatch.plan = finalPlan;
+      if (finalExpiry !== undefined) profilePatch.pro_expires_at = finalExpiry;
+      if (parsedDailyCap !== undefined) profilePatch.pro_daily_limit = parsedDailyCap;
+      if (parsedRole) profilePatch.role = parsedRole;
+
+      try {
+        const patchRes = await fetch(
+          `${supa.url}/rest/v1/profiles?id=eq.${encodeURIComponent(user.userId)}`,
+          {
+            method: 'PATCH',
+            headers: {
+              apikey: supa.serviceKey,
+              Authorization: `Bearer ${supa.serviceKey}`,
+              'Content-Type': 'application/json',
+              Prefer: 'return=minimal',
+            },
+            body: JSON.stringify(profilePatch),
+            signal: AbortSignal.timeout(4000),
+          }
+        );
+        if (!patchRes.ok) {
+          const fallbackPatch: Record<string, unknown> = {
+            full_name: user.accountName,
+            credit: user.credit,
+            balance: user.balance,
+            ...(finalPlan ? { plan: finalPlan } : {}),
+            ...(parsedRole ? { role: parsedRole } : {}),
+          };
+          await fetch(
+            `${supa.url}/rest/v1/profiles?id=eq.${encodeURIComponent(user.userId)}`,
+            {
+              method: 'PATCH',
+              headers: {
+                apikey: supa.serviceKey,
+                Authorization: `Bearer ${supa.serviceKey}`,
+                'Content-Type': 'application/json',
+                Prefer: 'return=minimal',
+              },
+              body: JSON.stringify(fallbackPatch),
+              signal: AbortSignal.timeout(4000),
+            }
+          );
+        }
+      } catch {
+        // Non-blocking remote update
+      }
+      if (tx) {
+        await mirrorTransactionToSupabase(tx);
+      }
+    }
+
+    const effectivePlan = finalPlan ?? resolveActiveWalletPlan(user) ?? currentRemotePlan;
+    const effectiveExpiry =
+      finalExpiry !== undefined ? finalExpiry : (user.proExpiresAt ?? currentRemoteExpiry);
+
+    return {
+      ok: true,
+      status: 200,
+      creditPerUsd: rate,
+      creditDelta,
+      user: {
+        userId: user.userId,
+        email: user.email || resolvedEmail,
+        accountName: user.accountName,
+        credit: user.credit,
+        balance: user.balance,
+        plan: effectivePlan,
+        pro_expires_at: effectiveExpiry,
+        pro_daily_limit: parsedDailyCap !== undefined ? parsedDailyCap : currentRemoteCap,
+        role: parsedRole ?? currentRemoteRole,
+        updatedAt: user.updatedAt,
+      },
+      transaction: tx,
+    };
   });
 }
 

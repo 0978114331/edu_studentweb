@@ -54,7 +54,11 @@ export default defineConfig({
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
         cleanupOutdatedCaches: true,
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-        navigateFallbackDenylist: [/^\/api\//, /^\/assets\//],
+        navigateFallbackDenylist: [
+          /^\/api\//,
+          /^\/assets\//,
+          /[?&](code|error|error_description|access_token|refresh_token)=/,
+        ],
         runtimeCaching: [
           {
             urlPattern: /^\/api\/.*/i,
@@ -99,6 +103,7 @@ export default defineConfig({
     host: '0.0.0.0',
     port: 3000,
     allowedHosts: true,
+    hmr: false,
   },
   resolve: {
     alias: {

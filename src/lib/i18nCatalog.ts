@@ -1,6 +1,6 @@
 import type { Language } from '@/context/LanguageContext';
 import type { CommunityComment, CommunityPost, LessonType, SubjectSlug } from '@/lib/lmsEngine';
-import type { AITool, Resource, Testimonial } from '@/lib/supabase';
+import type { AITool, Resource, SiteContentRow, Testimonial } from '@/lib/supabase';
 
 interface BiText {
   nameKm: string;
@@ -251,17 +251,32 @@ export function translateResourceType(type: string, lang: Language): string {
   return RESOURCE_TYPE_KM_MAP[type] ?? type;
 }
 
-export function translateCreator(member: Pick<Testimonial, 'name' | 'role' | 'text'>, lang: Language) {
+export function translateCreator(
+  member: Pick<Testimonial, 'name' | 'role' | 'text' | 'role_km' | 'text_km'> & { id?: string },
+  lang: Language,
+  siteContent?: Record<string, Pick<SiteContentRow, 'value_en' | 'value_km'>>
+) {
+  const cmsRole = member.id ? siteContent?.[`creators.item.${member.id}.role`] : undefined;
+  const cmsText = member.id ? siteContent?.[`creators.item.${member.id}.text`] : undefined;
   if (lang !== 'km') {
     return {
-      role: member.role || 'Developer',
-      text: member.text,
+      role: cmsRole?.value_en?.trim() || member.role || 'Developer',
+      text: cmsText?.value_en?.trim() || member.text,
     };
   }
   const hit = CREATOR_I18N_MAP[member.name];
   return {
-    role: hit?.roleKm ?? (member.role || 'អ្នកអភិវឌ្ឍន៍'),
-    text: hit?.textKm ?? member.text,
+    role:
+      member.role_km?.trim() ||
+      cmsRole?.value_km?.trim() ||
+      hit?.roleKm ||
+      member.role ||
+      'អ្នកអភិវឌ្ឍន៍',
+    text:
+      member.text_km?.trim() ||
+      cmsText?.value_km?.trim() ||
+      hit?.textKm ||
+      member.text,
   };
 }
 

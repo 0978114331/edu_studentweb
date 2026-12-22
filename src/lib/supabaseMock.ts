@@ -92,9 +92,39 @@ function createInitialDb(): MockDatabase {
   ];
 
   const testimonials: Testimonial[] = [
-    { id: 'test-1', name: 'Kean Sinuon', role: 'IT Student', avatar_url: null, text: 'Architecting fast learning tools, student workflows, and seamless AI study assistants.', rating: 5, created_at: baseTime },
-    { id: 'test-2', name: 'Mr. Ren Seang Houy', role: 'UI/UX Design Student', avatar_url: null, text: 'Designing clean, modern web app interfaces and accessible experiences for Khmer and English learners.', rating: 5, created_at: baseTime },
-    { id: 'test-3', name: 'Mr. khouv Chvea', role: 'Computer Science Student', avatar_url: null, text: 'Building reliable core systems, AI integrations, and responsive platform architecture for EDU.', rating: 5, created_at: baseTime },
+    {
+      id: 'test-1',
+      name: 'Kean Sinuon',
+      role: 'IT Student · Full-Stack & Cloud',
+      role_km: 'និស្សិត IT · Full-Stack & Cloud',
+      avatar_url: null,
+      text: 'Architecting fast learning tools, student workflows, and seamless AI study assistants.',
+      text_km: 'រចនាស្ថាបត្យកម្មឧបករណ៍សិក្សា ប្រព័ន្ធការងារសិស្ស និងជំនួយការសិក្សា AI យ៉ាងរលូន។',
+      rating: 5,
+      created_at: baseTime,
+    },
+    {
+      id: 'test-2',
+      name: 'Mr. Ren Seang Houy',
+      role: 'UI/UX Design Student · Product Design',
+      role_km: 'និស្សិត UI/UX Design · រចនាផលិតផល',
+      avatar_url: null,
+      text: 'Designing clean, modern web app interfaces and accessible experiences for Khmer and English learners.',
+      text_km: 'រចនាផ្ទៃកម្មវិធី Web App ទំនើប ស្អាត និងងាយស្រួលប្រើប្រាស់សម្រាប់អ្នកសិក្សាខ្មែរ និងអង់គ្លេស។',
+      rating: 5,
+      created_at: baseTime,
+    },
+    {
+      id: 'test-3',
+      name: 'Mr. khouv Chvea',
+      role: 'Computer Science Student · Core Developer',
+      role_km: 'និស្សិតវិទ្យាសាស្ត្រកុំព្យូទ័រ · អ្នកអភិវឌ្ឍន៍ស្នូល',
+      avatar_url: null,
+      text: 'Building reliable core systems, AI integrations, and responsive platform architecture for EDU.',
+      text_km: 'អភិវឌ្ឍប្រព័ន្ធស្នូល ការតភ្ជាប់បច្ចេកវិទ្យា AI និងរចនាសម្ព័ន្ធវេទិកា EDU ឱ្យដើរលឿន និងមានស្ថេរភាព។',
+      rating: 5,
+      created_at: baseTime,
+    },
   ];
 
   const contentEntries: Array<[string, string, string, string]> = [

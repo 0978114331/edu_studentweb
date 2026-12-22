@@ -9,6 +9,7 @@ import {
 import type { Session, User } from '@supabase/supabase-js';
 import { supabase, type Profile } from '@/lib/supabase';
 import { isSubscriptionExpired } from '@/lib/subscriptionEngine';
+import { getOAuthRedirectUrl } from '@/lib/authRedirect';
 
 interface AuthContextValue {
   session: Session | null;
@@ -210,7 +211,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const { error } = await supabase.auth.signInWithOAuth({
       provider: 'google',
       options: {
-        redirectTo: window.location.origin + '/',
+        redirectTo: getOAuthRedirectUrl(),
         queryParams: { prompt: 'select_account' },
       },
     });
@@ -218,8 +219,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const resetPassword = useCallback(async (email: string) => {
+    const base = getOAuthRedirectUrl().replace(/\/$/, '');
     const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
-      redirectTo: window.location.origin + '/login',
+      redirectTo: `${base}/login`,
     });
     return { error: error?.message ?? null };
   }, []);

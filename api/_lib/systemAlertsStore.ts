@@ -215,3 +215,13 @@ export async function pushSystemAndTelegramAlert(input: {
   persistAlerts([entry, ...all]);
   return { recorded: true, entry, telegramDelivered };
 }
+
+export function resetSystemAlertsForTests(): void {
+  cachedAlerts = null;
+  dedupeTimestamps.clear();
+  try {
+    if (fs.existsSync(ALERTS_FILE_PATH)) fs.unlinkSync(ALERTS_FILE_PATH);
+  } catch {
+    // ignore
+  }
+}

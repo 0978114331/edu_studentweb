@@ -57,18 +57,24 @@ import {
   verifyCallerIdentity,
 } from './server/adminSettingsStore.ts';
 import {
+  adminManageUserProAndCredits,
   changeUserPasswordInStore,
   checkBakongStatusForOwner,
   createPendingPayment,
   getAdminPaymentsAndAlertsAsync,
   getBankReceivingInfo,
+  getCreditPerUsd,
+  getDefaultCreditPerUsd,
   getPaymentStatusForOwner,
   getPublicToolCatalog,
   getWalletSummaryAsync,
   hasConfiguredWebhookSecret,
+  hydrateCreditRateFromSupabase,
+  listAdminUserWallets,
   markAdminAlertsRead,
   recheckPaymentByAdmin,
   reconcilePendingBakongPayments,
+  setAdminCreditPerUsd,
   updateBankReceivingInfo,
   updateUserPreferences,
   consumeProToolAtomically,
@@ -1266,7 +1272,8 @@ async function startServer() {
   // Credit Wallet, Payments, Verified Webhook, Pro Tool Deduction & Admin Alerts
   // ---------------------------------------------------------------------------
 
-  app.get('/api/wallet/tools', (_req, res) => {
+  app.get('/api/wallet/tools', async (_req, res) => {
+    await hydrateCreditRateFromSupabase();
     res.json(getPublicToolCatalog());
   });
 
@@ -1353,6 +1360,7 @@ async function startServer() {
         amountUsd: body.amount ?? body.amountUsd ?? body.amount_usd,
         currency: body.currency ?? 'USD',
         method: body.method ?? 'KHQR',
+        billingCycle: body.billingCycle ?? body.billing_cycle,
         accountName: Array.isArray(accountNameHeader) ? accountNameHeader[0] : accountNameHeader,
         email: Array.isArray(emailHeader) ? emailHeader[0] : emailHeader,
       });
@@ -1785,6 +1793,73 @@ async function startServer() {
       : undefined;
     const result = await markAdminAlertsRead(alertIds);
     res.json(result);
+  });
+
+  app.get('/api/admin/users/wallets', async (req, res) => {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(auth.status).json({ error: auth.error });
+      return;
+    }
+    await hydrateCreditRateFromSupabase();
+    const data = await listAdminUserWallets();
+    res.json(data);
+  });
+
+  app.get('/api/admin/wallet/rate', async (req, res) => {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(auth.status).json({ error: auth.error });
+      return;
+    }
+    await hydrateCreditRateFromSupabase();
+    const current = getCreditPerUsd();
+    const def = getDefaultCreditPerUsd();
+    res.json({
+      ok: true,
+      creditPerUsd: current,
+      defaultCreditPerUsd: def,
+      isCustomRate: current !== def,
+    });
+  });
+
+  async function handleSaveCreditRate(req: express.Request, res: express.Response) {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(auth.status).json({ error: auth.error });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const rateInput = body.reset === true ? null : (body.creditPerUsd ?? body.rate ?? null);
+    const result = await setAdminCreditPerUsd(rateInput);
+    res.status(result.status).json(result);
+  }
+
+  app.post('/api/admin/wallet/rate', handleSaveCreditRate);
+  app.patch('/api/admin/wallet/rate', handleSaveCreditRate);
+
+  app.post('/api/admin/users/manage', async (req, res) => {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(auth.status).json({ error: auth.error });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const result = await adminManageUserProAndCredits({
+      userId: body.userId,
+      email: body.email,
+      fullName: body.fullName,
+      creditMode: body.creditMode,
+      creditAmount: body.creditAmount,
+      preserveUsd: body.preserveUsd,
+      plan: body.plan,
+      proDuration: body.proDuration,
+      proExpiresAt: body.proExpiresAt,
+      proDailyLimit: body.proDailyLimit,
+      role: body.role,
+      note: body.note,
+    });
+    res.status(result.status).json(result);
   });
 
   app.get('/api/wallet/bank-info', (_req, res) => {
@@ -2531,7 +2606,7 @@ async function startServer() {
 
   if (!isProd) {
     // Uninstall any stale dev-mode service worker left over in the browser cache
-    app.get('/sw.js', (_req, res) => {
+    app.get(['/sw.js', '/dev-sw.js'], (_req, res) => {
       setNoCacheHeaders(res);
       res
         .status(200)
@@ -2542,7 +2617,7 @@ async function startServer() {
     });
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);

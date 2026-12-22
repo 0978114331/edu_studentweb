@@ -7,11 +7,8 @@ import {
   DEFAULT_TELEGRAM_BOT_CONFIG,
   buildTelegramReplyPayload,
   checkTelegramAutoReplyQuota,
-  detectTelegramBotSelfChatWarning,
-  formatTelegramApiFailureMessage,
   normalizeTelegramAdminChatId,
   normalizeTelegramBotConfig,
-  normalizeTelegramBotTokenInput,
   validateTelegramWebhookSecret,
   type TelegramBotConfig,
   type TelegramDailyUsageEntry,
@@ -250,7 +247,7 @@ export function saveTelegramBotSettings(input: {
   if (input.clearBotToken) {
     nextToken = undefined;
   } else if (typeof input.botToken === 'string' && input.botToken.trim()) {
-    nextToken = normalizeTelegramBotTokenInput(input.botToken).slice(0, 160);
+    nextToken = input.botToken.trim().slice(0, 120);
   }
 
   let nextSecret = current.webhookSecretOverride;
@@ -378,18 +375,13 @@ export async function callTelegramBotApi(
 export async function sendAdminTelegramAlert(options: {
   text: string;
   chatId?: string;
-  botToken?: string;
-  lang?: 'km' | 'en';
 }): Promise<{ ok: boolean; delivered: boolean; error?: string }> {
-  const isKm = options.lang !== 'en';
-  const token = normalizeTelegramBotTokenInput(options.botToken) || resolveActiveTelegramToken();
+  const token = resolveActiveTelegramToken();
   if (!token) {
     return {
       ok: false,
       delivered: false,
-      error: isKm
-        ? 'មិនទាន់មាន Bot Token ទេ — សូមបិទភ្ជាប់ Bot Token ពី @BotFather ក្នុងប្រអប់ខាងលើសិន។'
-        : 'Telegram Bot Token is not configured yet.',
+      error: 'Telegram Bot Token is not configured yet.',
     };
   }
   const targetChatId = normalizeTelegramAdminChatId(options.chatId || resolveActiveAdminChatId());
@@ -397,18 +389,7 @@ export async function sendAdminTelegramAlert(options: {
     return {
       ok: false,
       delivered: false,
-      error: isKm
-        ? 'មិនទាន់មាន Admin Chat ID ទេ — សូមបើក Bot ក្នុង Telegram ចុច /start រួចចុច «រក Chat ID ស្វ័យប្រវត្តិ» ឬបញ្ចូលលេខ Chat ID គណនីផ្ទាល់ខ្លួនរបស់អ្នក។'
-        : 'Admin Telegram Chat ID is not configured yet. Open your bot, send /start, and click Detect Chat.',
-    };
-  }
-
-  const selfBotWarn = detectTelegramBotSelfChatWarning(token, targetChatId, isKm);
-  if (selfBotWarn) {
-    return {
-      ok: false,
-      delivered: false,
-      error: selfBotWarn,
+      error: 'Admin Telegram Chat ID is not configured yet.',
     };
   }
 
@@ -425,59 +406,37 @@ export async function sendAdminTelegramAlert(options: {
     return {
       ok: false,
       delivered: false,
-      error: formatTelegramApiFailureMessage(res.description, isKm),
+      error: res.description || 'Telegram failed to deliver the alert.',
     };
   }
   return { ok: true, delivered: true };
 }
 
-export async function detectRecentTelegramChats(options?: {
-  botToken?: string;
-  lang?: 'km' | 'en';
-}): Promise<{
+export async function detectRecentTelegramChats(): Promise<{
   ok: boolean;
   chats: TelegramDetectedChat[];
   botUsername?: string;
   note?: string;
 }> {
-  const isKm = options?.lang !== 'en';
   const snapshot = getSafeTelegramBotSnapshot();
   const chatsMap = new Map<string, TelegramDetectedChat>();
   for (const existing of snapshot.recentChats) {
     chatsMap.set(existing.chatId, existing);
   }
 
-  const overrideToken = normalizeTelegramBotTokenInput(options?.botToken);
-  const token = overrideToken || resolveActiveTelegramToken();
+  const token = resolveActiveTelegramToken();
   if (!token) {
     return {
       ok: false,
       chats: Array.from(chatsMap.values()),
-      note: isKm
-        ? 'មិនទាន់មាន Bot Token ទេ — សូមបិទភ្ជាប់ Bot Token ពី @BotFather ក្នុងប្រអប់ខាងលើសិន។'
-        : 'Bot Token is not configured yet.',
+      note: 'Bot Token is not configured yet.',
     };
   }
 
   let botUsername = snapshot.config.botUsername;
   const meRes = await callTelegramBotApi(token, 'getMe', {}).catch(() => null);
-  if (meRes && !meRes.ok) {
-    return {
-      ok: false,
-      chats: Array.from(chatsMap.values()),
-      note: formatTelegramApiFailureMessage(meRes.description, isKm),
-    };
-  }
   if (meRes?.ok && meRes.result && typeof (meRes.result as { username?: unknown }).username === 'string') {
     botUsername = (meRes.result as { username: string }).username;
-    if (overrideToken || botUsername !== snapshot.config.botUsername) {
-      saveTelegramBotSettings({
-        botToken: overrideToken || undefined,
-        config: { ...snapshot.config, botUsername },
-      });
-    }
-  } else if (overrideToken && meRes?.ok) {
-    saveTelegramBotSettings({ botToken: overrideToken });
   }
 
   // Try getUpdates when webhook is not active; ignore Telegram 409 conflict cleanly
@@ -512,45 +471,36 @@ export async function detectRecentTelegramChats(options?: {
     botUsername,
     note:
       chatsMap.size === 0 && conflictWebhookActive
-        ? isKm
-          ? 'Webhook កំពុងដំណើរការ — សូមបើក Bot ក្នុង Telegram ហើយផ្ញើ /start រួចចុចម្តងទៀត។'
-          : 'Webhook is active — open your bot in Telegram and send /start, then click Refresh.'
+        ? 'Webhook is active — open your bot in Telegram and send /start, then click Refresh.'
         : undefined,
   };
 }
 
 export async function syncTelegramCommandsAndWebhook(options: {
   webhookUrl?: string;
-  botToken?: string;
-  webhookSecret?: string;
 }): Promise<{
   ok: boolean;
   commandsSynced: boolean;
   webhookSynced: boolean;
   botUsername?: string;
-  webhookNote?: string;
   error?: string;
 }> {
-  const overrideToken = normalizeTelegramBotTokenInput(options.botToken);
-  const token = overrideToken || resolveActiveTelegramToken();
-  const state = loadState();
-  const lang = state.config.defaultLang;
-  const isKm = lang === 'km';
+  const token = resolveActiveTelegramToken();
   if (!token) {
     return {
       ok: false,
       commandsSynced: false,
       webhookSynced: false,
-      error: isKm
-        ? 'សូមបញ្ចូល Bot Token ពី @BotFather ជាមុនសិន មុននឹងចុច Sync។'
-        : 'Please add your Telegram Bot Token first before syncing with Telegram.',
+      error: 'Please add your Telegram Bot Token first before syncing with Telegram.',
     };
   }
 
+  const state = loadState();
+  const lang = state.config.defaultLang;
   const commands = [
-    { command: 'start', description: isKm ? 'បើកម៉ឺនុយដើម EDU' : 'Open EDU Main Menu' },
-    { command: 'menu', description: isKm ? 'បង្ហាញប៊ូតុងម៉ឺនុយ' : 'Show Interactive Menu' },
-    { command: 'help', description: isKm ? 'ជំនួយ និងបញ្ជីមុខងារ' : 'Help & Bot Commands' },
+    { command: 'start', description: lang === 'km' ? 'បើកម៉ឺនុយដើម EDU' : 'Open EDU Main Menu' },
+    { command: 'menu', description: lang === 'km' ? 'បង្ហាញប៊ូតុងម៉ឺនុយ' : 'Show Interactive Menu' },
+    { command: 'help', description: lang === 'km' ? 'ជំនួយ និងបញ្ជីមុខងារ' : 'Help & Bot Commands' },
   ];
 
   const cmdRes = await callTelegramBotApi(token, 'setMyCommands', { commands });
@@ -559,28 +509,27 @@ export async function syncTelegramCommandsAndWebhook(options: {
       ok: false,
       commandsSynced: false,
       webhookSynced: false,
-      error: formatTelegramApiFailureMessage(cmdRes.description, isKm),
+      error: cmdRes.description || 'Telegram setMyCommands failed.',
     };
   }
 
   let webhookSynced = false;
-  let webhookNote: string | undefined;
   const cleanWebhook = (options.webhookUrl || '').trim();
   if (cleanWebhook) {
     try {
       const parsed = new URL(cleanWebhook);
       if (parsed.protocol === 'https:') {
-        const rawSecret =
-          typeof options.webhookSecret === 'string' && options.webhookSecret.trim()
-            ? options.webhookSecret
-            : resolveActiveTelegramWebhookSecret();
-        const secretCheck = validateTelegramWebhookSecret(rawSecret);
+        const secret = resolveActiveTelegramWebhookSecret();
+        const secretCheck = validateTelegramWebhookSecret(secret);
         if (!secretCheck.valid) {
           return {
             ok: false,
             commandsSynced: true,
             webhookSynced: false,
-            error: isKm ? secretCheck.reasonKm : secretCheck.reasonEn,
+            error:
+              lang === 'km'
+                ? secretCheck.reasonKm
+                : secretCheck.reasonEn,
           };
         }
 
@@ -599,10 +548,6 @@ export async function syncTelegramCommandsAndWebhook(options: {
             error: whRes.description || 'Telegram setWebhook failed.',
           };
         }
-      } else {
-        webhookNote = isKm
-          ? 'បាន Sync ប៊ូតុង Menu ជោគជ័យ! (នៅ Local HTTP មិនទាន់ភ្ជាប់ Webhook ២-ផ្លូវទេ — វាត្រូវការ URL https:// ពេល Host — ប៉ុន្តែ Send Test Alert & Admin Alerts ដំណើរការធម្មតា)'
-          : 'Bot menu synced! (Webhook requires a public https:// domain when hosted, while Send Test Alert & Admin Alerts already work locally.)';
       }
     } catch {
       return {
@@ -620,14 +565,9 @@ export async function syncTelegramCommandsAndWebhook(options: {
       ? (meRes.result as { username: string }).username
       : undefined;
 
-  if (overrideToken || (meUsername && meUsername !== state.config.botUsername)) {
+  if (meUsername && meUsername !== state.config.botUsername) {
     saveTelegramBotSettings({
-      botToken: overrideToken || undefined,
-      webhookSecret:
-        typeof options.webhookSecret === 'string' && options.webhookSecret.trim()
-          ? options.webhookSecret
-          : undefined,
-      config: meUsername ? { ...state.config, botUsername: meUsername } : undefined,
+      config: { ...state.config, botUsername: meUsername },
     });
   }
 
@@ -636,7 +576,6 @@ export async function syncTelegramCommandsAndWebhook(options: {
     commandsSynced: true,
     webhookSynced,
     botUsername: meUsername,
-    webhookNote,
   };
 }
 

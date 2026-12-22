@@ -18,8 +18,8 @@ import {
 } from '@/lib/walletApi';
 
 export default function AnalyticsPage() {
-  const navigate = useNavigate();
   const { session, profile, loading } = useAuth();
+  const navigate = useNavigate();
   const { lang, toggleLang } = useLang();
   const { theme, toggleTheme } = useTheme();
   const { notifications, unreadNotificationsCount, markNotificationsRead } = useEducation();
@@ -39,7 +39,7 @@ export default function AnalyticsPage() {
 
   const [balanceUsd, setBalanceUsd] = useState(0);
   const [credit, setCredit] = useState(0);
-  const [creditPerUsd, setCreditPerUsd] = useState(100);
+  const [creditPerUsd, setCreditPerUsd] = useState(20);
   const [transactions, setTransactions] = useState<WalletTransaction[]>([]);
   const [pendingPayments, setPendingPayments] = useState<PendingPayment[]>([]);
   const [health, setHealth] = useState<SystemHealthSummary | null>(null);
@@ -64,9 +64,9 @@ export default function AnalyticsPage() {
       const [walletData, healthResp] = await Promise.all([
         fetchWalletMe(
           {
-            accessToken: session.access_token,
             userName: displayedName,
             userEmail,
+            accessToken: session.access_token,
           },
           1,
           100
@@ -76,7 +76,7 @@ export default function AnalyticsPage() {
 
       setBalanceUsd(Number(walletData.balance) || 0);
       setCredit(Number(walletData.credit) || 0);
-      setCreditPerUsd(Number(walletData.creditPerUsd) || 100);
+      setCreditPerUsd(Number(walletData.creditPerUsd) || 20);
       setTransactions(Array.isArray(walletData.transactions) ? walletData.transactions : []);
       setPendingPayments(Array.isArray(walletData.pendingPayments) ? walletData.pendingPayments : []);
       if (healthResp && typeof healthResp === 'object') {
@@ -112,7 +112,7 @@ export default function AnalyticsPage() {
     >
       {/* Dedicated Minimal Standalone Analytics Header (separate from Dashboard tab buttons) */}
       <header className="sticky top-0 z-40 pwa-safe-top border-b border-slate-200/80 bg-white/95 backdrop-blur-md dark:border-white/[0.08] dark:bg-[#171717]/95">
-        <div className="flex h-14 w-full items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
+        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-3 px-4 sm:px-6">
           <div className="flex items-center gap-3 min-w-0">
             <Link
               to="/dashboard"

@@ -407,7 +407,9 @@ export default function DashboardPage() {
   const [accountName, setAccountName] = useState(derivedAccountName);
   const [balanceUsd, setBalanceUsd] = useState(0);
   const [credit, setCredit] = useState(0);
-  const [creditPerUsd, setCreditPerUsd] = useState(100);
+  const [creditPerUsd, setCreditPerUsd] = useState(20);
+  const [walletPlan, setWalletPlan] = useState<'free' | 'pro' | null>(null);
+  const [walletProExpiresAt, setWalletProExpiresAt] = useState<string | null>(null);
   const [sandboxAvailable, setSandboxAvailable] = useState(false);
   const [notificationsEnabled, setNotificationsEnabled] = useState(true);
   const [transactions, setTransactions] = useState<WalletTransaction[]>([]);
@@ -470,7 +472,11 @@ export default function DashboardPage() {
         const data = await fetchWalletMe(authHeaders, page, PAGE_SIZE);
         setBalanceUsd(Number(data.balance ?? data.user?.balance ?? 0) || 0);
         setCredit(Number(data.credit ?? data.user?.credit ?? 0) || 0);
-        setCreditPerUsd(Number(data.creditPerUsd ?? 100) || 100);
+        setCreditPerUsd(Number(data.creditPerUsd ?? 20) || 20);
+        setWalletPlan(
+          data.user?.plan === 'pro' || data.user?.plan === 'free' ? data.user.plan : null
+        );
+        setWalletProExpiresAt(data.user?.proExpiresAt ?? null);
         setSandboxAvailable(Boolean(data.sandboxAvailable));
         setTransactions(Array.isArray(data.transactions) ? data.transactions : []);
         setTotalTransactions(Number(data.totalTransactions ?? 0) || 0);
@@ -666,7 +672,11 @@ export default function DashboardPage() {
 
   const isAdmin = isAdminRole(profile?.role);
   const isTeacher = isTeacherOrAdmin(profile?.role);
-  const isProPlan = profile?.plan === 'pro' || isAdmin;
+  const resolvedPlan = walletPlan ?? profile?.plan ?? 'free';
+  const resolvedExpiry = walletProExpiresAt ?? profile?.pro_expires_at ?? null;
+  const resolvedExpiryMs = resolvedExpiry ? Date.parse(resolvedExpiry) : NaN;
+  const isPlanExpired = resolvedPlan === 'pro' && Number.isFinite(resolvedExpiryMs) && resolvedExpiryMs <= Date.now();
+  const isProPlan = (resolvedPlan === 'pro' && !isPlanExpired) || isAdmin;
   const displayedName = accountName || derivedAccountName;
 
   async function handleToggleLanguage() {
@@ -776,9 +786,16 @@ export default function DashboardPage() {
     }
     setCreatingPayment(true);
     try {
+      const matchingProBillingCycle =
+        checkoutIntent.billingCycle &&
+        checkoutIntent.amountUsd !== null &&
+        Math.abs(effectiveTopUpAmount - checkoutIntent.amountUsd) < 0.01
+          ? checkoutIntent.billingCycle
+          : undefined;
       const res = await createTopUpPayment(authHeaders, {
         amountUsd: effectiveTopUpAmount,
         method: paymentMethod,
+        ...(matchingProBillingCycle ? { billingCycle: matchingProBillingCycle } : {}),
       });
       setLatestPendingPayment(res.payment);
       setActiveKhqrPayment(res.payment);
@@ -1093,7 +1110,7 @@ export default function DashboardPage() {
   const sparkAddedValues = chartPoints.map((pt) => pt.added);
   const sparkTxActivityValues = chartPoints.map((pt) => pt.added + pt.spent);
 
-  const creditGoal = credit > 1000 ? Math.ceil(credit / 1000) * 1000 : 1000;
+  const creditGoal = credit > 200 ? Math.ceil(credit / 200) * 200 : 200;
   const creditBarPercent = Math.min(100, Math.round((Math.max(0, credit) / creditGoal) * 100));
   const usdGoal = balanceUsd > 10 ? Math.ceil(balanceUsd / 10) * 10 : 10;
   const usdBarPercent = Math.min(100, Math.round((Math.max(0, balanceUsd) / usdGoal) * 100));
@@ -1543,7 +1560,7 @@ export default function DashboardPage() {
                     )}
                   </div>
                   <span className="font-mono text-[11px] font-medium text-slate-500 dark:text-zinc-400">
-                    {isProPlan ? dict.account.proBadge : dict.account.freeBadge}
+                    {isProPlan ? dict.account.proBadge : isKm ? 'គម្រោងឥតគិតថ្លៃ' : 'Free plan'}
                   </span>
                 </div>
 

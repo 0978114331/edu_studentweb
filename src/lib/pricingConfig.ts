@@ -39,15 +39,15 @@ export interface PricingContentLike {
   };
 }
 
-export const DEFAULT_CREDITS_PER_USD = 100;
+export const DEFAULT_CREDITS_PER_USD = 20;
 
 export const DEFAULT_PRICING_VALUES = {
   proPrice1m: 9,
   proPrice1y: 79,
   guestCredits: 0,
-  freeCredits: 50,
-  proCredits1m: 900,
-  proCredits1y: 7900,
+  freeCredits: 10,
+  proCredits1m: 180,
+  proCredits1y: 1580,
 };
 
 function getCmsString(

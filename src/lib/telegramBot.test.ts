@@ -89,7 +89,7 @@ test('buildTelegramReplyPayload handles /start, callback menu selection, and key
     lang: 'km',
   });
   assert.equal(ruleReply.matchedType, 'rule');
-  assert.ok(ruleReply.text.includes('$1.00 = 100 Credit'));
+  assert.ok(ruleReply.text.includes('$1.00 = 20 Credit'));
 });
 
 test('checkTelegramAutoReplyQuota enforces per-day auto-reply cap and allows 0 unlimited', () => {

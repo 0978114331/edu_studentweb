@@ -113,9 +113,9 @@ export const DEFAULT_TELEGRAM_BOT_CONFIG: TelegramBotConfig = {
       callbackData: 'menu_pricing',
       actionType: 'reply',
       replyTextKm:
-        '💳 គម្រោង Pro និងការបញ្ចូល Credit អាចទូទាត់រហ័សតាម ABA Pay, KHQR, Wing ឬ Visa ($1.00 = 100 Credit)។',
+        '💳 គម្រោង Pro និងការបញ្ចូល Credit អាចទូទាត់រហ័សតាម ABA Pay, KHQR, Wing ឬ Visa ($1.00 = 20 Credit)។',
       replyTextEn:
-        '💳 Upgrade to Pro or top up Credits quickly via ABA Pay, KHQR, Wing, or Visa ($1.00 = 100 Credits).',
+        '💳 Upgrade to Pro or top up Credits quickly via ABA Pay, KHQR, Wing, or Visa ($1.00 = 20 Credits).',
       linkPath: '/pricing',
     },
     {
@@ -163,8 +163,8 @@ export const DEFAULT_TELEGRAM_BOT_CONFIG: TelegramBotConfig = {
       keyword: 'តម្លៃ',
       matchMode: 'contains',
       replyKm:
-        '💎 អត្រាបញ្ចូល Credit គឺ $1.00 = 100 Credit។ អ្នកអាចពិនិត្យកញ្ចប់គម្រោង Pro នៅទំព័រ Pricing បាន។',
-      replyEn: '💎 Standard rate is $1.00 = 100 Credits. Check the Pricing page for Pro plans.',
+        '💎 អត្រាបញ្ចូល Credit គឺ $1.00 = 20 Credit (1 Credit = $0.05)។ អ្នកអាចពិនិត្យកញ្ចប់គម្រោង Pro នៅទំព័រ Pricing បាន។',
+      replyEn: '💎 Standard rate is $1.00 = 20 Credits (1 Credit = $0.05). Check the Pricing page for Pro plans.',
       attachMainMenu: true,
     },
     {

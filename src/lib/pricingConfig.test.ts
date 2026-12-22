@@ -82,3 +82,15 @@ test('sanitizeInternalRedirect blocks external URLs and loops', () => {
   assert.equal(sanitizeInternalRedirect('/signup'), null);
   assert.equal(sanitizeInternalRedirect(''), null);
 });
+
+test('resolvePricingConfig defaults to $1.00 = 20 Credits (Pro 1M = 180, 1Y = 1,580, Free = 10)', () => {
+  const def1m = resolvePricingConfig(undefined, 'en', '1m');
+  assert.equal(def1m.creditPerUsd, 20);
+  assert.equal(def1m.proPrice1m, 9);
+  assert.equal(def1m.proCredits1m, 180);
+  assert.equal(def1m.freeCredits, 10);
+
+  const def1y = resolvePricingConfig(undefined, 'km', '1y');
+  assert.equal(def1y.proPrice1y, 79);
+  assert.equal(def1y.proCredits1y, 1580);
+});

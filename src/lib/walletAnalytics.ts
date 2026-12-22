@@ -148,7 +148,7 @@ export function computeUsageAnalysis(
   transactions: readonly WalletTransaction[],
   pendingPayments: ReadonlyArray<{ status?: string; createdAt?: string }> = [],
   currentCredit = 0,
-  creditPerUsd = 100,
+  creditPerUsd = 20,
   options?: {
     range?: AnalyticsTimeRange;
     typeFilter?: AnalyticsActivityFilter;
@@ -158,7 +158,7 @@ export function computeUsageAnalysis(
   const range: AnalyticsTimeRange = options?.range ?? '7d';
   const typeFilter: AnalyticsActivityFilter = options?.typeFilter ?? 'all';
   const now = options?.now ? new Date(options.now) : new Date();
-  const safeRate = Math.max(1, Number.isFinite(creditPerUsd) ? creditPerUsd : 100);
+  const safeRate = Math.max(1, Number.isFinite(creditPerUsd) ? creditPerUsd : 20);
   const safeCredit = Math.max(0, Number.isFinite(currentCredit) ? currentCredit : 0);
 
   const daysCount =

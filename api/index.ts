@@ -15,17 +15,23 @@ import {
 import { createRateLimiter, extractClientIp } from './_lib/rateLimit';
 import { normalizeAdminToolSettings } from './_lib/toolPermissions';
 import {
+  adminManageUserProAndCredits,
   changeUserPasswordInStore,
   checkBakongStatusForOwner,
   consumeProToolAtomically,
   createPendingPayment,
   getAdminPaymentsAndAlertsAsync,
   getBankReceivingInfo,
+  getCreditPerUsd,
+  getDefaultCreditPerUsd,
   getPaymentStatusForOwner,
   getPublicToolCatalog,
   getWalletSummaryAsync,
+  hydrateCreditRateFromSupabase,
+  listAdminUserWallets,
   markAdminAlertsRead,
   recheckPaymentByAdmin,
+  setAdminCreditPerUsd,
   updateBankReceivingInfo,
   updateUserPreferences,
   verifyAndSettlePayment,
@@ -213,7 +219,8 @@ app.post('/api/admin/tool-settings', async (req, res) => {
 // Credit Wallet, Payments (Bakong KHQR / ABA PayWay), Webhooks & Admin Alerts
 // ---------------------------------------------------------------------------
 
-app.get('/api/wallet/tools', (_req, res) => {
+app.get('/api/wallet/tools', async (_req, res) => {
+  await hydrateCreditRateFromSupabase();
   res.json(getPublicToolCatalog());
 });
 
@@ -303,6 +310,7 @@ async function handleInitiatePayment(req: express.Request, res: express.Response
       amountUsd: body.amount ?? body.amountUsd ?? body.amount_usd,
       currency: body.currency ?? 'USD',
       method: body.method ?? 'KHQR',
+      billingCycle: body.billingCycle ?? body.billing_cycle,
       accountName: Array.isArray(accountNameHeader) ? accountNameHeader[0] : accountNameHeader,
       email: Array.isArray(emailHeader) ? emailHeader[0] : emailHeader,
     });
@@ -738,6 +746,73 @@ app.post('/api/admin/alerts/read', async (req, res) => {
     : undefined;
   const result = await markAdminAlertsRead(alertIds);
   res.json(result);
+});
+
+app.get('/api/admin/users/wallets', async (req, res) => {
+  const auth = await isCallerAuthorizedAdmin(req.headers);
+  if (!auth.ok) {
+    res.status(auth.status).json({ error: auth.error });
+    return;
+  }
+  await hydrateCreditRateFromSupabase();
+  const data = await listAdminUserWallets();
+  res.json(data);
+});
+
+app.get('/api/admin/wallet/rate', async (req, res) => {
+  const auth = await isCallerAuthorizedAdmin(req.headers);
+  if (!auth.ok) {
+    res.status(auth.status).json({ error: auth.error });
+    return;
+  }
+  await hydrateCreditRateFromSupabase();
+  const current = getCreditPerUsd();
+  const def = getDefaultCreditPerUsd();
+  res.json({
+    ok: true,
+    creditPerUsd: current,
+    defaultCreditPerUsd: def,
+    isCustomRate: current !== def,
+  });
+});
+
+async function handleSaveCreditRate(req: express.Request, res: express.Response) {
+  const auth = await isCallerAuthorizedAdmin(req.headers);
+  if (!auth.ok) {
+    res.status(auth.status).json({ error: auth.error });
+    return;
+  }
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  const rateInput = body.reset === true ? null : (body.creditPerUsd ?? body.rate ?? null);
+  const result = await setAdminCreditPerUsd(rateInput);
+  res.status(result.status).json(result);
+}
+
+app.post('/api/admin/wallet/rate', handleSaveCreditRate);
+app.patch('/api/admin/wallet/rate', handleSaveCreditRate);
+
+app.post('/api/admin/users/manage', async (req, res) => {
+  const auth = await isCallerAuthorizedAdmin(req.headers);
+  if (!auth.ok) {
+    res.status(auth.status).json({ error: auth.error });
+    return;
+  }
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  const result = await adminManageUserProAndCredits({
+    userId: body.userId,
+    email: body.email,
+    fullName: body.fullName,
+    creditMode: body.creditMode,
+    creditAmount: body.creditAmount,
+    preserveUsd: body.preserveUsd,
+    plan: body.plan,
+    proDuration: body.proDuration,
+    proExpiresAt: body.proExpiresAt,
+    proDailyLimit: body.proDailyLimit,
+    role: body.role,
+    note: body.note,
+  });
+  res.status(result.status).json(result);
 });
 
 app.get('/api/wallet/bank-info', (_req, res) => {
