@@ -5,8 +5,13 @@ import {
   buildTelegramMainMenuKeyboard,
   buildTelegramReplyPayload,
   checkTelegramAutoReplyQuota,
+  detectTelegramBotSelfChatWarning,
+  formatTelegramApiFailureMessage,
+  normalizeTelegramAdminChatId,
   normalizeTelegramBotConfig,
+  normalizeTelegramBotTokenInput,
   sanitizeBotLinkPath,
+  validateTelegramWebhookSecret,
 } from './telegramBot';
 
 test('normalizeTelegramBotConfig sanitizes unsafe links and preserves menu buttons', () => {
@@ -104,3 +109,56 @@ test('checkTelegramAutoReplyQuota enforces per-day auto-reply cap and allows 0 u
   assert.equal(nextDay.usedToday, 0);
   assert.equal(nextDay.remaining, 5);
 });
+
+test('validateTelegramWebhookSecret rejects Chat ID prefixes and spaces cleanly', () => {
+  const invalidColon = validateTelegramWebhookSecret('ID: 9051876956');
+  assert.equal(invalidColon.valid, false);
+  assert.ok(invalidColon.reasonKm && invalidColon.reasonEn);
+
+  const emptyAllowed = validateTelegramWebhookSecret('   ');
+  assert.equal(emptyAllowed.valid, true);
+  assert.equal(emptyAllowed.normalized, '');
+
+  const validToken = validateTelegramWebhookSecret(' edu_secret-2026 ');
+  assert.equal(validToken.valid, true);
+  assert.equal(validToken.normalized, 'edu_secret-2026');
+});
+
+test('normalizeTelegramAdminChatId strips ID prefixes cleanly', () => {
+  assert.equal(normalizeTelegramAdminChatId('ID: 9051876956'), '9051876956');
+  assert.equal(normalizeTelegramAdminChatId('chat_id: -100123456789'), '-100123456789');
+  assert.equal(normalizeTelegramAdminChatId(' @edu_admin '), '@edu_admin');
+});
+
+test('normalizeTelegramBotTokenInput extracts raw token from BotFather copy-paste text', () => {
+  assert.equal(
+    normalizeTelegramBotTokenInput(
+      'Use this token to access the HTTP API:\n123456789:AAH1234567890abcdefghijklmnop'
+    ),
+    '123456789:AAH1234567890abcdefghijklmnop'
+  );
+  assert.equal(
+    normalizeTelegramBotTokenInput('  "987654321:BBx_tokenValue1234567890"  '),
+    '987654321:BBx_tokenValue1234567890'
+  );
+});
+
+test('formatTelegramApiFailureMessage gives actionable Khmer and English hints', () => {
+  assert.match(formatTelegramApiFailureMessage('Bad Request: chat not found', true), /\/start/);
+  assert.match(formatTelegramApiFailureMessage('Bad Request: chat not found', false), /\/start/);
+  assert.match(
+    formatTelegramApiFailureMessage("Forbidden: bots can't send messages to bots", true),
+    /Chat ID/
+  );
+  assert.match(formatTelegramApiFailureMessage('Unauthorized', true), /Bot Token/);
+});
+
+test('detectTelegramBotSelfChatWarning catches using the Bot ID as Admin Chat ID', () => {
+  const token = '9051876956:AAErPpfL_exampleTokenValue12345';
+  const warn = detectTelegramBotSelfChatWarning(token, 'ID: 9051876956', true);
+  assert.ok(warn);
+  assert.match(warn, /9051876956/);
+  assert.equal(detectTelegramBotSelfChatWarning(token, '741852963', true), null);
+});
+
+

@@ -203,12 +203,12 @@ export default function Navbar() {
           : 'bg-white/95 dark:bg-slate-950/90 backdrop-blur-md border-b border-slate-200/50 dark:border-slate-800/50'
       }`}
     >
-      <nav className="section flex items-center justify-between gap-1.5 sm:gap-4 h-14 md:h-16">
+      <nav className="w-full px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-1.5 sm:gap-4 h-14 md:h-16">
         <Link to="/" className="flex items-center gap-2 sm:gap-2.5 font-extrabold whitespace-nowrap shrink-0 min-w-0">
           <img
             src="/assets/aistudio/c27be6ea-8cd8-4d42-82c5-7d46549d0957_0d84879e.png"
             alt={isKm ? 'និមិត្តសញ្ញា EDU' : 'EDU Logo'}
-            className="w-10 h-10 sm:w-10 sm:h-10 md:w-11 md:h-11 object-contain shrink-0"
+            className="w-11 h-11 sm:w-10 sm:h-10 md:w-11 md:h-11 object-contain shrink-0"
           />
           <span className="bg-gradient-to-r from-brand-600 to-accent-600 bg-clip-text text-transparent tracking-tight text-sm sm:text-lg">
             EDUCATION

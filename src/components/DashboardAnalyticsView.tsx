@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type MouseEvent as ReactMouseEvent, type TouchEvent as ReactTouchEvent } from 'react';
 import {
   AlertTriangle,
   BarChart3,
@@ -17,6 +17,10 @@ import {
   type AnalyticsActivityFilter,
   type AnalyticsTimeRange,
 } from '@/lib/walletAnalytics';
+import {
+  computeInteractiveChartLayout,
+  resolveNearestChartPointIndex,
+} from '@/lib/chartTooltip';
 import type { PendingPayment, WalletTransaction } from '@/lib/walletApi';
 
 type AnalyticsSection =
@@ -58,93 +62,177 @@ function formatUsdSafe(value: number | null | undefined): string {
   return `$${safe.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
-function buildSmoothCurvePath(coords: Array<{ x: number; y: number }>): string {
-  if (coords.length === 0) return '';
-  if (coords.length === 1) return `M ${coords[0].x.toFixed(1)} ${coords[0].y.toFixed(1)}`;
-  let d = `M ${coords[0].x.toFixed(1)} ${coords[0].y.toFixed(1)}`;
-  for (let i = 0; i < coords.length - 1; i++) {
-    const curr = coords[i];
-    const next = coords[i + 1];
-    const midX = ((curr.x + next.x) / 2).toFixed(1);
-    d += ` C ${midX} ${curr.y.toFixed(1)}, ${midX} ${next.y.toFixed(1)}, ${next.x.toFixed(1)} ${next.y.toFixed(1)}`;
-  }
-  return d;
-}
-
 function AnalyticsLineChart({
   values,
+  labels,
   stroke,
+  formatValue,
   dashedThresholdY,
   flatBaseline,
 }: {
   values: number[];
+  labels: string[];
   stroke: string;
+  formatValue: (val: number) => string;
   dashedThresholdY?: number;
   flatBaseline?: boolean;
 }) {
-  const width = 280;
-  const height = 56;
-  const baseY = 46;
-  const topY = 10;
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const layout = useMemo(
+    () =>
+      computeInteractiveChartLayout({
+        values,
+        labels,
+        width: 280,
+        height: 56,
+        baseY: 46,
+        topY: 10,
+        padX: 6,
+        flatBaseline,
+      }),
+    [values, labels, flatBaseline]
+  );
 
-  const series = values.length >= 2 ? values : [0, ...values, 0, 0, 0, 0].slice(0, 7);
-  const minVal = Math.min(0, ...series);
-  const maxVal = Math.max(0, ...series);
-  const span = maxVal - minVal;
+  const handlePointer = (clientX: number, rect: DOMRect) => {
+    if (rect.width <= 0) return;
+    const ratio = (clientX - rect.left) / rect.width;
+    setHoveredIdx(resolveNearestChartPointIndex(layout.points, ratio, layout.width));
+  };
 
-  const coords = series.map((val, idx) => {
-    const x = 4 + (idx / Math.max(1, series.length - 1)) * (width - 8);
-    let y = baseY;
-    if (flatBaseline) {
-      y = val > 0 ? topY + 6 : baseY;
-    } else if (span > 0) {
-      y = baseY - ((val - minVal) / span) * (baseY - topY);
-    }
-    return { x, y };
-  });
-
-  const linePath = buildSmoothCurvePath(coords);
+  const activePoint = hoveredIdx !== null ? layout.points[hoveredIdx] ?? null : null;
+  const lastPoint = layout.points[layout.points.length - 1] ?? null;
 
   return (
-    <svg
-      viewBox={`0 0 ${width} ${height}`}
-      preserveAspectRatio="none"
-      className="mt-4 h-12 w-full overflow-visible"
-      aria-hidden="true"
+    <div
+      data-testid="interactive-analytics-chart"
+      className="relative mt-4 select-none"
+      onMouseLeave={() => setHoveredIdx(null)}
     >
-      <line
-        x1={0}
-        y1={baseY}
-        x2={width}
-        y2={baseY}
-        stroke="currentColor"
-        strokeWidth="0.75"
-        className="text-slate-200 dark:text-white/[0.08]"
-      />
-      {typeof dashedThresholdY === 'number' && (
+      {activePoint && (
+        <div
+          data-testid="chart-hover-tooltip"
+          style={{ left: `${Math.min(82, Math.max(18, (activePoint.x / layout.width) * 100))}%` }}
+          className="pointer-events-none absolute -top-7 z-20 -translate-x-1/2 whitespace-nowrap rounded-md border border-slate-200/90 bg-slate-900 px-2 py-0.5 text-[11px] font-mono font-semibold text-white shadow-md dark:border-white/15 dark:bg-white dark:text-slate-950"
+        >
+          {activePoint.label} · {formatValue(activePoint.value)}
+        </div>
+      )}
+
+      <svg
+        viewBox={`0 0 ${layout.width} ${layout.height}`}
+        preserveAspectRatio="none"
+        onMouseMove={(e: ReactMouseEvent<SVGSVGElement>) =>
+          handlePointer(e.clientX, e.currentTarget.getBoundingClientRect())
+        }
+        onTouchStart={(e: ReactTouchEvent<SVGSVGElement>) => {
+          const touch = e.touches[0];
+          if (touch) handlePointer(touch.clientX, e.currentTarget.getBoundingClientRect());
+        }}
+        onTouchMove={(e: ReactTouchEvent<SVGSVGElement>) => {
+          const touch = e.touches[0];
+          if (touch) handlePointer(touch.clientX, e.currentTarget.getBoundingClientRect());
+        }}
+        className="h-12 w-full cursor-crosshair overflow-visible"
+        role="img"
+        aria-label="Interactive usage chart"
+      >
         <line
           x1={0}
-          y1={dashedThresholdY}
-          x2={width}
-          y2={dashedThresholdY}
-          stroke="#EF4444"
-          strokeWidth="1"
-          strokeDasharray="4 4"
-          strokeOpacity="0.65"
+          y1={layout.baseY}
+          x2={layout.width}
+          y2={layout.baseY}
+          stroke="currentColor"
+          strokeWidth="0.75"
+          className="text-slate-200 dark:text-white/[0.08]"
         />
-      )}
-      <path
-        d={linePath}
-        fill="none"
-        stroke={stroke}
-        strokeWidth="1.9"
-        strokeLinecap="round"
-      />
-    </svg>
+        {typeof dashedThresholdY === 'number' && (
+          <line
+            x1={0}
+            y1={dashedThresholdY}
+            x2={layout.width}
+            y2={dashedThresholdY}
+            stroke="#EF4444"
+            strokeWidth="1"
+            strokeDasharray="4 4"
+            strokeOpacity="0.65"
+          />
+        )}
+        {layout.areaPath && (
+          <path d={layout.areaPath} fill={stroke} fillOpacity="0.09" />
+        )}
+        <path
+          d={layout.primaryPath}
+          fill="none"
+          stroke={stroke}
+          strokeWidth="1.95"
+          strokeLinecap="round"
+        />
+
+        {/* Visible indicator dots where data exists */}
+        {layout.hasData &&
+          layout.points.map((pt, idx) =>
+            pt.value > 0 ? (
+              <circle
+                key={idx}
+                cx={pt.x}
+                cy={pt.y}
+                r={hoveredIdx === idx ? 4 : 2.3}
+                fill={stroke}
+                fillOpacity={hoveredIdx === idx ? 1 : 0.78}
+              />
+            ) : null
+          )}
+
+        {layout.hasData && lastPoint && hoveredIdx === null && (
+          <circle
+            cx={lastPoint.x}
+            cy={lastPoint.y}
+            r="3.2"
+            stroke={stroke}
+            strokeWidth="1.8"
+            className="fill-white dark:fill-[#1E1E1E]"
+          />
+        )}
+
+        {/* Active hover crosshair and halo dot */}
+        {activePoint && (
+          <>
+            <line
+              x1={activePoint.x}
+              y1={4}
+              x2={activePoint.x}
+              y2={layout.baseY}
+              stroke={stroke}
+              strokeWidth="1"
+              strokeDasharray="2 2"
+              strokeOpacity="0.75"
+            />
+            <circle cx={activePoint.x} cy={activePoint.y} r="6.5" fill={stroke} fillOpacity="0.2" />
+            <circle
+              cx={activePoint.x}
+              cy={activePoint.y}
+              r="3.6"
+              stroke={stroke}
+              strokeWidth="2"
+              className="fill-white dark:fill-[#1E1E1E]"
+            />
+          </>
+        )}
+      </svg>
+    </div>
   );
 }
 
-function AnalyticsBarChart({ values }: { values: number[] }) {
+function AnalyticsBarChart({
+  values,
+  labels,
+  unitSuffix,
+}: {
+  values: number[];
+  labels: string[];
+  unitSuffix: string;
+}) {
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const width = 280;
   const height = 56;
   const baseY = 46;
@@ -154,41 +242,68 @@ function AnalyticsBarChart({ values }: { values: number[] }) {
   const slotW = (width - 8) / Math.max(1, series.length);
   const barW = Math.min(10, Math.max(4, slotW * 0.52));
 
+  const activeVal = hoveredIdx !== null ? series[hoveredIdx] ?? 0 : null;
+  const activeLabel = hoveredIdx !== null ? labels[hoveredIdx] ?? `#${hoveredIdx + 1}` : null;
+  const activeCenterPercent =
+    hoveredIdx !== null ? Math.min(82, Math.max(18, ((4 + hoveredIdx * slotW + slotW / 2) / width) * 100)) : 50;
+
   return (
-    <svg
-      viewBox={`0 0 ${width} ${height}`}
-      preserveAspectRatio="none"
-      className="mt-4 h-12 w-full overflow-visible"
-      aria-hidden="true"
-    >
-      <line
-        x1={0}
-        y1={baseY}
-        x2={width}
-        y2={baseY}
-        stroke="currentColor"
-        strokeWidth="1"
-        strokeDasharray="4 4"
-        className="text-slate-300 dark:text-white/[0.15]"
-      />
-      {series.map((val, idx) => {
-        const barH = val > 0 ? Math.max(5, (val / maxVal) * (baseY - topY)) : 0;
-        const x = 4 + idx * slotW + (slotW - barW) / 2;
-        const y = baseY - barH;
-        return (
-          <rect
-            key={idx}
-            x={x}
-            y={y}
-            width={barW}
-            height={barH}
-            rx={1.5}
-            fill="#EF4444"
-            fillOpacity={val > 0 ? 0.92 : 0}
-          />
-        );
-      })}
-    </svg>
+    <div className="relative mt-4 select-none" onMouseLeave={() => setHoveredIdx(null)}>
+      {hoveredIdx !== null && activeLabel && (
+        <div
+          data-testid="chart-hover-tooltip"
+          style={{ left: `${activeCenterPercent}%` }}
+          className="pointer-events-none absolute -top-7 z-20 -translate-x-1/2 whitespace-nowrap rounded-md border border-slate-200/90 bg-slate-900 px-2 py-0.5 text-[11px] font-mono font-semibold text-white shadow-md dark:border-white/15 dark:bg-white dark:text-slate-950"
+        >
+          {activeLabel} · {activeVal} {unitSuffix}
+        </div>
+      )}
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        preserveAspectRatio="none"
+        onMouseMove={(e: ReactMouseEvent<SVGSVGElement>) => {
+          const rect = e.currentTarget.getBoundingClientRect();
+          if (rect.width <= 0) return;
+          const idx = Math.min(
+            series.length - 1,
+            Math.max(0, Math.floor(((e.clientX - rect.left) / rect.width) * series.length))
+          );
+          setHoveredIdx(idx);
+        }}
+        className="h-12 w-full cursor-crosshair overflow-visible"
+        role="img"
+        aria-label="Payment issues bar chart"
+      >
+        <line
+          x1={0}
+          y1={baseY}
+          x2={width}
+          y2={baseY}
+          stroke="currentColor"
+          strokeWidth="1"
+          strokeDasharray="4 4"
+          className="text-slate-300 dark:text-white/[0.15]"
+        />
+        {series.map((val, idx) => {
+          const barH = val > 0 ? Math.max(5, (val / maxVal) * (baseY - topY)) : 0;
+          const x = 4 + idx * slotW + (slotW - barW) / 2;
+          const y = baseY - barH;
+          const isHovered = hoveredIdx === idx;
+          return (
+            <rect
+              key={idx}
+              x={x}
+              y={y}
+              width={barW}
+              height={barH}
+              rx={1.5}
+              fill="#EF4444"
+              fillOpacity={val > 0 ? (isHovered ? 1 : 0.85) : 0}
+            />
+          );
+        })}
+      </svg>
+    </div>
   );
 }
 
@@ -261,6 +376,7 @@ export default function DashboardAnalyticsView({
     { id: 'admin_adjust', label: isKm ? 'កែសម្រួលដោយ Admin' : 'Admin adjust' },
   ];
 
+  const bucketLabels = report.buckets.map((b) => b.label);
   const creditsSeries = report.buckets.map((b) => b.creditsUsed);
   const requestsSeries = report.buckets.map((b) => b.requests);
   const spendSeries = report.buckets.map((b) => b.spendUsd);
@@ -425,7 +541,12 @@ export default function DashboardAnalyticsView({
                     {report.totalCreditsUsed.toLocaleString()}
                   </p>
                 </div>
-                <AnalyticsLineChart values={creditsSeries} stroke="#0088FF" />
+                <AnalyticsLineChart
+                  values={creditsSeries}
+                  labels={bucketLabels}
+                  stroke="#0088FF"
+                  formatValue={(v) => `${v.toLocaleString()} Credit`}
+                />
               </div>
             )}
 
@@ -439,7 +560,12 @@ export default function DashboardAnalyticsView({
                     {report.totalRequests.toLocaleString()}
                   </p>
                 </div>
-                <AnalyticsLineChart values={requestsSeries} stroke="#8B5CF6" />
+                <AnalyticsLineChart
+                  values={requestsSeries}
+                  labels={bucketLabels}
+                  stroke="#8B5CF6"
+                  formatValue={(v) => `${v.toLocaleString()} ${isKm ? 'ដង' : 'runs'}`}
+                />
               </div>
             )}
 
@@ -453,7 +579,12 @@ export default function DashboardAnalyticsView({
                     {formatUsdSafe(report.totalSpendUsd)}
                   </p>
                 </div>
-                <AnalyticsLineChart values={spendSeries} stroke="#0088FF" />
+                <AnalyticsLineChart
+                  values={spendSeries}
+                  labels={bucketLabels}
+                  stroke="#0088FF"
+                  formatValue={(v) => formatUsdSafe(v)}
+                />
               </div>
             )}
 
@@ -525,7 +656,9 @@ export default function DashboardAnalyticsView({
                 </div>
                 <AnalyticsLineChart
                   values={utilizationSeries}
+                  labels={bucketLabels}
                   stroke="#0088FF"
+                  formatValue={(v) => `${v}%`}
                   dashedThresholdY={22}
                 />
               </div>
@@ -548,7 +681,11 @@ export default function DashboardAnalyticsView({
                     </span>
                   )}
                 </div>
-                <AnalyticsBarChart values={issueSeries} />
+                <AnalyticsBarChart
+                  values={issueSeries}
+                  labels={bucketLabels}
+                  unitSuffix={isKm ? 'ករណី' : 'alerts'}
+                />
               </div>
             )}
 
@@ -571,7 +708,12 @@ export default function DashboardAnalyticsView({
                     </span>
                   </div>
                 </div>
-                <AnalyticsLineChart values={addedSeries} stroke="#0088FF" />
+                <AnalyticsLineChart
+                  values={addedSeries}
+                  labels={bucketLabels}
+                  stroke="#0088FF"
+                  formatValue={(v) => `+${v.toLocaleString()} Credit`}
+                />
               </div>
             )}
 
@@ -589,7 +731,12 @@ export default function DashboardAnalyticsView({
                     {report.retentionPercent}%
                   </p>
                 </div>
-                <AnalyticsLineChart values={requestsSeries} stroke="#8B5CF6" />
+                <AnalyticsLineChart
+                  values={requestsSeries}
+                  labels={bucketLabels}
+                  stroke="#8B5CF6"
+                  formatValue={(v) => `${v.toLocaleString()} ${isKm ? 'សកម្មភាព' : 'acts'}`}
+                />
               </div>
             )}
 
@@ -608,7 +755,13 @@ export default function DashboardAnalyticsView({
                     {activeEnginesCount > 0 ? `${activeEnginesCount} AI` : 'Online'}
                   </span>
                 </div>
-                <AnalyticsLineChart values={uptimeSeries} stroke="#22C55E" flatBaseline />
+                <AnalyticsLineChart
+                  values={uptimeSeries}
+                  labels={bucketLabels}
+                  stroke="#22C55E"
+                  formatValue={(v) => `${v.toFixed(2)}%`}
+                  flatBaseline
+                />
               </div>
             )}
           </div>

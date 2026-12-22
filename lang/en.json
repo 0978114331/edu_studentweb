@@ -91,6 +91,7 @@
   "account": {
     "title": "Account",
     "proBadge": "Pro Plan Active",
+    "freeBadge": "Free Plan",
     "accountName": "Account Name",
     "balance": "Balance (USD)",
     "credit": "Credit",

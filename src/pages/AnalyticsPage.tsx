@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link, Navigate } from 'react-router-dom';
+import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Bell, CheckCheck, ChevronDown, LayoutDashboard, Loader2, Moon, Sun } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useLang } from '@/context/LanguageContext';
@@ -18,6 +18,7 @@ import {
 } from '@/lib/walletApi';
 
 export default function AnalyticsPage() {
+  const navigate = useNavigate();
   const { session, profile, loading } = useAuth();
   const { lang, toggleLang } = useLang();
   const { theme, toggleTheme } = useTheme();
@@ -61,13 +62,15 @@ export default function AnalyticsPage() {
     setWalletLoading(true);
     try {
       const [walletData, healthResp] = await Promise.all([
-        fetchWalletMe({
-          page: 1,
-          pageSize: 100,
-          accountName: displayedName,
-          email: userEmail,
-          bearerToken: session.access_token,
-        }),
+        fetchWalletMe(
+          {
+            accessToken: session.access_token,
+            userName: displayedName,
+            userEmail,
+          },
+          1,
+          100
+        ),
         fetch('/api/health').then((r) => (r.ok ? r.json() : null)).catch(() => null),
       ]);
 
@@ -109,7 +112,7 @@ export default function AnalyticsPage() {
     >
       {/* Dedicated Minimal Standalone Analytics Header (separate from Dashboard tab buttons) */}
       <header className="sticky top-0 z-40 pwa-safe-top border-b border-slate-200/80 bg-white/95 backdrop-blur-md dark:border-white/[0.08] dark:bg-[#171717]/95">
-        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-3 px-4 sm:px-6">
+        <div className="flex h-14 w-full items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
           <div className="flex items-center gap-3 min-w-0">
             <Link
               to="/dashboard"

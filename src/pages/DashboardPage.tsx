@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type TouchEvent as ReactTouchEvent } from 'react';
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
@@ -49,6 +49,10 @@ import { parseTopUpCheckoutParams } from '@/lib/pricingConfig';
 import { getEmailDisplayName } from '@/lib/userAvatar';
 import { formatTemplate, getDashboardDict } from '@/lib/dashboardI18n';
 import { computeWalletAnalytics } from '@/lib/walletAnalytics';
+import {
+  computeInteractiveChartLayout,
+  resolveNearestChartPointIndex,
+} from '@/lib/chartTooltip';
 import {
   changeWalletPassword,
   createTopUpPayment,
@@ -119,107 +123,176 @@ function formatUsd(value: number | null | undefined): string {
   return `$${safe.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
-function buildSmoothSparkline(coords: Array<{ x: number; y: number }>): string {
-  if (coords.length === 0) return '';
-  if (coords.length === 1) return `M ${coords[0].x.toFixed(1)} ${coords[0].y.toFixed(1)}`;
-  let path = `M ${coords[0].x.toFixed(1)} ${coords[0].y.toFixed(1)}`;
-  for (let i = 0; i < coords.length - 1; i++) {
-    const curr = coords[i];
-    const next = coords[i + 1];
-    const midX = ((curr.x + next.x) / 2).toFixed(1);
-    path += ` C ${midX} ${curr.y.toFixed(1)}, ${midX} ${next.y.toFixed(1)}, ${next.x.toFixed(1)} ${next.y.toFixed(1)}`;
-  }
-  return path;
-}
-
 function MiniSparkline({
   values,
+  labels,
   stroke,
+  formatValue,
   secondaryValues,
   secondaryStroke,
+  secondaryLabelPrefix,
 }: {
   values: number[];
+  labels?: string[];
   stroke: string;
+  formatValue?: (val: number) => string;
   secondaryValues?: number[];
   secondaryStroke?: string;
+  secondaryLabelPrefix?: string;
 }) {
-  const width = 220;
-  const height = 42;
-  const baseY = 34;
-  const topY = 7;
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const layout = useMemo(
+    () =>
+      computeInteractiveChartLayout({
+        values,
+        secondaryValues,
+        labels,
+        width: 220,
+        height: 44,
+        baseY: 36,
+        topY: 7,
+        padX: 6,
+      }),
+    [values, secondaryValues, labels]
+  );
 
-  const series = values.length >= 2 ? values : [0, ...values, 0, 0, 0, 0].slice(0, 6);
-  const secSeries =
-    secondaryValues && secondaryValues.length >= 2
-      ? secondaryValues
-      : secondaryValues
-        ? [0, ...secondaryValues, 0, 0, 0, 0].slice(0, series.length)
-        : null;
+  const handlePointer = (clientX: number, rect: DOMRect) => {
+    if (rect.width <= 0) return;
+    const ratio = (clientX - rect.left) / rect.width;
+    setHoveredIdx(resolveNearestChartPointIndex(layout.points, ratio, layout.width));
+  };
 
-  const allVals = [...series, ...(secSeries ?? [])];
-  const minVal = Math.min(0, ...allVals);
-  const maxVal = Math.max(0, ...allVals);
-  const span = maxVal - minVal;
-
-  const mapCoords = (arr: number[]) =>
-    arr.map((val, idx) => {
-      const x = 6 + (idx / Math.max(1, arr.length - 1)) * (width - 14);
-      const y = span <= 0 ? baseY : baseY - ((val - minVal) / span) * (baseY - topY);
-      return { x, y };
-    });
-
-  const primaryCoords = mapCoords(series);
-  const primaryPath = buildSmoothSparkline(primaryCoords);
-  const lastPrimary = primaryCoords[primaryCoords.length - 1];
-
-  const secondaryCoords = secSeries ? mapCoords(secSeries) : null;
-  const secondaryPath = secondaryCoords ? buildSmoothSparkline(secondaryCoords) : '';
-  const lastSecondary = secondaryCoords ? secondaryCoords[secondaryCoords.length - 1] : null;
+  const activePoint = hoveredIdx !== null ? layout.points[hoveredIdx] ?? null : null;
+  const lastPoint = layout.points[layout.points.length - 1] ?? null;
 
   return (
-    <svg
-      viewBox={`0 0 ${width} ${height}`}
-      className="mt-4 h-10 w-full overflow-visible"
-      aria-hidden="true"
+    <div
+      data-testid="interactive-sparkline"
+      className="relative mt-4 select-none"
+      onMouseLeave={() => setHoveredIdx(null)}
     >
-      {secondaryCoords && secondaryStroke && lastSecondary && (
-        <>
+      {activePoint && (
+        <div
+          data-testid="chart-hover-tooltip"
+          style={{ left: `${Math.min(82, Math.max(18, (activePoint.x / layout.width) * 100))}%` }}
+          className="pointer-events-none absolute -top-7 z-20 -translate-x-1/2 whitespace-nowrap rounded-md border border-slate-200/90 bg-slate-900 px-2 py-0.5 text-[11px] font-mono font-semibold text-white shadow-md dark:border-white/15 dark:bg-white dark:text-slate-950"
+        >
+          {activePoint.label} · {formatValue ? formatValue(activePoint.value) : activePoint.value.toLocaleString()}
+          {typeof activePoint.secondaryValue === 'number' && secondaryLabelPrefix
+            ? ` (${secondaryLabelPrefix}+${activePoint.secondaryValue.toLocaleString()})`
+            : ''}
+        </div>
+      )}
+
+      <svg
+        viewBox={`0 0 ${layout.width} ${layout.height}`}
+        onMouseMove={(e: ReactMouseEvent<SVGSVGElement>) =>
+          handlePointer(e.clientX, e.currentTarget.getBoundingClientRect())
+        }
+        onTouchStart={(e: ReactTouchEvent<SVGSVGElement>) => {
+          const touch = e.touches[0];
+          if (touch) handlePointer(touch.clientX, e.currentTarget.getBoundingClientRect());
+        }}
+        onTouchMove={(e: ReactTouchEvent<SVGSVGElement>) => {
+          const touch = e.touches[0];
+          if (touch) handlePointer(touch.clientX, e.currentTarget.getBoundingClientRect());
+        }}
+        className="h-10 w-full cursor-crosshair overflow-visible"
+        role="img"
+        aria-label="Interactive credit sparkline"
+      >
+        <line
+          x1={0}
+          y1={layout.baseY}
+          x2={layout.width}
+          y2={layout.baseY}
+          stroke="currentColor"
+          strokeWidth="0.75"
+          className="text-slate-200/80 dark:text-white/[0.08]"
+        />
+        {layout.areaPath && (
+          <path d={layout.areaPath} fill={stroke} fillOpacity="0.10" />
+        )}
+        {layout.secondaryPath && secondaryStroke && (
           <path
-            d={secondaryPath}
+            d={layout.secondaryPath}
             fill="none"
             stroke={secondaryStroke}
             strokeWidth="1.7"
             strokeLinecap="round"
             strokeOpacity="0.88"
           />
-          <circle
-            cx={lastSecondary.x}
-            cy={lastSecondary.y}
-            r="3"
-            stroke={secondaryStroke}
-            strokeWidth="1.7"
-            className="fill-white dark:fill-[#1E1E1E]"
-          />
-        </>
-      )}
-      <path
-        d={primaryPath}
-        fill="none"
-        stroke={stroke}
-        strokeWidth="1.8"
-        strokeLinecap="round"
-      />
-      {lastPrimary && (
-        <circle
-          cx={lastPrimary.x}
-          cy={lastPrimary.y}
-          r="3.2"
+        )}
+        <path
+          d={layout.primaryPath}
+          fill="none"
           stroke={stroke}
-          strokeWidth="1.8"
-          className="fill-white dark:fill-[#1E1E1E]"
+          strokeWidth="1.9"
+          strokeLinecap="round"
         />
-      )}
-    </svg>
+
+        {layout.hasData &&
+          layout.points.map((pt, idx) =>
+            pt.value > 0 || (pt.secondaryValue ?? 0) > 0 ? (
+              <circle
+                key={idx}
+                cx={pt.x}
+                cy={pt.y}
+                r={hoveredIdx === idx ? 4 : 2.3}
+                fill={stroke}
+                fillOpacity={hoveredIdx === idx ? 1 : 0.8}
+              />
+            ) : null
+          )}
+
+        {layout.hasData && lastPoint && hoveredIdx === null && (
+          <>
+            {typeof lastPoint.secondaryY === 'number' && secondaryStroke && (
+              <circle
+                cx={lastPoint.x}
+                cy={lastPoint.secondaryY}
+                r="2.8"
+                stroke={secondaryStroke}
+                strokeWidth="1.6"
+                className="fill-white dark:fill-[#1E1E1E]"
+              />
+            )}
+            <circle
+              cx={lastPoint.x}
+              cy={lastPoint.y}
+              r="3.3"
+              stroke={stroke}
+              strokeWidth="1.8"
+              className="fill-white dark:fill-[#1E1E1E]"
+            />
+          </>
+        )}
+
+        {activePoint && (
+          <>
+            <line
+              x1={activePoint.x}
+              y1={3}
+              x2={activePoint.x}
+              y2={layout.baseY}
+              stroke={stroke}
+              strokeWidth="1"
+              strokeDasharray="2 2"
+              strokeOpacity="0.8"
+            />
+            <circle cx={activePoint.x} cy={activePoint.y} r="6.2" fill={stroke} fillOpacity="0.2" />
+            <circle
+              cx={activePoint.x}
+              cy={activePoint.y}
+              r="3.5"
+              stroke={stroke}
+              strokeWidth="2"
+              className="fill-white dark:fill-[#1E1E1E]"
+            />
+          </>
+        )}
+      </svg>
+    </div>
   );
 }
 
@@ -888,10 +961,10 @@ export default function DashboardPage() {
       <nav aria-label={dict.brand} className="space-y-5 px-3 py-5">
         {navGroups.map((group) => (
           <div key={group.groupLabel}>
-            <p className="px-3 mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-zinc-500">
+            <p className="px-3 mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500/90 dark:text-slate-400/80">
               {group.groupLabel}
             </p>
-            <div className="space-y-0.5">
+            <div className="space-y-1">
               {group.items.map((item) => {
                 const Icon = item.icon;
                 if (item.to) {
@@ -901,9 +974,11 @@ export default function DashboardPage() {
                       to={item.to}
                       data-testid={item.id === 'telegram-bot' ? 'dashboard-sidebar-telegram-btn' : undefined}
                       onClick={() => setMobileDrawerOpen(false)}
-                      className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-[13px] font-medium text-slate-600 transition hover:bg-slate-100/80 hover:text-slate-900 dark:text-zinc-400 dark:hover:bg-white/[0.04] dark:hover:text-zinc-100"
+                      className="group flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-[13px] font-medium text-slate-700 transition-all duration-150 ease-out hover:translate-x-1 hover:bg-white hover:text-[#0066CC] hover:shadow-sm active:scale-[0.98] dark:text-slate-300 dark:hover:bg-[#263246] dark:hover:text-white"
                     >
-                      <Icon className={`h-4 w-4 shrink-0 ${item.iconClassName ?? 'text-[#0088FF]'}`} />
+                      <Icon
+                        className={`h-4 w-4 shrink-0 transition-transform duration-150 group-hover:scale-110 ${item.iconClassName ?? 'text-[#0088FF]'}`}
+                      />
                       <span className="truncate">{item.label}</span>
                     </Link>
                   );
@@ -916,18 +991,25 @@ export default function DashboardPage() {
                     type="button"
                     onClick={() => setActiveTab(targetTab)}
                     aria-current={active ? 'page' : undefined}
-                    className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-[13px] font-medium transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0088FF]/40 ${
+                    className={`group flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-[13px] font-medium transition-all duration-150 ease-out active:scale-[0.98] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0088FF]/40 ${
                       active
-                        ? 'bg-slate-900/[0.06] text-slate-900 font-semibold dark:bg-[#262626] dark:text-white'
-                        : 'text-slate-600 hover:bg-slate-100/80 hover:text-slate-900 dark:text-zinc-400 dark:hover:bg-white/[0.04] dark:hover:text-zinc-100'
+                        ? 'bg-white text-[#0066CC] font-semibold shadow-sm ring-1 ring-slate-200/80 dark:bg-[#273549] dark:text-white dark:ring-[#3B82F6]/35'
+                        : 'text-slate-700 hover:translate-x-1 hover:bg-white/90 hover:text-slate-950 hover:shadow-sm dark:text-slate-300 dark:hover:bg-[#263246] dark:hover:text-white'
                     }`}
                   >
-                    <Icon
-                      className={`h-4 w-4 shrink-0 ${
-                        active ? 'text-slate-900 dark:text-white' : 'text-slate-400 dark:text-zinc-500'
-                      }`}
-                    />
-                    <span className="truncate">{item.label}</span>
+                    <span className="flex min-w-0 items-center gap-2.5">
+                      <Icon
+                        className={`h-4 w-4 shrink-0 transition-transform duration-150 group-hover:scale-110 ${
+                          active
+                            ? 'text-[#0088FF] dark:text-sky-400'
+                            : 'text-slate-500 group-hover:text-[#0088FF] dark:text-slate-400 dark:group-hover:text-sky-300'
+                        }`}
+                      />
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                    {active && (
+                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#0088FF] dark:bg-sky-400" />
+                    )}
                   </button>
                 );
               })}
@@ -936,14 +1018,14 @@ export default function DashboardPage() {
         ))}
       </nav>
 
-      <div className="mt-auto space-y-1 border-t border-slate-200/80 px-3 py-4 dark:border-white/[0.08]">
+      <div className="mt-auto space-y-1 border-t border-slate-200/90 px-3 py-4 dark:border-slate-800/80">
         {isTeacher && (
           <Link
             to="/teacher"
             onClick={() => setMobileDrawerOpen(false)}
-            className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-[13px] font-medium text-slate-600 transition hover:bg-slate-100/80 hover:text-slate-900 dark:text-zinc-300 dark:hover:bg-white/[0.04]"
+            className="group flex items-center gap-2.5 rounded-xl px-3 py-2 text-[13px] font-medium text-slate-700 transition-all duration-150 hover:translate-x-1 hover:bg-white hover:text-slate-950 hover:shadow-sm active:scale-[0.98] dark:text-slate-300 dark:hover:bg-[#263246] dark:hover:text-white"
           >
-            <GraduationCap className="h-4 w-4 shrink-0 text-brand-500" />
+            <GraduationCap className="h-4 w-4 shrink-0 text-brand-500 transition-transform duration-150 group-hover:scale-110" />
             <span className="truncate">{dict.nav.teacherPortal}</span>
           </Link>
         )}
@@ -951,25 +1033,25 @@ export default function DashboardPage() {
           <Link
             to="/admin"
             onClick={() => setMobileDrawerOpen(false)}
-            className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-[13px] font-medium text-slate-600 transition hover:bg-slate-100/80 hover:text-slate-900 dark:text-zinc-300 dark:hover:bg-white/[0.04]"
+            className="group flex items-center gap-2.5 rounded-xl px-3 py-2 text-[13px] font-medium text-slate-700 transition-all duration-150 hover:translate-x-1 hover:bg-white hover:text-slate-950 hover:shadow-sm active:scale-[0.98] dark:text-slate-300 dark:hover:bg-[#263246] dark:hover:text-white"
           >
-            <Shield className="h-4 w-4 shrink-0 text-emerald-500" />
+            <Shield className="h-4 w-4 shrink-0 text-emerald-500 transition-transform duration-150 group-hover:scale-110" />
             <span className="truncate">{dict.nav.adminPanel}</span>
           </Link>
         )}
         <button
           type="button"
           onClick={handleToggleTheme}
-          className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-[13px] font-medium text-slate-600 transition hover:bg-slate-100/80 hover:text-slate-900 dark:text-zinc-300 dark:hover:bg-white/[0.04]"
+          className="group flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-[13px] font-medium text-slate-700 transition-all duration-150 hover:translate-x-1 hover:bg-white hover:text-slate-950 hover:shadow-sm active:scale-[0.98] dark:text-slate-300 dark:hover:bg-[#263246] dark:hover:text-white"
         >
           {theme === 'dark' ? (
             <>
-              <Sun className="h-4 w-4 shrink-0 text-amber-400" />
+              <Sun className="h-4 w-4 shrink-0 text-amber-400 transition-transform duration-150 group-hover:scale-110" />
               <span className="truncate">{isKm ? 'ស្បែកភ្លឺ' : 'Light Mode'}</span>
             </>
           ) : (
             <>
-              <Moon className="h-4 w-4 shrink-0 text-slate-500" />
+              <Moon className="h-4 w-4 shrink-0 text-slate-500 transition-transform duration-150 group-hover:scale-110" />
               <span className="truncate">{isKm ? 'ស្បែកងងឹត' : 'Dark Mode'}</span>
             </>
           )}
@@ -977,9 +1059,9 @@ export default function DashboardPage() {
         <Link
           to="/"
           onClick={() => setMobileDrawerOpen(false)}
-          className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-[13px] font-medium text-slate-600 transition hover:bg-slate-100/80 hover:text-slate-900 dark:text-zinc-300 dark:hover:bg-white/[0.04]"
+          className="group flex items-center gap-2.5 rounded-xl px-3 py-2 text-[13px] font-medium text-slate-700 transition-all duration-150 hover:translate-x-1 hover:bg-white hover:text-slate-950 hover:shadow-sm active:scale-[0.98] dark:text-slate-300 dark:hover:bg-[#263246] dark:hover:text-white"
         >
-          <Home className="h-4 w-4 shrink-0 text-slate-400 dark:text-zinc-500" />
+          <Home className="h-4 w-4 shrink-0 text-slate-500 transition-transform duration-150 group-hover:scale-110 dark:text-slate-400" />
           <span className="truncate">{dict.nav.backHome}</span>
         </Link>
         <button
@@ -989,9 +1071,9 @@ export default function DashboardPage() {
             setMobileDrawerOpen(false);
             setSignOutModalOpen(true);
           }}
-          className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-[13px] font-semibold text-rose-600 transition hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-500/10"
+          className="group flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-[13px] font-semibold text-rose-600 transition-all duration-150 hover:translate-x-1 hover:bg-rose-50 active:scale-[0.98] dark:text-rose-400 dark:hover:bg-rose-500/15"
         >
-          <LogOut className="h-4 w-4 shrink-0" />
+          <LogOut className="h-4 w-4 shrink-0 transition-transform duration-150 group-hover:scale-110" />
           <span className="truncate">{dict.header.signOut}</span>
         </button>
       </div>
@@ -1006,6 +1088,7 @@ export default function DashboardPage() {
     : pendingPayments;
 
   const chartPoints = walletAnalytics.points;
+  const sparkDateLabels = chartPoints.map((pt) => pt.dateLabel);
   const sparkBalanceValues = chartPoints.map((pt) => Math.max(0, pt.runningNet));
   const sparkAddedValues = chartPoints.map((pt) => pt.added);
   const sparkTxActivityValues = chartPoints.map((pt) => pt.added + pt.spent);
@@ -1046,7 +1129,7 @@ export default function DashboardPage() {
         data-testid="dashboard-top-header"
         className="sticky top-0 z-40 pwa-safe-top border-b border-slate-200/80 bg-white/95 backdrop-blur-md dark:border-white/[0.08] dark:bg-[#171717]/95"
       >
-        <div className="flex h-14 items-center justify-between gap-3 px-4 sm:px-6">
+        <div className="flex h-14 w-full items-center justify-between gap-3 px-4 sm:px-6">
           <div className="flex min-w-0 shrink-0 items-center gap-2.5">
             <button
               type="button"
@@ -1060,7 +1143,7 @@ export default function DashboardPage() {
               <img
                 src="/assets/aistudio/c27be6ea-8cd8-4d42-82c5-7d46549d0957_0d84879e.png"
                 alt={dict.brand}
-                className="h-9 w-9 sm:h-10 sm:w-10 shrink-0 object-contain"
+                className="h-11 w-11 sm:h-10 sm:w-10 shrink-0 object-contain"
               />
               <span className="text-sm sm:text-base font-extrabold tracking-tight text-slate-900 dark:text-white">
                 {dict.brand}
@@ -1101,12 +1184,12 @@ export default function DashboardPage() {
         </div>
       </header>
 
-      {/* Main Layout: Independent Left Sidebar & Right Content Viewport on Desktop */}
-      <div className="mx-auto flex min-h-[calc(100vh-3.5rem)] min-[760px]:h-[calc(100vh-3.5rem)] min-[760px]:overflow-hidden max-w-[1440px]">
-        {/* Desktop Sidebar (>= 760px) */}
+      {/* Main Layout: Independent Left Sidebar (flush left edge) & Right Content Viewport on Desktop/iPad */}
+      <div className="flex w-full min-h-[calc(100vh-3.5rem)] min-[760px]:h-[calc(100vh-3.5rem)] min-[760px]:overflow-hidden">
+        {/* Desktop Sidebar (>= 760px) — Calm Slate Surface distinct from main canvas */}
         <aside
           data-testid="dashboard-desktop-sidebar"
-          className="hidden w-60 shrink-0 border-r border-slate-200/80 bg-white min-[760px]:block min-[760px]:h-full overflow-y-auto dark:border-white/[0.08] dark:bg-[#171717]"
+          className="hidden w-60 shrink-0 border-r border-slate-200/90 bg-slate-100/90 min-[760px]:block min-[760px]:h-full overflow-y-auto dark:border-slate-800/90 dark:bg-[#1B2230]"
         >
           {renderSidebarLinks()}
         </aside>
@@ -1118,13 +1201,13 @@ export default function DashboardPage() {
               className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm"
               onClick={() => setMobileDrawerOpen(false)}
             />
-            <aside className="fixed inset-y-0 left-0 flex w-72 max-w-[82vw] flex-col border-r border-slate-200 bg-white shadow-2xl dark:border-white/[0.08] dark:bg-[#171717]">
+            <aside className="fixed inset-y-0 left-0 flex w-72 max-w-[82vw] flex-col border-r border-slate-200 bg-slate-100 shadow-2xl dark:border-slate-800 dark:bg-[#1B2230]">
               <div className="flex h-14 items-center justify-between border-b border-slate-200 px-4 dark:border-white/[0.08]">
                 <div className="flex items-center gap-2">
                   <img
                     src="/assets/aistudio/c27be6ea-8cd8-4d42-82c5-7d46549d0957_0d84879e.png"
                     alt={dict.brand}
-                    className="h-9 w-9 object-contain"
+                    className="h-10 w-10 shrink-0 object-contain"
                   />
                   <span className="font-extrabold text-slate-900 dark:text-white">{dict.brand}</span>
                 </div>
@@ -1507,9 +1590,12 @@ export default function DashboardPage() {
                   </div>
                   <MiniSparkline
                     values={sparkBalanceValues}
+                    labels={sparkDateLabels}
                     stroke="#F97316"
+                    formatValue={(v) => `${v.toLocaleString()} Credit`}
                     secondaryValues={sparkAddedValues}
                     secondaryStroke="#EC4899"
+                    secondaryLabelPrefix="Topup "
                   />
                 </div>
 
@@ -1528,7 +1614,12 @@ export default function DashboardPage() {
                       {walletLoading ? '—' : credit.toLocaleString()}
                     </p>
                   </div>
-                  <MiniSparkline values={sparkBalanceValues} stroke="#8B5CF6" />
+                  <MiniSparkline
+                    values={sparkBalanceValues}
+                    labels={sparkDateLabels}
+                    stroke="#8B5CF6"
+                    formatValue={(v) => `${v.toLocaleString()} Credit`}
+                  />
                 </div>
 
                 {/* Cell 3: Total Transactions + Sparkline */}
@@ -1546,7 +1637,12 @@ export default function DashboardPage() {
                       {walletLoading ? '—' : totalTransactions}
                     </p>
                   </div>
-                  <MiniSparkline values={sparkTxActivityValues} stroke="#8B5CF6" />
+                  <MiniSparkline
+                    values={sparkTxActivityValues}
+                    labels={sparkDateLabels}
+                    stroke="#8B5CF6"
+                    formatValue={(v) => `${v.toLocaleString()} Credit`}
+                  />
                 </div>
 
                 {/* Cell 4: Credit Activity Flow + Emerald Sparkline */}
@@ -1569,7 +1665,12 @@ export default function DashboardPage() {
                       </span>
                     </div>
                   </div>
-                  <MiniSparkline values={sparkTxActivityValues} stroke="#10B981" />
+                  <MiniSparkline
+                    values={sparkTxActivityValues}
+                    labels={sparkDateLabels}
+                    stroke="#10B981"
+                    formatValue={(v) => `${v.toLocaleString()} Credit`}
+                  />
                 </div>
 
                 {/* Cell 5: Dual Green Usage / Plan Meters */}

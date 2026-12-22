@@ -40,7 +40,9 @@ import {
 } from './_lib/webhookService';
 import {
   buildTelegramReplyPayload,
+  normalizeTelegramAdminChatId,
   normalizeTelegramBotConfig,
+  normalizeTelegramBotTokenInput,
   validateTelegramWebhookSecret,
 } from './_lib/telegramBot';
 import {
@@ -873,8 +875,20 @@ app.post('/api/telegram/sync-commands', async (req, res) => {
     unknown
   >;
   const webhookUrl = typeof body.webhookUrl === 'string' ? body.webhookUrl.trim() : undefined;
-  const syncResult = await syncTelegramCommandsAndWebhook({ webhookUrl });
-  res.status(syncResult.ok ? 200 : 400).json(syncResult);
+  const botToken = typeof body.botToken === 'string' ? normalizeTelegramBotTokenInput(body.botToken) : undefined;
+  const webhookSecret = typeof body.webhookSecret === 'string' ? body.webhookSecret.trim() : undefined;
+  const syncResult = await syncTelegramCommandsAndWebhook({ webhookUrl, botToken, webhookSecret });
+  const snap = getSafeTelegramBotSnapshot();
+  if (syncResult.ok && auth.caller.bearerToken) {
+    await syncTelegramConfigToSupabase(snap.config, auth.caller.bearerToken);
+  }
+  res.status(syncResult.ok ? 200 : 400).json({
+    ...syncResult,
+    tokenConfigured: snap.tokenConfigured,
+    tokenPreview: snap.tokenPreview,
+    adminChatIdConfigured: snap.adminChatIdConfigured,
+    activeAdminChatId: snap.activeAdminChatId,
+  });
 });
 
 app.post('/api/telegram/detect-chat', async (req, res) => {
@@ -883,8 +897,19 @@ app.post('/api/telegram/detect-chat', async (req, res) => {
     res.status(auth.status).json({ ok: false, error: auth.error });
     return;
   }
-  const result = await detectRecentTelegramChats();
-  res.status(result.ok ? 200 : 400).json(result);
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  const botToken = typeof body.botToken === 'string' ? normalizeTelegramBotTokenInput(body.botToken) : undefined;
+  const lang = body.lang === 'en' ? 'en' : 'km';
+  const result = await detectRecentTelegramChats({ botToken, lang });
+  const snap = getSafeTelegramBotSnapshot();
+  if (result.ok && auth.caller.bearerToken) {
+    await syncTelegramConfigToSupabase(snap.config, auth.caller.bearerToken);
+  }
+  res.status(result.ok ? 200 : 400).json({
+    ...result,
+    tokenConfigured: snap.tokenConfigured,
+    tokenPreview: snap.tokenPreview,
+  });
 });
 
 app.post('/api/telegram/test-alert', async (req, res) => {
@@ -894,16 +919,49 @@ app.post('/api/telegram/test-alert', async (req, res) => {
     return;
   }
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-  const overrideChatId = typeof body.chatId === 'string' ? body.chatId.trim() : undefined;
+  const overrideChatId = normalizeTelegramAdminChatId(body.chatId);
+  const overrideBotToken = normalizeTelegramBotTokenInput(body.botToken);
   const lang = body.lang === 'en' ? 'en' : 'km';
   const testMsg =
     lang === 'km'
       ? '✅ ការតភ្ជាប់ Telegram Alert របស់ EDU ដំណើរការជោគជ័យ! រាល់សមាជិកថ្មី មតិ User និងបញ្ហា System នឹងផ្ញើមកទីនេះដោយស្វ័យប្រវត្តិ។'
       : '✅ EDU Telegram Admin Alerts are active! New users, feedback, and system issues will arrive here.';
 
-  if (overrideChatId) {
-    const directRes = await sendAdminTelegramAlert({ text: testMsg, chatId: overrideChatId });
-    res.status(directRes.ok ? 200 : 400).json({ ...directRes, recorded: false });
+  if (overrideChatId || overrideBotToken) {
+    const directRes = await sendAdminTelegramAlert({
+      text: testMsg,
+      chatId: overrideChatId || undefined,
+      botToken: overrideBotToken || undefined,
+      lang,
+    });
+    if (directRes.ok) {
+      const snapBefore = getSafeTelegramBotSnapshot();
+      const saved = saveTelegramBotSettings({
+        botToken: overrideBotToken || undefined,
+        config: overrideChatId
+          ? {
+              ...snapBefore.config,
+              adminAlerts: {
+                ...snapBefore.config.adminAlerts,
+                adminChatId: overrideChatId,
+              },
+            }
+          : undefined,
+      });
+      if (auth.caller.bearerToken) {
+        await syncTelegramConfigToSupabase(saved.config, auth.caller.bearerToken);
+      }
+      res.status(200).json({
+        ...directRes,
+        recorded: false,
+        tokenConfigured: saved.tokenConfigured,
+        tokenPreview: saved.tokenPreview,
+        adminChatIdConfigured: saved.adminChatIdConfigured,
+        activeAdminChatId: saved.activeAdminChatId,
+      });
+      return;
+    }
+    res.status(400).json({ ...directRes, recorded: false });
     return;
   }
 
@@ -915,13 +973,20 @@ app.post('/api/telegram/test-alert', async (req, res) => {
     source: 'Admin Telegram Studio',
     bypassCategoryToggle: true,
   });
+  const snap = getSafeTelegramBotSnapshot();
   res.status(pushed.telegramDelivered ? 200 : 400).json({
     ok: pushed.telegramDelivered,
     delivered: pushed.telegramDelivered,
     entry: pushed.entry,
+    tokenConfigured: snap.tokenConfigured,
+    tokenPreview: snap.tokenPreview,
+    adminChatIdConfigured: snap.adminChatIdConfigured,
+    activeAdminChatId: snap.activeAdminChatId,
     error: pushed.telegramDelivered
       ? undefined
-      : 'សូមបញ្ចូល Bot Token និង Admin Chat ID ឱ្យបានត្រឹមត្រូវជាមុនសិន។',
+      : lang === 'km'
+        ? 'សូមបញ្ចូល Bot Token និង Admin Chat ID ឱ្យបានត្រឹមត្រូវ រួចចុច /start ក្នុង Bot ជាមុនសិន។'
+        : 'Please verify your Bot Token, Admin Chat ID, and send /start to the bot first.',
   });
 });
 

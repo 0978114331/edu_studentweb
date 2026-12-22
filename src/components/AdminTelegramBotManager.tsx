@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
+  BellRing,
   Bot,
   Check,
   CheckCircle2,
@@ -18,6 +20,7 @@ import {
   Plus,
   RefreshCw,
   Save,
+  Search,
   Send,
   ShieldCheck,
   Sparkles,
@@ -29,7 +32,11 @@ import { useToast } from '@/components/ToastProvider';
 import {
   DEFAULT_TELEGRAM_BOT_CONFIG,
   buildTelegramReplyPayload,
+  detectTelegramBotSelfChatWarning,
+  normalizeTelegramAdminChatId,
   normalizeTelegramBotConfig,
+  normalizeTelegramBotTokenInput,
+  validateTelegramWebhookSecret,
   type TelegramAutoReplyRule,
   type TelegramBotConfig,
   type TelegramInlineButton,
@@ -56,6 +63,13 @@ interface BotActivityLog {
   delivered: boolean;
 }
 
+interface TelegramDetectedChat {
+  chatId: string;
+  username?: string;
+  firstName?: string;
+  seenAt: string;
+}
+
 const EMOJI_SUGGESTIONS = ['📚', '🤖', '💳', '📊', '✨', '📞', '🎓', '🌐', '⚡', '🧾'];
 
 function formatNowTime(): string {
@@ -74,7 +88,10 @@ export default function AdminTelegramBotManager() {
   const [tokenConfigured, setTokenConfigured] = useState(false);
   const [tokenPreview, setTokenPreview] = useState<string | null>(null);
   const [webhookSecretConfigured, setWebhookSecretConfigured] = useState(false);
+  const [webhookSecretValid, setWebhookSecretValid] = useState(true);
+  const [adminChatIdConfigured, setAdminChatIdConfigured] = useState(false);
   const [recentLogs, setRecentLogs] = useState<BotActivityLog[]>([]);
+  const [recentChats, setRecentChats] = useState<TelegramDetectedChat[]>([]);
   const [botTokenInput, setBotTokenInput] = useState('');
   const [webhookSecretInput, setWebhookSecretInput] = useState('');
   const [showBotToken, setShowBotToken] = useState(false);
@@ -83,7 +100,21 @@ export default function AdminTelegramBotManager() {
   const [loadingConfig, setLoadingConfig] = useState(true);
   const [saving, setSaving] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [detectingChats, setDetectingChats] = useState(false);
+  const [sendingTestAlert, setSendingTestAlert] = useState(false);
+  const [clearingInvalidSecret, setClearingInvalidSecret] = useState(false);
+  const [detectNote, setDetectNote] = useState<string | null>(null);
+  const [testAlertStatus, setTestAlertStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [copiedWebhook, setCopiedWebhook] = useState(false);
+
+  const webhookSecretCheck = useMemo(
+    () => validateTelegramWebhookSecret(webhookSecretInput),
+    [webhookSecretInput]
+  );
+  const selfBotIdWarning = useMemo(
+    () => detectTelegramBotSelfChatWarning(botTokenInput, config.adminAlerts.adminChatId, isKm),
+    [botTokenInput, config.adminAlerts.adminChatId, isKm]
+  );
 
   const [simInput, setSimInput] = useState('');
   const [simBusy, setSimBusy] = useState(false);
@@ -128,11 +159,18 @@ export default function AdminTelegramBotManager() {
           tokenConfigured?: boolean;
           tokenPreview?: string | null;
           webhookSecretConfigured?: boolean;
+          webhookSecretValid?: boolean;
+          adminChatIdConfigured?: boolean;
+          activeAdminChatId?: string;
           recentLogs?: BotActivityLog[];
+          recentChats?: TelegramDetectedChat[];
         };
         if (!active) return;
         if (data.config) {
           const normalized = normalizeTelegramBotConfig(data.config);
+          if (!normalized.adminAlerts.adminChatId && data.activeAdminChatId) {
+            normalized.adminAlerts.adminChatId = data.activeAdminChatId;
+          }
           setConfig(normalized);
           const welcome = buildTelegramReplyPayload(normalized, {
             text: '/start',
@@ -153,7 +191,10 @@ export default function AdminTelegramBotManager() {
         setTokenConfigured(Boolean(data.tokenConfigured));
         setTokenPreview(data.tokenPreview ?? null);
         setWebhookSecretConfigured(Boolean(data.webhookSecretConfigured));
+        setWebhookSecretValid(data.webhookSecretValid !== false);
+        setAdminChatIdConfigured(Boolean(data.adminChatIdConfigured));
         setRecentLogs(Array.isArray(data.recentLogs) ? data.recentLogs : []);
+        setRecentChats(Array.isArray(data.recentChats) ? data.recentChats : []);
       } catch {
         // ignore transient network errors
       } finally {
@@ -345,7 +386,24 @@ export default function AdminTelegramBotManager() {
   }
 
   async function handleSaveConfig() {
-    const normalized = normalizeTelegramBotConfig(config);
+    if (webhookSecretInput.trim() && !webhookSecretCheck.valid) {
+      showToast({
+        title:
+          (isKm ? webhookSecretCheck.reasonKm : webhookSecretCheck.reasonEn) ||
+          (isKm ? 'Webhook Secret មិនត្រឹមត្រូវ' : 'Invalid Webhook Secret'),
+        variant: 'error',
+      });
+      setActiveEditorTab('connect');
+      return;
+    }
+
+    const normalized = normalizeTelegramBotConfig({
+      ...config,
+      adminAlerts: {
+        ...config.adminAlerts,
+        adminChatId: normalizeTelegramAdminChatId(config.adminAlerts.adminChatId),
+      },
+    });
     setConfig(normalized);
     if (!session?.access_token) {
       showToast({
@@ -375,6 +433,8 @@ export default function AdminTelegramBotManager() {
         tokenConfigured?: boolean;
         tokenPreview?: string | null;
         webhookSecretConfigured?: boolean;
+        webhookSecretValid?: boolean;
+        adminChatIdConfigured?: boolean;
       };
       if (!res.ok || !data.ok) {
         showToast({
@@ -387,6 +447,8 @@ export default function AdminTelegramBotManager() {
       setTokenConfigured(Boolean(data.tokenConfigured));
       setTokenPreview(data.tokenPreview ?? null);
       setWebhookSecretConfigured(Boolean(data.webhookSecretConfigured));
+      setWebhookSecretValid(data.webhookSecretValid !== false);
+      setAdminChatIdConfigured(Boolean(data.adminChatIdConfigured));
       setBotTokenInput('');
       setWebhookSecretInput('');
       showToast({
@@ -405,8 +467,179 @@ export default function AdminTelegramBotManager() {
     }
   }
 
+  async function handleClearStoredWebhookSecret() {
+    if (!session?.access_token) return;
+    setClearingInvalidSecret(true);
+    try {
+      const res = await fetch('/api/telegram/config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({ clearWebhookSecret: true }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        webhookSecretConfigured?: boolean;
+        webhookSecretValid?: boolean;
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        showToast({
+          title: data.error || (isKm ? 'មិនអាចសម្អាត Secret បានទេ' : 'Failed to clear secret'),
+          variant: 'error',
+        });
+        return;
+      }
+      setWebhookSecretConfigured(Boolean(data.webhookSecretConfigured));
+      setWebhookSecretValid(data.webhookSecretValid !== false);
+      setWebhookSecretInput('');
+      showToast({
+        title: isKm
+          ? 'បានសម្អាត Webhook Secret ចាស់រួចរាល់! ឥឡូវអ្នកអាចចុច Sync Menu & Webhook បានហើយ។'
+          : 'Cleared invalid Webhook Secret. You can now click Sync Menu & Webhook.',
+        variant: 'success',
+      });
+    } catch {
+      showToast({
+        title: isKm ? 'មានបញ្ហាក្នុងការសម្អាត Secret' : 'Error clearing secret',
+        variant: 'error',
+      });
+    } finally {
+      setClearingInvalidSecret(false);
+    }
+  }
+
+  async function handleDetectChats() {
+    if (!session?.access_token) return;
+    const cleanToken = normalizeTelegramBotTokenInput(botTokenInput);
+    setDetectingChats(true);
+    setDetectNote(null);
+    try {
+      const res = await fetch('/api/telegram/detect-chat', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({
+          botToken: cleanToken || undefined,
+          lang: isKm ? 'km' : 'en',
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        chats?: TelegramDetectedChat[];
+        botUsername?: string;
+        tokenConfigured?: boolean;
+        tokenPreview?: string | null;
+        note?: string;
+        error?: string;
+      };
+      if (data.tokenConfigured) {
+        setTokenConfigured(true);
+        if (data.tokenPreview) setTokenPreview(data.tokenPreview);
+        if (cleanToken) setBotTokenInput('');
+      }
+      const chats = Array.isArray(data.chats) ? data.chats : [];
+      setRecentChats(chats);
+      if (data.botUsername) {
+        setConfig((prev) => ({ ...prev, botUsername: data.botUsername! }));
+      }
+      if (chats.length > 0 && !config.adminAlerts.adminChatId) {
+        setConfig((prev) => ({
+          ...prev,
+          adminAlerts: { ...prev.adminAlerts, adminChatId: chats[0].chatId },
+        }));
+      }
+      if (data.note || data.error) {
+        setDetectNote(data.note || data.error || null);
+      } else if (chats.length === 0) {
+        setDetectNote(
+          isKm
+            ? 'មិនទាន់ឃើញសារចូលនៅឡើយទេ — សូមបើក Bot ក្នុង Telegram ហើយផ្ញើ /start រួចចុចម្តងទៀត។'
+            : 'No chats detected yet — open your bot in Telegram, send /start, then click Detect again.'
+        );
+      } else {
+        showToast({
+          title: isKm
+            ? `រកឃើញ Chat ID ចំនួន ${chats.length} រួចរាល់! សូមចុច «សាកល្បងផ្ញើ Alert»។`
+            : `Detected ${chats.length} Telegram chat(s). Click Send Test Alert to verify.`,
+          variant: 'success',
+        });
+      }
+    } catch {
+      setDetectNote(
+        isKm ? 'មិនអាចភ្ជាប់ទៅ Telegram getUpdates បានទេ។' : 'Unable to reach Telegram chat detection.'
+      );
+    } finally {
+      setDetectingChats(false);
+    }
+  }
+
+  async function handleSendTestAlert() {
+    if (!session?.access_token) return;
+    const cleanChatId = normalizeTelegramAdminChatId(config.adminAlerts.adminChatId);
+    const cleanToken = normalizeTelegramBotTokenInput(botTokenInput);
+    setSendingTestAlert(true);
+    setTestAlertStatus(null);
+    try {
+      const res = await fetch('/api/telegram/test-alert', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({
+          chatId: cleanChatId || undefined,
+          botToken: cleanToken || undefined,
+          lang: isKm ? 'km' : 'en',
+        }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        delivered?: boolean;
+        tokenConfigured?: boolean;
+        tokenPreview?: string | null;
+        adminChatIdConfigured?: boolean;
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        const msg =
+          data.error ||
+          (isKm
+            ? 'មិនអាចផ្ញើ Test Alert បានទេ — សូមពិនិត្យ Bot Token, Admin Chat ID និងចុច /start ក្នុង Bot ជាមុនសិន។'
+            : 'Test alert failed — verify Bot Token, Admin Chat ID, and send /start to the bot first.');
+        setTestAlertStatus({ ok: false, text: msg });
+        showToast({ title: msg, variant: 'error' });
+        return;
+      }
+      if (data.tokenConfigured) {
+        setTokenConfigured(true);
+        if (data.tokenPreview) setTokenPreview(data.tokenPreview);
+        if (cleanToken) setBotTokenInput('');
+      }
+      if (data.adminChatIdConfigured || cleanChatId) {
+        setAdminChatIdConfigured(true);
+      }
+      const okMsg = isKm
+        ? 'បានផ្ញើសារសាកល្បងទៅ Telegram Admin ជោគជ័យ! សូមពិនិត្យ Telegram របស់អ្នក។'
+        : 'Test Alert delivered to Telegram! Check your Telegram chat.';
+      setTestAlertStatus({ ok: true, text: okMsg });
+      showToast({ title: okMsg, variant: 'success' });
+    } catch {
+      const errMsg = isKm ? 'មានបញ្ហាភ្ជាប់ Telegram Alert API' : 'Failed to call test-alert endpoint';
+      setTestAlertStatus({ ok: false, text: errMsg });
+      showToast({ title: errMsg, variant: 'error' });
+    } finally {
+      setSendingTestAlert(false);
+    }
+  }
+
   async function handleSyncTelegram() {
     if (!session?.access_token) return;
+    const cleanToken = normalizeTelegramBotTokenInput(botTokenInput);
     setSyncing(true);
     try {
       const res = await fetch('/api/telegram/sync-commands', {
@@ -415,13 +648,20 @@ export default function AdminTelegramBotManager() {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${session.access_token}`,
         },
-        body: JSON.stringify({ webhookUrl }),
+        body: JSON.stringify({
+          webhookUrl,
+          botToken: cleanToken || undefined,
+          webhookSecret: webhookSecretInput.trim() || undefined,
+        }),
       });
       const data = (await res.json()) as {
         ok?: boolean;
         commandsSynced?: boolean;
         webhookSynced?: boolean;
         botUsername?: string;
+        tokenConfigured?: boolean;
+        tokenPreview?: string | null;
+        webhookNote?: string;
         error?: string;
       };
       if (!res.ok || !data.ok) {
@@ -431,13 +671,20 @@ export default function AdminTelegramBotManager() {
         });
         return;
       }
+      if (data.tokenConfigured) {
+        setTokenConfigured(true);
+        if (data.tokenPreview) setTokenPreview(data.tokenPreview);
+        if (cleanToken) setBotTokenInput('');
+      }
       if (data.botUsername) {
         setConfig((prev) => ({ ...prev, botUsername: data.botUsername! }));
       }
       showToast({
-        title: isKm
-          ? `បានភ្ជាប់ប៊ូតុង Menu${data.webhookSynced ? ' និង Webhook' : ''} ទៅ Telegram រួចរាល់!`
-          : `Telegram commands${data.webhookSynced ? ' & webhook' : ''} synced successfully!`,
+        title:
+          data.webhookNote ||
+          (isKm
+            ? `បានភ្ជាប់ប៊ូតុង Menu${data.webhookSynced ? ' និង Webhook' : ''} ទៅ Telegram រួចរាល់!`
+            : `Telegram commands${data.webhookSynced ? ' & webhook' : ''} synced successfully!`),
         variant: 'success',
       });
     } catch {
@@ -490,6 +737,22 @@ export default function AdminTelegramBotManager() {
                   : isKm
                     ? 'រង់ចាំ Token'
                     : 'Token Required'}
+              </span>
+              <span
+                className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                  adminChatIdConfigured || Boolean(config.adminAlerts.adminChatId)
+                    ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                    : 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
+                }`}
+              >
+                <BellRing className="h-3 w-3 shrink-0" />
+                {adminChatIdConfigured || Boolean(config.adminAlerts.adminChatId)
+                  ? isKm
+                    ? 'Admin Alert សកម្ម'
+                    : 'Admin Alerts Active'
+                  : isKm
+                    ? 'ត្រូវដាក់ Admin Chat ID'
+                    : 'Set Admin Chat ID'}
               </span>
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
@@ -619,11 +882,19 @@ export default function AdminTelegramBotManager() {
                 </li>
                 <li>
                   <span className="font-semibold text-slate-900 dark:text-white">
-                    {isKm ? 'ភ្ជាប់ Webhook៖' : 'Save & Sync Webhook:'}
+                    {isKm ? 'ភ្ជាប់ Token & Webhook៖' : 'Save & Sync Webhook:'}
                   </span>{' '}
                   {isKm
-                    ? 'ចូល Tab «Token & Webhook» → បិទភ្ជាប់ Token → ចុច «រក្សាទុក Token» → ចុច «Sync Menu & Webhook ទៅ Telegram» ជាការស្រេច!'
-                    : 'Paste Token in Token & Webhook → Save → click Sync Menu & Webhook.'}
+                    ? 'ចូល Tab «Token & Webhook» → បិទភ្ជាប់ Bot Token → ទុក Webhook Secret ទទេ ឬដាក់តែអក្សរ A-Z/0-9/_/- (ហាមដាក់ ID: ...) → ចុច «រក្សាទុក Bot» → ចុច «Sync Menu & Webhook»។'
+                    : 'Paste Token in Token & Webhook → leave Webhook Secret blank or A-Z/0-9/_/- only (never put Chat ID there) → Save → Sync Menu & Webhook.'}
+                </li>
+                <li>
+                  <span className="font-semibold text-slate-900 dark:text-white">
+                    {isKm ? 'បើក Admin Alert (ចាប់ Email, មតិ & បញ្ហា System)៖' : 'Enable Real-Time Admin Alerts:'}
+                  </span>{' '}
+                  {isKm
+                    ? 'បើក Bot របស់អ្នកក្នុង Telegram រួចផ្ញើពាក្យ /start → ចុច «រក Chat ID ស្វ័យប្រវត្តិ» → ជ្រើសរើស Chat ID → ចុច «រក្សាទុក Bot» → ចុច «សាកល្បងផ្ញើ Alert»។'
+                    : 'Send /start to your bot in Telegram → click Detect Chat ID → select your Chat ID → Save Bot → click Send Test Alert.'}
                 </li>
               </ol>
             </div>
@@ -986,155 +1257,468 @@ export default function AdminTelegramBotManager() {
               )}
 
               {activeEditorTab === 'connect' && (
-                <div className="card p-4 sm:p-5 space-y-4">
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <h3 className="text-sm font-bold">
-                        {isKm ? 'ភ្ជាប់ Token & Webhook (@BotFather)' : 'Telegram Bot API Connection'}
-                      </h3>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                        {isKm
-                          ? 'Token ត្រូវបានរក្សាទុកដោយសុវត្ថិភាពលើ Server សម្រាប់តែ Admin ប៉ុណ្ណោះ។'
-                          : 'Tokens are stored strictly server-side and masked after saving.'}
-                      </p>
-                    </div>
-                    <ShieldCheck className="h-5 w-5 text-emerald-500 shrink-0" />
-                  </div>
-
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
-                        {isKm ? 'ឈ្មោះ Bot' : 'Bot Name'}
-                      </label>
-                      <input
-                        type="text"
-                        value={config.botName}
-                        onChange={(e) => setConfig((prev) => ({ ...prev, botName: e.target.value }))}
-                        className="input !py-2 text-xs"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
-                        {isKm ? 'Username Bot (@username)' : 'Bot Username'}
-                      </label>
-                      <input
-                        type="text"
-                        value={config.botUsername}
-                        onChange={(e) =>
-                          setConfig((prev) => ({
-                            ...prev,
-                            botUsername: e.target.value.replace(/^@/, ''),
-                          }))
-                        }
-                        placeholder="edukh_ai_bot"
-                        className="input !py-2 font-mono text-xs"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
-                      Telegram Webhook URL (HTTPS)
-                    </label>
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="text"
-                        readOnly
-                        value={webhookUrl}
-                        className="input !py-2 flex-1 font-mono text-xs text-slate-600 dark:text-slate-300"
-                      />
+                <div className="space-y-4">
+                  {webhookSecretConfigured && !webhookSecretValid && (
+                    <div
+                      data-testid="telegram-invalid-secret-banner"
+                      className="rounded-xl border border-rose-300 bg-rose-50 p-4 flex flex-wrap items-center justify-between gap-3 dark:border-rose-500/40 dark:bg-rose-950/35"
+                    >
+                      <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                        <AlertTriangle className="h-4 w-4 text-rose-500 shrink-0 mt-0.5" />
+                        <div className="text-xs leading-relaxed text-rose-800 dark:text-rose-200">
+                          <div className="font-bold">
+                            {isKm
+                              ? 'Webhook Secret ដែលបានរក្សាទុកចាស់មានតួអក្សរខុសទម្រង់ (មូលហេតុ Error: secret token contains illegal characters)'
+                              : 'Stored Webhook Secret contains illegal characters for Telegram setWebhook'}
+                          </div>
+                          <p className="mt-0.5 opacity-90">
+                            {isKm
+                              ? 'Telegram មិនអនុញ្ញាតឱ្យដាក់ដកឃ្លា ឬ «:» (ដូចជា ID: 9051876956) ក្នុង Webhook Secret ទេ។ សូមចុចប៊ូតុងសម្អាតខាងស្តាំ រួចដាក់លេខ 9051876956 ក្នុងប្រអប់ Admin Alert Chat ID ខាងក្រោមវិញ។'
+                              : 'Telegram forbids spaces or ":" (such as "ID: 9051876956") in Webhook Secret. Click Clear below and place your numeric ID in Admin Alert Chat ID instead.'}
+                          </p>
+                        </div>
+                      </div>
                       <button
                         type="button"
-                        onClick={handleCopyWebhook}
-                        className="btn-outline !py-2 !px-3 text-xs shrink-0"
+                        data-testid="clear-invalid-secret-btn"
+                        disabled={clearingInvalidSecret}
+                        onClick={handleClearStoredWebhookSecret}
+                        className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-60 shrink-0"
                       >
-                        {copiedWebhook ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
-                        <span>{copiedWebhook ? (isKm ? 'បានចម្លង' : 'Copied') : isKm ? 'ចម្លង' : 'Copy'}</span>
+                        {clearingInvalidSecret
+                          ? isKm
+                            ? 'កំពុងសម្អាត...'
+                            : 'Clearing...'
+                          : isKm
+                            ? 'សម្អាត Secret ចាស់'
+                            : 'Clear Invalid Secret'}
                       </button>
                     </div>
-                  </div>
+                  )}
 
-                  <div className="grid gap-3 sm:grid-cols-2 pt-2 border-t border-slate-200/80 dark:border-slate-800">
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
-                        {isKm ? 'Bot Token (ពី @BotFather)' : 'Bot Token (from @BotFather)'}
-                      </label>
-                      <div className="relative">
-                        <input
-                          type={showBotToken ? 'text' : 'password'}
-                          value={botTokenInput}
-                          onChange={(e) => setBotTokenInput(e.target.value)}
-                          placeholder={tokenPreview ? `Configured: ${tokenPreview}` : '123456:ABC-DEF...'}
-                          className="input !py-2 !pr-9 font-mono text-xs"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowBotToken((v) => !v)}
-                          aria-label={showBotToken ? 'Hide token' : 'Show token'}
-                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-                        >
-                          {showBotToken ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                        </button>
+                  <div className="card p-4 sm:p-5 space-y-4">
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <h3 className="text-sm font-bold">
+                          {isKm ? 'ភ្ជាប់ Token & Webhook (@BotFather)' : 'Telegram Bot API Connection'}
+                        </h3>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                          {isKm
+                            ? 'Token ត្រូវបានរក្សាទុកដោយសុវត្ថិភាពលើ Server សម្រាប់តែ Admin ប៉ុណ្ណោះ។'
+                            : 'Tokens are stored strictly server-side and masked after saving.'}
+                        </p>
                       </div>
+                      <ShieldCheck className="h-5 w-5 text-emerald-500 shrink-0" />
                     </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
-                        {isKm ? 'Webhook Secret (ជម្រើស)' : 'Webhook Secret (optional)'}
-                      </label>
-                      <div className="relative">
+
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                          {isKm ? 'ឈ្មោះ Bot' : 'Bot Name'}
+                        </label>
                         <input
-                          type={showWebhookSecret ? 'text' : 'password'}
-                          value={webhookSecretInput}
-                          onChange={(e) => setWebhookSecretInput(e.target.value)}
-                          placeholder={
-                            webhookSecretConfigured
-                              ? 'Secret configured'
-                              : isKm
-                                ? 'លេខសម្ងាត់ Webhook'
-                                : 'Webhook verification secret'
+                          type="text"
+                          value={config.botName}
+                          onChange={(e) => setConfig((prev) => ({ ...prev, botName: e.target.value }))}
+                          className="input !py-2 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                          {isKm ? 'Username Bot (@username)' : 'Bot Username'}
+                        </label>
+                        <input
+                          type="text"
+                          value={config.botUsername}
+                          onChange={(e) =>
+                            setConfig((prev) => ({
+                              ...prev,
+                              botUsername: e.target.value.replace(/^@/, ''),
+                            }))
                           }
-                          className="input !py-2 !pr-9 font-mono text-xs"
+                          placeholder="edukh_ai_bot"
+                          className="input !py-2 font-mono text-xs"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                        Telegram Webhook URL (HTTPS)
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          readOnly
+                          value={webhookUrl}
+                          className="input !py-2 flex-1 font-mono text-xs text-slate-600 dark:text-slate-300"
                         />
                         <button
                           type="button"
-                          onClick={() => setShowWebhookSecret((v) => !v)}
-                          aria-label={showWebhookSecret ? 'Hide webhook secret' : 'Show webhook secret'}
-                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                          onClick={handleCopyWebhook}
+                          className="btn-outline !py-2 !px-3 text-xs shrink-0"
                         >
-                          {showWebhookSecret ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                          {copiedWebhook ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
+                          <span>{copiedWebhook ? (isKm ? 'បានចម្លង' : 'Copied') : isKm ? 'ចម្លង' : 'Copy'}</span>
                         </button>
                       </div>
                     </div>
+
+                    <div className="grid gap-3 sm:grid-cols-2 pt-2 border-t border-slate-200/80 dark:border-slate-800">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                          {isKm ? 'Bot Token (ពី @BotFather)' : 'Bot Token (from @BotFather)'}
+                        </label>
+                        <div className="relative">
+                          <input
+                            type={showBotToken ? 'text' : 'password'}
+                            value={botTokenInput}
+                            onChange={(e) => setBotTokenInput(e.target.value)}
+                            placeholder={tokenPreview ? `Configured: ${tokenPreview}` : '123456:ABC-DEF...'}
+                            className="input !py-2 !pr-9 font-mono text-xs"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowBotToken((v) => !v)}
+                            aria-label={showBotToken ? 'Hide token' : 'Show token'}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                          >
+                            {showBotToken ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                          </button>
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                          {isKm ? 'Webhook Secret (ស្រេចចិត្ត — មិនមែន Chat ID)' : 'Webhook Secret (optional — A-Z, 0-9, _, -)'}
+                        </label>
+                        <div className="relative">
+                          <input
+                            type={showWebhookSecret ? 'text' : 'password'}
+                            data-testid="telegram-webhook-secret-input"
+                            value={webhookSecretInput}
+                            onChange={(e) => setWebhookSecretInput(e.target.value)}
+                            placeholder={
+                              webhookSecretConfigured
+                                ? 'Secret configured (leave blank to keep)'
+                                : isKm
+                                  ? 'ទុកទទេ ឬឧ. edu_secret_2026'
+                                  : 'Leave blank or e.g. edu_secret_2026'
+                            }
+                            className={`input !py-2 !pr-9 font-mono text-xs ${
+                              webhookSecretInput.trim() && !webhookSecretCheck.valid
+                                ? '!border-rose-500 focus:!ring-rose-500/30'
+                                : ''
+                            }`}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowWebhookSecret((v) => !v)}
+                            aria-label={showWebhookSecret ? 'Hide webhook secret' : 'Show webhook secret'}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                          >
+                            {showWebhookSecret ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                          </button>
+                        </div>
+                        {webhookSecretInput.trim() && !webhookSecretCheck.valid && (
+                          <p
+                            data-testid="telegram-webhook-secret-error"
+                            className="mt-1 text-[11px] leading-snug text-rose-600 dark:text-rose-400"
+                          >
+                            {isKm ? webhookSecretCheck.reasonKm : webhookSecretCheck.reasonEn}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleSaveConfig}
+                        disabled={saving || (Boolean(webhookSecretInput.trim()) && !webhookSecretCheck.valid)}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 dark:bg-white dark:text-slate-950"
+                      >
+                        {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+                        <span>{isKm ? 'រក្សាទុក Token & Bot' : 'Save Token & Bot'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid="telegram-sync-webhook-btn"
+                        onClick={handleSyncTelegram}
+                        disabled={syncing}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#229ED9]/40 bg-[#229ED9]/10 px-3.5 py-2 text-xs font-semibold text-[#229ED9] hover:bg-[#229ED9]/20"
+                      >
+                        {syncing ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <RefreshCw className="h-3.5 w-3.5" />
+                        )}
+                        <span>{isKm ? 'Sync Menu & Webhook ទៅ Telegram' : 'Sync Menu & Webhook'}</span>
+                      </button>
+                    </div>
+
+                    <div
+                      data-testid="telegram-local-vs-hosted-note"
+                      className="rounded-lg border border-sky-200/80 bg-sky-50/70 px-3 py-2 text-[11px] leading-relaxed text-sky-900 dark:border-sky-500/25 dark:bg-sky-950/30 dark:text-sky-200"
+                    >
+                      {isKm ? (
+                        <>
+                          <span className="font-bold">Local ទល់នឹង Host (Git / Vercel)៖</span> ការផ្ញើ{' '}
+                          <span className="font-semibold">Test Alert, Email &amp; System Alerts</span> និង{' '}
+                          <span className="font-semibold">រក Chat ID</span> ដំណើរការក្នុង Local ភ្លាមៗដោយមិនចាំបាច់ Host ជាមុនទេ (គ្រាន់តែបើក Bot ក្នុង Telegram ហើយចុច <code className="font-mono">/start</code> ម្តង)។ ចំណែកការឆ្លើយតប Webhook ២-ផ្លូវ នឹងដំណើរការពេលភ្ជាប់លើ URL HTTPS (ពេល Host)។
+                        </>
+                      ) : (
+                        <>
+                          <span className="font-bold">Local vs Hosted:</span>{' '}
+                          <span className="font-semibold">Send Test Alert, Email/System Alerts &amp; Detect Chat</span> work directly in Local (just press <code className="font-mono">/start</code> in your bot once). Two-way Telegram Webhook replies activate on a hosted <code className="font-mono">https://</code> URL.
+                        </>
+                      )}
+                    </div>
+                    <div
+                      data-testid="telegram-vercel-env-guide"
+                      className="rounded-lg border border-indigo-200/80 bg-indigo-50/60 px-3.5 py-2.5 text-[11px] leading-relaxed text-indigo-950 dark:border-indigo-500/25 dark:bg-indigo-950/30 dark:text-indigo-200 space-y-1"
+                    >
+                      <div className="font-bold">
+                        {isKm
+                          ? 'ការដាក់លើ Vercel (Environment Variables ដើម្បីឱ្យដើរជាប់រហូត)៖'
+                          : 'Vercel Deployment (Environment Variables):'}
+                      </div>
+                      {isKm ? (
+                        <ol className="list-decimal pl-4 space-y-0.5">
+                          <li>
+                            ចូល Vercel Dashboard &rarr; ជ្រើស Project &rarr; <span className="font-semibold">Settings &rarr; Environment Variables</span>
+                          </li>
+                          <li>
+                            បន្ថែមឈ្មោះ <code className="font-mono font-semibold">TELEGRAM_BOT_TOKEN</code> (តម្លៃជា Bot Token ពី @BotFather) និង <code className="font-mono font-semibold">TELEGRAM_ADMIN_CHAT_ID</code> (តម្លៃជា Chat ID គណនី Telegram ផ្ទាល់ខ្លួន — <span className="font-semibold">កុំដាក់ ID របស់ Bot ទេ</span>)
+                          </li>
+                          <li>
+                            ធីក Production + Preview &rarr; Save &rarr; ចុច <span className="font-semibold">Deployments &rarr; Redeploy</span> ដើម្បីឱ្យ Vercel ចាប់យកការកំណត់ថ្មី។
+                          </li>
+                        </ol>
+                      ) : (
+                        <ol className="list-decimal pl-4 space-y-0.5">
+                          <li>Open Vercel Dashboard &rarr; Project &rarr; Settings &rarr; Environment Variables.</li>
+                          <li>Add <code className="font-mono font-semibold">TELEGRAM_BOT_TOKEN</code> and <code className="font-mono font-semibold">TELEGRAM_ADMIN_CHAT_ID</code> (your personal Chat ID, NOT the Bot ID).</li>
+                          <li>Save for Production &amp; Preview, then trigger a <span className="font-semibold">Redeploy</span>.</li>
+                        </ol>
+                      )}
+                    </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={handleSaveConfig}
-                      disabled={saving}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-white dark:text-slate-950"
-                    >
-                      {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
-                      <span>{isKm ? 'រក្សាទុក Token & Bot' : 'Save Token & Bot'}</span>
-                    </button>
+                  {/* Admin Alerts & Real-Time Notification Card */}
+                  <div
+                    data-testid="telegram-admin-alerts-card"
+                    className="card p-4 sm:p-5 space-y-4 border-[#229ED9]/25"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5">
+                        <div className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#229ED9]/15 text-[#229ED9]">
+                          <BellRing className="h-4 w-4" />
+                        </div>
+                        <div>
+                          <h3 className="text-sm font-bold">
+                            {isKm
+                              ? 'ប្រព័ន្ធផ្ញើ Alert មក Telegram Admin ដោយស្វ័យប្រវត្តិ'
+                              : 'Real-Time Telegram Admin Alerts'}
+                          </h3>
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                            {isKm
+                              ? 'ចាប់យក Email សមាជិកថ្មី មតិពីអ្នកប្រើប្រាស់ និងបញ្ហា System រួចផ្ញើចូល Telegram របស់អ្នកភ្លាមៗ។'
+                              : 'Forward new user emails, feedback messages, and system errors directly to your Admin Telegram.'}
+                          </p>
+                        </div>
+                      </div>
+                      <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={config.adminAlerts.enabled}
+                          onChange={(e) =>
+                            setConfig((prev) => ({
+                              ...prev,
+                              adminAlerts: { ...prev.adminAlerts, enabled: e.target.checked },
+                            }))
+                          }
+                          className="h-4 w-4 accent-[#229ED9]"
+                        />
+                        <span>{isKm ? 'បើក Alert' : 'Enable Alerts'}</span>
+                      </label>
+                    </div>
 
-                    <button
-                      type="button"
-                      onClick={handleSyncTelegram}
-                      disabled={syncing}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#229ED9]/40 bg-[#229ED9]/10 px-3.5 py-2 text-xs font-semibold text-[#229ED9] hover:bg-[#229ED9]/20"
-                    >
-                      {syncing ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <RefreshCw className="h-3.5 w-3.5" />
+                    <div className="space-y-2">
+                      <label
+                        htmlFor="admin-alert-chat-id"
+                        className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400"
+                      >
+                        {isKm
+                          ? 'Admin Personal Chat ID (លេខគណនី Telegram ផ្ទាល់ខ្លួន — មិនមែនលេខ ID របស់ Bot ទេ! ចុច /start ក្នុង Bot រួចចុច «រក Chat ID»)'
+                          : 'Admin Personal Chat ID (your personal Telegram account ID — NOT the Bot ID! Send /start to your bot then click Detect Chat)'}
+                      </label>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          id="admin-alert-chat-id"
+                          data-testid="telegram-admin-chat-id-input"
+                          type="text"
+                          value={config.adminAlerts.adminChatId}
+                          onChange={(e) =>
+                            setConfig((prev) => ({
+                              ...prev,
+                              adminAlerts: {
+                                ...prev.adminAlerts,
+                                adminChatId: e.target.value,
+                              },
+                            }))
+                          }
+                          onBlur={(e) =>
+                            setConfig((prev) => ({
+                              ...prev,
+                              adminAlerts: {
+                                ...prev.adminAlerts,
+                                adminChatId: normalizeTelegramAdminChatId(e.target.value),
+                              },
+                            }))
+                          }
+                          placeholder={isKm ? 'ឧ. 741852963 (Chat ID ផ្ទាល់ខ្លួន)' : 'e.g. 741852963 (personal Chat ID)'}
+                          className={`input !py-2 flex-1 min-w-[180px] font-mono text-xs ${
+                            selfBotIdWarning ? '!border-rose-500 focus:!ring-rose-500/30' : ''
+                          }`}
+                        />
+                        <button
+                          type="button"
+                          data-testid="telegram-detect-chat-btn"
+                          onClick={handleDetectChats}
+                          disabled={detectingChats}
+                          className="btn-outline !py-2 !px-3 text-xs shrink-0"
+                        >
+                          {detectingChats ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin text-[#229ED9]" />
+                          ) : (
+                            <Search className="h-3.5 w-3.5 text-[#229ED9]" />
+                          )}
+                          <span>{isKm ? 'រក Chat ID ស្វ័យប្រវត្តិ' : 'Detect Chat'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="telegram-test-alert-btn"
+                          onClick={handleSendTestAlert}
+                          disabled={sendingTestAlert}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-[#229ED9] px-3 py-2 text-xs font-semibold text-white hover:bg-[#1c8cc2] disabled:opacity-60 shrink-0"
+                        >
+                          {sendingTestAlert ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Send className="h-3.5 w-3.5" />
+                          )}
+                          <span>{isKm ? 'សាកល្បងផ្ញើ Alert' : 'Send Test Alert'}</span>
+                        </button>
+                      </div>
+
+                      {selfBotIdWarning && (
+                        <p
+                          data-testid="telegram-bot-self-id-warning"
+                          className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-[11px] font-medium text-rose-800 dark:border-rose-500/40 dark:bg-rose-950/30 dark:text-rose-200"
+                        >
+                          {selfBotIdWarning}
+                        </p>
                       )}
-                      <span>{isKm ? 'Sync Menu & Webhook ទៅ Telegram' : 'Sync Menu & Webhook'}</span>
-                    </button>
+
+                      {recentChats.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {isKm ? 'ជ្រើសរើស Chat ដែលរកឃើញ៖' : 'Detected chats:'}
+                          </span>
+                          {recentChats.map((ch) => (
+                            <button
+                              key={ch.chatId}
+                              type="button"
+                              onClick={() =>
+                                setConfig((prev) => ({
+                                  ...prev,
+                                  adminAlerts: { ...prev.adminAlerts, adminChatId: ch.chatId },
+                                }))
+                              }
+                              className={`rounded-lg border px-2 py-1 text-[11px] font-mono transition ${
+                                config.adminAlerts.adminChatId === ch.chatId
+                                  ? 'border-[#229ED9] bg-[#229ED9]/15 text-[#229ED9] font-bold'
+                                  : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-[#229ED9]/50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                              }`}
+                            >
+                              {ch.firstName ? `${ch.firstName} · ` : ''}
+                              {ch.username ? `${ch.username} · ` : ''}
+                              {ch.chatId}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      {detectNote && (
+                        <p className="rounded-lg border border-amber-300/60 bg-amber-50 px-3 py-2 text-[11px] text-amber-800 dark:border-amber-500/30 dark:bg-amber-950/30 dark:text-amber-200">
+                          {detectNote}
+                        </p>
+                      )}
+
+                      {testAlertStatus && (
+                        <p
+                          data-testid="telegram-test-alert-status"
+                          className={`rounded-lg border px-3 py-2 text-[11px] font-medium ${
+                            testAlertStatus.ok
+                              ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-500/40 dark:bg-emerald-950/30 dark:text-emerald-200'
+                              : 'border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-500/40 dark:bg-rose-950/30 dark:text-rose-200'
+                          }`}
+                        >
+                          {testAlertStatus.text}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="grid gap-2 sm:grid-cols-2 pt-1">
+                      {[
+                        {
+                          key: 'notifyOnNewUser' as const,
+                          labelKm: 'សមាជិកថ្មីចុះឈ្មោះ & ចាប់យក Email',
+                          labelEn: 'New User Signups + Email',
+                        },
+                        {
+                          key: 'notifyOnUserActivity' as const,
+                          labelKm: 'ពេល User ចូលប្រើប្រាស់ (Login & Payment)',
+                          labelEn: 'User Logins & Payment Activity',
+                        },
+                        {
+                          key: 'notifyOnFeedback' as const,
+                          labelKm: 'មតិ & សារទំនាក់ទំនងពី User',
+                          labelEn: 'User Feedback & Contact Messages',
+                        },
+                        {
+                          key: 'notifyOnSystemError' as const,
+                          labelKm: 'បញ្ហា System ឬ Server Errors',
+                          labelEn: 'System Issues & Server Errors',
+                        },
+                      ].map((item) => (
+                        <label
+                          key={item.key}
+                          className="flex items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/70 px-3 py-2 text-xs font-medium cursor-pointer dark:border-slate-800 dark:bg-slate-900/50"
+                        >
+                          <span>{isKm ? item.labelKm : item.labelEn}</span>
+                          <input
+                            type="checkbox"
+                            checked={config.adminAlerts[item.key]}
+                            onChange={(e) =>
+                              setConfig((prev) => ({
+                                ...prev,
+                                adminAlerts: {
+                                  ...prev.adminAlerts,
+                                  [item.key]: e.target.checked,
+                                },
+                              }))
+                            }
+                            className="h-4 w-4 accent-[#229ED9]"
+                          />
+                        </label>
+                      ))}
+                    </div>
                   </div>
 
                   {recentLogs.length > 0 && (
-                    <div className="pt-2">
+                    <div className="card p-4 sm:p-5">
                       <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-2">
                         {isKm ? 'ប្រវត្តិសារ Webhook ចុងក្រោយ' : 'Recent Webhook Activity'}
                       </p>

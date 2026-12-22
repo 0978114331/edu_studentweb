@@ -45,3 +45,13 @@ test('saveTelegramBotSettings never returns raw botToken in snapshot', () => {
 
   if (prevSecret) process.env.TELEGRAM_WEBHOOK_SECRET = prevSecret;
 });
+
+test('saveTelegramBotSettings rejects invalid webhook secret characters cleanly', () => {
+  assert.throws(
+    () =>
+      saveTelegramBotSettings({
+        webhookSecret: 'ID: 9051876956',
+      }),
+    /Webhook Secret/i
+  );
+});

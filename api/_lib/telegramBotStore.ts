@@ -7,7 +7,12 @@ import {
   DEFAULT_TELEGRAM_BOT_CONFIG,
   buildTelegramReplyPayload,
   checkTelegramAutoReplyQuota,
+  detectTelegramBotSelfChatWarning,
+  formatTelegramApiFailureMessage,
+  normalizeTelegramAdminChatId,
   normalizeTelegramBotConfig,
+  normalizeTelegramBotTokenInput,
+  validateTelegramWebhookSecret,
   type TelegramBotConfig,
   type TelegramDailyUsageEntry,
   type TelegramInlineButton,
@@ -28,11 +33,19 @@ export interface TelegramActivityEntry {
   delivered: boolean;
 }
 
+export interface TelegramDetectedChat {
+  chatId: string;
+  username?: string;
+  firstName?: string;
+  seenAt: string;
+}
+
 interface StoredTelegramBotState {
   config: TelegramBotConfig;
   botTokenOverride?: string;
   webhookSecretOverride?: string;
   recentLogs: TelegramActivityEntry[];
+  recentChats?: TelegramDetectedChat[];
   dailyChatUsage?: Record<string, TelegramDailyUsageEntry>;
 }
 
@@ -41,10 +54,22 @@ export interface SafeTelegramBotSnapshot {
   tokenConfigured: boolean;
   tokenPreview: string | null;
   webhookSecretConfigured: boolean;
+  webhookSecretValid: boolean;
+  adminChatIdConfigured: boolean;
+  activeAdminChatId: string;
   recentLogs: TelegramActivityEntry[];
+  recentChats: TelegramDetectedChat[];
 }
 
 let cachedState: StoredTelegramBotState | null = null;
+let lastSupabaseConfigFetchMs = 0;
+
+function getSupabaseEnv(): { url: string; anonKey: string } | null {
+  const url = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const anonKey = (process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || '').trim();
+  if (!url || !anonKey) return null;
+  return { url, anonKey };
+}
 
 function ensureDataDir(): void {
   if (!fs.existsSync(DATA_DIR)) {
@@ -70,6 +95,7 @@ function loadState(): StoredTelegramBotState {
         webhookSecretOverride:
           typeof raw.webhookSecretOverride === 'string' ? raw.webhookSecretOverride.trim() : undefined,
         recentLogs: Array.isArray(raw.recentLogs) ? raw.recentLogs.slice(0, 25) : [],
+        recentChats: Array.isArray(raw.recentChats) ? raw.recentChats.slice(0, 10) : [],
         dailyChatUsage:
           raw.dailyChatUsage && typeof raw.dailyChatUsage === 'object' ? raw.dailyChatUsage : {},
       };
@@ -81,6 +107,7 @@ function loadState(): StoredTelegramBotState {
   cachedState = {
     config: normalizeTelegramBotConfig(DEFAULT_TELEGRAM_BOT_CONFIG),
     recentLogs: [],
+    recentChats: [],
   };
   return cachedState;
 }
@@ -107,17 +134,101 @@ export function resolveActiveTelegramWebhookSecret(): string {
   return (loadState().webhookSecretOverride || '').trim();
 }
 
+export function resolveActiveAdminChatId(): string {
+  const stateChatId = normalizeTelegramAdminChatId(loadState().config.adminAlerts?.adminChatId);
+  if (stateChatId) return stateChatId;
+  return normalizeTelegramAdminChatId(process.env.TELEGRAM_ADMIN_CHAT_ID);
+}
+
 export function getSafeTelegramBotSnapshot(): SafeTelegramBotSnapshot {
   const state = loadState();
   const activeToken = resolveActiveTelegramToken();
   const activeSecret = resolveActiveTelegramWebhookSecret();
+  const secretCheck = validateTelegramWebhookSecret(activeSecret);
+  const activeAdminChatId = resolveActiveAdminChatId();
+  const normalizedConfig = normalizeTelegramBotConfig(state.config);
+  if (!normalizedConfig.adminAlerts.adminChatId && activeAdminChatId) {
+    normalizedConfig.adminAlerts.adminChatId = activeAdminChatId;
+  }
   return {
-    config: normalizeTelegramBotConfig(state.config),
+    config: normalizedConfig,
     tokenConfigured: Boolean(activeToken),
     tokenPreview: maskSecretToken(activeToken),
     webhookSecretConfigured: Boolean(activeSecret),
+    webhookSecretValid: secretCheck.valid,
+    adminChatIdConfigured: Boolean(activeAdminChatId),
+    activeAdminChatId,
     recentLogs: state.recentLogs.slice(0, 20),
+    recentChats: (state.recentChats || []).slice(0, 10),
   };
+}
+
+export async function hydrateTelegramConfigFromSupabase(force = false): Promise<void> {
+  const supa = getSupabaseEnv();
+  if (!supa) return;
+  const now = Date.now();
+  if (!force && now - lastSupabaseConfigFetchMs < 15_000) return;
+  lastSupabaseConfigFetchMs = now;
+
+  try {
+    const queryUrl = `${supa.url}/rest/v1/site_content?section=eq.admin&key=eq.telegram_config&select=value_en&limit=1`;
+    const res = await fetch(queryUrl, {
+      headers: {
+        apikey: supa.anonKey,
+        Authorization: `Bearer ${supa.anonKey}`,
+      },
+      signal: AbortSignal.timeout(2500),
+    });
+    if (!res.ok) return;
+    const rows = (await res.json()) as Array<{ value_en?: string }>;
+    const rawJson = rows?.[0]?.value_en;
+    if (!rawJson) return;
+    const parsed = JSON.parse(rawJson) as unknown;
+    const remoteConfig = normalizeTelegramBotConfig(parsed);
+    const localState = loadState();
+    const localMs = Date.parse(localState.config.updatedAt || '');
+    const remoteMs = Date.parse(remoteConfig.updatedAt || '');
+    if (Number.isFinite(remoteMs) && (!Number.isFinite(localMs) || remoteMs > localMs)) {
+      persistState({
+        ...localState,
+        config: remoteConfig,
+      });
+    }
+  } catch {
+    // Non-fatal mirror read
+  }
+}
+
+export async function syncTelegramConfigToSupabase(
+  config: TelegramBotConfig,
+  bearerToken: string
+): Promise<void> {
+  const supa = getSupabaseEnv();
+  if (!supa || !bearerToken) return;
+  try {
+    // Strictly persist non-secret UI/menu/alert preferences (never tokens or secrets)
+    const serialized = JSON.stringify(normalizeTelegramBotConfig(config));
+    await fetch(`${supa.url}/rest/v1/site_content?on_conflict=section,key`, {
+      method: 'POST',
+      headers: {
+        apikey: supa.anonKey,
+        Authorization: `Bearer ${bearerToken}`,
+        'Content-Type': 'application/json',
+        Prefer: 'resolution=merge-duplicates',
+      },
+      body: JSON.stringify([
+        {
+          section: 'admin',
+          key: 'telegram_config',
+          value_en: serialized,
+          value_km: serialized,
+        },
+      ]),
+      signal: AbortSignal.timeout(4000),
+    });
+  } catch {
+    // Local file/in-memory store remains authoritative
+  }
 }
 
 export function saveTelegramBotSettings(input: {
@@ -139,14 +250,21 @@ export function saveTelegramBotSettings(input: {
   if (input.clearBotToken) {
     nextToken = undefined;
   } else if (typeof input.botToken === 'string' && input.botToken.trim()) {
-    nextToken = input.botToken.trim().slice(0, 120);
+    nextToken = normalizeTelegramBotTokenInput(input.botToken).slice(0, 160);
   }
 
   let nextSecret = current.webhookSecretOverride;
   if (input.clearWebhookSecret) {
     nextSecret = undefined;
   } else if (typeof input.webhookSecret === 'string' && input.webhookSecret.trim()) {
-    nextSecret = input.webhookSecret.trim().slice(0, 120);
+    const check = validateTelegramWebhookSecret(input.webhookSecret);
+    if (!check.valid) {
+      throw new Error(check.reasonEn || 'Webhook Secret contains invalid characters.');
+    }
+    nextSecret = check.normalized.slice(0, 120);
+  } else if (nextSecret && !validateTelegramWebhookSecret(nextSecret).valid) {
+    // Clean up any previously stored invalid secret automatically when config is re-saved
+    nextSecret = undefined;
   }
 
   const nextState: StoredTelegramBotState = {
@@ -154,6 +272,7 @@ export function saveTelegramBotSettings(input: {
     botTokenOverride: nextToken,
     webhookSecretOverride: nextSecret,
     recentLogs: current.recentLogs,
+    recentChats: current.recentChats ?? [],
     dailyChatUsage: current.dailyChatUsage ?? {},
   };
   persistState(nextState);
@@ -162,7 +281,7 @@ export function saveTelegramBotSettings(input: {
 
 export function verifyTelegramWebhookSecretHeader(headerVal: unknown): boolean {
   const expected = resolveActiveTelegramWebhookSecret();
-  if (!expected) return true;
+  if (!expected || !validateTelegramWebhookSecret(expected).valid) return true;
   const provided = typeof headerVal === 'string' ? headerVal.trim() : '';
   if (!provided) return false;
   const expectedBuf = Buffer.from(expected, 'utf8');
@@ -182,6 +301,16 @@ export function recordTelegramActivity(entry: Omit<TelegramActivityEntry, 'id' |
   persistState({
     ...state,
     recentLogs: nextLogs,
+  });
+}
+
+function recordDetectedChat(chat: TelegramDetectedChat): void {
+  const state = loadState();
+  const prev = state.recentChats || [];
+  const filtered = prev.filter((c) => c.chatId !== chat.chatId);
+  persistState({
+    ...state,
+    recentChats: [chat, ...filtered].slice(0, 10),
   });
 }
 
@@ -220,7 +349,7 @@ function toTelegramApiKeyboard(rows: TelegramInlineButton[][]): {
 
 export async function callTelegramBotApi(
   token: string,
-  method: 'sendMessage' | 'answerCallbackQuery' | 'setMyCommands' | 'setWebhook' | 'getMe',
+  method: 'sendMessage' | 'answerCallbackQuery' | 'setMyCommands' | 'setWebhook' | 'getMe' | 'getUpdates',
   payload: Record<string, unknown>
 ): Promise<{ ok: boolean; result?: unknown; description?: string }> {
   const cleanToken = token.trim();
@@ -232,6 +361,7 @@ export async function callTelegramBotApi(
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(8000),
   });
   const data = (await resp.json().catch(() => ({}))) as {
     ok?: boolean;
@@ -245,31 +375,182 @@ export async function callTelegramBotApi(
   };
 }
 
+export async function sendAdminTelegramAlert(options: {
+  text: string;
+  chatId?: string;
+  botToken?: string;
+  lang?: 'km' | 'en';
+}): Promise<{ ok: boolean; delivered: boolean; error?: string }> {
+  const isKm = options.lang !== 'en';
+  const token = normalizeTelegramBotTokenInput(options.botToken) || resolveActiveTelegramToken();
+  if (!token) {
+    return {
+      ok: false,
+      delivered: false,
+      error: isKm
+        ? 'មិនទាន់មាន Bot Token ទេ — សូមបិទភ្ជាប់ Bot Token ពី @BotFather ក្នុងប្រអប់ខាងលើសិន។'
+        : 'Telegram Bot Token is not configured yet.',
+    };
+  }
+  const targetChatId = normalizeTelegramAdminChatId(options.chatId || resolveActiveAdminChatId());
+  if (!targetChatId) {
+    return {
+      ok: false,
+      delivered: false,
+      error: isKm
+        ? 'មិនទាន់មាន Admin Chat ID ទេ — សូមបើក Bot ក្នុង Telegram ចុច /start រួចចុច «រក Chat ID ស្វ័យប្រវត្តិ» ឬបញ្ចូលលេខ Chat ID គណនីផ្ទាល់ខ្លួនរបស់អ្នក។'
+        : 'Admin Telegram Chat ID is not configured yet. Open your bot, send /start, and click Detect Chat.',
+    };
+  }
+
+  const selfBotWarn = detectTelegramBotSelfChatWarning(token, targetChatId, isKm);
+  if (selfBotWarn) {
+    return {
+      ok: false,
+      delivered: false,
+      error: selfBotWarn,
+    };
+  }
+
+  const res = await callTelegramBotApi(token, 'sendMessage', {
+    chat_id: targetChatId,
+    text: options.text.slice(0, 4000),
+    disable_web_page_preview: true,
+  }).catch((err: unknown) => ({
+    ok: false,
+    description: err instanceof Error ? err.message : 'Failed to call Telegram API',
+  }));
+
+  if (!res.ok) {
+    return {
+      ok: false,
+      delivered: false,
+      error: formatTelegramApiFailureMessage(res.description, isKm),
+    };
+  }
+  return { ok: true, delivered: true };
+}
+
+export async function detectRecentTelegramChats(options?: {
+  botToken?: string;
+  lang?: 'km' | 'en';
+}): Promise<{
+  ok: boolean;
+  chats: TelegramDetectedChat[];
+  botUsername?: string;
+  note?: string;
+}> {
+  const isKm = options?.lang !== 'en';
+  const snapshot = getSafeTelegramBotSnapshot();
+  const chatsMap = new Map<string, TelegramDetectedChat>();
+  for (const existing of snapshot.recentChats) {
+    chatsMap.set(existing.chatId, existing);
+  }
+
+  const overrideToken = normalizeTelegramBotTokenInput(options?.botToken);
+  const token = overrideToken || resolveActiveTelegramToken();
+  if (!token) {
+    return {
+      ok: false,
+      chats: Array.from(chatsMap.values()),
+      note: isKm
+        ? 'មិនទាន់មាន Bot Token ទេ — សូមបិទភ្ជាប់ Bot Token ពី @BotFather ក្នុងប្រអប់ខាងលើសិន។'
+        : 'Bot Token is not configured yet.',
+    };
+  }
+
+  let botUsername = snapshot.config.botUsername;
+  const meRes = await callTelegramBotApi(token, 'getMe', {}).catch(() => null);
+  if (meRes && !meRes.ok) {
+    return {
+      ok: false,
+      chats: Array.from(chatsMap.values()),
+      note: formatTelegramApiFailureMessage(meRes.description, isKm),
+    };
+  }
+  if (meRes?.ok && meRes.result && typeof (meRes.result as { username?: unknown }).username === 'string') {
+    botUsername = (meRes.result as { username: string }).username;
+    if (overrideToken || botUsername !== snapshot.config.botUsername) {
+      saveTelegramBotSettings({
+        botToken: overrideToken || undefined,
+        config: { ...snapshot.config, botUsername },
+      });
+    }
+  } else if (overrideToken && meRes?.ok) {
+    saveTelegramBotSettings({ botToken: overrideToken });
+  }
+
+  // Try getUpdates when webhook is not active; ignore Telegram 409 conflict cleanly
+  const updRes = await callTelegramBotApi(token, 'getUpdates', { limit: 15, timeout: 0 }).catch(() => null);
+  let conflictWebhookActive = false;
+  if (updRes?.ok && Array.isArray(updRes.result)) {
+    for (const item of updRes.result as Array<Record<string, unknown>>) {
+      const msg = (item.message || (item.callback_query as Record<string, unknown> | undefined)?.message) as
+        | Record<string, unknown>
+        | undefined;
+      const chat = msg?.chat as Record<string, unknown> | undefined;
+      const from = msg?.from as Record<string, unknown> | undefined;
+      const chatId = chat?.id;
+      if (typeof chatId === 'number' || typeof chatId === 'string') {
+        const entry: TelegramDetectedChat = {
+          chatId: String(chatId),
+          username: typeof from?.username === 'string' ? `@${from.username}` : undefined,
+          firstName: typeof from?.first_name === 'string' ? from.first_name : undefined,
+          seenAt: new Date().toISOString(),
+        };
+        chatsMap.set(entry.chatId, entry);
+        recordDetectedChat(entry);
+      }
+    }
+  } else if (updRes?.description && /webhook/i.test(updRes.description)) {
+    conflictWebhookActive = true;
+  }
+
+  return {
+    ok: true,
+    chats: Array.from(chatsMap.values()).slice(0, 10),
+    botUsername,
+    note:
+      chatsMap.size === 0 && conflictWebhookActive
+        ? isKm
+          ? 'Webhook កំពុងដំណើរការ — សូមបើក Bot ក្នុង Telegram ហើយផ្ញើ /start រួចចុចម្តងទៀត។'
+          : 'Webhook is active — open your bot in Telegram and send /start, then click Refresh.'
+        : undefined,
+  };
+}
+
 export async function syncTelegramCommandsAndWebhook(options: {
   webhookUrl?: string;
+  botToken?: string;
+  webhookSecret?: string;
 }): Promise<{
   ok: boolean;
   commandsSynced: boolean;
   webhookSynced: boolean;
   botUsername?: string;
+  webhookNote?: string;
   error?: string;
 }> {
-  const token = resolveActiveTelegramToken();
+  const overrideToken = normalizeTelegramBotTokenInput(options.botToken);
+  const token = overrideToken || resolveActiveTelegramToken();
+  const state = loadState();
+  const lang = state.config.defaultLang;
+  const isKm = lang === 'km';
   if (!token) {
     return {
       ok: false,
       commandsSynced: false,
       webhookSynced: false,
-      error: 'Please add your Telegram Bot Token first before syncing with Telegram.',
+      error: isKm
+        ? 'សូមបញ្ចូល Bot Token ពី @BotFather ជាមុនសិន មុននឹងចុច Sync។'
+        : 'Please add your Telegram Bot Token first before syncing with Telegram.',
     };
   }
 
-  const state = loadState();
-  const lang = state.config.defaultLang;
   const commands = [
-    { command: 'start', description: lang === 'km' ? 'បើកម៉ឺនុយដើម EDU' : 'Open EDU Main Menu' },
-    { command: 'menu', description: lang === 'km' ? 'បង្ហាញប៊ូតុងម៉ឺនុយ' : 'Show Interactive Menu' },
-    { command: 'help', description: lang === 'km' ? 'ជំនួយ និងបញ្ជីមុខងារ' : 'Help & Bot Commands' },
+    { command: 'start', description: isKm ? 'បើកម៉ឺនុយដើម EDU' : 'Open EDU Main Menu' },
+    { command: 'menu', description: isKm ? 'បង្ហាញប៊ូតុងម៉ឺនុយ' : 'Show Interactive Menu' },
+    { command: 'help', description: isKm ? 'ជំនួយ និងបញ្ជីមុខងារ' : 'Help & Bot Commands' },
   ];
 
   const cmdRes = await callTelegramBotApi(token, 'setMyCommands', { commands });
@@ -278,22 +559,36 @@ export async function syncTelegramCommandsAndWebhook(options: {
       ok: false,
       commandsSynced: false,
       webhookSynced: false,
-      error: cmdRes.description || 'Telegram setMyCommands failed.',
+      error: formatTelegramApiFailureMessage(cmdRes.description, isKm),
     };
   }
 
   let webhookSynced = false;
+  let webhookNote: string | undefined;
   const cleanWebhook = (options.webhookUrl || '').trim();
   if (cleanWebhook) {
     try {
       const parsed = new URL(cleanWebhook);
       if (parsed.protocol === 'https:') {
-        const secret = resolveActiveTelegramWebhookSecret();
+        const rawSecret =
+          typeof options.webhookSecret === 'string' && options.webhookSecret.trim()
+            ? options.webhookSecret
+            : resolveActiveTelegramWebhookSecret();
+        const secretCheck = validateTelegramWebhookSecret(rawSecret);
+        if (!secretCheck.valid) {
+          return {
+            ok: false,
+            commandsSynced: true,
+            webhookSynced: false,
+            error: isKm ? secretCheck.reasonKm : secretCheck.reasonEn,
+          };
+        }
+
         const whPayload: Record<string, unknown> = {
           url: parsed.toString(),
           allowed_updates: ['message', 'callback_query'],
         };
-        if (secret) whPayload.secret_token = secret;
+        if (secretCheck.normalized) whPayload.secret_token = secretCheck.normalized;
         const whRes = await callTelegramBotApi(token, 'setWebhook', whPayload);
         webhookSynced = whRes.ok;
         if (!whRes.ok) {
@@ -304,6 +599,10 @@ export async function syncTelegramCommandsAndWebhook(options: {
             error: whRes.description || 'Telegram setWebhook failed.',
           };
         }
+      } else {
+        webhookNote = isKm
+          ? 'បាន Sync ប៊ូតុង Menu ជោគជ័យ! (នៅ Local HTTP មិនទាន់ភ្ជាប់ Webhook ២-ផ្លូវទេ — វាត្រូវការ URL https:// ពេល Host — ប៉ុន្តែ Send Test Alert & Admin Alerts ដំណើរការធម្មតា)'
+          : 'Bot menu synced! (Webhook requires a public https:// domain when hosted, while Send Test Alert & Admin Alerts already work locally.)';
       }
     } catch {
       return {
@@ -321,9 +620,14 @@ export async function syncTelegramCommandsAndWebhook(options: {
       ? (meRes.result as { username: string }).username
       : undefined;
 
-  if (meUsername && meUsername !== state.config.botUsername) {
+  if (overrideToken || (meUsername && meUsername !== state.config.botUsername)) {
     saveTelegramBotSettings({
-      config: { ...state.config, botUsername: meUsername },
+      botToken: overrideToken || undefined,
+      webhookSecret:
+        typeof options.webhookSecret === 'string' && options.webhookSecret.trim()
+          ? options.webhookSecret
+          : undefined,
+      config: meUsername ? { ...state.config, botUsername: meUsername } : undefined,
     });
   }
 
@@ -332,6 +636,7 @@ export async function syncTelegramCommandsAndWebhook(options: {
     commandsSynced: true,
     webhookSynced,
     botUsername: meUsername,
+    webhookNote,
   };
 }
 
@@ -348,9 +653,6 @@ export async function processTelegramWebhookUpdate(
   matchedType?: string;
 }> {
   const snapshot = getSafeTelegramBotSnapshot();
-  if (!snapshot.config.enabled) {
-    return { ok: true, handled: false, delivered: false };
-  }
 
   const callbackQuery =
     update.callback_query && typeof update.callback_query === 'object'
@@ -380,6 +682,17 @@ export async function processTelegramWebhookUpdate(
     (typeof fromObj?.username === 'string' && `@${fromObj.username}`) ||
     (typeof fromObj?.first_name === 'string' && fromObj.first_name) ||
     'Student';
+
+  recordDetectedChat({
+    chatId: String(chatId),
+    username: typeof fromObj?.username === 'string' ? `@${fromObj.username}` : undefined,
+    firstName: typeof fromObj?.first_name === 'string' ? fromObj.first_name : undefined,
+    seenAt: new Date().toISOString(),
+  });
+
+  if (!snapshot.config.enabled) {
+    return { ok: true, handled: false, delivered: false };
+  }
 
   const incomingText = typeof messageObj?.text === 'string' ? messageObj.text : '';
   const callbackData = typeof callbackQuery?.data === 'string' ? callbackQuery.data : '';

@@ -68,6 +68,7 @@ import AdminPricingPlansEditor from '@/components/AdminPricingPlansEditor';
 import InvoiceModal from '@/components/InvoiceModal';
 import StudioTemplatesManagerCard from '@/components/StudioTemplatesManagerCard';
 import AdminTelegramBotManager from '@/components/AdminTelegramBotManager';
+import AdminSystemAlertsPanel from '@/components/AdminSystemAlertsPanel';
 import { resolveInvoiceConfig } from '@/lib/invoiceModel';
 import {
   DEFAULT_HOME_TOOL_SLUGS,
@@ -800,10 +801,10 @@ export default function AdminDashboardPage() {
         <nav aria-label="Admin sections" className="space-y-4">
           {sidebarGroups.map((group) => (
             <div key={group.titleEn}>
-              <div className="px-2.5 mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+              <div className="px-2.5 mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500/90 dark:text-slate-400/80">
                 {lang === 'km' ? group.titleKm : group.titleEn}
               </div>
-              <div className="space-y-0.5">
+              <div className="space-y-1">
                 {group.keys.map((key) => {
                   const tb = tabs.find((item) => item.key === key);
                   if (!tb) return null;
@@ -814,18 +815,25 @@ export default function AdminDashboardPage() {
                       type="button"
                       data-testid={`admin-tab-${tb.key}`}
                       onClick={() => selectAdminTab(tb.key)}
-                      className={`w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm font-medium transition ${
+                      className={`group w-full flex items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-sm font-medium transition-all duration-150 ease-out active:scale-[0.98] ${
                         active
-                          ? 'bg-brand-50 text-brand-700 font-semibold dark:bg-brand-950/50 dark:text-brand-300'
-                          : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-900 dark:hover:text-white'
+                          ? 'bg-white text-brand-700 font-semibold shadow-sm ring-1 ring-slate-200/80 dark:bg-[#273549] dark:text-white dark:ring-[#3B82F6]/35'
+                          : 'text-slate-700 hover:translate-x-1 hover:bg-white/90 hover:text-slate-950 hover:shadow-sm dark:text-slate-300 dark:hover:bg-[#263246] dark:hover:text-white'
                       }`}
                     >
-                      <tb.icon
-                        className={`w-4 h-4 shrink-0 ${
-                          active ? 'text-brand-600 dark:text-brand-400' : 'text-slate-400 dark:text-slate-500'
-                        }`}
-                      />
-                      <span className="truncate">{tb.label}</span>
+                      <span className="flex min-w-0 items-center gap-2.5">
+                        <tb.icon
+                          className={`w-4 h-4 shrink-0 transition-transform duration-150 group-hover:scale-110 ${
+                            active
+                              ? 'text-brand-600 dark:text-sky-400'
+                              : 'text-slate-500 group-hover:text-brand-600 dark:text-slate-400 dark:group-hover:text-sky-300'
+                          }`}
+                        />
+                        <span className="truncate">{tb.label}</span>
+                      </span>
+                      {active && (
+                        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-brand-600 dark:bg-sky-400" />
+                      )}
                     </button>
                   );
                 })}
@@ -835,7 +843,7 @@ export default function AdminDashboardPage() {
         </nav>
       </div>
 
-      <div className="mt-6 pt-4 border-t border-slate-200/80 dark:border-slate-800 space-y-1">
+      <div className="mt-6 pt-4 border-t border-slate-200/90 dark:border-slate-800/80 space-y-1">
         <button
           type="button"
           onClick={() => {
@@ -843,32 +851,32 @@ export default function AdminDashboardPage() {
             setContentSection('pricing');
             setAdminDrawerOpen(false);
           }}
-          className="w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-amber-700 bg-amber-50 hover:bg-amber-100 dark:text-amber-300 dark:bg-amber-950/40 dark:hover:bg-amber-950/70 transition"
+          className="group w-full flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs font-semibold text-amber-700 bg-amber-50 hover:translate-x-1 hover:bg-amber-100 active:scale-[0.98] dark:text-amber-300 dark:bg-amber-950/40 dark:hover:bg-amber-950/70 transition-all duration-150"
         >
-          <Coins className="w-4 h-4 shrink-0" />
+          <Coins className="w-4 h-4 shrink-0 transition-transform duration-150 group-hover:scale-110" />
           <span className="truncate">
             {lang === 'km' ? 'កែតម្លៃ & Credit' : 'Pricing & Credits'}
           </span>
         </button>
         <Link
           to="/dashboard"
-          className="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-900 transition"
+          className="group flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-xs font-medium text-slate-700 hover:translate-x-1 hover:bg-white hover:text-slate-950 hover:shadow-sm active:scale-[0.98] dark:text-slate-300 dark:hover:bg-[#263246] dark:hover:text-white transition-all duration-150"
         >
-          <LayoutDashboard className="w-4 h-4 text-brand-500 shrink-0" />
+          <LayoutDashboard className="w-4 h-4 text-brand-500 shrink-0 transition-transform duration-150 group-hover:scale-110" />
           <span className="truncate">{lang === 'km' ? 'ផ្ទាំងគ្រប់គ្រងសិស្ស' : 'Student View'}</span>
         </Link>
         <Link
           to="/teacher"
-          className="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-900 transition"
+          className="group flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-xs font-medium text-slate-700 hover:translate-x-1 hover:bg-white hover:text-slate-950 hover:shadow-sm active:scale-[0.98] dark:text-slate-300 dark:hover:bg-[#263246] dark:hover:text-white transition-all duration-150"
         >
-          <GraduationCap className="w-4 h-4 text-accent-500 shrink-0" />
+          <GraduationCap className="w-4 h-4 text-accent-500 shrink-0 transition-transform duration-150 group-hover:scale-110" />
           <span className="truncate">{t('nav.teacher')}</span>
         </Link>
         <Link
           to="/"
-          className="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-900 transition"
+          className="group flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-xs font-medium text-slate-700 hover:translate-x-1 hover:bg-white hover:text-slate-950 hover:shadow-sm active:scale-[0.98] dark:text-slate-300 dark:hover:bg-[#263246] dark:hover:text-white transition-all duration-150"
         >
-          <Home className="w-4 h-4 text-slate-400 shrink-0" />
+          <Home className="w-4 h-4 text-slate-500 shrink-0 transition-transform duration-150 group-hover:scale-110 dark:text-slate-400" />
           <span className="truncate">{t('nav.home')}</span>
         </Link>
       </div>
@@ -876,12 +884,12 @@ export default function AdminDashboardPage() {
   );
 
   return (
-    <div className="pt-14 md:pt-16 min-h-screen min-[760px]:h-screen min-[760px]:overflow-hidden flex flex-col bg-slate-50/70 dark:bg-slate-950">
-      <div className="mx-auto flex w-full max-w-[1440px] flex-1 min-[760px]:overflow-hidden">
+    <div className="pt-14 md:pt-16 min-h-screen min-[760px]:h-screen min-[760px]:overflow-hidden flex flex-col bg-slate-50/70 dark:bg-[#131720]">
+      <div className="flex w-full flex-1 min-[760px]:overflow-hidden">
         {/* Desktop Independently Scrollable Left Sidebar */}
         <aside
           data-testid="admin-desktop-sidebar"
-          className="hidden w-64 shrink-0 border-r border-slate-200/80 bg-white min-[760px]:block min-[760px]:h-full overflow-y-auto dark:border-slate-800 dark:bg-slate-950"
+          className="hidden w-64 shrink-0 border-r border-slate-200/90 bg-slate-100/90 min-[760px]:block min-[760px]:h-full overflow-y-auto dark:border-slate-800/90 dark:bg-[#1B2230]"
         >
           {renderSidebarNavigation()}
         </aside>
@@ -895,7 +903,7 @@ export default function AdminDashboardPage() {
             />
             <aside
               data-testid="admin-mobile-drawer"
-              className="relative z-10 w-72 max-w-[82vw] h-full overflow-y-auto bg-white dark:bg-slate-950 border-r border-slate-200 dark:border-slate-800"
+              className="relative z-10 w-72 max-w-[82vw] h-full overflow-y-auto bg-slate-100 dark:bg-[#1B2230] border-r border-slate-200 dark:border-slate-800"
             >
               <div className="flex items-center justify-end px-3 pt-3">
                 <button
@@ -1401,6 +1409,8 @@ export default function AdminDashboardPage() {
                     </div>
                   </div>
                 </div>
+
+                <AdminSystemAlertsPanel onOpenTelegramSettings={() => setTab('telegram')} />
 
                 <div className="card p-6">
                   <h3 className="font-bold mb-4 flex items-center gap-2">
@@ -3128,7 +3138,9 @@ export default function AdminDashboardPage() {
 
             {/* System */}
             {tab === 'system' && (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              <div className="space-y-6">
+                <AdminSystemAlertsPanel onOpenTelegramSettings={() => setTab('telegram')} />
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                 <div className="card p-6 space-y-3">
                   <h2 className="text-lg font-bold">
                     {lang === 'km' ? 'ការកំណត់ AI Engines' : 'AI Engine Configuration'}
@@ -3345,6 +3357,7 @@ export default function AdminDashboardPage() {
                   <pre className="rounded-xl bg-slate-950 text-slate-100 p-4 text-[11px] font-mono overflow-x-auto max-h-64">
                     <code>{ADMIN_SUPABASE_SQL}</code>
                   </pre>
+                </div>
                 </div>
               </div>
             )}

@@ -561,3 +561,61 @@ export function buildTelegramReplyPayload(
     shouldCallAi: config.aiFallbackEnabled,
   };
 }
+
+export function normalizeTelegramBotTokenInput(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim().replace(/^["'`]+|["'`]+$/g, '').trim();
+  if (!trimmed) return '';
+  const match = trimmed.match(/\b\d{6,15}:[A-Za-z0-9_-]{20,}\b/);
+  return match ? match[0] : trimmed.slice(0, 160);
+}
+
+export function extractTelegramBotIdFromToken(botToken: unknown): string {
+  const normalized = normalizeTelegramBotTokenInput(botToken);
+  if (!normalized) return '';
+  const match = normalized.match(/^(\d{6,15}):/);
+  return match ? match[1] : '';
+}
+
+export function detectTelegramBotSelfChatWarning(
+  botTokenOrId: unknown,
+  chatIdInput: unknown,
+  isKm = true
+): string | null {
+  const normalizedChatId = normalizeTelegramAdminChatId(chatIdInput);
+  if (!normalizedChatId) return null;
+  const rawTokenOrId =
+    typeof botTokenOrId === 'string' && /^\d{6,15}$/.test(botTokenOrId.trim())
+      ? botTokenOrId.trim()
+      : extractTelegramBotIdFromToken(botTokenOrId);
+  if (!rawTokenOrId || normalizedChatId !== rawTokenOrId) return null;
+  return isKm
+    ? `លេខ ${rawTokenOrId} គឺជា ID របស់ Bot ខ្លួនឯង! Bot Telegram មិនអាចផ្ញើសារចូលខ្លួនឯងបានទេ — សូមបើក Bot ក្នុង Telegram រួចចុច /start ហើយចុច «រក Chat ID ស្វ័យប្រវត្តិ» ដើម្បីទាញយកលេខ Chat ID គណនីផ្ទាល់ខ្លួនរបស់អ្នក។`
+    : `ID ${rawTokenOrId} is the Bot's own ID! A Telegram Bot cannot message itself — open your bot in Telegram, press /start, then click Detect Chat to get your personal Telegram account Chat ID.`;
+}
+
+export function formatTelegramApiFailureMessage(rawError: string | undefined, isKm = true): string {
+  const msg = (rawError || '').trim();
+  if (!msg) {
+    return isKm
+      ? 'មិនអាចភ្ជាប់ទៅ Telegram Bot API បានទេ។'
+      : 'Unable to reach Telegram Bot API.';
+  }
+  if (/bots can't send messages to bots/i.test(msg)) {
+    return isKm
+      ? 'លេខ ID ដែលអ្នកបញ្ចូលគឺជា ID របស់ Bot ខ្លួនឯង! Telegram មិនអនុញ្ញាតឱ្យ Bot ផ្ញើសារចូល Bot ទេ — សូមប្រើលេខ Chat ID គណនី Telegram ផ្ទាល់ខ្លួនរបស់អ្នកវិញ (ចុច /start ក្នុង Bot រួចចុច «រក Chat ID ស្វ័យប្រវត្តិ»)។'
+      : 'Telegram rejected this ID because bots cannot send messages to bots — use your personal Telegram account Chat ID (press /start in the bot and click Detect Chat).';
+  }
+  if (/chat not found|bot was blocked|user is deactivated|chat_id is empty/i.test(msg)) {
+    return isKm
+      ? 'Bot មិនទាន់អាចផ្ញើសារចូល Chat ID នេះបានទេ — សូមបើក Bot របស់អ្នកក្នុង Telegram រួចចុច /start យ៉ាងតិច ១ ដងសិន! (Chat ID ត្រឹមត្រូវគឺជាលេខផ្ទាល់ខ្លួន មិនមែនលេខ Bot ទេ)'
+      : 'Telegram returned "chat not found" — open your bot in Telegram and send /start at least once before testing.';
+  }
+  if (/unauthorized|\b401\b|\b404\b|^not found$/i.test(msg)) {
+    return isKm
+      ? 'Bot Token មិនត្រឹមត្រូវទេ — សូមចម្លង API Token ពេញពី @BotFather ម្តងទៀត (ទម្រង់ 123456789:ABC...)។'
+      : 'Invalid Bot Token — please copy the full API token from @BotFather (e.g. 123456789:ABC...).';
+  }
+  return msg;
+}
+

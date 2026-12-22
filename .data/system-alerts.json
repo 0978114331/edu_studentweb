@@ -1,0 +1,52 @@
+[
+  {
+    "id": "sys_1797933951181_hnzwb",
+    "category": "user_activity",
+    "severity": "info",
+    "title": "អ្នកប្រើប្រាស់ចូលប្រើប្រព័ន្ធ (User Login)",
+    "message": "បានចូលប្រើប្រាស់វេទិកា EDU (email)",
+    "userEmail": "admin@edu.app",
+    "userName": "IT Support",
+    "source": "Auth Session",
+    "createdAt": "2026-12-22T10:05:51.181Z",
+    "read": false,
+    "telegramDelivered": false
+  },
+  {
+    "id": "sys_1797931391851_cyw2j",
+    "category": "user_activity",
+    "severity": "info",
+    "title": "សាកល្បងប្រព័ន្ធ Telegram Alert",
+    "message": "✅ ការតភ្ជាប់ Telegram Alert របស់ EDU ដំណើរការជោគជ័យ! រាល់សមាជិកថ្មី មតិ User និងបញ្ហា System នឹងផ្ញើមកទីនេះដោយស្វ័យប្រវត្តិ។",
+    "source": "Admin Telegram Studio",
+    "createdAt": "2026-12-22T09:23:11.851Z",
+    "read": false,
+    "telegramDelivered": false
+  },
+  {
+    "id": "sys_1797931341663_b2nuv",
+    "category": "user_activity",
+    "severity": "info",
+    "title": "អ្នកប្រើប្រាស់ចូលប្រើប្រព័ន្ធ (User Login)",
+    "message": "បានចូលប្រើប្រាស់វេទិកា EDU (email)",
+    "userEmail": "admin@edu.app",
+    "userName": "IT Support",
+    "source": "Auth Session",
+    "createdAt": "2026-12-22T09:22:21.663Z",
+    "read": false,
+    "telegramDelivered": false
+  },
+  {
+    "id": "sys_1797928409280_ypd3h",
+    "category": "user_activity",
+    "severity": "info",
+    "title": "អ្នកប្រើប្រាស់ចូលប្រើប្រព័ន្ធ (User Login)",
+    "message": "បានចូលប្រើប្រាស់វេទិកា EDU (email)",
+    "userEmail": "admin@edu.app",
+    "userName": "IT Support",
+    "source": "Auth Session",
+    "createdAt": "2026-12-22T08:33:29.280Z",
+    "read": false,
+    "telegramDelivered": false
+  }
+]

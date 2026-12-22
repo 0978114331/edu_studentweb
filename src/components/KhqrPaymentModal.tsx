@@ -262,18 +262,19 @@ export default function KhqrPaymentModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-950/70 p-3 sm:p-5 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
       aria-labelledby="khqr-modal-title"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-[#111A2E]"
+        data-testid="khqr-modal-card"
+        className="w-full max-w-[380px] sm:max-w-md max-h-[90dvh] flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-[#111A2E]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* KHQR Header Bar */}
-        <div className="flex items-center justify-between bg-[#E1232E] px-5 py-3.5 text-white">
+        <div className="flex shrink-0 items-center justify-between bg-[#E1232E] px-4 py-2.5 sm:px-5 sm:py-3 text-white">
           <div className="flex items-center gap-2">
             <span className="rounded-md bg-white px-2 py-0.5 text-xs font-extrabold tracking-wide text-[#E1232E]">
               KHQR
@@ -292,13 +293,13 @@ export default function KhqrPaymentModal({
           </button>
         </div>
 
-        <div className="space-y-4 p-5 text-center">
+        <div className="flex-1 overflow-y-auto space-y-3 p-4 sm:p-5 text-center">
           <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
             {dict.topup.modalSubtitle}
           </p>
 
-          <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 dark:border-slate-800 dark:bg-[#0B1220]">
-            <p className="text-2xl font-extrabold text-slate-900 dark:text-white">{amountLabel}</p>
+          <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 dark:border-slate-800 dark:bg-[#0B1220]">
+            <p className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white">{amountLabel}</p>
             <p className="mt-0.5 text-xs font-semibold text-amber-600 dark:text-amber-300">
               +{payment.credits.toLocaleString()} {dict.header.creditUnit} · {payment.method}
             </p>
@@ -368,15 +369,15 @@ export default function KhqrPaymentModal({
                   </div>
                 </div>
               ) : (
-                <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
+                <div className="rounded-2xl border border-slate-200 bg-white p-2.5 shadow-sm">
                   {qrDataUrl ? (
                     <img
                       src={qrDataUrl}
                       alt={`KHQR ${tranId}`}
-                      className={`h-52 w-52 object-contain ${status === 'EXPIRED' ? 'opacity-30 grayscale' : ''}`}
+                      className={`h-40 w-40 sm:h-48 sm:w-48 object-contain ${status === 'EXPIRED' ? 'opacity-30 grayscale' : ''}`}
                     />
                   ) : (
-                    <div className="flex h-52 w-52 items-center justify-center">
+                    <div className="flex h-40 w-40 sm:h-48 sm:w-48 items-center justify-center">
                       <Loader2 className="h-8 w-8 animate-spin text-[#0088FF]" />
                     </div>
                   )}

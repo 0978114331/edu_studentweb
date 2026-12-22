@@ -91,6 +91,7 @@
   "account": {
     "title": "គណនី",
     "proBadge": "សមាជិក Pro សកម្ម",
+    "freeBadge": "គម្រោងឥតគិតថ្លៃ",
     "accountName": "ឈ្មោះគណនី",
     "balance": "សមតុល្យ (USD)",
     "credit": "Credit",
