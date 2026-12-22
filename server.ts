@@ -101,14 +101,26 @@ import {
 import {
   buildTelegramReplyPayload,
   normalizeTelegramBotConfig,
+  validateTelegramWebhookSecret,
 } from './src/lib/telegramBot.ts';
 import {
+  detectRecentTelegramChats,
   getSafeTelegramBotSnapshot,
+  hydrateTelegramConfigFromSupabase,
   processTelegramWebhookUpdate,
   saveTelegramBotSettings,
+  sendAdminTelegramAlert,
   syncTelegramCommandsAndWebhook,
+  syncTelegramConfigToSupabase,
   verifyTelegramWebhookSecretHeader,
 } from './server/telegramBotStore.ts';
+import {
+  clearSystemAlerts,
+  getSystemAlertsSnapshot,
+  markSystemAlertsRead,
+  pushSystemAndTelegramAlert,
+  type SystemAlertCategory,
+} from './server/systemAlertsStore.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -574,6 +586,17 @@ async function startServer() {
     } catch (err) {
       const fallbackHint = providerOrder.length === 1 ? providerOrder[0] : undefined;
       const mapped = mapGeminiError(err, fallbackHint);
+      if (mapped.status >= 500) {
+        void pushSystemAndTelegramAlert({
+          category: 'system_error',
+          severity: 'critical',
+          title: 'AI Chat Error',
+          message: mapped.message,
+          source: '/api/ai/chat',
+          dedupeKey: `ai-chat:${mapped.code}`,
+          dedupeWindowMs: 60_000,
+        });
+      }
       res.write(
         `data: ${JSON.stringify({
           error: mapped.message,
@@ -731,6 +754,17 @@ async function startServer() {
       });
     } catch (err) {
       const mapped = mapGeminiError(err, singleEngineHint);
+      if (mapped.status >= 500) {
+        void pushSystemAndTelegramAlert({
+          category: 'system_error',
+          severity: 'critical',
+          title: `AI Tool Error (${safeSlug})`,
+          message: mapped.message,
+          source: '/api/ai/tool',
+          dedupeKey: `ai-tool:${safeSlug}:${mapped.code}`,
+          dedupeWindowMs: 60_000,
+        });
+      }
       res.status(mapped.status).json({
         error: mapped.message,
         code: mapped.code,
@@ -1788,6 +1822,7 @@ async function startServer() {
   // ---------------------------------------------------------------------------
 
   app.get('/api/telegram/config', async (req, res) => {
+    await hydrateTelegramConfigFromSupabase();
     const auth = await isCallerAuthorizedAdmin(req.headers);
     const snapshot = getSafeTelegramBotSnapshot();
     if (!auth.ok) {
@@ -1797,11 +1832,19 @@ async function startServer() {
         config: {
           ...snapshot.config,
           autoReplies: [],
+          adminAlerts: {
+            ...snapshot.config.adminAlerts,
+            adminChatId: '',
+          },
         },
         tokenConfigured: snapshot.tokenConfigured,
         webhookSecretConfigured: snapshot.webhookSecretConfigured,
+        webhookSecretValid: snapshot.webhookSecretValid,
+        adminChatIdConfigured: snapshot.adminChatIdConfigured,
+        activeAdminChatId: '',
         tokenPreview: null,
         recentLogs: [],
+        recentChats: [],
       });
       return;
     }
@@ -1826,14 +1869,38 @@ async function startServer() {
       string,
       unknown
     >;
-    const saved = saveTelegramBotSettings({
-      config: body.config,
-      botToken: typeof body.botToken === 'string' ? body.botToken : undefined,
-      clearBotToken: body.clearBotToken === true,
-      webhookSecret: typeof body.webhookSecret === 'string' ? body.webhookSecret : undefined,
-      clearWebhookSecret: body.clearWebhookSecret === true,
-    });
-    res.json({ ok: true, canEditServer: true, ...saved });
+    const rawSecret = typeof body.webhookSecret === 'string' ? body.webhookSecret : undefined;
+    if (rawSecret && rawSecret.trim()) {
+      const secretCheck = validateTelegramWebhookSecret(rawSecret);
+      if (!secretCheck.valid) {
+        res.status(400).json({
+          ok: false,
+          code: 'INVALID_WEBHOOK_SECRET',
+          error: secretCheck.reasonKm || secretCheck.reasonEn,
+        });
+        return;
+      }
+    }
+
+    try {
+      const saved = saveTelegramBotSettings({
+        config: body.config,
+        botToken: typeof body.botToken === 'string' ? body.botToken : undefined,
+        clearBotToken: body.clearBotToken === true,
+        webhookSecret: rawSecret,
+        clearWebhookSecret: body.clearWebhookSecret === true,
+      });
+      if (auth.caller.bearerToken) {
+        await syncTelegramConfigToSupabase(saved.config, auth.caller.bearerToken);
+      }
+      res.json({ ok: true, canEditServer: true, ...saved });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        code: 'INVALID_TELEGRAM_CONFIG',
+        error: err instanceof Error ? err.message : 'Unable to save Telegram Bot settings.',
+      });
+    }
   });
 
   app.post('/api/telegram/sync-commands', async (req, res) => {
@@ -1853,6 +1920,181 @@ async function startServer() {
     const webhookUrl = typeof body.webhookUrl === 'string' ? body.webhookUrl.trim() : undefined;
     const syncResult = await syncTelegramCommandsAndWebhook({ webhookUrl });
     res.status(syncResult.ok ? 200 : 400).json(syncResult);
+  });
+
+  app.post('/api/telegram/detect-chat', async (req, res) => {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(auth.status).json({ ok: false, error: auth.error });
+      return;
+    }
+    const result = await detectRecentTelegramChats();
+    res.status(result.ok ? 200 : 400).json(result);
+  });
+
+  app.post('/api/telegram/test-alert', async (req, res) => {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(auth.status).json({ ok: false, error: auth.error });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const overrideChatId = typeof body.chatId === 'string' ? body.chatId.trim() : undefined;
+    const lang = body.lang === 'en' ? 'en' : 'km';
+    const testMsg =
+      lang === 'km'
+        ? '✅ ការតភ្ជាប់ Telegram Alert របស់ EDU ដំណើរការជោគជ័យ! រាល់សមាជិកថ្មី មតិ User និងបញ្ហា System នឹងផ្ញើមកទីនេះដោយស្វ័យប្រវត្តិ។'
+        : '✅ EDU Telegram Admin Alerts are active! New users, feedback, and system issues will arrive here.';
+
+    if (overrideChatId) {
+      const directRes = await sendAdminTelegramAlert({ text: testMsg, chatId: overrideChatId });
+      res.status(directRes.ok ? 200 : 400).json({ ...directRes, recorded: false });
+      return;
+    }
+
+    const pushed = await pushSystemAndTelegramAlert({
+      category: 'user_activity',
+      severity: 'info',
+      title: lang === 'km' ? 'សាកល្បងប្រព័ន្ធ Telegram Alert' : 'Telegram Alert System Test',
+      message: testMsg,
+      source: 'Admin Telegram Studio',
+      bypassCategoryToggle: true,
+    });
+    res.status(pushed.telegramDelivered ? 200 : 400).json({
+      ok: pushed.telegramDelivered,
+      delivered: pushed.telegramDelivered,
+      entry: pushed.entry,
+      error: pushed.telegramDelivered
+        ? undefined
+        : 'សូមបញ្ចូល Bot Token និង Admin Chat ID ឱ្យបានត្រឹមត្រូវជាមុនសិន។',
+    });
+  });
+
+  const publicAlertLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 25 });
+
+  app.post('/api/contact', async (req, res) => {
+    const ip = extractClientIp(req.headers, req.socket.remoteAddress);
+    if (!publicAlertLimiter.check(ip).allowed) {
+      res.status(429).json({ ok: false, error: 'Too many messages. Please wait a moment.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const name = typeof body.name === 'string' ? body.name.trim().slice(0, 100) : '';
+    const email = typeof body.email === 'string' ? body.email.trim().slice(0, 140) : '';
+    const message = typeof body.message === 'string' ? body.message.trim().slice(0, 1200) : '';
+    if (!name || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || message.length < 2) {
+      res.status(400).json({ ok: false, error: 'Please fill in valid name, email, and message.' });
+      return;
+    }
+    const pushed = await pushSystemAndTelegramAlert({
+      category: 'user_feedback',
+      severity: 'info',
+      title: 'សារទំនាក់ទំនង / មតិពីអ្នកប្រើប្រាស់',
+      message,
+      userEmail: email,
+      userName: name,
+      source: 'Contact Form',
+    });
+    res.json({ ok: true, telegramDelivered: pushed.telegramDelivered });
+  });
+
+  app.post('/api/alerts/event', async (req, res) => {
+    const ip = extractClientIp(req.headers, req.socket.remoteAddress);
+    if (!publicAlertLimiter.check(ip).allowed) {
+      res.status(429).json({ ok: false, error: 'Too many events.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const eventType = typeof body.eventType === 'string' ? body.eventType.trim() : '';
+    const caller = await verifyCallerIdentity(req.headers);
+
+    if (eventType === 'signup' || eventType === 'signin') {
+      const rawEmail = typeof body.email === 'string' ? body.email.trim().slice(0, 140) : '';
+      const rawName = typeof body.fullName === 'string' ? body.fullName.trim().slice(0, 100) : '';
+      const provider = typeof body.provider === 'string' ? body.provider.trim().slice(0, 40) : 'Email';
+      if (!rawEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+        res.status(400).json({ ok: false, error: 'Valid email is required.' });
+        return;
+      }
+      if (eventType === 'signin' && !caller.authenticated) {
+        res.status(401).json({ ok: false, error: 'Authentication required.' });
+        return;
+      }
+      const isNew = eventType === 'signup';
+      const pushed = await pushSystemAndTelegramAlert({
+        category: isNew ? 'new_user' : 'user_activity',
+        severity: 'info',
+        title: isNew ? 'មានអ្នកចុះឈ្មោះថ្មី (New Signup)' : 'អ្នកប្រើប្រាស់ចូលប្រើប្រព័ន្ធ (User Login)',
+        message: isNew
+          ? `សមាជិកថ្មីទើបចុះឈ្មោះតាម ${provider}`
+          : `បានចូលប្រើប្រាស់វេទិកា EDU (${provider})`,
+        userEmail: rawEmail,
+        userName: rawName || undefined,
+        source: isNew ? 'Auth Signup' : 'Auth Session',
+        dedupeKey: `${eventType}:${rawEmail.toLowerCase()}`,
+        dedupeWindowMs: isNew ? 24 * 60 * 60_000 : 30 * 60_000,
+      });
+      res.json({ ok: true, recorded: pushed.recorded, telegramDelivered: pushed.telegramDelivered });
+      return;
+    }
+
+    if (eventType === 'system_error') {
+      const title = typeof body.title === 'string' ? body.title.trim().slice(0, 120) : 'Runtime System Error';
+      const message = typeof body.message === 'string' ? body.message.trim().slice(0, 600) : '';
+      const source = typeof body.source === 'string' ? body.source.trim().slice(0, 60) : 'Web Client';
+      if (!message) {
+        res.status(400).json({ ok: false, error: 'message is required.' });
+        return;
+      }
+      const pushed = await pushSystemAndTelegramAlert({
+        category: 'system_error',
+        severity: 'critical',
+        title,
+        message,
+        userEmail: typeof body.email === 'string' ? body.email.trim().slice(0, 140) : undefined,
+        source,
+        dedupeKey: `client-err:${title}:${source}`,
+        dedupeWindowMs: 60_000,
+      });
+      res.json({ ok: true, recorded: pushed.recorded, telegramDelivered: pushed.telegramDelivered });
+      return;
+    }
+
+    res.status(400).json({ ok: false, error: 'Unsupported eventType.' });
+  });
+
+  app.get('/api/admin/system-alerts', async (req, res) => {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(auth.status).json({ ok: false, error: auth.error });
+      return;
+    }
+    const rawCat = typeof req.query.category === 'string' ? req.query.category : 'all';
+    const validCategories = new Set(['all', 'system_error', 'new_user', 'user_feedback', 'user_activity', 'payment']);
+    const category = (validCategories.has(rawCat) ? rawCat : 'all') as SystemAlertCategory | 'all';
+    res.json({ ok: true, ...getSystemAlertsSnapshot({ category }) });
+  });
+
+  app.post('/api/admin/system-alerts/read', async (req, res) => {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(auth.status).json({ ok: false, error: auth.error });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const alertIds = Array.isArray(body.alertIds)
+      ? body.alertIds.filter((id): id is string => typeof id === 'string')
+      : undefined;
+    res.json({ ok: true, ...markSystemAlertsRead(alertIds) });
+  });
+
+  app.post('/api/admin/system-alerts/clear', async (req, res) => {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(auth.status).json({ ok: false, error: auth.error });
+      return;
+    }
+    res.json({ ok: true, ...clearSystemAlerts() });
   });
 
   app.post('/api/telegram/test', async (req, res) => {
@@ -2170,6 +2412,17 @@ async function startServer() {
           : Number(err.status || err.statusCode) || 500;
 
       const isApiRoute = req.originalUrl.startsWith('/api');
+      if (status >= 500) {
+        void pushSystemAndTelegramAlert({
+          category: 'system_error',
+          severity: 'critical',
+          title: `Server 500 Error (${req.method} ${req.originalUrl})`,
+          message: err.message || 'Unhandled server error',
+          source: 'Express Error Middleware',
+          dedupeKey: `srv500:${req.originalUrl}`,
+          dedupeWindowMs: 60_000,
+        });
+      }
       if (isApiRoute || isJsonSyntaxError) {
         res.status(status).json({
           ok: false,

@@ -204,13 +204,13 @@ export default function Navbar() {
       }`}
     >
       <nav className="section flex items-center justify-between gap-1.5 sm:gap-4 h-14 md:h-16">
-        <Link to="/" className="flex items-center gap-1.5 sm:gap-2 font-extrabold whitespace-nowrap shrink-0 min-w-0">
+        <Link to="/" className="flex items-center gap-2 sm:gap-2.5 font-extrabold whitespace-nowrap shrink-0 min-w-0">
           <img
             src="/assets/aistudio/c27be6ea-8cd8-4d42-82c5-7d46549d0957_0d84879e.png"
             alt={isKm ? 'និមិត្តសញ្ញា EDU' : 'EDU Logo'}
-            className="w-7 h-7 sm:w-9 sm:h-9 md:w-10 md:h-10 object-contain shrink-0"
+            className="w-10 h-10 sm:w-10 sm:h-10 md:w-11 md:h-11 object-contain shrink-0"
           />
-          <span className="bg-gradient-to-r from-brand-600 to-accent-600 bg-clip-text text-transparent tracking-tight text-[13px] min-[390px]:text-sm sm:text-lg">
+          <span className="bg-gradient-to-r from-brand-600 to-accent-600 bg-clip-text text-transparent tracking-tight text-sm sm:text-lg">
             EDUCATION
           </span>
         </Link>

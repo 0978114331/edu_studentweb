@@ -209,8 +209,23 @@ export default function LandingPage() {
     navigate(`/courses?q=${encodeURIComponent(trimmed)}`);
   }
 
-  function handleContact(e: React.FormEvent) {
+  async function handleContact(e: React.FormEvent) {
     e.preventDefault();
+    const payload = {
+      name: contactForm.name.trim(),
+      email: contactForm.email.trim(),
+      message: contactForm.message.trim(),
+    };
+    if (!payload.name || !payload.email || !payload.message) return;
+    try {
+      await fetch('/api/contact', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+    } catch {
+      // keep confirmation responsive
+    }
     setSent(true);
     setContactForm({ name: '', email: '', message: '' });
     setTimeout(() => setSent(false), 4000);

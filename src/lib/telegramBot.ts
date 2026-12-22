@@ -21,6 +21,15 @@ export interface TelegramAutoReplyRule {
   attachMainMenu: boolean;
 }
 
+export interface TelegramAdminAlertsConfig {
+  enabled: boolean;
+  adminChatId: string;
+  notifyOnNewUser: boolean;
+  notifyOnFeedback: boolean;
+  notifyOnSystemError: boolean;
+  notifyOnUserActivity: boolean;
+}
+
 export interface TelegramBotConfig {
   enabled: boolean;
   botName: string;
@@ -33,6 +42,7 @@ export interface TelegramBotConfig {
   menuColumns: 1 | 2;
   menuButtons: TelegramMenuButton[];
   autoReplies: TelegramAutoReplyRule[];
+  adminAlerts: TelegramAdminAlertsConfig;
   updatedAt: string;
 }
 
@@ -178,8 +188,54 @@ export const DEFAULT_TELEGRAM_BOT_CONFIG: TelegramBotConfig = {
       attachMainMenu: true,
     },
   ],
+  adminAlerts: {
+    enabled: true,
+    adminChatId: '',
+    notifyOnNewUser: true,
+    notifyOnFeedback: true,
+    notifyOnSystemError: true,
+    notifyOnUserActivity: true,
+  },
   updatedAt: '2026-12-21T00:00:00.000Z',
 };
+
+const TELEGRAM_WEBHOOK_SECRET_RE = /^[A-Za-z0-9_-]{1,256}$/;
+
+export function validateTelegramWebhookSecret(secret: unknown): {
+  valid: boolean;
+  normalized: string;
+  reasonKm?: string;
+  reasonEn?: string;
+} {
+  if (typeof secret !== 'string') {
+    return { valid: true, normalized: '' };
+  }
+  const clean = secret.trim();
+  if (!clean) {
+    return { valid: true, normalized: '' };
+  }
+  if (!TELEGRAM_WEBHOOK_SECRET_RE.test(clean)) {
+    return {
+      valid: false,
+      normalized: clean,
+      reasonKm:
+        'Webhook Secret អាចប្រើបានតែអក្សរ A-Z, a-z, 0-9, _ និង - ប៉ុណ្ណោះ (ហាមមានដកឃ្លា ឬសញ្ញា :)។ ប្រសិនបើជា Chat ID សូមបញ្ចូលក្នុងប្រអប់ Admin Chat ID វិញ ឬទុក Webhook Secret ទទេ។',
+      reasonEn:
+        'Webhook Secret may only contain A-Z, a-z, 0-9, _ and - (no spaces or colons). Put Chat IDs in Admin Alert Chat ID instead, or leave Webhook Secret blank.',
+    };
+  }
+  return { valid: true, normalized: clean };
+}
+
+export function normalizeTelegramAdminChatId(value: unknown): string {
+  if (typeof value !== 'string' && typeof value !== 'number') return '';
+  let raw = String(value).trim();
+  if (!raw) return '';
+  raw = raw.replace(/^(?:chat_?id|user_?id|id)\s*[:=]\s*/i, '').trim();
+  if (/^-?\d{4,20}$/.test(raw)) return raw;
+  if (/^@[a-zA-Z0-9_]{3,64}$/.test(raw)) return raw;
+  return raw.replace(/\s+/g, '').slice(0, 64);
+}
 
 function sanitizeString(value: unknown, fallback: string, maxLen: number): string {
   if (typeof value !== 'string') return fallback;
@@ -258,6 +314,11 @@ export function normalizeTelegramBotConfig(input: unknown): TelegramBotConfig {
       };
     });
 
+  const rawAlerts =
+    raw.adminAlerts && typeof raw.adminAlerts === 'object'
+      ? (raw.adminAlerts as Record<string, unknown>)
+      : {};
+
   return {
     enabled: raw.enabled !== false,
     botName: sanitizeString(raw.botName, defaults.botName, 60),
@@ -273,6 +334,14 @@ export function normalizeTelegramBotConfig(input: unknown): TelegramBotConfig {
     menuColumns: raw.menuColumns === 1 ? 1 : 2,
     menuButtons: menuButtons.length > 0 ? menuButtons : defaults.menuButtons,
     autoReplies,
+    adminAlerts: {
+      enabled: rawAlerts.enabled !== false,
+      adminChatId: normalizeTelegramAdminChatId(rawAlerts.adminChatId),
+      notifyOnNewUser: rawAlerts.notifyOnNewUser !== false,
+      notifyOnFeedback: rawAlerts.notifyOnFeedback !== false,
+      notifyOnSystemError: rawAlerts.notifyOnSystemError !== false,
+      notifyOnUserActivity: rawAlerts.notifyOnUserActivity !== false,
+    },
     updatedAt:
       typeof raw.updatedAt === 'string' && raw.updatedAt.trim()
         ? raw.updatedAt.trim()

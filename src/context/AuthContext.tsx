@@ -51,6 +51,41 @@ function buildFallbackProfile(user: User): Profile {
   };
 }
 
+function notifyUserAuthAlert(params: {
+  eventType: 'signup' | 'signin';
+  email?: string | null;
+  fullName?: string | null;
+  provider?: string;
+  accessToken?: string | null;
+  userId?: string | null;
+}): void {
+  const email = typeof params.email === 'string' ? params.email.trim() : '';
+  if (!email) return;
+  if (typeof window !== 'undefined' && params.eventType === 'signin' && params.userId) {
+    const key = `edu-auth-alerted-${params.userId}`;
+    try {
+      if (window.sessionStorage.getItem(key)) return;
+      window.sessionStorage.setItem(key, '1');
+    } catch {
+      // ignore storage errors
+    }
+  }
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (params.accessToken) {
+    headers.Authorization = `Bearer ${params.accessToken}`;
+  }
+  void fetch('/api/alerts/event', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      eventType: params.eventType,
+      email,
+      fullName: params.fullName || undefined,
+      provider: params.provider || 'Email',
+    }),
+  }).catch(() => undefined);
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
@@ -100,6 +135,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       setSession(newSession);
       if (newSession?.user) {
+        if (event === 'SIGNED_IN') {
+          const meta = (newSession.user.user_metadata as Record<string, unknown> | undefined) ?? {};
+          const appMeta = (newSession.user.app_metadata as Record<string, unknown> | undefined) ?? {};
+          notifyUserAuthAlert({
+            eventType: 'signin',
+            email: newSession.user.email,
+            fullName:
+              typeof meta.full_name === 'string'
+                ? meta.full_name
+                : typeof meta.name === 'string'
+                  ? meta.name
+                  : null,
+            provider: typeof appMeta.provider === 'string' ? appMeta.provider : 'Email',
+            accessToken: newSession.access_token,
+            userId: newSession.user.id,
+          });
+        }
         setProfile((prev) => (prev?.id === newSession.user.id ? prev : buildFallbackProfile(newSession.user)));
         loadProfile(newSession.user).finally(() => {
           if (active) setLoading(false);
@@ -135,6 +187,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       password,
       options: { data: { full_name: fullName.trim() } },
     });
+    if (!error) {
+      notifyUserAuthAlert({
+        eventType: 'signup',
+        email,
+        fullName: fullName.trim(),
+        provider: 'Email',
+      });
+    }
     return { error: error?.message ?? null };
   }, []);
 

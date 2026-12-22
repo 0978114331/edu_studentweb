@@ -1060,7 +1060,7 @@ export default function DashboardPage() {
               <img
                 src="/assets/aistudio/c27be6ea-8cd8-4d42-82c5-7d46549d0957_0d84879e.png"
                 alt={dict.brand}
-                className="h-7 w-7 sm:h-8 sm:w-8 shrink-0 object-contain"
+                className="h-9 w-9 sm:h-10 sm:w-10 shrink-0 object-contain"
               />
               <span className="text-sm sm:text-base font-extrabold tracking-tight text-slate-900 dark:text-white">
                 {dict.brand}
@@ -1124,7 +1124,7 @@ export default function DashboardPage() {
                   <img
                     src="/assets/aistudio/c27be6ea-8cd8-4d42-82c5-7d46549d0957_0d84879e.png"
                     alt={dict.brand}
-                    className="h-7 w-7 object-contain"
+                    className="h-9 w-9 object-contain"
                   />
                   <span className="font-extrabold text-slate-900 dark:text-white">{dict.brand}</span>
                 </div>
