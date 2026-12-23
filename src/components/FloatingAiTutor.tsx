@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Bot } from 'lucide-react';
+import { Send } from 'lucide-react';
 import { useLang } from '@/context/LanguageContext';
 
 interface FloatingPos {
@@ -9,15 +9,22 @@ interface FloatingPos {
 }
 
 const STORAGE_KEY = 'edu_floating_tutor_pos_v1';
-const BTN_W = 122;
+const BTN_W_DESKTOP = 148;
+const BTN_W_MOBILE = 48;
 const BTN_H = 48;
+
+function getBtnWidth(): number {
+  if (typeof window === 'undefined') return BTN_W_DESKTOP;
+  return window.innerWidth < 768 ? BTN_W_MOBILE : BTN_W_DESKTOP;
+}
 
 function clampPosition(x: number, y: number): FloatingPos {
   if (typeof window === 'undefined') return { x: 240, y: 680 };
-  const minX = 8;
-  const maxX = Math.max(minX, window.innerWidth - BTN_W - 8);
+  const btnW = getBtnWidth();
+  const minX = 10;
+  const maxX = Math.max(minX, window.innerWidth - btnW - 10);
   const minY = 64;
-  const bottomReserve = window.innerWidth < 768 ? 80 : 20;
+  const bottomReserve = window.innerWidth < 768 ? 82 : 20;
   const maxY = Math.max(minY, window.innerHeight - BTN_H - bottomReserve);
   return {
     x: Math.min(Math.max(x, minX), maxX),
@@ -27,6 +34,7 @@ function clampPosition(x: number, y: number): FloatingPos {
 
 function loadInitialPosition(): FloatingPos {
   if (typeof window === 'undefined') return { x: 240, y: 680 };
+  const btnW = getBtnWidth();
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (raw) {
@@ -39,7 +47,7 @@ function loadInitialPosition(): FloatingPos {
     // ignore invalid storage
   }
   const bottomReserve = window.innerWidth < 768 ? 84 : 24;
-  return clampPosition(window.innerWidth - BTN_W - 14, window.innerHeight - BTN_H - bottomReserve);
+  return clampPosition(window.innerWidth - btnW - 14, window.innerHeight - BTN_H - bottomReserve);
 }
 
 export default function FloatingAiTutor() {
@@ -75,8 +83,8 @@ export default function FloatingAiTutor() {
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  // Hide inside full-screen AI chat workspaces so the composer remains unobstructed
-  if (pathname === '/assistant' || pathname.startsWith('/tools/')) {
+  // Hide inside full-screen AI chat workspaces and Telegram Bot page
+  if (pathname === '/assistant' || pathname.startsWith('/tools/') || pathname.startsWith('/telegram-bot')) {
     return null;
   }
 
@@ -129,15 +137,15 @@ export default function FloatingAiTutor() {
       return;
     }
 
-    navigate('/assistant');
+    navigate('/telegram-bot');
   }
 
   return (
     <button
       type="button"
-      data-testid="floating-ai-tutor"
-      aria-label={isKm ? 'បើក AI Tutor (អាចចាប់រំកិលបាន)' : 'Open AI Tutor (draggable)'}
-      title={isKm ? 'ចុចដើម្បីបើក AI Tutor ឬចាប់រំកិលទីតាំង' : 'Click to open AI Tutor or drag to move'}
+      data-testid="floating-telegram-bot"
+      aria-label={isKm ? 'បើកសេវាកម្ម Telegram Bot (អាចចាប់រំកិលបាន)' : 'Open Telegram Bot service (draggable)'}
+      title={isKm ? 'ចុចដើម្បីបើកសេវាកម្ម Telegram Bot ឬចាប់រំកិលទីតាំង' : 'Click to open Telegram Bot service or drag to move'}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
@@ -150,15 +158,15 @@ export default function FloatingAiTutor() {
         top: `${pos.y}px`,
         touchAction: 'none',
       }}
-      className={`fixed z-50 h-12 px-3.5 rounded-full bg-gradient-to-r from-brand-600 to-accent-600 text-white shadow-xl shadow-brand-600/35 border border-white/25 flex items-center gap-2 select-none ${
+      className={`fixed z-50 h-12 w-12 md:w-auto md:px-3.5 rounded-full bg-gradient-to-r from-[#0088cc] to-[#229ED9] text-white shadow-xl shadow-[#0088cc]/35 border border-white/25 flex items-center justify-center md:gap-2 select-none ${
         dragging ? 'scale-105 cursor-grabbing opacity-95' : 'hover:scale-105 cursor-grab transition-transform duration-150'
       }`}
     >
       <span className="w-7 h-7 rounded-full bg-white/20 grid place-items-center shrink-0">
-        <Bot className="w-4 h-4 text-white" />
+        <Send className="w-4 h-4 text-white" />
       </span>
-      <span className="text-xs font-extrabold tracking-tight whitespace-nowrap">
-        AI Tutor
+      <span className="hidden md:inline text-xs font-extrabold tracking-tight whitespace-nowrap">
+        Telegram Bot
       </span>
     </button>
   );

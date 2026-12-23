@@ -1,5 +1,71 @@
 [
   {
+    "id": "sys_1798053635847_rbj04",
+    "category": "security_alert",
+    "severity": "critical",
+    "title": "ការសាកល្បងវាយប្រហារផ្ទួនៗ (5x HTTP 403)",
+    "message": "HTTP 403 burst · IP: 198.51.100.2 · Path: /api/admin/stats",
+    "source": "Security Auth Guard",
+    "createdAt": "2026-12-23T19:20:35.847Z",
+    "read": false,
+    "telegramDelivered": false
+  },
+  {
+    "id": "sys_1798053635845_8q7hj",
+    "category": "security_alert",
+    "severity": "critical",
+    "title": "សង្ស័យការលួចចូល / Invalid Secret (/api/telegram/webhook)",
+    "message": "Invalid Telegram secret · IP: 198.51.100.1 · Path: /api/telegram/webhook",
+    "source": "Security Auth Guard",
+    "createdAt": "2026-12-23T19:20:35.845Z",
+    "read": false,
+    "telegramDelivered": false
+  },
+  {
+    "id": "sys_1798052499239_ys1zf",
+    "category": "security_alert",
+    "severity": "critical",
+    "title": "ការសាកល្បងវាយប្រហារផ្ទួនៗ (5x HTTP 403)",
+    "message": "HTTP 403 burst · IP: 198.51.100.2 · Path: /api/admin/stats",
+    "source": "Security Auth Guard",
+    "createdAt": "2026-12-23T19:01:39.239Z",
+    "read": false,
+    "telegramDelivered": false
+  },
+  {
+    "id": "sys_1798052499234_6jbls",
+    "category": "security_alert",
+    "severity": "critical",
+    "title": "សង្ស័យការលួចចូល / Invalid Secret (/api/telegram/webhook)",
+    "message": "Invalid Telegram secret · IP: 198.51.100.1 · Path: /api/telegram/webhook",
+    "source": "Security Auth Guard",
+    "createdAt": "2026-12-23T19:01:39.234Z",
+    "read": false,
+    "telegramDelivered": false
+  },
+  {
+    "id": "sys_1798051835954_rawkh",
+    "category": "security_alert",
+    "severity": "critical",
+    "title": "ការសាកល្បងវាយប្រហារផ្ទួនៗ (5x HTTP 403)",
+    "message": "HTTP 403 burst · IP: 198.51.100.2 · Path: /api/admin/stats",
+    "source": "Security Auth Guard",
+    "createdAt": "2026-12-23T18:50:35.954Z",
+    "read": false,
+    "telegramDelivered": false
+  },
+  {
+    "id": "sys_1798051835951_nb4a7",
+    "category": "security_alert",
+    "severity": "critical",
+    "title": "សង្ស័យការលួចចូល / Invalid Secret (/api/telegram/webhook)",
+    "message": "Invalid Telegram secret · IP: 198.51.100.1 · Path: /api/telegram/webhook",
+    "source": "Security Auth Guard",
+    "createdAt": "2026-12-23T18:50:35.951Z",
+    "read": false,
+    "telegramDelivered": false
+  },
+  {
     "id": "sys_1798029682047_ytqyi",
     "category": "security_alert",
     "severity": "critical",

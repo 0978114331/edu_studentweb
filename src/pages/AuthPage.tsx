@@ -3,9 +3,11 @@ import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
   ArrowRight,
-  CheckCircle2,
+  BookOpen,
+  Bot,
   Eye,
   EyeOff,
+  Layers,
   Loader2,
   Lock,
   Mail,
@@ -233,62 +235,24 @@ export default function AuthPage({ mode }: AuthShellProps) {
   }
 
   return (
-    <div className="pt-20 pb-24 lg:pb-12 min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 bg-[radial-gradient(ellipse_at_top_left,rgba(36,117,245,0.09),transparent_55%),radial-gradient(ellipse_at_bottom_right,rgba(13,148,136,0.07),transparent_50%)] dark:bg-[radial-gradient(ellipse_at_top_left,rgba(36,117,245,0.16),transparent_55%),radial-gradient(ellipse_at_bottom_right,rgba(13,148,136,0.12),transparent_50%)]">
+    <div className="pt-20 pb-24 lg:pb-12 min-h-screen flex items-center justify-center bg-[#F4F6FA] dark:bg-slate-950">
       <div className="w-full max-w-5xl mx-auto px-4 sm:px-6 py-4 sm:py-6">
-        <div className="grid grid-cols-1 lg:grid-cols-12 rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl shadow-slate-900/5 dark:shadow-black/25 overflow-hidden">
-          {/* Left: High-Contrast Royal EDU Brand Showcase */}
-          <div className="hidden lg:flex lg:col-span-5 flex-col justify-between p-9 xl:p-10 bg-gradient-to-br from-[#1b5de0] via-[#2475f5] to-[#0d9488] text-white relative overflow-hidden">
-            <div className="relative z-10">
-              <Link to="/" className="inline-flex items-center gap-3 font-extrabold text-xl mb-8 w-fit">
-                <span className="w-11 h-11 rounded-2xl bg-white/15 border border-white/25 grid place-items-center backdrop-blur-sm shadow-sm">
-                  <img
-                    src="/assets/aistudio/c27be6ea-8cd8-4d42-82c5-7d46549d0957_0d84879e.png"
-                    alt={isKm ? 'និមិត្តសញ្ញា EDUCATION' : 'EDUCATION Logo'}
-                    className="w-7 h-7 object-contain"
-                  />
-                </span>
-                <span className="tracking-tight text-white">EDUCATION</span>
-              </Link>
-              <h2 className="text-3xl font-extrabold leading-tight tracking-tight text-white text-balance">
-                {isSignup ? t('auth.signup.welcome') : t('auth.login.welcome')}
-              </h2>
-              <p className="text-sm text-blue-50/90 mt-3 leading-relaxed">
-                {t('hero.subtitle')}
-              </p>
-            </div>
-
-            <ul className="relative z-10 mt-8 space-y-3 pt-6 border-t border-white/20">
-              {[
-                t('stats.tools'),
-                t('feature.resources.title'),
-                t('dashboard.title'),
-                t('feature.secure.title'),
-              ].map((f) => (
-                <li key={f} className="flex items-center gap-2.5 text-sm font-medium text-white/95">
-                  <CheckCircle2 className="w-4 h-4 text-teal-200 shrink-0" />
-                  <span>{f}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-
-          {/* Right: Crisp Auth Form Surface */}
-          <div className="lg:col-span-7 p-6 sm:p-8 lg:p-10 bg-white dark:bg-slate-900">
-            <div className="w-full max-w-[420px] mx-auto">
-              {/* Compact Mobile Brand Header */}
-              <div className="lg:hidden flex items-center justify-between pb-4 mb-4 border-b border-slate-100 dark:border-slate-800">
+        <div className="grid grid-cols-1 lg:grid-cols-12 rounded-3xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-[0_8px_30px_rgba(15,23,42,0.06)] dark:shadow-black/30 overflow-hidden">
+          {/* Left: Crisp White Auth Form Surface */}
+          <div className="lg:col-span-6 p-6 sm:p-8 lg:p-10 bg-white dark:bg-slate-900 flex flex-col justify-center">
+            <div className="w-full max-w-[400px] mx-auto">
+              {/* Brand Header */}
+              <div className="flex items-center justify-between pb-5 mb-5 border-b border-slate-100 dark:border-slate-800 lg:border-0 lg:pb-2 lg:mb-4">
                 <Link to="/" className="inline-flex items-center gap-2 font-extrabold text-lg">
                   <img
                     src="/assets/aistudio/c27be6ea-8cd8-4d42-82c5-7d46549d0957_0d84879e.png"
-                    alt={isKm ? 'និមិត្តសញ្ញា EDUCATION' : 'EDUCATION Logo'}
+                    alt={isKm ? 'និមិត្តសញ្ញា EDU' : 'EDU Logo'}
                     className="w-8 h-8 object-contain"
                   />
-                  <span className="bg-gradient-to-r from-brand-600 to-accent-600 bg-clip-text text-transparent">
-                    EDUCATION
-                  </span>
+                  <span className="text-brand-600 dark:text-brand-400 tracking-tight">EDU</span>
                 </Link>
-                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  {isKm ? 'គណនីសិក្សា' : 'Student Account'}
+                <span className="text-xs font-semibold text-brand-600 dark:text-brand-400">
+                  {isKm ? 'គណនី' : 'Account'}
                 </span>
               </div>
 
@@ -438,8 +402,8 @@ export default function AuthPage({ mode }: AuthShellProps) {
                     onClick={() => switchAuthTab('login')}
                     className={`min-h-[40px] rounded-lg px-3 py-1.5 text-xs sm:text-sm font-semibold whitespace-nowrap transition ${
                       !isSignup
-                        ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                        ? 'bg-brand-600 text-white shadow-sm'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
                     {t('auth.signIn')}
@@ -452,8 +416,8 @@ export default function AuthPage({ mode }: AuthShellProps) {
                     onClick={() => switchAuthTab('signup')}
                     className={`min-h-[40px] rounded-lg px-3 py-1.5 text-xs sm:text-sm font-semibold whitespace-nowrap transition ${
                       isSignup
-                        ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                        ? 'bg-brand-600 text-white shadow-sm'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
                     {t('auth.createAccount')}
@@ -594,6 +558,58 @@ export default function AuthPage({ mode }: AuthShellProps) {
                 </div>
               </>
             )}
+            </div>
+          </div>
+
+          {/* Right: Solid EDU Blue Showcase Panel (GoAgri-inspired) */}
+          <div className="hidden lg:flex lg:col-span-6 flex-col justify-between p-9 xl:p-11 bg-brand-600 dark:bg-brand-700 text-white relative overflow-hidden">
+            <div className="relative z-10 flex items-center justify-between gap-3">
+              <div className="inline-flex items-center gap-2 text-sm font-extrabold tracking-tight text-white">
+                <span className="w-8 h-8 rounded-xl bg-white/15 grid place-items-center">
+                  <BookOpen className="w-4 h-4 text-white" />
+                </span>
+                <span>EDU Platform</span>
+              </div>
+              <span className="text-xs font-semibold text-blue-100 tabular-nums">24/7 AI</span>
+            </div>
+
+            <div className="relative z-10 my-8 rounded-3xl bg-white text-slate-900 p-5 shadow-[0_20px_50px_rgba(15,23,42,0.22)]">
+              <div className="rounded-2xl overflow-hidden bg-brand-50 aspect-[16/9]">
+                <img
+                  src="/assets/aistudio/image_f1d7f28c.png"
+                  alt={isKm ? 'បច្ចេកវិទ្យាអប់រំ EDU Technology' : 'EDU Technology Innovation'}
+                  className="w-full h-full object-cover"
+                />
+              </div>
+              <div className="mt-4 grid grid-cols-3 gap-2.5">
+                <div className="rounded-2xl bg-brand-600 text-white p-3">
+                  <Layers className="w-4 h-4 text-blue-100 mb-1.5" />
+                  <div className="text-xl font-extrabold tabular-nums leading-none">19+</div>
+                  <div className="text-[11px] font-medium text-blue-100 mt-1">
+                    {isKm ? 'ឧបករណ៍ AI' : 'AI Tools'}
+                  </div>
+                </div>
+                <div className="rounded-2xl bg-[#F4F6FA] p-3">
+                  <Bot className="w-4 h-4 text-brand-600 mb-1.5" />
+                  <div className="text-xl font-extrabold tabular-nums text-slate-900 leading-none">24/7</div>
+                  <div className="text-[11px] font-medium text-slate-500 mt-1">
+                    {isKm ? 'AI ជំនួយ' : 'AI Tutor'}
+                  </div>
+                </div>
+                <div className="rounded-2xl bg-[#F4F6FA] p-3">
+                  <BookOpen className="w-4 h-4 text-sky-600 mb-1.5" />
+                  <div className="text-xl font-extrabold tabular-nums text-slate-900 leading-none">KHQR</div>
+                  <div className="text-[11px] font-medium text-slate-500 mt-1">
+                    {isKm ? 'ទូទាត់លឿន' : 'Fast Pay'}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="relative z-10">
+              <h2 className="text-2xl xl:text-3xl font-extrabold leading-tight tracking-tight text-white text-balance">
+                {isSignup ? t('auth.signup.welcome') : t('auth.login.welcome')}
+              </h2>
             </div>
           </div>
         </div>

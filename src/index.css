@@ -24,7 +24,7 @@
     touch-action: pan-x pan-y;
   }
   body {
-    @apply antialiased bg-white text-slate-900 dark:bg-slate-950 dark:text-slate-100;
+    @apply antialiased bg-[#F4F6FA] text-slate-900 dark:bg-slate-950 dark:text-slate-100;
   }
   .pwa-safe-top {
     padding-top: var(--edu-safe-top);
@@ -96,25 +96,28 @@
     @apply bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-slate-200/80 dark:border-slate-800;
   }
   .card {
-    @apply bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl shadow-soft transition-all duration-300 hover:shadow-glass;
+    @apply bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl shadow-[0_1px_3px_rgba(15,23,42,0.04)] transition-all duration-200 hover:border-brand-300/80 hover:shadow-[0_8px_24px_rgba(37,99,235,0.08)] dark:hover:border-brand-700/70;
   }
   .edu-desktop-lift {
-    @apply sm:transition-all sm:duration-300 sm:ease-out sm:hover:-translate-y-1 sm:hover:shadow-glass;
+    @apply sm:transition-all sm:duration-200 sm:ease-out sm:hover:-translate-y-0.5 sm:hover:shadow-[0_10px_28px_rgba(37,99,235,0.1)];
   }
   .btn {
-    @apply inline-flex items-center justify-center gap-2 rounded-xl px-5 py-2.5 min-h-[42px] text-sm font-semibold whitespace-nowrap shrink-0 transition-all duration-200 active:scale-[0.98] focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 disabled:opacity-60 disabled:pointer-events-none;
+    @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2 min-h-[40px] text-sm font-semibold whitespace-nowrap shrink-0 transition-all duration-150 active:scale-[0.98] focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/60 focus-visible:ring-offset-1 disabled:opacity-60 disabled:pointer-events-none;
   }
   .btn-primary {
-    @apply btn bg-brand-600 text-white hover:bg-brand-700 sm:hover:-translate-y-0.5 shadow-sm shadow-brand-600/20 hover:shadow-md hover:shadow-brand-600/25;
+    @apply btn bg-brand-600 text-white hover:bg-brand-700 shadow-sm shadow-brand-600/25 hover:shadow-md hover:shadow-brand-600/30;
   }
   .btn-accent {
-    @apply btn bg-accent-600 text-white hover:bg-accent-700 sm:hover:-translate-y-0.5 shadow-sm shadow-accent-600/20;
+    @apply btn bg-sky-600 text-white hover:bg-sky-700 shadow-sm shadow-sky-600/20;
+  }
+  .btn-dark {
+    @apply btn bg-slate-900 text-white hover:bg-slate-800 dark:bg-brand-500 dark:text-white dark:hover:bg-brand-400 shadow-sm;
   }
   .btn-ghost {
-    @apply btn text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800;
+    @apply btn text-slate-700 hover:bg-brand-50 hover:text-brand-700 dark:text-slate-200 dark:hover:bg-slate-800;
   }
   .btn-outline {
-    @apply btn border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800;
+    @apply btn border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 hover:border-brand-300 hover:bg-brand-50/50 hover:text-brand-700 dark:hover:border-brand-700 dark:hover:bg-slate-800;
   }
   .input {
     @apply w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-2.5 min-h-[44px] text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-brand-500 focus:border-transparent transition;
@@ -232,6 +235,73 @@ html {
 
 .animate-edu-popover {
   animation: eduPopoverEnter 0.24s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes eduAlertSlideIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -18px, 0) scale(0.95);
+  }
+  70% {
+    opacity: 1;
+    transform: translate3d(0, 2px, 0) scale(1.01);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.animate-edu-alert-in {
+  animation: eduAlertSlideIn 0.32s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes eduBellRing {
+  0%, 100% {
+    transform: rotate(0deg);
+  }
+  12% {
+    transform: rotate(16deg);
+  }
+  24% {
+    transform: rotate(-14deg);
+  }
+  36% {
+    transform: rotate(10deg);
+  }
+  48% {
+    transform: rotate(-8deg);
+  }
+  60% {
+    transform: rotate(4deg);
+  }
+  72% {
+    transform: rotate(0deg);
+  }
+}
+
+.animate-edu-bell-ring {
+  transform-origin: 50% 10%;
+  animation: eduBellRing 1.4s ease-in-out infinite;
+}
+
+@keyframes eduSuccessPop {
+  0% {
+    opacity: 0;
+    transform: scale(0.5);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.12);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.animate-edu-success-pop {
+  animation: eduSuccessPop 0.38s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 @keyframes eduFlagWave {

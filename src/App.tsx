@@ -12,6 +12,7 @@ import BottomNav from '@/components/BottomNav';
 import FloatingAiTutor from '@/components/FloatingAiTutor';
 import PullToRefresh from '@/components/PullToRefresh';
 import { PWAConnectivityAndUpdate } from '@/components/PWAControls';
+import { UserPaymentAlertWatcher } from '@/components/PaymentAlertCenter';
 import { sanitizeInternalRedirect } from '@/lib/pricingConfig';
 import LandingPage from '@/pages/LandingPage';
 import CoursesPage from '@/pages/CoursesPage';
@@ -120,6 +121,7 @@ function AppShell() {
       {!hideGlobalNavbar && !isTelegramRoute && <FloatingAiTutor />}
       <BottomNav />
       <PWAConnectivityAndUpdate />
+      <UserPaymentAlertWatcher />
     </div>
   );
 }

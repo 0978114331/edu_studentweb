@@ -17,6 +17,7 @@ import {
   GraduationCap,
   Home,
   Image as ImageIcon,
+  ImagePlus,
   Loader2,
   Lock,
   LogOut,
@@ -28,10 +29,12 @@ import {
   Shield,
   Star,
   Sun,
+  TrendingUp,
   Type,
   User,
   Wallet,
   X,
+  Zap,
   type LucideIcon,
 } from 'lucide-react';
 import type { AITool, Purchase } from '@/lib/supabase';
@@ -938,9 +941,9 @@ export default function DashboardPage() {
         {
           id: 'analytics',
           to: '/analytics',
-          label: isKm ? 'វិភាគទិន្នន័យ (Analysis)' : 'Analytics',
+          label: isKm ? 'វិភាគ' : 'Analytics',
           icon: BarChart3,
-          iconClassName: 'text-[#0088FF]',
+          iconClassName: 'text-brand-600 dark:text-brand-400',
         },
         { id: 'topup', tab: 'topup', label: dict.nav.topup, icon: CreditCard },
       ],
@@ -985,10 +988,10 @@ export default function DashboardPage() {
                       to={item.to}
                       data-testid={item.id === 'telegram-bot' ? 'dashboard-sidebar-telegram-btn' : undefined}
                       onClick={() => setMobileDrawerOpen(false)}
-                      className="group flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-[13px] font-medium text-slate-700 transition-all duration-150 ease-out hover:translate-x-1 hover:bg-white hover:text-[#0066CC] hover:shadow-sm active:scale-[0.98] dark:text-slate-300 dark:hover:bg-[#263246] dark:hover:text-white"
+                      className="group flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-[13px] font-medium text-slate-700 transition-all duration-150 ease-out hover:bg-brand-50 hover:text-brand-700 active:scale-[0.98] dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
                     >
                       <Icon
-                        className={`h-4 w-4 shrink-0 transition-transform duration-150 group-hover:scale-110 ${item.iconClassName ?? 'text-[#0088FF]'}`}
+                        className={`h-4 w-4 shrink-0 transition-transform duration-150 group-hover:scale-110 ${item.iconClassName ?? 'text-brand-600 dark:text-brand-400'}`}
                       />
                       <span className="truncate">{item.label}</span>
                     </Link>
@@ -1002,25 +1005,20 @@ export default function DashboardPage() {
                     type="button"
                     onClick={() => setActiveTab(targetTab)}
                     aria-current={active ? 'page' : undefined}
-                    className={`group flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-[13px] font-medium transition-all duration-150 ease-out active:scale-[0.98] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0088FF]/40 ${
+                    className={`group flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-[13px] font-semibold transition-all duration-150 ease-out active:scale-[0.98] focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/40 ${
                       active
-                        ? 'bg-white text-[#0066CC] font-semibold shadow-sm ring-1 ring-slate-200/80 dark:bg-[#273549] dark:text-white dark:ring-[#3B82F6]/35'
-                        : 'text-slate-700 hover:translate-x-1 hover:bg-white/90 hover:text-slate-950 hover:shadow-sm dark:text-slate-300 dark:hover:bg-[#263246] dark:hover:text-white'
+                        ? 'bg-brand-600 text-white shadow-sm shadow-brand-600/20'
+                        : 'text-slate-700 hover:bg-brand-50 hover:text-brand-700 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white'
                     }`}
                   >
-                    <span className="flex min-w-0 items-center gap-2.5">
-                      <Icon
-                        className={`h-4 w-4 shrink-0 transition-transform duration-150 group-hover:scale-110 ${
-                          active
-                            ? 'text-[#0088FF] dark:text-sky-400'
-                            : 'text-slate-500 group-hover:text-[#0088FF] dark:text-slate-400 dark:group-hover:text-sky-300'
-                        }`}
-                      />
-                      <span className="truncate">{item.label}</span>
-                    </span>
-                    {active && (
-                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#0088FF] dark:bg-sky-400" />
-                    )}
+                    <Icon
+                      className={`h-4 w-4 shrink-0 transition-transform duration-150 group-hover:scale-110 ${
+                        active
+                          ? 'text-white'
+                          : 'text-slate-500 group-hover:text-brand-600 dark:text-slate-400 dark:group-hover:text-brand-400'
+                      }`}
+                    />
+                    <span className="truncate">{item.label}</span>
                   </button>
                 );
               })}
@@ -1029,14 +1027,14 @@ export default function DashboardPage() {
         ))}
       </nav>
 
-      <div className="mt-auto space-y-1 border-t border-slate-200/90 px-3 py-4 dark:border-slate-800/80">
+      <div className="mt-auto space-y-1 border-t border-slate-200/80 px-3 py-4 dark:border-slate-800">
         {isTeacher && (
           <Link
             to="/teacher"
             onClick={() => setMobileDrawerOpen(false)}
-            className="group flex items-center gap-2.5 rounded-xl px-3 py-2 text-[13px] font-medium text-slate-700 transition-all duration-150 hover:translate-x-1 hover:bg-white hover:text-slate-950 hover:shadow-sm active:scale-[0.98] dark:text-slate-300 dark:hover:bg-[#263246] dark:hover:text-white"
+            className="group flex items-center gap-2.5 rounded-xl px-3 py-2 text-[13px] font-medium text-slate-700 transition-all duration-150 hover:bg-brand-50 hover:text-brand-700 active:scale-[0.98] dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
           >
-            <GraduationCap className="h-4 w-4 shrink-0 text-brand-500 transition-transform duration-150 group-hover:scale-110" />
+            <GraduationCap className="h-4 w-4 shrink-0 text-brand-600 dark:text-brand-400 transition-transform duration-150 group-hover:scale-110" />
             <span className="truncate">{dict.nav.teacherPortal}</span>
           </Link>
         )}
@@ -1044,9 +1042,9 @@ export default function DashboardPage() {
           <Link
             to="/admin"
             onClick={() => setMobileDrawerOpen(false)}
-            className="group flex items-center gap-2.5 rounded-xl px-3 py-2 text-[13px] font-medium text-slate-700 transition-all duration-150 hover:translate-x-1 hover:bg-white hover:text-slate-950 hover:shadow-sm active:scale-[0.98] dark:text-slate-300 dark:hover:bg-[#263246] dark:hover:text-white"
+            className="group flex items-center gap-2.5 rounded-xl px-3 py-2 text-[13px] font-medium text-slate-700 transition-all duration-150 hover:bg-brand-50 hover:text-brand-700 active:scale-[0.98] dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
           >
-            <Shield className="h-4 w-4 shrink-0 text-emerald-500 transition-transform duration-150 group-hover:scale-110" />
+            <Shield className="h-4 w-4 shrink-0 text-brand-600 dark:text-brand-400 transition-transform duration-150 group-hover:scale-110" />
             <span className="truncate">{dict.nav.adminPanel}</span>
           </Link>
         )}
@@ -1109,12 +1107,12 @@ export default function DashboardPage() {
   const usdGoal = balanceUsd > 10 ? Math.ceil(balanceUsd / 10) * 10 : 10;
   const usdBarPercent = Math.min(100, Math.round((Math.max(0, balanceUsd) / usdGoal) * 100));
 
-  const subTabs: Array<{ id: DashboardTab; label: string }> = [
-    { id: 'account', label: isKm ? 'ទិដ្ឋភាពទូទៅ' : 'Overview' },
-    { id: 'topup', label: dict.nav.topup },
-    { id: 'pro', label: dict.nav.proTools },
-    { id: 'free', label: dict.nav.freeTools },
-    { id: 'settings', label: dict.nav.settings },
+  const subTabs: Array<{ id: DashboardTab; label: string; icon: LucideIcon }> = [
+    { id: 'account', label: isKm ? 'ទិដ្ឋភាពទូទៅ' : 'Overview', icon: BarChart3 },
+    { id: 'topup', label: dict.nav.topup, icon: CreditCard },
+    { id: 'pro', label: dict.nav.proTools, icon: Star },
+    { id: 'free', label: dict.nav.freeTools, icon: Gift },
+    { id: 'settings', label: dict.nav.settings, icon: Settings },
   ];
 
   const activeTabHeading =
@@ -1134,11 +1132,11 @@ export default function DashboardPage() {
   };
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] font-sans text-slate-900 dark:bg-[#171717] dark:text-zinc-100">
+    <div className="min-h-screen bg-[#F4F6FA] font-sans text-slate-900 dark:bg-slate-950 dark:text-zinc-100">
       {/* Minimal Clean Top Header: Logo + Brand, Plain Flag Toggle, Own Account */}
       <header
         data-testid="dashboard-top-header"
-        className="sticky top-0 z-40 pwa-safe-top border-b border-slate-200/80 bg-white/95 backdrop-blur-md dark:border-white/[0.08] dark:bg-[#171717]/95"
+        className="sticky top-0 z-40 pwa-safe-top border-b border-slate-200/80 bg-white/95 backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/95"
       >
         <div className="flex h-14 w-full items-center justify-between gap-3 px-4 sm:px-6">
           <div className="flex min-w-0 shrink-0 items-center gap-2.5">
@@ -1197,10 +1195,10 @@ export default function DashboardPage() {
 
       {/* Main Layout: Independent Left Sidebar (flush left edge) & Right Content Viewport on Desktop/iPad */}
       <div className="flex w-full min-h-[calc(100vh-3.5rem)] min-[760px]:h-[calc(100vh-3.5rem)] min-[760px]:overflow-hidden">
-        {/* Desktop Sidebar (>= 760px) — Calm Slate Surface distinct from main canvas */}
+        {/* Desktop Sidebar (>= 760px) — Crisp White Rail (GoAgri-inspired) */}
         <aside
           data-testid="dashboard-desktop-sidebar"
-          className="hidden w-60 shrink-0 border-r border-slate-200/90 bg-slate-100/90 min-[760px]:block min-[760px]:h-full overflow-y-auto dark:border-slate-800/90 dark:bg-[#1B2230]"
+          className="hidden w-60 shrink-0 border-r border-slate-200/80 bg-white min-[760px]:block min-[760px]:h-full overflow-y-auto dark:border-slate-800 dark:bg-slate-900"
         >
           {renderSidebarLinks()}
         </aside>
@@ -1212,7 +1210,7 @@ export default function DashboardPage() {
               className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm"
               onClick={() => setMobileDrawerOpen(false)}
             />
-            <aside className="fixed inset-y-0 left-0 flex w-72 max-w-[82vw] flex-col border-r border-slate-200 bg-slate-100 shadow-2xl dark:border-slate-800 dark:bg-[#1B2230]">
+            <aside className="fixed inset-y-0 left-0 flex w-72 max-w-[82vw] flex-col border-r border-slate-200/80 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
               <div className="flex h-14 items-center justify-between border-b border-slate-200 px-4 dark:border-white/[0.08]">
                 <div className="flex items-center gap-2">
                   <img
@@ -1257,23 +1255,25 @@ export default function DashboardPage() {
             <nav
               aria-label={isKm ? 'ផ្នែកផ្ទាំងគ្រប់គ្រង' : 'Dashboard sections'}
               data-testid="dashboard-subtab-bar"
-              className="mt-4 flex items-center gap-5 overflow-x-auto border-b border-slate-200/80 dark:border-white/[0.08]"
+              className="mt-4 flex min-[760px]:hidden items-center gap-5 overflow-x-auto border-b border-slate-200/80 dark:border-white/[0.08]"
             >
               {subTabs.map((subTab) => {
                 const isActive = activeTab === subTab.id;
+                const TabIcon = subTab.icon;
                 return (
                   <button
                     key={subTab.id}
                     type="button"
                     onClick={() => setActiveTab(subTab.id)}
                     aria-current={isActive ? 'page' : undefined}
-                    className={`whitespace-nowrap pb-2.5 text-xs sm:text-[13px] font-medium transition border-b-2 -mb-px focus:outline-none ${
+                    className={`group inline-flex items-center gap-1.5 whitespace-nowrap pb-2.5 px-1 text-xs sm:text-[13px] font-medium transition-all duration-150 border-b-2 -mb-px active:scale-95 focus:outline-none ${
                       isActive
-                        ? 'border-slate-900 text-slate-900 font-semibold dark:border-white dark:text-white'
-                        : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-zinc-400 dark:hover:text-zinc-200'
+                        ? 'border-[#0088FF] text-[#0088FF] font-semibold dark:border-sky-400 dark:text-sky-400'
+                        : 'border-transparent text-slate-500 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-zinc-100'
                     }`}
                   >
-                    {subTab.label}
+                    <TabIcon className="h-4 w-4 shrink-0 transition-transform duration-150 group-hover:scale-110" />
+                    <span>{subTab.label}</span>
                   </button>
                 );
               })}
@@ -1282,10 +1282,23 @@ export default function DashboardPage() {
 
           {/* 1. TOP UP CREDIT */}
           {activeTab === 'topup' && (
-            <section className="mx-auto max-w-5xl space-y-6">
-              <p className="text-sm text-slate-500 dark:text-zinc-400">
-                {dict.topup.subtitle}
-              </p>
+            <section className="mx-auto max-w-5xl space-y-5 animate-edu-reveal">
+              <div className="flex flex-wrap items-center gap-3 text-xs font-semibold text-slate-600 dark:text-zinc-300">
+                <span className="inline-flex items-center gap-1.5">
+                  <QrCode className="h-4 w-4 text-[#0088FF]" />
+                  <span>{isKm ? 'ស្កេន KHQR' : 'Scan QR'}</span>
+                </span>
+                <ChevronRight className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                <span className="inline-flex items-center gap-1.5">
+                  <ImagePlus className="h-4 w-4 text-amber-500" />
+                  <span>{isKm ? 'ផ្ញើវិក្កយបត្រ' : 'Send Proof'}</span>
+                </span>
+                <ChevronRight className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                <span className="inline-flex items-center gap-1.5">
+                  <CheckCircle2 className="h-4 w-4 text-emerald-500" />
+                  <span>{isKm ? 'ទទួល Credit' : 'Get Credits'}</span>
+                </span>
+              </div>
 
               {checkoutIntent.amountUsd !== null && (
                 <div
@@ -1330,10 +1343,10 @@ export default function DashboardPage() {
                               setSelectedPreset(amount);
                               setCustomUsd('');
                             }}
-                            className={`rounded-xl px-4 py-2.5 text-sm font-bold font-mono tabular-nums transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0088FF]/40 ${
+                            className={`rounded-xl px-4 py-2.5 text-sm font-bold font-mono tabular-nums transition-all duration-150 active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0088FF]/40 ${
                               isSelected
-                                ? 'bg-slate-900 text-white dark:bg-white dark:text-zinc-950'
-                                : 'border border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300 dark:border-white/[0.08] dark:bg-[#171717] dark:text-zinc-200 dark:hover:border-white/20'
+                                ? 'bg-[#0088FF] text-white shadow-md shadow-[#0088FF]/25 sm:-translate-y-0.5'
+                                : 'border border-slate-200 bg-slate-50 text-slate-700 hover:border-[#0088FF]/40 hover:bg-white dark:border-white/[0.08] dark:bg-[#171717] dark:text-zinc-200 dark:hover:border-white/25'
                             }`}
                           >
                             ${amount}
@@ -1382,17 +1395,17 @@ export default function DashboardPage() {
                             data-testid={`payment-method-${card.id.toLowerCase().replace(/\s+/g, '-')}`}
                             aria-pressed={active}
                             onClick={() => setPaymentMethod(card.id)}
-                            className={`flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-left transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0088FF]/50 border ${
+                            className={`group flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-left transition-all duration-150 active:scale-[0.97] sm:hover:-translate-y-0.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0088FF]/50 border ${
                               active
-                                ? 'border-[#0088FF] bg-[#0088FF]/10 text-slate-900 ring-1 ring-[#0088FF]/40 dark:bg-[#0088FF]/15 dark:text-white'
-                                : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300 dark:border-white/[0.08] dark:bg-[#171717] dark:text-zinc-200 dark:hover:border-white/20'
+                                ? 'border-[#0088FF] bg-[#0088FF]/10 text-slate-900 ring-1 ring-[#0088FF]/40 shadow-sm dark:bg-[#0088FF]/15 dark:text-white'
+                                : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300 hover:bg-white dark:border-white/[0.08] dark:bg-[#171717] dark:text-zinc-200 dark:hover:border-white/20'
                             }`}
                           >
                             <img
                               src={card.logoSrc}
                               alt={`${card.label} logo`}
                               referrerPolicy="no-referrer"
-                              className="h-8 w-8 rounded-lg object-cover shrink-0 bg-white ring-1 ring-black/10 dark:ring-white/10"
+                              className="h-9 w-9 rounded-lg object-cover shrink-0 bg-white ring-1 ring-black/10 transition-transform duration-150 group-hover:scale-105 dark:ring-white/10"
                             />
                             <div className="min-w-0 flex-1">
                               <div className="text-xs sm:text-sm font-bold leading-tight truncate">
@@ -1402,6 +1415,9 @@ export default function DashboardPage() {
                                 {isKm ? card.hintKm : card.hintEn}
                               </div>
                             </div>
+                            {active && (
+                              <CheckCircle2 className="h-4 w-4 shrink-0 text-[#0088FF] animate-edu-success-pop" />
+                            )}
                           </button>
                         );
                       })}
@@ -1498,64 +1514,93 @@ export default function DashboardPage() {
           {/* 2. ACCOUNT & ANALYTICS (Calm OpenAI Console Layout) */}
           {activeTab === 'account' && (
             <section className="mx-auto max-w-5xl space-y-7">
-              {/* Unboxed Hero Balance Summary */}
+              {/* GoAgri-Inspired 4-KPI Row (1 solid EDU Blue + 3 crisp white cards) */}
               <div data-testid="account-hero-summary" className="space-y-4">
-                <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-slate-600 dark:text-zinc-300">
-                  {isProPlan && <Crown className="h-3.5 w-3.5 text-emerald-500" />}
-                  <span>
-                    {isProPlan
-                      ? dict.account.proBadge
-                      : isKm
-                        ? 'គម្រោងឥតគិតថ្លៃ'
-                        : 'Free plan'}
-                  </span>
-                  <span className="text-slate-300 dark:text-zinc-600">·</span>
-                  <span className="text-slate-500 dark:text-zinc-400">
-                    {isKm ? 'គណនី៖ ' : 'Account: '}
-                    {displayedName}
-                  </span>
-                </div>
-
-                <div className="flex flex-wrap items-end justify-between gap-4">
-                  <div>
-                    <p className="text-xs font-medium text-slate-500 dark:text-zinc-400">
-                      {dict.account.balance} & {dict.account.credit}
-                    </p>
-                    <div className="mt-1 flex flex-wrap items-baseline gap-3">
-                      <span className="text-3xl sm:text-4xl font-semibold tracking-tight font-mono tabular-nums text-slate-900 dark:text-white">
-                        {walletLoading ? '—' : formatUsd(balanceUsd)}
+                <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                  <div className="rounded-2xl bg-brand-600 p-4 sm:p-5 text-white shadow-sm shadow-brand-600/20 flex flex-col justify-between">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-blue-100">
+                        {dict.account.credit}
                       </span>
-                      <span className="text-sm font-medium font-mono tabular-nums text-slate-500 dark:text-zinc-400">
-                        · {walletLoading ? '—' : credit.toLocaleString()} {dict.header.creditUnit}
+                      <span className="grid h-8 w-8 place-items-center rounded-xl bg-white/15">
+                        <Zap className="h-4 w-4 text-white" />
                       </span>
+                    </div>
+                    <div className="mt-3">
+                      <div className="text-2xl sm:text-3xl font-extrabold font-mono tabular-nums leading-none">
+                        {walletLoading ? '—' : credit.toLocaleString()}
+                      </div>
+                      <div className="mt-1.5 text-[11px] font-medium text-blue-100 truncate">
+                        {dict.header.creditUnit}
+                      </div>
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={scrollToHistory}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-50 dark:border-white/[0.12] dark:bg-[#1E1E1E] dark:text-zinc-200 dark:hover:bg-[#262626]"
-                  >
-                    <span>{dict.account.historyTitle}</span>
-                  </button>
-                </div>
-
-                {/* Subtle Rate & Status Strip */}
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200/80 bg-white px-4 py-3 text-xs dark:border-white/[0.08] dark:bg-[#1E1E1E]">
-                  <div className="flex flex-wrap items-center gap-2 text-slate-600 dark:text-zinc-300">
-                    <span className="inline-flex h-2 w-2 rounded-full bg-emerald-500" />
-                    <span className="font-medium">
-                      {formatTemplate(dict.topup.rateNote, { rate: creditPerUsd })}
-                    </span>
-                    {userEmail && (
-                      <span className="hidden sm:inline text-slate-400 dark:text-zinc-500">
-                        · {userEmail}
+                  <div className="rounded-2xl border border-slate-200/80 bg-white p-4 sm:p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)] dark:border-slate-800 dark:bg-slate-900 flex flex-col justify-between">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                        {dict.account.balance}
                       </span>
-                    )}
+                      <span className="grid h-8 w-8 place-items-center rounded-xl bg-brand-50 text-brand-600 dark:bg-brand-950/60 dark:text-brand-400">
+                        <Wallet className="h-4 w-4" />
+                      </span>
+                    </div>
+                    <div className="mt-3">
+                      <div className="text-2xl sm:text-3xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white leading-none">
+                        {walletLoading ? '—' : formatUsd(balanceUsd)}
+                      </div>
+                      <div className="mt-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                        USD
+                      </div>
+                    </div>
                   </div>
-                  <span className="font-mono text-[11px] font-medium text-slate-500 dark:text-zinc-400">
-                    {isProPlan ? dict.account.proBadge : isKm ? 'គម្រោងឥតគិតថ្លៃ' : 'Free plan'}
-                  </span>
+
+                  <div className="rounded-2xl border border-slate-200/80 bg-white p-4 sm:p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)] dark:border-slate-800 dark:bg-slate-900 flex flex-col justify-between">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                        {isKm ? 'អត្រាប្តូរ' : 'Rate'}
+                      </span>
+                      <span className="grid h-8 w-8 place-items-center rounded-xl bg-sky-50 text-sky-600 dark:bg-sky-950/60 dark:text-sky-400">
+                        <TrendingUp className="h-4 w-4" />
+                      </span>
+                    </div>
+                    <div className="mt-3">
+                      <div className="text-2xl sm:text-3xl font-extrabold font-mono tabular-nums text-slate-900 dark:text-white leading-none">
+                        {creditPerUsd}
+                      </div>
+                      <div className="mt-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                        CR / $1
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl border border-slate-200/80 bg-white p-4 sm:p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)] dark:border-slate-800 dark:bg-slate-900 flex flex-col justify-between">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                        {isKm ? 'គម្រោង' : 'Plan'}
+                      </span>
+                      <span className="grid h-8 w-8 place-items-center rounded-xl bg-brand-50 text-brand-600 dark:bg-brand-950/60 dark:text-brand-400">
+                        <Crown className="h-4 w-4" />
+                      </span>
+                    </div>
+                    <div className="mt-3 flex items-end justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white leading-none truncate">
+                          {isProPlan ? 'Pro' : isKm ? 'ឥតគិតថ្លៃ' : 'Free'}
+                        </div>
+                        <div className="mt-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                          {displayedName}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={scrollToHistory}
+                        className="shrink-0 rounded-xl bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-white transition hover:bg-slate-800 dark:bg-brand-600 dark:hover:bg-brand-500"
+                      >
+                        {isKm ? 'ប្រវត្តិ' : 'History'}
+                      </button>
+                    </div>
+                  </div>
                 </div>
 
                 {/* Credit Expiry Policy Note */}
@@ -2274,7 +2319,7 @@ export default function DashboardPage() {
                     aria-label={dict.settings.darkMode}
                     onClick={handleToggleTheme}
                     className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition focus:outline-none focus:ring-2 focus:ring-brand-500/50 ${
-                      theme === 'dark' ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-zinc-700'
+                      theme === 'dark' ? 'bg-brand-600' : 'bg-slate-300 dark:bg-zinc-700'
                     }`}
                   >
                     <span
@@ -2297,7 +2342,7 @@ export default function DashboardPage() {
                     aria-label={dict.settings.notifications}
                     onClick={handleToggleNotifications}
                     className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition focus:outline-none focus:ring-2 focus:ring-brand-500/50 ${
-                      notificationsEnabled ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-zinc-700'
+                      notificationsEnabled ? 'bg-brand-600' : 'bg-slate-300 dark:bg-zinc-700'
                     }`}
                   >
                     <span

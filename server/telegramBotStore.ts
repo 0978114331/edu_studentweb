@@ -366,7 +366,15 @@ function toTelegramApiKeyboard(rows: TelegramInlineButton[][]): {
 
 export async function callTelegramBotApi(
   token: string,
-  method: 'sendMessage' | 'answerCallbackQuery' | 'setMyCommands' | 'setWebhook' | 'getMe' | 'getUpdates',
+  method:
+    | 'sendMessage'
+    | 'answerCallbackQuery'
+    | 'setMyCommands'
+    | 'setWebhook'
+    | 'getMe'
+    | 'getUpdates'
+    | 'editMessageReplyMarkup'
+    | 'editMessageCaption',
   payload: Record<string, unknown>
 ): Promise<{ ok: boolean; result?: unknown; description?: string }> {
   const cleanToken = token.trim();
@@ -444,6 +452,203 @@ export async function sendAdminTelegramAlert(options: {
       delivered: false,
       error: formatTelegramApiFailureMessage(res.description, isKm),
     };
+  }
+  return { ok: true, delivered: true };
+}
+
+export interface TelegramPaymentInlineKeyboard {
+  inline_keyboard: Array<Array<{ text: string; callback_data?: string; url?: string }>>;
+}
+
+export function buildPaymentReviewKeyboard(
+  caseId: string,
+  lang: 'km' | 'en' = 'km'
+): TelegramPaymentInlineKeyboard {
+  const safeId = caseId.trim().slice(0, 48);
+  return {
+    inline_keyboard: [
+      [
+        {
+          text: lang === 'km' ? '✅ អនុម័ត (Approve)' : '✅ Approve Payment',
+          callback_data: `pay_ok:${safeId}`.slice(0, 64),
+        },
+        {
+          text: lang === 'km' ? '❌ បដិសេធ (Reject)' : '❌ Reject',
+          callback_data: `pay_no:${safeId}`.slice(0, 64),
+        },
+      ],
+    ],
+  };
+}
+
+const TELEGRAM_REJECT_REASONS: Record<string, { labelKm: string; labelEn: string; reason: string }> = {
+  unclear: {
+    labelKm: 'រូបភាពមិនច្បាស់',
+    labelEn: 'Unclear receipt',
+    reason: 'Receipt image is unclear or unreadable. Please upload a clearer photo.',
+  },
+  amt: {
+    labelKm: 'ចំនួនប្រាក់មិនត្រូវ',
+    labelEn: 'Wrong amount',
+    reason: 'Transferred amount does not match the order total.',
+  },
+  dup: {
+    labelKm: 'វិក្កយបត្រស្ទួន',
+    labelEn: 'Duplicate receipt',
+    reason: 'This receipt was already submitted or used for another order.',
+  },
+  notrx: {
+    labelKm: 'រកមិនឃើញប្រតិបត្តិការ',
+    labelEn: 'Not found in bank',
+    reason: 'No matching bank transaction was found yet. Please double-check your transfer.',
+  },
+};
+
+function buildPaymentRejectReasonKeyboard(
+  caseId: string,
+  lang: 'km' | 'en' = 'km'
+): TelegramPaymentInlineKeyboard {
+  const safeId = caseId.trim().slice(0, 44);
+  return {
+    inline_keyboard: [
+      [
+        {
+          text: lang === 'km' ? TELEGRAM_REJECT_REASONS.unclear.labelKm : TELEGRAM_REJECT_REASONS.unclear.labelEn,
+          callback_data: `pay_nr:${safeId}:unclear`.slice(0, 64),
+        },
+        {
+          text: lang === 'km' ? TELEGRAM_REJECT_REASONS.amt.labelKm : TELEGRAM_REJECT_REASONS.amt.labelEn,
+          callback_data: `pay_nr:${safeId}:amt`.slice(0, 64),
+        },
+      ],
+      [
+        {
+          text: lang === 'km' ? TELEGRAM_REJECT_REASONS.dup.labelKm : TELEGRAM_REJECT_REASONS.dup.labelEn,
+          callback_data: `pay_nr:${safeId}:dup`.slice(0, 64),
+        },
+        {
+          text: lang === 'km' ? TELEGRAM_REJECT_REASONS.notrx.labelKm : TELEGRAM_REJECT_REASONS.notrx.labelEn,
+          callback_data: `pay_nr:${safeId}:notrx`.slice(0, 64),
+        },
+      ],
+      [
+        {
+          text: lang === 'km' ? '↩️ ត្រឡប់ក្រោយ' : '↩️ Cancel',
+          callback_data: `pay_nc:${safeId}`.slice(0, 64),
+        },
+      ],
+    ],
+  };
+}
+
+export async function sendAdminTelegramPhoto(options: {
+  buffer: Buffer;
+  mime: string;
+  fileName: string;
+  caption: string;
+  replyMarkup?: TelegramPaymentInlineKeyboard;
+  chatId?: string;
+  botToken?: string;
+  lang?: 'km' | 'en';
+}): Promise<{ ok: boolean; delivered: boolean; error?: string }> {
+  const isKm = options.lang !== 'en';
+  const token = normalizeTelegramBotTokenInput(options.botToken) || resolveActiveTelegramToken();
+  if (!token) {
+    return {
+      ok: false,
+      delivered: false,
+      error: isKm
+        ? 'មិនទាន់មាន Bot Token ទេ — សូមបិទភ្ជាប់ Bot Token ពី @BotFather ក្នុងប្រអប់ខាងលើសិន។'
+        : 'Telegram Bot Token is not configured yet.',
+    };
+  }
+  const targetChatId = normalizeTelegramAdminChatId(options.chatId || resolveActiveAdminChatId());
+  if (!targetChatId) {
+    return {
+      ok: false,
+      delivered: false,
+      error: isKm
+        ? 'មិនទាន់មាន Admin Chat ID ទេ។'
+        : 'Admin Telegram Chat ID is not configured yet.',
+    };
+  }
+
+  const selfBotWarn = detectTelegramBotSelfChatWarning(token, targetChatId, isKm);
+  if (selfBotWarn) {
+    return { ok: false, delivered: false, error: selfBotWarn };
+  }
+
+  try {
+    const form = new FormData();
+    form.append('chat_id', targetChatId);
+    form.append('caption', options.caption.slice(0, 1020));
+    if (options.replyMarkup) {
+      form.append('reply_markup', JSON.stringify(options.replyMarkup));
+    }
+    const safeMime =
+      options.mime === 'image/png' || options.mime === 'image/webp' ? options.mime : 'image/jpeg';
+    const safeName = (options.fileName || 'receipt.jpg').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80);
+    const blob = new Blob([new Uint8Array(options.buffer)], { type: safeMime });
+    form.append('photo', blob, safeName);
+
+    const url = `https://api.telegram.org/bot${encodeURIComponent(token.trim())}/sendPhoto`;
+    const resp = await fetch(url, {
+      method: 'POST',
+      body: form,
+      signal: AbortSignal.timeout(15000),
+    });
+    const data = (await resp.json().catch(() => ({}))) as {
+      ok?: boolean;
+      description?: string;
+    };
+    if (!resp.ok || !data.ok) {
+      return {
+        ok: false,
+        delivered: false,
+        error: formatTelegramApiFailureMessage(data.description || `HTTP ${resp.status}`, isKm),
+      };
+    }
+    return { ok: true, delivered: true };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      delivered: false,
+      error: err instanceof Error ? err.message : 'Failed to send photo to Telegram',
+    };
+  }
+}
+
+export async function sendAdminTelegramAlertWithMarkup(options: {
+  text: string;
+  replyMarkup?: TelegramPaymentInlineKeyboard;
+  chatId?: string;
+  botToken?: string;
+  lang?: 'km' | 'en';
+}): Promise<{ ok: boolean; delivered: boolean; error?: string }> {
+  const isKm = options.lang !== 'en';
+  const token = normalizeTelegramBotTokenInput(options.botToken) || resolveActiveTelegramToken();
+  if (!token) {
+    return { ok: false, delivered: false, error: 'Telegram Bot Token is not configured yet.' };
+  }
+  const targetChatId = normalizeTelegramAdminChatId(options.chatId || resolveActiveAdminChatId());
+  if (!targetChatId) {
+    return { ok: false, delivered: false, error: 'Admin Telegram Chat ID is not configured yet.' };
+  }
+  const selfBotWarn = detectTelegramBotSelfChatWarning(token, targetChatId, isKm);
+  if (selfBotWarn) {
+    return { ok: false, delivered: false, error: selfBotWarn };
+  }
+  const res = await callTelegramBotApi(token, 'sendMessage', {
+    chat_id: targetChatId,
+    text: options.text.slice(0, 4000),
+    disable_web_page_preview: true,
+    ...(options.replyMarkup ? { reply_markup: options.replyMarkup } : {}),
+  }).catch((err: unknown) => ({
+    ok: false,
+    description: err instanceof Error ? err.message : 'Failed to call Telegram API',
+  }));
+  if (!res.ok) {
+    return { ok: false, delivered: false, error: formatTelegramApiFailureMessage(res.description, isKm) };
   }
   return { ok: true, delivered: true };
 }
@@ -668,6 +873,12 @@ export async function processTelegramWebhookUpdate(
   options: {
     baseUrl?: string;
     aiResponder?: (promptText: string) => Promise<string | null>;
+    onPaymentReviewAction?: (params: {
+      action: 'approve' | 'reject';
+      caseId: string;
+      actor: string;
+      reason?: string;
+    }) => Promise<{ ok: boolean; message: string }>;
   }
 ): Promise<{
   ok: boolean;
@@ -713,13 +924,154 @@ export async function processTelegramWebhookUpdate(
     seenAt: new Date().toISOString(),
   });
 
-  if (!snapshot.config.enabled) {
-    return { ok: true, handled: false, delivered: false };
-  }
-
   const incomingText = typeof messageObj?.text === 'string' ? messageObj.text : '';
   const callbackData = typeof callbackQuery?.data === 'string' ? callbackQuery.data : '';
   const callbackQueryId = typeof callbackQuery?.id === 'string' ? callbackQuery.id : '';
+  const callbackMessageId =
+    typeof messageObj?.message_id === 'number' ? messageObj.message_id : undefined;
+
+  // Handle admin payment receipt review actions strictly authorized to the configured admin chat ID
+  if (
+    callbackData.startsWith('pay_ok:') ||
+    callbackData.startsWith('pay_no:') ||
+    callbackData.startsWith('pay_nr:') ||
+    callbackData.startsWith('pay_nc:')
+  ) {
+    const token = resolveActiveTelegramToken();
+    const activeAdminChatId = normalizeTelegramAdminChatId(resolveActiveAdminChatId());
+    const callerChatId = normalizeTelegramAdminChatId(String(chatId));
+    const isKm = snapshot.config.defaultLang !== 'en';
+    const chatStr = String(chatId);
+    const chatIdMask = chatStr.length > 4 ? `••${chatStr.slice(-4)}` : chatStr;
+
+    if (!activeAdminChatId || callerChatId !== activeAdminChatId) {
+      if (token && callbackQueryId) {
+        await callTelegramBotApi(token, 'answerCallbackQuery', {
+          callback_query_id: callbackQueryId,
+          text: isKm ? 'សម្រាប់តែ Admin ប៉ុណ្ណោះ!' : 'Unauthorized: Admin only.',
+          show_alert: true,
+        }).catch(() => null);
+      }
+      recordTelegramActivity({
+        chatIdMask,
+        senderLabel: senderLabel.slice(0, 40),
+        incomingPreview: `[Denied] ${callbackData}`.slice(0, 80),
+        matchedType: 'payment_review_denied',
+        delivered: false,
+      });
+      return { ok: true, handled: true, delivered: false, matchedType: 'payment_review_denied' };
+    }
+
+    if (callbackData.startsWith('pay_no:')) {
+      const caseId = callbackData.slice('pay_no:'.length).trim();
+      if (token && callbackQueryId) {
+        await callTelegramBotApi(token, 'answerCallbackQuery', {
+          callback_query_id: callbackQueryId,
+          text: isKm ? 'ជ្រើសរើសមូលហេតុបដិសេធ' : 'Select a rejection reason',
+        }).catch(() => null);
+      }
+      if (token && callbackMessageId) {
+        await callTelegramBotApi(token, 'editMessageReplyMarkup', {
+          chat_id: chatId,
+          message_id: callbackMessageId,
+          reply_markup: buildPaymentRejectReasonKeyboard(caseId, isKm ? 'km' : 'en'),
+        }).catch(() => null);
+      }
+      return { ok: true, handled: true, delivered: true, matchedType: 'payment_reject_menu' };
+    }
+
+    if (callbackData.startsWith('pay_nc:')) {
+      const caseId = callbackData.slice('pay_nc:'.length).trim();
+      if (token && callbackQueryId) {
+        await callTelegramBotApi(token, 'answerCallbackQuery', {
+          callback_query_id: callbackQueryId,
+        }).catch(() => null);
+      }
+      if (token && callbackMessageId) {
+        await callTelegramBotApi(token, 'editMessageReplyMarkup', {
+          chat_id: chatId,
+          message_id: callbackMessageId,
+          reply_markup: buildPaymentReviewKeyboard(caseId, isKm ? 'km' : 'en'),
+        }).catch(() => null);
+      }
+      return { ok: true, handled: true, delivered: true, matchedType: 'payment_review_cancel' };
+    }
+
+    const isApprove = callbackData.startsWith('pay_ok:');
+    let caseId = '';
+    let reason: string | undefined;
+    if (isApprove) {
+      caseId = callbackData.slice('pay_ok:'.length).trim();
+    } else {
+      const parts = callbackData.slice('pay_nr:'.length).split(':');
+      caseId = (parts[0] || '').trim();
+      const reasonCode = (parts[1] || 'unclear').trim();
+      reason = TELEGRAM_REJECT_REASONS[reasonCode]?.reason || TELEGRAM_REJECT_REASONS.unclear.reason;
+    }
+
+    let actionResult = {
+      ok: false,
+      message: isKm ? 'មិនអាចដំណើរការករណីនេះបានទេ។' : 'Unable to process this payment case.',
+    };
+    if (options.onPaymentReviewAction && caseId) {
+      try {
+        actionResult = await options.onPaymentReviewAction({
+          action: isApprove ? 'approve' : 'reject',
+          caseId,
+          actor: senderLabel.slice(0, 80) || 'telegram_admin',
+          reason,
+        });
+      } catch (err) {
+        actionResult = {
+          ok: false,
+          message: err instanceof Error ? err.message : 'Action failed.',
+        };
+      }
+    }
+
+    let delivered = false;
+    if (token) {
+      if (callbackQueryId) {
+        await callTelegramBotApi(token, 'answerCallbackQuery', {
+          callback_query_id: callbackQueryId,
+          text: actionResult.message.slice(0, 180),
+          show_alert: !actionResult.ok,
+        }).catch(() => null);
+      }
+      if (actionResult.ok && callbackMessageId) {
+        await callTelegramBotApi(token, 'editMessageReplyMarkup', {
+          chat_id: chatId,
+          message_id: callbackMessageId,
+          reply_markup: { inline_keyboard: [] },
+        }).catch(() => null);
+      }
+      const badge = actionResult.ok ? (isApprove ? '✅' : '❌') : '⚠️';
+      const sendRes = await callTelegramBotApi(token, 'sendMessage', {
+        chat_id: chatId,
+        text: `${badge} ${actionResult.message}`,
+        ...(callbackMessageId ? { reply_to_message_id: callbackMessageId } : {}),
+      }).catch(() => ({ ok: false }));
+      delivered = Boolean(sendRes.ok);
+    }
+
+    recordTelegramActivity({
+      chatIdMask,
+      senderLabel: senderLabel.slice(0, 40),
+      incomingPreview: `[Payment ${isApprove ? 'Approve' : 'Reject'}] ${caseId}`.slice(0, 80),
+      matchedType: isApprove ? 'payment_approve' : 'payment_reject',
+      delivered,
+    });
+    return {
+      ok: true,
+      handled: true,
+      delivered,
+      matchedType: isApprove ? 'payment_approve' : 'payment_reject',
+    };
+  }
+
+  if (!snapshot.config.enabled) {
+    return { ok: true, handled: false, delivered: false };
+  }
 
   const resolvedEnvBaseUrl =
     (options.baseUrl || '').trim() ||

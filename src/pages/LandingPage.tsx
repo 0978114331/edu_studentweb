@@ -253,7 +253,7 @@ export default function LandingPage() {
         descEn: 'Learn coding step by step',
         descKm: 'រៀន Coding ជាជំហានៗ',
         icon: Code2,
-        tone: 'bg-indigo-50 text-indigo-600 dark:bg-indigo-950/50 dark:text-indigo-400',
+        tone: 'bg-brand-600 text-white dark:bg-brand-600 dark:text-white',
         to: '/tools/ai-programming',
       },
     ],
@@ -266,7 +266,7 @@ export default function LandingPage() {
         descEn: 'Grammar & Vocabulary tutor',
         descKm: 'វេយ្យាករណ៍ និងវាក្យសព្ទអង់គ្លេស',
         icon: Languages,
-        tone: 'bg-accent-50 text-accent-600 dark:bg-accent-950/50 dark:text-accent-400',
+        tone: 'bg-sky-50 text-sky-600 dark:bg-sky-950/60 dark:text-sky-400',
         to: '/tools/ai-grammar-checker',
       },
     ],
@@ -279,7 +279,7 @@ export default function LandingPage() {
         descEn: 'Solve & explain equations',
         descKm: 'ដោះស្រាយលំហាត់ និងពន្យល់',
         icon: Calculator,
-        tone: 'bg-amber-50 text-amber-600 dark:bg-amber-950/50 dark:text-amber-400',
+        tone: 'bg-brand-50 text-brand-700 dark:bg-brand-950/60 dark:text-brand-300',
         to: '/tools/ai-math-solver',
       },
     ],
@@ -287,12 +287,12 @@ export default function LandingPage() {
       'ai-doc-summarizer',
       {
         slug: 'ai-doc-summarizer',
-        titleEn: 'Study Assistant',
-        titleKm: 'ជំនួយការសិក្សា',
+        titleEn: 'Study Notes',
+        titleKm: 'សង្ខេប PDF',
         descEn: 'Summarize PDF & study notes',
         descKm: 'សង្ខេប PDF និងកំណត់ត្រា',
         icon: FileText,
-        tone: 'bg-violet-50 text-violet-600 dark:bg-violet-950/50 dark:text-violet-400',
+        tone: 'bg-blue-100/80 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300',
         to: '/tools/ai-doc-summarizer',
       },
     ],
@@ -305,7 +305,7 @@ export default function LandingPage() {
         descEn: 'Draft essays and creative content',
         descKm: 'សរសេរអត្ថបទ និងគំនិតច្នៃប្រឌិត',
         icon: PenLine,
-        tone: 'bg-rose-50 text-rose-600 dark:bg-rose-950/50 dark:text-rose-400',
+        tone: 'bg-brand-50 text-brand-600 dark:bg-brand-950/60 dark:text-brand-400',
         to: '/tools/ai-writing',
       },
     ],
@@ -313,12 +313,12 @@ export default function LandingPage() {
       'ai-coding-helper',
       {
         slug: 'ai-coding-helper',
-        titleEn: 'AI Coding Helper',
+        titleEn: 'Code Helper',
         titleKm: 'ជំនួយកូដ AI',
         descEn: 'Explain code and suggest improvements',
         descKm: 'ពន្យល់កូដ និងជួយកែសម្រួល',
         icon: Braces,
-        tone: 'bg-sky-50 text-sky-600 dark:bg-sky-950/50 dark:text-sky-400',
+        tone: 'bg-sky-100/80 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300',
         to: '/tools/ai-coding-helper',
       },
     ],
@@ -326,12 +326,12 @@ export default function LandingPage() {
       'ai-chat',
       {
         slug: 'ai-chat',
-        titleEn: 'AI Chat Assistant',
-        titleKm: 'ជំនួយការឆាត AI',
+        titleEn: 'AI Chat',
+        titleKm: 'ឆាត AI',
         descEn: 'Get help with questions and ideas',
         descKm: 'សួរសំណួរ និងពិភាក្សាគំនិត',
         icon: MessageSquare,
-        tone: 'bg-blue-50 text-blue-600 dark:bg-blue-950/50 dark:text-blue-400',
+        tone: 'bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400',
         to: '/tools/ai-chat',
       },
     ],
@@ -339,12 +339,12 @@ export default function LandingPage() {
       'ai-quiz-generator',
       {
         slug: 'ai-quiz-generator',
-        titleEn: 'AI Quiz Generator',
-        titleKm: 'បង្កើតលំហាត់ Quiz AI',
+        titleEn: 'Quiz Maker',
+        titleKm: 'បង្កើត Quiz',
         descEn: 'Create quizzes from any topic',
         descKm: 'បង្កើតលំហាត់ពីប្រធានបទ',
         icon: ListChecks,
-        tone: 'bg-orange-50 text-orange-600 dark:bg-orange-950/50 dark:text-orange-400',
+        tone: 'bg-brand-100/80 text-brand-700 dark:bg-brand-950/60 dark:text-brand-300',
         to: '/tools/ai-quiz-generator',
       },
     ],
@@ -352,12 +352,12 @@ export default function LandingPage() {
       'ai-flashcards',
       {
         slug: 'ai-flashcards',
-        titleEn: 'AI Flashcards',
-        titleKm: 'កាតរំលឹកមេរៀន AI',
+        titleEn: 'Flashcards',
+        titleKm: 'កាតរំលឹក',
         descEn: 'Turn notes into study flashcards',
         descKm: 'បំប្លែងមេរៀនជាកាតរំលឹក',
         icon: Layers,
-        tone: 'bg-fuchsia-50 text-fuchsia-600 dark:bg-fuchsia-950/50 dark:text-fuchsia-400',
+        tone: 'bg-sky-50 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300',
         to: '/tools/ai-flashcards',
       },
     ],
@@ -365,12 +365,12 @@ export default function LandingPage() {
       'ai-research',
       {
         slug: 'ai-research',
-        titleEn: 'AI Research Assistant',
-        titleKm: 'ជំនួយការស្រាវជ្រាវ AI',
+        titleEn: 'Research AI',
+        titleKm: 'ស្រាវជ្រាវ AI',
         descEn: 'Find and organize research sources',
         descKm: 'ស្វែងរក និងរៀបចំឯកសារ',
         icon: SearchIcon,
-        tone: 'bg-teal-50 text-teal-600 dark:bg-teal-950/50 dark:text-teal-400',
+        tone: 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300',
         to: '/tools/ai-research',
       },
     ],
@@ -378,12 +378,12 @@ export default function LandingPage() {
       'ai-image-generator',
       {
         slug: 'ai-image-generator',
-        titleEn: 'AI Image Generator',
-        titleKm: 'បង្កើតរូបភាព AI',
+        titleEn: 'Image AI',
+        titleKm: 'បង្កើតរូប AI',
         descEn: 'Create images from text prompts',
         descKm: 'បង្កើតរូបភាពពីអត្ថបទ',
         icon: Palette,
-        tone: 'bg-violet-50 text-violet-600 dark:bg-violet-950/50 dark:text-violet-400',
+        tone: 'bg-brand-50 text-brand-600 dark:bg-brand-950/60 dark:text-brand-400',
         to: '/tools/ai-image-generator',
       },
     ],
@@ -391,12 +391,12 @@ export default function LandingPage() {
       'ai-voice-report',
       {
         slug: 'ai-voice-report',
-        titleEn: 'AI Voice Report',
-        titleKm: 'របាយការណ៍សំឡេង AI',
+        titleEn: 'Voice Report',
+        titleKm: 'របាយការណ៍សំឡេង',
         descEn: 'Turn recordings into clear reports',
         descKm: 'បំប្លែងសំឡេងជារបាយការណ៍',
         icon: Mic,
-        tone: 'bg-lime-50 text-lime-700 dark:bg-lime-950/50 dark:text-lime-400',
+        tone: 'bg-sky-100/70 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300',
         to: '/tools/ai-voice-report',
       },
     ],
@@ -404,12 +404,12 @@ export default function LandingPage() {
       'photo-studio',
       {
         slug: 'photo-studio',
-        titleEn: '4x6 AI Photo Studio',
-        titleKm: 'ស្ទូឌីយោរូបថត 4x6 AI',
+        titleEn: '4x6 Studio',
+        titleKm: 'រូបថត 4x6 AI',
         descEn: 'ID photos & studio outfits',
         descKm: 'បង្កើតរូបថត 4x6 និងឈុតផ្លូវការ',
         icon: Camera,
-        tone: 'bg-pink-50 text-pink-600 dark:bg-pink-950/50 dark:text-pink-400',
+        tone: 'bg-blue-600 text-white dark:bg-blue-600 dark:text-white',
         to: '/photo-studio',
       },
     ],
@@ -470,19 +470,19 @@ export default function LandingPage() {
       descEn: 'Follow guided study courses',
       descKm: 'រៀនតាមផ្លូវមេរៀនច្បាស់លាស់',
       icon: Compass,
-      tone: 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/50 dark:text-emerald-400',
+      tone: 'bg-brand-50 text-brand-700 dark:bg-brand-950/60 dark:text-brand-300',
       to: '/courses',
       rating: 4.9,
       isPro: false,
     },
     {
       key: 'qr-home',
-      titleEn: 'QR Code Studio',
-      titleKm: 'បង្កើត QR Code',
+      titleEn: 'QR Studio',
+      titleKm: 'បង្កើត QR',
       descEn: 'Create a custom QR code',
       descKm: 'បង្កើត QR code តាមចិត្ត',
       icon: QrCode,
-      tone: 'bg-cyan-50 text-cyan-600 dark:bg-cyan-950/50 dark:text-cyan-400',
+      tone: 'bg-sky-50 text-sky-600 dark:bg-sky-950/60 dark:text-sky-400',
       to: '/toolmore',
       rating: 4.8,
       isPro: false,
@@ -504,8 +504,8 @@ export default function LandingPage() {
             labelKm: 'ស្ទូឌីយោរូបថត 4×6',
             labelEn: '4×6 Photo Studio',
             icon: Camera,
-            accentBg: 'bg-pink-50 dark:bg-pink-950/50',
-            accentText: 'text-pink-600 dark:text-pink-400',
+            accentBg: 'bg-brand-50 dark:bg-brand-950/60',
+            accentText: 'text-brand-600 dark:text-brand-400',
           },
         ]
       : []),
@@ -517,8 +517,8 @@ export default function LandingPage() {
             labelKm: 'របាយការណ៍សំឡេង',
             labelEn: 'Voice Report',
             icon: Mic,
-            accentBg: 'bg-lime-50 dark:bg-lime-950/50',
-            accentText: 'text-lime-700 dark:text-lime-400',
+            accentBg: 'bg-sky-50 dark:bg-sky-950/60',
+            accentText: 'text-sky-600 dark:text-sky-400',
           },
         ]
       : []),
@@ -530,8 +530,8 @@ export default function LandingPage() {
             labelKm: 'បង្កើតរូបភាព',
             labelEn: 'Image AI',
             icon: Palette,
-            accentBg: 'bg-violet-50 dark:bg-violet-950/50',
-            accentText: 'text-violet-600 dark:text-violet-400',
+            accentBg: 'bg-blue-50 dark:bg-blue-950/60',
+            accentText: 'text-blue-600 dark:text-blue-400',
           },
         ]
       : []),
@@ -541,8 +541,8 @@ export default function LandingPage() {
       labelKm: 'បង្កើត QR',
       labelEn: 'QR Studio',
       icon: QrCode,
-      accentBg: 'bg-cyan-50 dark:bg-cyan-950/50',
-      accentText: 'text-cyan-600 dark:text-cyan-400',
+      accentBg: 'bg-sky-50 dark:bg-sky-950/60',
+      accentText: 'text-sky-600 dark:text-sky-400',
     },
     ...(isVisibleInCatalog('ai-resume-builder')
       ? [
@@ -552,8 +552,8 @@ export default function LandingPage() {
             labelKm: 'ធ្វើ CV',
             labelEn: 'CV Builder',
             icon: Briefcase,
-            accentBg: 'bg-amber-50 dark:bg-amber-950/50',
-            accentText: 'text-amber-600 dark:text-amber-400',
+            accentBg: 'bg-brand-50 dark:bg-brand-950/60',
+            accentText: 'text-brand-700 dark:text-brand-300',
           },
         ]
       : []),
@@ -623,57 +623,34 @@ export default function LandingPage() {
         />
       </section>
 
-      {/* DESKTOP & TABLET HERO — matches full EDU showcase */}
-      <section className="hidden md:block relative overflow-hidden bg-gradient-to-b from-[#F4F8FF] via-white to-white dark:from-brand-950/30 dark:via-slate-950 dark:to-slate-950 pt-10 pb-14">
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute -top-24 right-1/4 w-96 h-96 rounded-full bg-brand-400/15 blur-3xl animate-edu-float"
-        />
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute bottom-0 left-1/4 w-80 h-80 rounded-full bg-accent-400/10 blur-3xl animate-edu-wave"
-        />
+      {/* DESKTOP & TABLET HERO — Clean GoAgri-inspired strict EDU Blue layout */}
+      <section className="hidden md:block relative overflow-hidden pt-8 pb-8">
         <div className="section relative z-10">
-          <div className="grid grid-cols-12 gap-8 lg:gap-10 items-center">
-            <div className="col-span-12 lg:col-span-6 animate-edu-reveal">
-              <p className="text-xs font-bold tracking-wider uppercase text-brand-600 dark:text-brand-400 mb-3">
-                {c('hero', 'badge', t('hero.slogan'))}
-              </p>
+          <div className="grid grid-cols-12 gap-6 lg:gap-8 items-stretch">
+            <div className="col-span-12 lg:col-span-6 flex flex-col justify-center animate-edu-reveal bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 p-8 lg:p-10 shadow-[0_1px_3px_rgba(15,23,42,0.04)]">
               <h1
-                className={` text-3xl lg:text-4xl   xl:text-[2.75rem] font-extrabold text-slate-900 dark:text-white ${
-                  isKm ? 'leading-[1.74] tracking-normal' : 'leading-[1.15] tracking-tight'
+                className={`text-3xl lg:text-4xl xl:text-[2.65rem] font-extrabold text-slate-900 dark:text-white text-balance ${
+                  isKm ? 'leading-[1.6] tracking-normal' : 'leading-[1.12] tracking-tight'
                 }`}
               >
                 {c('hero', 'title', t('hero.title'))}{' '}
-                <span className={`mt-7 text-brand-600 dark:text-brand-400 ${isKm ? 'block' : 'inline-block'}`}>
+                <span className={`mt-2 text-brand-600 dark:text-brand-400 ${isKm ? 'block' : 'inline-block'}`}>
                   {c('hero', 'title.highlight', t('hero.title.highlight'))}
                 </span>
               </h1>
-              <p className="mt-4 text-base text-slate-600 dark:text-slate-300 leading-relaxed max-w-xl">
-                {c('hero', 'subtitle', t('hero.desktopSub'))}
-              </p>
 
-              <ul className="mt-5 space-y-2">
-                {[t('hero.bullet1'), t('hero.bullet2'), t('hero.bullet3')].map((item) => (
-                  <li key={item} className="flex items-center gap-2.5 text-sm font-medium text-slate-700 dark:text-slate-200">
-                    <CheckCircle2 className="w-4 h-4 text-brand-600 shrink-0" />
-                    <span>{item}</span>
-                  </li>
-                ))}
-              </ul>
-
-              <form onSubmit={handleSearch} className="mt-6 max-w-lg">
+              <form onSubmit={handleSearch} className="mt-6">
                 <div className="relative">
-                  <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-slate-400" />
+                  <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-brand-500" />
                   <input
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
                     placeholder={c('hero', 'search.placeholder', t('hero.search.placeholder'))}
-                    className="input !pl-12 !pr-28 !py-3.5 text-sm rounded-2xl shadow-sm"
+                    className="input !pl-12 !pr-28 !py-3.5 text-sm rounded-2xl bg-[#F4F6FA] dark:bg-slate-800/70 border-slate-200/80 dark:border-slate-700"
                   />
                   <button
                     type="submit"
-                    className="btn-primary !rounded-xl !py-2 !px-4 absolute right-1.5 top-1/2 -translate-y-1/2 text-xs"
+                    className="btn-primary !rounded-xl !py-2 !px-4 !min-h-[38px] absolute right-1.5 top-1/2 -translate-y-1/2 text-xs"
                   >
                     {c('hero', 'search.button', t('hero.search.button'))}
                   </button>
@@ -681,45 +658,43 @@ export default function LandingPage() {
               </form>
 
               <div className="mt-5 flex flex-wrap items-center gap-3">
-                <Link to="/courses" className="btn-primary !rounded-full !px-6">
-                  {t('hero.startNow')}
+                <Link to="/courses" className="btn-primary !rounded-xl !px-5">
+                  <BookOpen className="w-4 h-4" />
+                  {t('nav.courses')}
                   <ArrowRight className="w-4 h-4" />
                 </Link>
-                <Link to="/assistant" className="btn-outline !rounded-full !px-5">
-                  <Bot className="w-4 h-4 text-brand-600" />
+                <Link to="/assistant" className="btn-dark !rounded-xl !px-5">
+                  <Bot className="w-4 h-4" />
                   {t('nav.aiTutor')}
                 </Link>
               </div>
             </div>
 
-            <div className="col-span-12 lg:col-span-6 animate-edu-reveal [animation-delay:110ms]">
-              <div className="relative rounded-3xl overflow-hidden border border-slate-200/80 dark:border-slate-800 shadow-2xl bg-white dark:bg-slate-900 sm:hover:-translate-y-1.5 transition-transform duration-500 group">
-                <div className="bg-gradient-to-br from-[#d9f0ff] via-[#eef7ff] to-white dark:from-slate-900 dark:to-slate-900 overflow-hidden">
+            <div className="col-span-12 lg:col-span-6 animate-edu-reveal [animation-delay:90ms]">
+              <div className="h-full relative rounded-3xl overflow-hidden border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_3px_rgba(15,23,42,0.04)] bg-brand-600 flex flex-col group">
+                <div className="flex-1 bg-gradient-to-br from-brand-50 via-white to-sky-50 dark:from-slate-900 dark:to-slate-900 overflow-hidden">
                   <img
                     src="/assets/aistudio/image_f1d7f28c.png"
                     alt={isKm ? 'បច្ចេកវិទ្យាអប់រំ EDU Technology' : 'EDU Technology Innovation'}
-                    className="w-full h-auto block object-cover group-hover:scale-[1.02] transition-transform duration-700"
+                    className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-500"
                   />
                 </div>
-                <div className="p-4 bg-white/95 dark:bg-slate-900/95 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-4">
-                  <div className="flex items-center gap-3">
+                <div className="px-5 py-3.5 bg-brand-600 text-white flex items-center justify-between gap-4">
+                  <div className="flex items-center gap-3 min-w-0">
                     <img
                       src={mascotAiTutorImg}
                       alt={isKm ? 'AI Tutor របស់ EDU' : 'EDU AI Tutor'}
-                      className="w-10 h-10 rounded-xl object-cover shrink-0 animate-edu-float"
+                      className="w-9 h-9 rounded-xl object-cover shrink-0 ring-2 ring-white/30"
                     />
-                    <div>
-                      <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                        {isKm ? 'ជំនួយការសិក្សា AI ២៤/៧' : '24/7 AI Study Companion'}
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold text-white truncate">
+                        {isKm ? 'ជំនួយការ AI ២៤/៧' : '24/7 AI Companion'}
                       </div>
-                      <div className="text-xs text-slate-500 dark:text-slate-400">
-                        {isKm ? 'គណិតវិទ្យា · ភាសាអង់គ្លេស · កូដ · PDF' : 'Math · English · Coding · PDF Notes'}
+                      <div className="text-xs text-blue-100 truncate">
+                        {isKm ? 'គណិត · អង់គ្លេស · កូដ · PDF' : 'Math · English · Code · PDF'}
                       </div>
                     </div>
                   </div>
-                  <Link to="/assistant" className="btn-primary !py-2 !px-3.5 text-xs shrink-0">
-                    {t('mobile.aiBannerCta')}
-                  </Link>
                 </div>
               </div>
             </div>
@@ -748,17 +723,13 @@ export default function LandingPage() {
       </section>
 
       <section className="section py-8 md:py-10" aria-label={isKm ? 'ឧបករណ៍ AI' : 'AI tools'}>
-        <div className="mb-4 flex items-end justify-between gap-3">
-          <div>
-            <p className="text-xs font-bold uppercase tracking-wider text-brand-600 dark:text-brand-400">
-              {isKm ? 'ឧបករណ៍ AI' : 'AI tools'}
-            </p>
-            <h2 className="mt-1 text-xl font-extrabold sm:text-2xl">
-              {isKm ? 'ជ្រើសរើសឧបករណ៍របស់អ្នក' : 'Choose an AI tool'}
-            </h2>
-          </div>
-          <Link to="/tools" className="text-xs font-bold text-brand-600 hover:underline dark:text-brand-400">
-            {isKm ? 'មើលទាំងអស់' : 'View all'}
+        <div className="mb-4 flex items-center justify-between gap-3">
+          <h2 className="text-xl font-extrabold text-slate-900 dark:text-white sm:text-2xl">
+            {isKm ? 'ឧបករណ៍ AI' : 'AI Tools'}
+          </h2>
+          <Link to="/tools" className="btn-dark !py-1.5 !px-3.5 !min-h-[34px] text-xs rounded-xl">
+            <span>{isKm ? 'មើលទាំងអស់' : 'All Tools'}</span>
+            <ArrowRight className="w-3.5 h-3.5" />
           </Link>
         </div>
         <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-3 sm:gap-3 lg:grid-cols-5 xl:grid-cols-7">
@@ -768,35 +739,32 @@ export default function LandingPage() {
               <Link
                 key={item.key}
                 to={item.to}
-                style={{ animationDelay: `${idx * 45}ms` }}
-                className="relative card edu-desktop-lift animate-edu-reveal flex min-h-[118px] flex-col items-center p-2.5 text-center hover:border-brand-400 active:scale-[0.98] group sm:min-h-[164px] sm:p-4"
+                style={{ animationDelay: `${idx * 35}ms` }}
+                className="relative card edu-desktop-lift animate-edu-reveal flex min-h-[116px] flex-col items-center justify-center p-3 text-center hover:border-brand-500 active:scale-[0.98] group sm:min-h-[144px] sm:p-4"
               >
                 {item.isPro && (
                   <span
                     aria-hidden="true"
-                    className="absolute top-2 right-2 text-brand-500 dark:text-brand-400"
+                    className="absolute top-2.5 right-2.5 text-brand-600 dark:text-brand-400"
                   >
-                    <Lock className="w-3 h-3" />
+                    <Lock className="w-3.5 h-3.5" />
                   </span>
                 )}
-                <div className={`grid h-9 w-9 place-items-center rounded-xl ${item.tone} mb-1.5 transition-transform duration-300 group-hover:scale-110 group-hover:rotate-3 sm:mb-2.5 sm:h-11 sm:w-11 sm:rounded-2xl`}>
-                  <Icon className="h-4 w-4 sm:h-5 sm:w-5" />
+                <div className={`grid h-10 w-10 place-items-center rounded-2xl ${item.tone} ring-1 ring-inset ring-brand-500/15 dark:ring-brand-400/25 mb-2 transition-transform duration-200 group-hover:scale-110 sm:h-12 sm:w-12`}>
+                  <Icon className="h-5 w-5 sm:h-6 sm:w-6" />
                 </div>
                 <h3 className="text-[11px] font-bold leading-tight text-slate-900 dark:text-slate-100 line-clamp-2 sm:text-sm">
                   {isKm ? item.titleKm : item.titleEn}
                 </h3>
-                <p className="hidden sm:block mt-1 line-clamp-2 text-xs text-slate-500 dark:text-slate-400">
-                  {isKm ? item.descKm : item.descEn}
-                </p>
-                <div className="mt-auto pt-1.5 flex items-center justify-center gap-1 text-[10px] sm:text-[11px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                  <Star className="w-3 h-3 fill-amber-400 text-amber-400 shrink-0" />
+                <div className="mt-1.5 flex items-center justify-center gap-1 text-[10px] sm:text-[11px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                  <Star className="w-3 h-3 fill-brand-500 text-brand-500 shrink-0" />
                   <span className="tabular-nums">{item.rating.toFixed(1)}</span>
                   <span aria-hidden="true">·</span>
                   <span
                     className={
                       item.isPro
-                        ? 'text-brand-600 dark:text-brand-400 font-semibold'
-                        : 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                        ? 'text-brand-700 dark:text-brand-400 font-semibold'
+                        : 'text-sky-600 dark:text-sky-400 font-semibold'
                     }
                   >
                     {item.isPro ? t('common.pro') : t('common.free')}
@@ -805,11 +773,6 @@ export default function LandingPage() {
               </Link>
             );
           })}
-        </div>
-        <div className="mt-5 flex justify-center">
-          <Link to="/toolmore" className="btn-outline !px-4 !py-2 text-xs">
-            {isKm ? 'ឧបករណ៍បន្ថែម' : 'More tools'}
-          </Link>
         </div>
       </section>
 
@@ -1026,8 +989,6 @@ export default function LandingPage() {
 }
 
 function ProofBannerStrip({
-  title,
-  subtitle,
   learnersCount,
   lessonsAndToolsCount,
   isKm,
@@ -1041,47 +1002,49 @@ function ProofBannerStrip({
   return (
     <div
       data-testid="hero-proof-banner"
-      className="relative overflow-hidden rounded-3xl bg-gradient-to-r from-[#1D63D8] via-[#2563EB] to-[#1E40AF] dark:from-[#0f1f44] dark:via-[#142c66] dark:to-[#0d1b3d] text-white border border-blue-400/25 dark:border-brand-400/25 p-6 sm:p-7 lg:px-9 shadow-xl shadow-brand-600/20 dark:shadow-black/50 flex flex-col lg:flex-row items-center justify-between gap-6"
+      className="grid grid-cols-3 gap-3 sm:gap-4"
     >
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute -right-12 -top-12 w-52 h-52 rounded-full bg-white/10 dark:bg-brand-400/10 blur-2xl"
-      />
-      <div className="relative z-10 text-center lg:text-left">
-        <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight text-white">
-          {title}
-        </h2>
-        <p className="text-sm text-blue-100 dark:text-brand-200 mt-1">
-          {subtitle}
-        </p>
-      </div>
-      <div className="relative z-10 grid grid-cols-3 gap-3 sm:gap-5 w-full lg:w-auto text-center">
-        <div className="rounded-2xl bg-white/10 dark:bg-white/[0.06] border border-white/15 dark:border-white/10 backdrop-blur-sm px-3 py-3 sm:px-5">
-          <div className="text-xl sm:text-3xl font-extrabold tabular-nums flex items-center justify-center gap-1.5 text-white">
-            <Users className="w-5 h-5 text-blue-200 dark:text-brand-300 hidden sm:block shrink-0" />
-            <CountUpNumber target={learnersCount} />
-          </div>
-          <div className="text-[11px] sm:text-xs text-blue-100 dark:text-brand-200 mt-0.5 font-medium">
+      {/* Signature GoAgri-inspired solid EDU Blue highlight KPI card */}
+      <div className="rounded-3xl bg-brand-600 text-white p-4 sm:p-6 shadow-md shadow-brand-600/20 flex flex-col justify-between min-h-[108px] sm:min-h-[124px]">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs sm:text-sm font-semibold text-blue-100 truncate">
             {isKm ? 'អ្នកប្រើប្រាស់' : 'Learners'}
-          </div>
+          </span>
+          <span className="grid h-8 w-8 place-items-center rounded-xl bg-white/15 shrink-0">
+            <Users className="w-4 h-4 text-white" />
+          </span>
         </div>
-        <div className="rounded-2xl bg-white/10 dark:bg-white/[0.06] border border-white/15 dark:border-white/10 backdrop-blur-sm px-3 py-3 sm:px-5">
-          <div className="text-xl sm:text-3xl font-extrabold tabular-nums flex items-center justify-center gap-1.5 text-white">
-            <BookOpen className="w-5 h-5 text-blue-200 dark:text-brand-300 hidden sm:block shrink-0" />
-            <CountUpNumber target={lessonsAndToolsCount} />
-          </div>
-          <div className="text-[11px] sm:text-xs text-blue-100 dark:text-brand-200 mt-0.5 font-medium">
-            {isKm ? 'មេរៀន & ឧបករណ៍' : 'Lessons & Tools'}
-          </div>
+        <div className="text-2xl sm:text-4xl font-extrabold tabular-nums tracking-tight mt-2">
+          <CountUpNumber target={learnersCount} />
         </div>
-        <div className="rounded-2xl bg-white/10 dark:bg-white/[0.06] border border-white/15 dark:border-white/10 backdrop-blur-sm px-3 py-3 sm:px-5">
-          <div className="text-xl sm:text-3xl font-extrabold tabular-nums flex items-center justify-center gap-1.5 text-white">
-            <Zap className="w-5 h-5 text-blue-200 dark:text-brand-300 hidden sm:block shrink-0" />
-            24/7
-          </div>
-          <div className="text-[11px] sm:text-xs text-blue-100 dark:text-brand-200 mt-0.5 font-medium">
-            {isKm ? 'មានប៉ូលជំនួយ AI' : 'AI Support'}
-          </div>
+      </div>
+
+      {/* Neutral white KPI cards matching reference contrast */}
+      <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 sm:p-6 shadow-[0_1px_3px_rgba(15,23,42,0.04)] flex flex-col justify-between min-h-[108px] sm:min-h-[124px]">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs sm:text-sm font-semibold text-slate-500 dark:text-slate-400 truncate">
+            {isKm ? 'មេរៀន & ឧបករណ៍' : 'Resources'}
+          </span>
+          <span className="grid h-8 w-8 place-items-center rounded-xl bg-brand-50 dark:bg-brand-950/60 shrink-0">
+            <BookOpen className="w-4 h-4 text-brand-600 dark:text-brand-400" />
+          </span>
+        </div>
+        <div className="text-2xl sm:text-4xl font-extrabold tabular-nums tracking-tight text-slate-900 dark:text-white mt-2">
+          <CountUpNumber target={lessonsAndToolsCount} />
+        </div>
+      </div>
+
+      <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 sm:p-6 shadow-[0_1px_3px_rgba(15,23,42,0.04)] flex flex-col justify-between min-h-[108px] sm:min-h-[124px]">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs sm:text-sm font-semibold text-slate-500 dark:text-slate-400 truncate">
+            {isKm ? 'ជំនួយ AI' : 'AI Support'}
+          </span>
+          <span className="grid h-8 w-8 place-items-center rounded-xl bg-sky-50 dark:bg-sky-950/60 shrink-0">
+            <Zap className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+          </span>
+        </div>
+        <div className="text-2xl sm:text-4xl font-extrabold tabular-nums tracking-tight text-slate-900 dark:text-white mt-2">
+          24/7
         </div>
       </div>
     </div>

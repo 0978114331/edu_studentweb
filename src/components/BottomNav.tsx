@@ -22,6 +22,7 @@ import {
   Sparkles,
   Bell,
   CheckCheck,
+  Users,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useTheme } from '@/context/ThemeContext';
@@ -77,7 +78,7 @@ export default function BottomNav() {
     },
     {
       to: session ? '/dashboard' : '/login',
-      label: lang === 'km' ? 'គ្រប់គ្រង' : 'Manage',
+      label: lang === 'km' ? 'ផ្ទាំង' : 'Dashboard',
       icon: LayoutDashboard,
       active: pathname.startsWith('/dashboard'),
       featured: true,
@@ -247,16 +248,16 @@ export default function BottomNav() {
                     className="btn-primary !py-2 !px-2.5 text-xs whitespace-nowrap"
                   >
                     <LayoutDashboard className="w-3.5 h-3.5" />
-                    {lang === 'km' ? 'ផ្ទាំងសិស្ស' : 'Student View'}
+                    {lang === 'km' ? 'ផ្ទាំង' : 'Dashboard'}
                   </Link>
                   {isAdmin ? (
                     <Link
                       to="/admin"
                       onClick={() => setMenuOpen(false)}
-                      className="btn-accent !py-2 !px-2.5 text-xs whitespace-nowrap"
+                      className="btn-dark !py-2 !px-2.5 text-xs whitespace-nowrap"
                     >
                       <Shield className="w-3.5 h-3.5" />
-                      {lang === 'km' ? 'ផ្ទាំងអេដមីន' : 'Admin Panel'}
+                      {lang === 'km' ? 'អេដមីន' : 'Admin'}
                     </Link>
                   ) : isTeacher ? (
                     <Link
@@ -312,9 +313,15 @@ export default function BottomNav() {
                 onSelect={() => setMenuOpen(false)}
               />
               <SheetLink
+                to="/community"
+                icon={Users}
+                label={t('nav.community')}
+                onSelect={() => setMenuOpen(false)}
+              />
+              <SheetLink
                 to="/assistant"
                 icon={Bot}
-                label={t('nav.community')}
+                label="AI Tutor"
                 onSelect={() => setMenuOpen(false)}
               />
               <SheetLink

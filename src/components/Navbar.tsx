@@ -12,6 +12,11 @@ import {
   GraduationCap,
   CheckCheck,
   BookOpen,
+  Home,
+  Sparkles,
+  Users,
+  CreditCard,
+  Wrench,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useTheme } from '@/context/ThemeContext';
@@ -49,12 +54,11 @@ export default function Navbar() {
   const displayName = getEmailDisplayName(userEmail, fullName);
 
   const navLinks = [
-    { label: t('nav.home'), to: '/' },
-    { label: t('nav.courses'), to: '/courses' },
-    { label: t('nav.toolAI'), to: '/toolai' },
-    { label: t('nav.community'), to: '/community' },
-    { label: t('nav.toolMore'), to: '/toolmore' },
-    { label: t('nav.pricing'), to: '/pricing' },
+    { label: t('nav.home'), to: '/', icon: Home },
+    { label: t('nav.courses'), to: '/courses', icon: BookOpen },
+    { label: t('nav.toolAI'), to: '/toolai', icon: Sparkles },
+    { label: t('nav.community'), to: '/community', icon: Users },
+    { label: t('nav.pricing'), to: '/pricing', icon: CreditCard },
   ];
 
   useEffect(() => {
@@ -210,28 +214,30 @@ export default function Navbar() {
             alt={isKm ? 'និមិត្តសញ្ញា EDU' : 'EDU Logo'}
             className="w-11 h-11 sm:w-10 sm:h-10 md:w-11 md:h-11 object-contain shrink-0"
           />
-          <span className="bg-gradient-to-r from-brand-600 to-accent-600 bg-clip-text text-transparent tracking-tight text-sm sm:text-lg">
-            EDUCATION
+          <span className="text-brand-600 dark:text-brand-400 tracking-tight text-sm sm:text-lg">
+            EDU
           </span>
         </Link>
 
-        <ul className="hidden md:flex items-center gap-0.5 lg:gap-1 min-w-0">
+        <ul className="hidden md:flex items-center gap-1 min-w-0">
           {navLinks.map((l) => {
+            const Icon = l.icon;
             const active =
               pathname === l.to ||
               (l.to !== '/' && pathname.startsWith(l.to)) ||
-              (l.to === '/toolai' && (pathname === '/tools' || pathname.startsWith('/tools/')));
+              (l.to === '/toolai' && (pathname === '/tools' || pathname.startsWith('/tools/') || pathname.startsWith('/toolmore')));
             return (
               <li key={l.to} className="shrink-0">
                 <Link
                   to={l.to}
-                  className={`px-2.5 lg:px-3 py-2 rounded-lg text-[13px] lg:text-sm font-semibold whitespace-nowrap shrink-0 transition ${
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-[13px] lg:text-sm font-semibold whitespace-nowrap shrink-0 transition-all duration-150 ${
                     active
-                      ? 'text-white bg-brand-600 shadow-sm'
-                      : 'text-slate-600 dark:text-slate-300 hover:text-brand-600 dark:hover:text-brand-400 hover:bg-slate-100/70 dark:hover:bg-slate-800/60'
+                      ? 'text-white bg-brand-600 shadow-sm shadow-brand-600/25'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-brand-600 dark:hover:text-brand-400 hover:bg-brand-50 dark:hover:bg-slate-800/70'
                   }`}
                 >
-                  {l.label}
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span>{l.label}</span>
                 </Link>
               </li>
             );
@@ -243,19 +249,19 @@ export default function Navbar() {
             <PWAInstallButton compact />
           </div>
 
-          {/* Header Role CTA: Dashboard for standard Users, Admin for Admins */}
+          {/* Header Role CTA: concise icon + single-word Dashboard / Admin */}
           {session && !isAdmin && (
             <Link
               to="/dashboard"
               data-testid="header-dashboard-btn"
-              className={`inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg text-[12px] sm:text-sm font-semibold whitespace-nowrap shrink-0 transition ${
+              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-[12px] sm:text-sm font-semibold whitespace-nowrap shrink-0 transition ${
                 pathname.startsWith('/dashboard')
-                  ? 'text-brand-600 dark:text-brand-400'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-brand-600 dark:hover:text-brand-400 hover:bg-slate-100/70 dark:hover:bg-slate-800/60'
+                  ? 'bg-brand-600 text-white shadow-sm'
+                  : 'bg-brand-50 text-brand-700 hover:bg-brand-100 dark:bg-brand-950/60 dark:text-brand-300 dark:hover:bg-brand-900/60'
               }`}
             >
-              <LayoutDashboard className="w-3.5 h-3.5 shrink-0" />
-              <span>{t('nav.dashboard')}</span>
+              <LayoutDashboard className="w-4 h-4 shrink-0" />
+              <span>{isKm ? 'ផ្ទាំង' : 'Dashboard'}</span>
             </Link>
           )}
 
@@ -263,14 +269,14 @@ export default function Navbar() {
             <Link
               to="/admin"
               data-testid="header-admin-btn"
-              className={`inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg text-[12px] sm:text-sm font-semibold whitespace-nowrap shrink-0 transition ${
+              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-[12px] sm:text-sm font-semibold whitespace-nowrap shrink-0 transition ${
                 pathname.startsWith('/admin')
-                  ? 'text-accent-600 dark:text-accent-400'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-accent-600 dark:hover:text-accent-400 hover:bg-slate-100/70 dark:hover:bg-slate-800/60'
+                  ? 'bg-brand-600 text-white shadow-sm'
+                  : 'bg-brand-50 text-brand-700 hover:bg-brand-100 dark:bg-brand-950/60 dark:text-brand-300 dark:hover:bg-brand-900/60'
               }`}
             >
-              <Shield className="w-3.5 h-3.5 shrink-0" />
-              <span>{t('nav.admin')}</span>
+              <Shield className="w-4 h-4 shrink-0" />
+              <span>{isKm ? 'អេដមីន' : 'Admin'}</span>
             </Link>
           )}
 
@@ -360,47 +366,45 @@ export default function Navbar() {
                       <Link
                         to="/dashboard"
                         onClick={() => setProfileOpen(false)}
-                        className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[13px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition whitespace-nowrap"
+                        className="flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-[13px] font-medium text-slate-700 dark:text-slate-200 hover:bg-brand-50 hover:text-brand-700 dark:hover:bg-slate-800 transition whitespace-nowrap"
                       >
-                        <LayoutDashboard className="w-4 h-4 text-brand-500 shrink-0" />
-                        <span>{isKm ? 'ផ្ទាំងគ្រប់គ្រងសិស្ស' : 'Student Dashboard'}</span>
+                        <LayoutDashboard className="w-4 h-4 text-brand-600 shrink-0" />
+                        <span>{isKm ? 'ផ្ទាំង' : 'Dashboard'}</span>
                       </Link>
                     )}
+                    <Link
+                      to="/toolmore"
+                      onClick={() => setProfileOpen(false)}
+                      className="flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-[13px] font-medium text-slate-700 dark:text-slate-200 hover:bg-brand-50 hover:text-brand-700 dark:hover:bg-slate-800 transition whitespace-nowrap"
+                    >
+                      <Wrench className="w-4 h-4 text-brand-600 shrink-0" />
+                      <span>{t('nav.toolMore')}</span>
+                    </Link>
                     <Link
                       to="/telegram-bot"
                       data-testid="account-menu-telegram-btn"
                       onClick={() => setProfileOpen(false)}
-                      className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[13px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition whitespace-nowrap"
+                      className="flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-[13px] font-medium text-slate-700 dark:text-slate-200 hover:bg-brand-50 hover:text-brand-700 dark:hover:bg-slate-800 transition whitespace-nowrap"
                     >
-                      <TelegramPlaneIcon className="w-4 h-4 text-[#229ED9] shrink-0" />
+                      <TelegramPlaneIcon className="w-4 h-4 text-brand-600 shrink-0" />
                       <span>Telegram Bot</span>
                     </Link>
                     <Link
                       to="/resources"
                       onClick={() => setProfileOpen(false)}
-                      className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[13px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition whitespace-nowrap"
+                      className="flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-[13px] font-medium text-slate-700 dark:text-slate-200 hover:bg-brand-50 hover:text-brand-700 dark:hover:bg-slate-800 transition whitespace-nowrap"
                     >
-                      <BookOpen className="w-4 h-4 text-brand-500 shrink-0" />
+                      <BookOpen className="w-4 h-4 text-brand-600 shrink-0" />
                       <span>{t('nav.resources')}</span>
                     </Link>
                     {isTeacher && (
                       <Link
                         to="/teacher"
                         onClick={() => setProfileOpen(false)}
-                        className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[13px] font-medium text-brand-700 dark:text-brand-300 bg-brand-50/70 dark:bg-brand-950/40 hover:bg-brand-100/70 transition whitespace-nowrap"
+                        className="flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-[13px] font-medium text-brand-700 dark:text-brand-300 bg-brand-50/80 dark:bg-brand-950/40 hover:bg-brand-100/80 transition whitespace-nowrap"
                       >
                         <GraduationCap className="w-4 h-4 shrink-0" />
                         <span>{t('nav.teacher')}</span>
-                      </Link>
-                    )}
-                    {isAdmin && (
-                      <Link
-                        to="/admin"
-                        onClick={() => setProfileOpen(false)}
-                        className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[13px] font-semibold text-accent-700 dark:text-accent-300 bg-accent-50/80 dark:bg-accent-950/40 hover:bg-accent-100/80 dark:hover:bg-accent-900/50 transition whitespace-nowrap"
-                      >
-                        <Shield className="w-4 h-4 shrink-0" />
-                        <span>{isKm ? 'ផ្ទាំងគ្រប់គ្រងអេដមីន' : 'Admin Dashboard'}</span>
                       </Link>
                     )}
                   </div>
@@ -450,44 +454,45 @@ export default function Navbar() {
                   <div className="absolute right-0 mt-2 w-64 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-2.5 z-50 animate-fade-in">
                     <div className="space-y-0.5">
                       <Link
+                        to="/toolmore"
+                        onClick={() => setProfileOpen(false)}
+                        className="flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-[13px] font-medium text-slate-700 dark:text-slate-200 hover:bg-brand-50 hover:text-brand-700 dark:hover:bg-slate-800 transition whitespace-nowrap"
+                      >
+                        <Wrench className="w-4 h-4 text-brand-600 shrink-0" />
+                        <span>{t('nav.toolMore')}</span>
+                      </Link>
+                      <Link
                         to="/telegram-bot"
                         data-testid="account-menu-telegram-btn"
                         onClick={() => setProfileOpen(false)}
-                        className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[13px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition whitespace-nowrap"
+                        className="flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-[13px] font-medium text-slate-700 dark:text-slate-200 hover:bg-brand-50 hover:text-brand-700 dark:hover:bg-slate-800 transition whitespace-nowrap"
                       >
-                        <TelegramPlaneIcon className="w-4 h-4 text-[#229ED9] shrink-0" />
+                        <TelegramPlaneIcon className="w-4 h-4 text-brand-600 shrink-0" />
                         <span>Telegram Bot</span>
                       </Link>
                       <Link
                         to="/resources"
                         onClick={() => setProfileOpen(false)}
-                        className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[13px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition whitespace-nowrap"
+                        className="flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-[13px] font-medium text-slate-700 dark:text-slate-200 hover:bg-brand-50 hover:text-brand-700 dark:hover:bg-slate-800 transition whitespace-nowrap"
                       >
-                        <BookOpen className="w-4 h-4 text-brand-500 shrink-0" />
+                        <BookOpen className="w-4 h-4 text-brand-600 shrink-0" />
                         <span>{t('nav.resources')}</span>
                       </Link>
                       <Link
                         to="/teacher"
                         onClick={() => setProfileOpen(false)}
-                        className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[13px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition whitespace-nowrap"
+                        className="flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-[13px] font-medium text-slate-700 dark:text-slate-200 hover:bg-brand-50 hover:text-brand-700 dark:hover:bg-slate-800 transition whitespace-nowrap"
                       >
-                        <GraduationCap className="w-4 h-4 text-slate-500 shrink-0" />
+                        <GraduationCap className="w-4 h-4 text-brand-600 shrink-0" />
                         <span>{t('nav.teacher')}</span>
                       </Link>
                       <Link
                         to="/login"
                         onClick={() => setProfileOpen(false)}
-                        className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[13px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition whitespace-nowrap"
+                        className="flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-[13px] font-semibold text-brand-700 dark:text-brand-300 hover:bg-brand-50 dark:hover:bg-slate-800 transition whitespace-nowrap"
                       >
-                        <User className="w-4 h-4 text-slate-500 shrink-0" />
+                        <User className="w-4 h-4 text-brand-600 shrink-0" />
                         <span>{t('nav.signin')}</span>
-                      </Link>
-                      <Link
-                        to="/signup"
-                        onClick={() => setProfileOpen(false)}
-                        className="btn-primary w-full !py-1.5 mt-1 text-xs"
-                      >
-                        {t('nav.signup')}
                       </Link>
                     </div>
 

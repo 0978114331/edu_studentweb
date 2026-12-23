@@ -1,4 +1,7 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import process from 'node:process';
 
 export type PaymentGatewayProvider = 'payway' | 'bakong' | 'sandbox';
@@ -1052,6 +1055,151 @@ export async function checkPayWayTransaction(tranId: string): Promise<GatewayVer
   }
 }
 
+const BAKONG_RATE_LIMIT_MIN_COOLDOWN_MS = 60 * 60_000;
+const BAKONG_RATE_LIMIT_MAX_COOLDOWN_MS = 24 * 60 * 60_000;
+const CAMBODIA_UTC_OFFSET_MS = 7 * 60 * 60_000;
+
+interface BakongDailyLimitState {
+  tokenKey: string;
+  untilMs: number;
+  message: string;
+  errorCode: number | string | null;
+}
+
+let bakongDailyLimitState: BakongDailyLimitState | null = null;
+let bakongDailyLimitLoadedFromDisk = false;
+
+function getBakongRateLimitFilePath(): string {
+  const dataDir = process.env.VERCEL
+    ? path.resolve(os.tmpdir(), 'edu-data')
+    : path.resolve(process.cwd(), '.data');
+  return path.resolve(dataDir, 'bakong-rate-limit.json');
+}
+
+function shouldPersistBakongCooldown(): boolean {
+  return process.env.NODE_ENV !== 'test' && !process.env.NODE_TEST_CONTEXT;
+}
+
+function computeBakongTokenKey(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex').slice(0, 12);
+}
+
+/**
+ * Bakong Open API resets its daily request quota at midnight Cambodia time (UTC+7).
+ * Returns a UTC epoch timestamp targeting next Cambodia midnight (+5m grace),
+ * clamped between 1 hour and 24 hours from now.
+ */
+export function computeNextBakongQuotaResetMs(nowMs = Date.now()): number {
+  const cambodiaNowMs = nowMs + CAMBODIA_UTC_OFFSET_MS;
+  const cambodiaDayMs = 24 * 60 * 60_000;
+  const nextCambodiaMidnightLocal = (Math.floor(cambodiaNowMs / cambodiaDayMs) + 1) * cambodiaDayMs;
+  const nextCambodiaMidnightUtc = nextCambodiaMidnightLocal - CAMBODIA_UTC_OFFSET_MS + 5 * 60_000;
+  const rawDelay = nextCambodiaMidnightUtc - nowMs;
+  const clampedDelay = Math.max(
+    BAKONG_RATE_LIMIT_MIN_COOLDOWN_MS,
+    Math.min(BAKONG_RATE_LIMIT_MAX_COOLDOWN_MS, rawDelay)
+  );
+  return nowMs + clampedDelay;
+}
+
+function loadBakongDailyLimitState(): BakongDailyLimitState | null {
+  if (bakongDailyLimitState) return bakongDailyLimitState;
+  if (bakongDailyLimitLoadedFromDisk || !shouldPersistBakongCooldown()) return null;
+  bakongDailyLimitLoadedFromDisk = true;
+  try {
+    const filePath = getBakongRateLimitFilePath();
+    if (!fs.existsSync(filePath)) return null;
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Partial<BakongDailyLimitState>;
+    if (
+      typeof parsed?.tokenKey === 'string' &&
+      typeof parsed?.untilMs === 'number' &&
+      Number.isFinite(parsed.untilMs) &&
+      parsed.untilMs > Date.now()
+    ) {
+      bakongDailyLimitState = {
+        tokenKey: parsed.tokenKey,
+        untilMs: parsed.untilMs,
+        message: typeof parsed.message === 'string' ? parsed.message : 'Daily request limit exceeded.',
+        errorCode: parsed.errorCode ?? 17,
+      };
+      return bakongDailyLimitState;
+    }
+    fs.rmSync(filePath, { force: true });
+  } catch {
+    // Non-fatal cache read error
+  }
+  return null;
+}
+
+function saveBakongDailyLimitState(state: BakongDailyLimitState | null): void {
+  bakongDailyLimitState = state;
+  bakongDailyLimitLoadedFromDisk = true;
+  if (!shouldPersistBakongCooldown()) return;
+  try {
+    const filePath = getBakongRateLimitFilePath();
+    if (!state) {
+      fs.rmSync(filePath, { force: true });
+      return;
+    }
+    const dir = path.dirname(filePath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    fs.writeFileSync(filePath, JSON.stringify(state, null, 2), 'utf8');
+  } catch {
+    // Non-fatal cache write error
+  }
+}
+
+export function getBakongDailyLimitStatus(nowMs = Date.now()): {
+  paused: boolean;
+  untilMs: number | null;
+  remainingMinutes: number;
+  message: string | null;
+  errorCode: number | string | null;
+} {
+  const cfg = getGatewayConfig();
+  if (!cfg.bakongToken) {
+    return { paused: false, untilMs: null, remainingMinutes: 0, message: null, errorCode: null };
+  }
+  const state = loadBakongDailyLimitState();
+  if (!state) {
+    return { paused: false, untilMs: null, remainingMinutes: 0, message: null, errorCode: null };
+  }
+  const tokenKey = computeBakongTokenKey(cfg.bakongToken);
+  if (state.tokenKey !== tokenKey || nowMs >= state.untilMs) {
+    if (nowMs >= state.untilMs) {
+      saveBakongDailyLimitState(null);
+    }
+    return { paused: false, untilMs: null, remainingMinutes: 0, message: null, errorCode: null };
+  }
+  return {
+    paused: true,
+    untilMs: state.untilMs,
+    remainingMinutes: Math.max(1, Math.ceil((state.untilMs - nowMs) / 60_000)),
+    message: state.message,
+    errorCode: state.errorCode,
+  };
+}
+
+export function isBakongDailyLimitPaused(nowMs = Date.now()): boolean {
+  return getBakongDailyLimitStatus(nowMs).paused;
+}
+
+export function resetBakongRateLimitCacheForTests(): void {
+  bakongDailyLimitState = null;
+  bakongDailyLimitLoadedFromDisk = false;
+}
+
+function isBakongDailyLimitError(
+  errorCode: number | string | null,
+  gatewayMessage: string | null
+): boolean {
+  if (errorCode === 17 || String(errorCode ?? '') === '17') return true;
+  const msg = (gatewayMessage || '').toLowerCase();
+  return msg.includes('daily request limit') || /limit of \d+ exceeded/.test(msg);
+}
+
 /**
  * Verifies a dynamic KHQR payment directly with Bakong Open API
  * POST /v1/check_transaction_by_md5 using the server-side Bearer token.
@@ -1085,6 +1233,25 @@ export async function checkBakongTransactionByMd5(md5: string): Promise<GatewayV
       gatewayRef: null,
       raw: null,
       error: 'Invalid KHQR MD5 hash format (expected 32 hex characters).',
+    };
+  }
+
+  const tokenKey = computeBakongTokenKey(cfg.bakongToken);
+  const dailyLimitStatus = getBakongDailyLimitStatus();
+  if (dailyLimitStatus.paused) {
+    return {
+      verified: false,
+      provider: 'bakong',
+      status: 'PENDING',
+      amount: null,
+      currency: null,
+      gatewayRef: null,
+      notFound: false,
+      errorCode: dailyLimitStatus.errorCode,
+      gatewayMessage: dailyLimitStatus.message,
+      raw: null,
+      error:
+        'Bakong Open API daily request limit reached (errorCode 17). Auto-checking is temporarily paused until tomorrow — please upload your receipt photo for manual Admin verification.',
     };
   }
 
@@ -1148,6 +1315,9 @@ export async function checkBakongTransactionByMd5(md5: string): Promise<GatewayV
     };
 
     if (json?.responseCode === 0 && json?.data) {
+      if (loadBakongDailyLimitState()?.tokenKey === tokenKey) {
+        saveBakongDailyLimitState(null);
+      }
       const rawAmount = json.data.amount;
       const hasAmount = rawAmount !== undefined && rawAmount !== null && String(rawAmount).trim() !== '';
       const parsedAmount = hasAmount ? Number(rawAmount) : null;
@@ -1178,6 +1348,34 @@ export async function checkBakongTransactionByMd5(md5: string): Promise<GatewayV
       : null;
     const errorCode =
       json?.errorCode !== undefined && json?.errorCode !== null ? json.errorCode : null;
+
+    if (isBakongDailyLimitError(errorCode, gatewayMessage)) {
+      const nowMs = Date.now();
+      const untilMs = computeNextBakongQuotaResetMs(nowMs);
+      saveBakongDailyLimitState({
+        tokenKey,
+        untilMs,
+        message: gatewayMessage || 'Daily request limit exceeded.',
+        errorCode: errorCode ?? 17,
+      });
+      console.info(
+        `[bakong] Daily API quota reached on ${baseUrlHost}; auto-checking paused until ${new Date(untilMs).toISOString()} (${Math.round((untilMs - nowMs) / 60_000)}m). Manual receipt verification remains active.`
+      );
+      return {
+        verified: false,
+        provider: 'bakong',
+        status: 'PENDING',
+        amount: null,
+        currency: null,
+        gatewayRef: null,
+        notFound: false,
+        errorCode: errorCode ?? 17,
+        gatewayMessage,
+        raw: json as unknown as Record<string, unknown>,
+        error:
+          'Bakong Open API daily request limit reached (errorCode 17). Auto-checking is temporarily paused until tomorrow — please upload your receipt photo for manual Admin verification.',
+      };
+    }
 
     console.warn(
       JSON.stringify({
@@ -1225,12 +1423,13 @@ export async function checkBakongTransactionByMd5(md5: string): Promise<GatewayV
     }
 
     const msg = (gatewayMessage || '').toLowerCase();
+    const hasNonNotFoundErrorCode = errorCode !== null && String(errorCode) !== '1';
     const isNotFound =
-      json?.responseCode === 1 ||
-      json?.errorCode === 1 ||
-      String(json?.errorCode ?? '') === '1' ||
-      msg.includes('not be found') ||
-      msg.includes('not found');
+      !hasNonNotFoundErrorCode &&
+      (json?.errorCode === 1 ||
+        String(json?.errorCode ?? '') === '1' ||
+        msg.includes('not be found') ||
+        msg.includes('not found'));
 
     return {
       verified: true,

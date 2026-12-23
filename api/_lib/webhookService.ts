@@ -221,6 +221,48 @@ export function extractQrMd5FromWebhookPayload(
   ).trim();
 }
 
+export function extractEventIdFromWebhookPayload(
+  body: Record<string, unknown>,
+  query: Record<string, unknown>,
+  headers: Record<string, string | string[] | undefined>
+): string {
+  const data = getNestedDataRecord(body);
+  const hdr = headers['x-webhook-event-id'] ?? headers['x-event-id'] ?? headers['idempotency-key'];
+  const headerVal = Array.isArray(hdr) ? hdr[0] : hdr;
+  return String(
+    body.event_id ??
+      body.eventId ??
+      body.webhook_id ??
+      data.event_id ??
+      data.eventId ??
+      query.event_id ??
+      query.eventId ??
+      headerVal ??
+      ''
+  ).trim();
+}
+
+export function extractReferenceCodeFromWebhookPayload(
+  body: Record<string, unknown>,
+  query: Record<string, unknown>
+): string {
+  const data = getNestedDataRecord(body);
+  return String(
+    body.reference_code ??
+      body.referenceCode ??
+      body.apv ??
+      body.bank_ref ??
+      body.hash ??
+      data.reference_code ??
+      data.referenceCode ??
+      data.apv ??
+      data.hash ??
+      query.reference_code ??
+      query.referenceCode ??
+      ''
+  ).trim();
+}
+
 function isDuplicateOutcome(result: WebhookProcessResult): boolean {
   const code = String(result.code || '').toUpperCase();
   const message = String(result.message || result.verificationError || '');
@@ -277,6 +319,8 @@ export async function handleStatelessPayWayWebhook(
   const body = input.body && typeof input.body === 'object' ? input.body : {};
   const query = input.query && typeof input.query === 'object' ? input.query : {};
   const tranId = extractTranIdFromWebhookPayload(body, query);
+  const eventId = extractEventIdFromWebhookPayload(body, query, input.headers);
+  const referenceCode = extractReferenceCodeFromWebhookPayload(body, query);
   const rawSigHeader = input.headers['x-webhook-signature'];
   const signature = Array.isArray(rawSigHeader) ? rawSigHeader[0] : rawSigHeader;
   const payloadForLog = {
@@ -374,6 +418,9 @@ export async function handleStatelessPayWayWebhook(
         trustedWebhookAmount: check.amount ?? undefined,
         trustedWebhookCurrency: check.currency ?? undefined,
         gatewayRef: check.gatewayRef ?? undefined,
+        eventId: eventId || undefined,
+        referenceCode: check.gatewayRef || referenceCode || undefined,
+        verifiedBy: 'WEBHOOK',
         webhookPayload: check.raw ?? body,
         allowGatewayQuery: false,
         logDuplicateAlert: true,
@@ -491,6 +538,8 @@ export async function handleStatelessBakongWebhook(
   const query = input.query && typeof input.query === 'object' ? input.query : {};
   const tranId = extractTranIdFromWebhookPayload(body, query);
   const rawMd5 = extractQrMd5FromWebhookPayload(body, query);
+  const eventId = extractEventIdFromWebhookPayload(body, query, input.headers);
+  const referenceCode = extractReferenceCodeFromWebhookPayload(body, query);
   const rawSigHeader = input.headers['x-webhook-signature'];
   const signature = Array.isArray(rawSigHeader) ? rawSigHeader[0] : rawSigHeader;
   const payloadForLog = {
@@ -686,6 +735,9 @@ export async function handleStatelessBakongWebhook(
       trustedWebhookCurrency: check.currency ?? undefined,
       trustedRecipientAccountId: check.recipientAccountId ?? null,
       gatewayRef: check.gatewayRef ?? undefined,
+      eventId: eventId || undefined,
+      referenceCode: check.gatewayRef || referenceCode || undefined,
+      verifiedBy: 'WEBHOOK',
       webhookPayload: check.raw ?? body,
       allowGatewayQuery: false,
       logDuplicateAlert: true,

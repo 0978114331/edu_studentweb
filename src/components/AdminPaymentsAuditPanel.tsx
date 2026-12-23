@@ -2,16 +2,21 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bell,
+  BellRing,
   CheckCheck,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Coins,
   DollarSign,
+  ExternalLink,
   Eye,
+  FileImage,
+  History,
   Loader2,
   RefreshCw,
   ShieldAlert,
-  Trash2,
   Volume2,
   VolumeX,
   X,
@@ -21,69 +26,34 @@ import { useAuth } from '@/context/AuthContext';
 import { useLang } from '@/context/LanguageContext';
 import { formatTemplate, getDashboardDict } from '@/lib/dashboardI18n';
 import {
-  deleteAdminPaymentsApi,
+  approveAdminManualCase,
   fetchAdminPayments,
   markAdminAlertsReadApi,
   recheckAdminPayment,
+  rejectAdminManualCase,
   type AdminAlertRow,
+  type AdminManualCaseRow,
   type AdminPaymentRow,
   type AdminPaymentsResponse,
 } from '@/lib/walletApi';
 import BankReceivingCard from '@/components/BankReceivingCard';
+import {
+  ADMIN_SOUND_STORAGE_KEY,
+  createEmptyAdminSnapshotState,
+  detectAdminIncomingEvents,
+  isSoundAlertEnabled,
+  playAdminReviewAlertSound,
+  setSoundAlertEnabled,
+  shouldNotifyPaymentEvent,
+  unlockPaymentAlertAudio,
+  type AdminSnapshotState,
+} from '@/lib/paymentSoundAlerts';
 
-const CHIME_STORAGE_KEY = 'edu-admin-payment-chime';
 const ADMIN_POLL_INTERVAL_MS = 12000;
-
-function readInitialChimeEnabled(): boolean {
-  try {
-    const saved = window.localStorage.getItem(CHIME_STORAGE_KEY);
-    if (saved === 'off' || saved === 'false') return false;
-    if (saved === 'on' || saved === 'true') return true;
-  } catch {
-    // Ignore storage access errors
-  }
-  return true;
-}
-
-function playPaymentChime(audioCtxRef: React.MutableRefObject<AudioContext | null>): void {
-  try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = audioCtxRef.current ?? new AudioCtx();
-    audioCtxRef.current = ctx;
-    if (ctx.state === 'suspended') {
-      void ctx.resume().catch(() => undefined);
-    }
-
-    const now = ctx.currentTime;
-    const notes = [
-      { freq: 659.25, start: 0, duration: 0.14 },
-      { freq: 880.0, start: 0.13, duration: 0.24 },
-    ];
-
-    for (const note of notes) {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(note.freq, now + note.start);
-      gain.gain.setValueAtTime(0.0001, now + note.start);
-      gain.gain.exponentialRampToValueAtTime(0.09, now + note.start + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + note.start + note.duration);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now + note.start);
-      osc.stop(now + note.start + note.duration + 0.02);
-    }
-  } catch {
-    // Audio notifications are optional and must never interrupt settlement or UI
-  }
-}
 
 interface UseAdminPaymentsOptions {
   enablePolling?: boolean;
-  onNewPaymentIds?: (newIds: string[]) => void;
+  onIncomingAlert?: (hasManualReview: boolean) => void;
 }
 
 function useAdminPaymentsData(options?: UseAdminPaymentsOptions) {
@@ -91,10 +61,9 @@ function useAdminPaymentsData(options?: UseAdminPaymentsOptions) {
   const [data, setData] = useState<AdminPaymentsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const seenIdsRef = useRef<Set<string>>(new Set());
-  const initializedRef = useRef(false);
-  const onNewPaymentIdsRef = useRef(options?.onNewPaymentIds);
-  onNewPaymentIdsRef.current = options?.onNewPaymentIds;
+  const snapshotRef = useRef<AdminSnapshotState>(createEmptyAdminSnapshotState());
+  const onIncomingAlertRef = useRef(options?.onIncomingAlert);
+  onIncomingAlertRef.current = options?.onIncomingAlert;
 
   const load = useCallback(
     async (opts?: { silent?: boolean; reconcile?: boolean }) => {
@@ -106,21 +75,11 @@ function useAdminPaymentsData(options?: UseAdminPaymentsOptions) {
           { accessToken: session.access_token },
           { reconcile: opts?.reconcile !== false }
         );
-        const currentIds = res.payments.map((p) => p.uniquePaymentId || p.id);
-        if (!initializedRef.current) {
-          seenIdsRef.current = new Set(currentIds);
-          initializedRef.current = true;
-        } else {
-          const freshIds: string[] = [];
-          for (const id of currentIds) {
-            if (!seenIdsRef.current.has(id)) {
-              seenIdsRef.current.add(id);
-              freshIds.push(id);
-            }
-          }
-          if (freshIds.length > 0) {
-            onNewPaymentIdsRef.current?.(freshIds);
-          }
+        const { nextState, events } = detectAdminIncomingEvents(snapshotRef.current, res);
+        snapshotRef.current = nextState;
+        const fresh = events.filter((ev) => shouldNotifyPaymentEvent(ev.eventKey));
+        if (fresh.length > 0) {
+          onIncomingAlertRef.current?.(fresh.some((ev) => ev.kind === 'manual_case_submitted'));
         }
         setData(res);
         setError(null);
@@ -182,6 +141,13 @@ function alertBadgeMeta(type: AdminAlertRow['type'], dict: ReturnType<typeof get
       label: dict.admin.alertDuplicate,
       className: 'bg-amber-500/15 text-amber-600 dark:text-amber-300',
       icon: ShieldAlert,
+    };
+  }
+  if (type === 'manual_verification') {
+    return {
+      label: dict.admin.alertManualReview,
+      className: 'bg-sky-500/15 text-[#0088FF]',
+      icon: Clock,
     };
   }
   return {
@@ -345,48 +311,47 @@ interface DiagnosticNotice {
   tone: 'emerald' | 'amber' | 'sky' | 'rose';
 }
 
-export default function AdminPaymentsAuditPanel({
-  showBankCard = true,
-}: {
-  showBankCard?: boolean;
-}) {
+export default function AdminPaymentsAuditPanel() {
   const { session } = useAuth();
   const { lang } = useLang();
   const dict = getDashboardDict(lang);
   const isKm = lang === 'km';
 
-  const [chimeEnabled, setChimeEnabled] = useState<boolean>(readInitialChimeEnabled);
+  const [chimeEnabled, setChimeEnabled] = useState<boolean>(() =>
+    isSoundAlertEnabled(ADMIN_SOUND_STORAGE_KEY)
+  );
   const chimeEnabledRef = useRef(chimeEnabled);
   chimeEnabledRef.current = chimeEnabled;
-  const audioCtxRef = useRef<AudioContext | null>(null);
+
+  useEffect(() => {
+    unlockPaymentAlertAudio();
+  }, []);
 
   const [recheckingId, setRecheckingId] = useState<string | null>(null);
   const [diagnostic, setDiagnostic] = useState<DiagnosticNotice | null>(null);
   const [selectedReceipt, setSelectedReceipt] = useState<AdminPaymentRow | null>(null);
-  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
-  const [confirmDeleteIds, setConfirmDeleteIds] = useState<string[] | null>(null);
-  const [deleting, setDeleting] = useState(false);
+  const [busyCaseId, setBusyCaseId] = useState<string | null>(null);
+  const [rejectingCaseId, setRejectingCaseId] = useState<string | null>(null);
+  const [rejectReasonInput, setRejectReasonInput] = useState<string>('');
+  const [lightboxImage, setLightboxImage] = useState<{ src: string; title: string } | null>(null);
+  const [showActionLogs, setShowActionLogs] = useState<boolean>(false);
 
-  const handleNewPaymentIds = useCallback((newIds: string[]) => {
-    if (!chimeEnabledRef.current || newIds.length === 0) return;
-    playPaymentChime(audioCtxRef);
+  const handleIncomingAlert = useCallback(() => {
+    if (!chimeEnabledRef.current) return;
+    playAdminReviewAlertSound();
   }, []);
 
   const { data, loading, error, reload, markAllRead } = useAdminPaymentsData({
     enablePolling: true,
-    onNewPaymentIds: handleNewPaymentIds,
+    onIncomingAlert: handleIncomingAlert,
   });
 
   const toggleChime = () => {
     setChimeEnabled((prev) => {
       const next = !prev;
-      try {
-        window.localStorage.setItem(CHIME_STORAGE_KEY, next ? 'on' : 'off');
-      } catch {
-        // Ignore storage write errors
-      }
+      setSoundAlertEnabled(ADMIN_SOUND_STORAGE_KEY, next);
       if (next) {
-        playPaymentChime(audioCtxRef);
+        playAdminReviewAlertSound({ force: true });
       }
       return next;
     });
@@ -441,71 +406,96 @@ export default function AdminPaymentsAuditPanel({
     }
   };
 
-  useEffect(() => {
-    if (!selectedReceipt && !confirmDeleteIds) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (confirmDeleteIds && !deleting) setConfirmDeleteIds(null);
-        else if (selectedReceipt) setSelectedReceipt(null);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedReceipt, confirmDeleteIds, deleting]);
-
-  const summary = data?.summary;
-  const payments = data?.payments ?? [];
-  const allRowKeys = payments.map((p) => p.uniquePaymentId || p.id);
-  const allSelected = allRowKeys.length > 0 && allRowKeys.every((k) => selectedKeys.has(k));
-
-  const toggleSelectAll = () => {
-    if (allSelected) {
-      setSelectedKeys(new Set());
-    } else {
-      setSelectedKeys(new Set(allRowKeys));
-    }
-  };
-
-  const toggleSelectRow = (rowKey: string) => {
-    setSelectedKeys((prev) => {
-      const next = new Set(prev);
-      if (next.has(rowKey)) next.delete(rowKey);
-      else next.add(rowKey);
-      return next;
-    });
-  };
-
-  const handleConfirmDelete = async () => {
-    if (!confirmDeleteIds || confirmDeleteIds.length === 0 || !session?.access_token) return;
-    setDeleting(true);
+  const handleApproveCase = async (c: AdminManualCaseRow) => {
+    if (!session?.access_token || busyCaseId) return;
+    setBusyCaseId(c.caseId);
+    setDiagnostic(null);
     try {
-      await deleteAdminPaymentsApi({ accessToken: session.access_token }, confirmDeleteIds);
-      setSelectedKeys((prev) => {
-        const next = new Set(prev);
-        for (const id of confirmDeleteIds) next.delete(id);
-        return next;
-      });
-      setConfirmDeleteIds(null);
+      const res = await approveAdminManualCase({ accessToken: session.access_token }, c.caseId);
       setDiagnostic({
-        paymentId: confirmDeleteIds.length === 1 ? confirmDeleteIds[0] : `${confirmDeleteIds.length} items`,
-        code: 'DELETED',
-        message: isKm
-          ? `បានលុបទិន្នន័យទូទាត់ចំនួន ${confirmDeleteIds.length} រួចរាល់។`
-          : `Deleted ${confirmDeleteIds.length} payment record(s).`,
+        paymentId: c.caseId,
+        code: res.alreadyProcessed ? 'ALREADY_APPROVED' : 'APPROVED',
+        message: res.message,
         tone: 'emerald',
       });
       reload();
     } catch (err) {
       setDiagnostic({
-        paymentId: 'DELETE',
+        paymentId: c.caseId,
         code: 'ERROR',
-        message: err instanceof Error ? err.message : 'Unable to delete payment records.',
+        message: err instanceof Error ? err.message : 'Failed to approve case.',
         tone: 'rose',
       });
     } finally {
-      setDeleting(false);
+      setBusyCaseId(null);
     }
   };
+
+  const handleConfirmRejectCase = async (c: AdminManualCaseRow) => {
+    if (!session?.access_token || busyCaseId) return;
+    const cleanReason = rejectReasonInput.trim();
+    if (cleanReason.length < 2) {
+      setDiagnostic({
+        paymentId: c.caseId,
+        code: 'REASON_REQUIRED',
+        message: isKm ? 'សូមបញ្ចូលមូលហេតុបដិសេធ (យ៉ាងតិច ២ តួអក្សរ)។' : 'Please enter a rejection reason (at least 2 characters).',
+        tone: 'amber',
+      });
+      return;
+    }
+    setBusyCaseId(c.caseId);
+    setDiagnostic(null);
+    try {
+      const res = await rejectAdminManualCase(
+        { accessToken: session.access_token },
+        c.caseId,
+        cleanReason
+      );
+      setRejectingCaseId(null);
+      setRejectReasonInput('');
+      setDiagnostic({
+        paymentId: c.caseId,
+        code: res.alreadyProcessed ? 'ALREADY_REJECTED' : 'REJECTED',
+        message: res.message,
+        tone: 'amber',
+      });
+      reload();
+    } catch (err) {
+      setDiagnostic({
+        paymentId: c.caseId,
+        code: 'ERROR',
+        message: err instanceof Error ? err.message : 'Failed to reject case.',
+        tone: 'rose',
+      });
+    } finally {
+      setBusyCaseId(null);
+    }
+  };
+
+  useEffect(() => {
+    if (!selectedReceipt && !lightboxImage) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setLightboxImage(null);
+        setSelectedReceipt(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedReceipt, lightboxImage]);
+
+  const summary = data?.summary;
+  const payments = data?.payments ?? [];
+  const manualCases = [...(data?.manualCases ?? [])].sort((a, b) => {
+    if (a.status === 'open' && b.status !== 'open') return -1;
+    if (a.status !== 'open' && b.status === 'open') return 1;
+    return Date.parse(b.createdAt) - Date.parse(a.createdAt);
+  });
+  const openCasesCount = manualCases.filter((c) => c.status === 'open').length;
+  const adminActionLogs = data?.adminActionLogs ?? [];
+  const linkedManualCase = selectedReceipt?.manualCaseId
+    ? manualCases.find((c) => c.caseId === selectedReceipt.manualCaseId) ?? null
+    : null;
 
   const diagToneClasses: Record<DiagnosticNotice['tone'], string> = {
     emerald:
@@ -519,56 +509,70 @@ export default function AdminPaymentsAuditPanel({
   return (
     <section className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-[#111A2E]">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4 dark:border-slate-800">
-        <div>
-          <h2 className="text-lg font-extrabold text-slate-900 dark:text-white">
-            {dict.admin.auditTitle}
-          </h2>
-          {summary && (
-            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-              {formatTemplate(dict.admin.unreadCount, { count: summary.unreadAlertsCount })}
-              {' · '}
-              {isKm
-                ? 'បញ្ចូល Credit ដោយស្វ័យប្រវត្តិក្រោយ Bakong បញ្ជាក់ប៉ុណ្ណោះ'
-                : 'Auto-credits only after server-side Bakong confirmation'}
-            </p>
-          )}
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-brand-600/10 text-brand-600 dark:bg-brand-500/20 dark:text-brand-300">
+            <Coins className="h-5 w-5" />
+          </div>
+          <div className="min-w-0">
+            <h2 className="truncate text-base sm:text-lg font-extrabold text-slate-900 dark:text-white">
+              {dict.admin.auditTitle}
+            </h2>
+            {summary && (
+              <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                {formatTemplate(dict.admin.unreadCount, { count: summary.unreadAlertsCount })}
+                {openCasesCount > 0 ? ` · ${openCasesCount} ${isKm ? 'រង់ចាំបញ្ជាក់' : 'pending review'}` : ''}
+              </p>
+            )}
+          </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           <button
             type="button"
             onClick={toggleChime}
             aria-pressed={chimeEnabled}
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+            data-testid="admin-sound-toggle-btn"
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition-all duration-150 active:scale-95 ${
               chimeEnabled
-                ? 'border-emerald-500/40 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-500/10 dark:text-emerald-300'
+                ? 'border-emerald-500/40 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300'
                 : 'border-slate-200 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-slate-800'
             }`}
-            title={
-              isKm
-                ? 'សំឡេងជូនដំណឹងពេលមានលេខទូទាត់ថ្មី'
-                : 'Play a chime when a new payment ID arrives'
-            }
+            title={isKm ? 'បើក/បិទសំឡេងជូនដំណឹងខ្លាំង' : 'Toggle loud alert sound'}
           >
-            {chimeEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
-            {isKm ? (chimeEnabled ? 'សំឡេង: បើក' : 'សំឡេង: បិទ') : chimeEnabled ? 'Sound: On' : 'Sound: Off'}
+            {chimeEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+            <span className="hidden sm:inline">
+              {isKm ? (chimeEnabled ? 'សំឡេង' : 'បិទសំឡេង') : chimeEnabled ? 'Alert Sound' : 'Muted'}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => playAdminReviewAlertSound({ force: true })}
+            aria-label={isKm ? 'សាកល្បងសំឡេង' : 'Test alert sound'}
+            title={isKm ? 'សាកល្បងសំឡេងជូនដំណឹងខ្លាំង' : 'Test loud alert sound'}
+            className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-amber-400/40 bg-amber-50 text-amber-600 transition-all duration-150 hover:bg-amber-100 active:scale-95 dark:bg-amber-500/10 dark:text-amber-300 dark:hover:bg-amber-500/20"
+          >
+            <BellRing className="h-4 w-4" />
           </button>
           {summary && summary.unreadAlertsCount > 0 && (
             <button
               type="button"
               onClick={markAllRead}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              aria-label={dict.admin.markAllRead}
+              title={dict.admin.markAllRead}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 transition-all duration-150 hover:bg-slate-100 active:scale-95 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
             >
-              <CheckCheck className="h-3.5 w-3.5" />
-              {dict.admin.markAllRead}
+              <CheckCheck className="h-4 w-4" />
+              <span className="hidden md:inline">{dict.admin.markAllRead}</span>
             </button>
           )}
           <button
             type="button"
             onClick={reload}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+            aria-label={dict.admin.refresh}
+            title={dict.admin.refresh}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 transition-all duration-150 hover:bg-slate-100 active:scale-95 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-            {dict.admin.refresh}
+            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+            <span className="hidden sm:inline">{dict.admin.refresh}</span>
           </button>
         </div>
       </div>
@@ -601,6 +605,11 @@ export default function AdminPaymentsAuditPanel({
           <p className="mt-1 text-xl font-extrabold text-slate-900 dark:text-white">
             {summary?.pendingCount ?? 0}
           </p>
+          {(summary?.verifyingManualCount ?? 0) > 0 && (
+            <p className="mt-0.5 text-[10px] font-semibold text-amber-600 dark:text-amber-300">
+              {summary?.verifyingManualCount} {dict.admin.alertManualReview}
+            </p>
+          )}
         </div>
         <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 dark:border-slate-800 dark:bg-[#0B1220]">
           <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
@@ -614,11 +623,9 @@ export default function AdminPaymentsAuditPanel({
       </div>
 
       {/* Editable Bank & Account Receiving Info */}
-      {showBankCard && (
-        <div className="mt-4">
-          <BankReceivingCard canEdit defaultEditing />
-        </div>
-      )}
+      <div className="mt-4">
+        <BankReceivingCard canEdit defaultEditing />
+      </div>
 
       {diagnostic && (
         <div
@@ -648,58 +655,270 @@ export default function AdminPaymentsAuditPanel({
         </div>
       )}
 
-      {/* Selection Toolbar & Row Counter */}
-      {payments.length > 0 && (
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/80 px-3 py-2 text-xs dark:border-slate-800 dark:bg-[#0B1220]">
-          <div className="flex items-center gap-2.5 text-slate-600 dark:text-slate-300">
-            <label className="inline-flex items-center gap-2 cursor-pointer font-semibold select-none">
-              <input
-                type="checkbox"
-                checked={allSelected}
-                onChange={toggleSelectAll}
-                className="h-4 w-4 rounded border-slate-300 text-brand-600 focus:ring-brand-500"
-              />
-              <span>{isKm ? 'ជ្រើសរើសទាំងអស់' : 'Select All'}</span>
-            </label>
-            <span className="text-slate-400">·</span>
-            <span className="tabular-nums font-semibold">
-              {isKm ? `សរុប ${payments.length} ប្រតិបត្តិការ` : `${payments.length} transactions`}
-            </span>
-            {selectedKeys.size > 0 && (
-              <span className="rounded-md bg-brand-500/15 px-2 py-0.5 font-bold text-brand-700 dark:text-brand-300 tabular-nums">
-                {isKm ? `បានជ្រើស ${selectedKeys.size}` : `${selectedKeys.size} selected`}
-              </span>
-            )}
+      {/* Manual Receipt Photo Reviews Queue */}
+      {manualCases.length > 0 && (
+        <div className="mt-5 rounded-xl border border-amber-400/40 bg-amber-50/50 p-4 dark:border-amber-500/30 dark:bg-amber-500/5">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <FileImage className="h-4 w-4 text-amber-600 dark:text-amber-300" />
+              <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                {isKm ? 'ពិនិត្យរូបថតវិក្កយបត្រដោយដៃ' : 'Manual Receipt Reviews'}
+              </h3>
+              {openCasesCount > 0 && (
+                <span className="rounded-full bg-amber-500 px-2 py-0.5 text-[10px] font-bold text-white">
+                  {openCasesCount} {isKm ? 'រង់ចាំ' : 'pending'}
+                </span>
+              )}
+            </div>
           </div>
 
-          {selectedKeys.size > 0 && (
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setSelectedKeys(new Set())}
-                className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-              >
-                {isKm ? 'បោះបង់' : 'Clear'}
-              </button>
-              <button
-                type="button"
-                data-testid="admin-payments-delete-selected"
-                onClick={() => setConfirmDeleteIds(Array.from(selectedKeys))}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1 text-[11px] font-bold text-white shadow-xs transition hover:bg-rose-700"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                {isKm ? `លុបដែលបានជ្រើស (${selectedKeys.size})` : `Delete Selected (${selectedKeys.size})`}
-              </button>
+          <div className="grid gap-3 md:grid-cols-2">
+            {manualCases.map((c) => {
+              const isBusy = busyCaseId === c.caseId;
+              const isRejecting = rejectingCaseId === c.caseId;
+              const amountText =
+                c.currency === 'KHR'
+                  ? `${Math.round(c.amountUsd ?? 0).toLocaleString()} KHR`
+                  : `$${Number(c.amountUsd ?? 0).toFixed(2)}`;
+              const statusCls =
+                c.status === 'approved'
+                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                  : c.status === 'rejected'
+                    ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                    : 'bg-amber-500/20 text-amber-800 dark:text-amber-200';
+              const statusText =
+                c.status === 'approved'
+                  ? isKm ? 'បានអនុម័ត' : 'Approved'
+                  : c.status === 'rejected'
+                    ? isKm ? 'បានបដិសេធ' : 'Rejected'
+                    : isKm ? 'រង់ចាំពិនិត្យ' : 'Pending Review';
+
+              return (
+                <div
+                  key={c.caseId}
+                  className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm dark:border-slate-700 dark:bg-[#0B1220]"
+                >
+                  <div className="flex gap-3">
+                    {c.receiptImageData ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setLightboxImage({
+                            src: c.receiptImageData!,
+                            title: `${c.caseId} · ${c.tranId}`,
+                          })
+                        }
+                        className="group relative h-24 w-24 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-100 dark:border-slate-700 dark:bg-[#111A2E]"
+                        title={isKm ? 'ចុចដើម្បីពង្រីករូប' : 'Click to enlarge'}
+                      >
+                        <img
+                          src={c.receiptImageData}
+                          alt={c.caseId}
+                          className="h-full w-full object-cover transition group-hover:scale-105"
+                        />
+                        <span className="absolute inset-x-0 bottom-0 bg-black/60 py-0.5 text-center text-[9px] font-semibold text-white">
+                          {isKm ? 'ពង្រីក' : 'Zoom'}
+                        </span>
+                      </button>
+                    ) : (
+                      <div className="flex h-24 w-24 shrink-0 flex-col items-center justify-center rounded-lg border border-dashed border-slate-300 bg-slate-50 text-[10px] text-slate-400 dark:border-slate-700 dark:bg-[#111A2E]">
+                        <FileImage className="mb-1 h-5 w-5" />
+                        <span>{isKm ? 'គ្មានរូបថត' : 'No photo'}</span>
+                      </div>
+                    )}
+
+                    <div className="min-w-0 flex-1 space-y-1 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-1">
+                        <span className="font-mono text-[11px] font-bold text-slate-900 dark:text-white">
+                          {c.caseId}
+                        </span>
+                        <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${statusCls}`}>
+                          {statusText}
+                        </span>
+                      </div>
+                      <p className="truncate font-semibold text-slate-800 dark:text-slate-100">
+                        {c.userName || 'Student'}
+                        {c.userEmail ? ` · ${c.userEmail}` : ''}
+                      </p>
+                      <p className="text-[11px] font-bold text-amber-600 dark:text-amber-300">
+                        {amountText} (+{(c.credits ?? 0).toLocaleString()} Credits) · {c.method || 'KHQR'}
+                      </p>
+                      <p className="truncate font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                        TXN: {c.tranId}
+                      </p>
+                      {c.referenceCode && (
+                        <p className="truncate font-mono text-[10px] text-slate-600 dark:text-slate-300">
+                          Ref: {c.referenceCode}
+                        </p>
+                      )}
+                      {c.receiptUrl && (
+                        <a
+                          href={c.receiptUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#0088FF] hover:underline"
+                        >
+                          <ExternalLink className="h-3 w-3" />
+                          {isKm ? 'បើកតំណវិក្កយបត្រ' : 'Open receipt link'}
+                        </a>
+                      )}
+                    </div>
+                  </div>
+
+                  {c.notes && (
+                    <p className="rounded-lg bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-600 dark:bg-[#111A2E] dark:text-slate-300">
+                      {c.notes}
+                    </p>
+                  )}
+
+                  {c.status === 'rejected' && c.rejectedReason && (
+                    <p className="rounded-lg border border-rose-500/30 bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-700 dark:bg-rose-500/10 dark:text-rose-300">
+                      {isKm ? 'មូលហេតុបដិសេធ' : 'Rejected reason'}: {c.rejectedReason}
+                    </p>
+                  )}
+
+                  {c.reviewedBy && c.status !== 'open' && (
+                    <p className="text-[10px] text-slate-400">
+                      {isKm ? 'ពិនិត្យដោយ' : 'Reviewed by'}: {c.reviewedBy}
+                      {c.reviewedAt ? ` · ${c.reviewedAt.replace('T', ' ').slice(0, 19)}` : ''}
+                    </p>
+                  )}
+
+                  {c.status === 'open' && (
+                    <div className="space-y-2 border-t border-slate-100 pt-2.5 dark:border-slate-800">
+                      {isRejecting ? (
+                        <div className="space-y-2">
+                          <input
+                            type="text"
+                            value={rejectReasonInput}
+                            onChange={(e) => setRejectReasonInput(e.target.value)}
+                            placeholder={
+                              isKm
+                                ? 'បញ្ចូលមូលហេតុបដិសេធ (ឧ. រូបភាពមិនច្បាស់)...'
+                                : 'Rejection reason (e.g. unclear photo, wrong amount)...'
+                            }
+                            maxLength={300}
+                            className="w-full rounded-lg border border-rose-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 outline-none focus:border-rose-500 dark:border-rose-500/40 dark:bg-[#111A2E] dark:text-white"
+                          />
+                          <div className="flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRejectingCaseId(null);
+                                setRejectReasonInput('');
+                              }}
+                              className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300"
+                            >
+                              {isKm ? 'បោះបង់' : 'Cancel'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleConfirmRejectCase(c)}
+                              className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-rose-500 disabled:opacity-60"
+                            >
+                              {isBusy && <Loader2 className="h-3 w-3 animate-spin" />}
+                              {isKm ? 'បញ្ជាក់បដិសេធ' : 'Confirm Reject'}
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => {
+                              setRejectingCaseId(c.caseId);
+                              setRejectReasonInput('');
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-50 px-3 py-2 text-[11px] font-bold text-rose-700 transition-all duration-150 hover:bg-rose-100 active:scale-95 disabled:opacity-60 dark:bg-rose-500/10 dark:text-rose-300"
+                          >
+                            <XCircle className="h-3.5 w-3.5" />
+                            {isKm ? 'បដិសេធ' : 'Reject'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleApproveCase(c)}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-[11px] font-bold text-white shadow-sm shadow-emerald-600/20 transition-all duration-150 hover:bg-emerald-500 active:scale-95 disabled:opacity-60"
+                          >
+                            {isBusy ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                            )}
+                            {isKm ? 'អនុម័ត' : 'Approve'}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Immutable Admin Action Log */}
+      {adminActionLogs.length > 0 && (
+        <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50/70 dark:border-slate-800 dark:bg-[#0B1220]">
+          <button
+            type="button"
+            onClick={() => setShowActionLogs((v) => !v)}
+            className="flex w-full items-center justify-between px-4 py-2.5 text-xs font-bold text-slate-700 dark:text-slate-200"
+          >
+            <span className="inline-flex items-center gap-2">
+              <History className="h-3.5 w-3.5 text-[#0088FF]" />
+              {isKm
+                ? `ប្រវត្តិសកម្មភាព Admin (${adminActionLogs.length})`
+                : `Admin Action Log (${adminActionLogs.length})`}
+            </span>
+            {showActionLogs ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+          </button>
+          {showActionLogs && (
+            <div className="max-h-60 overflow-y-auto border-t border-slate-200 px-4 py-2 dark:border-slate-800">
+              <ul className="divide-y divide-slate-200/70 text-[11px] dark:divide-slate-800">
+                {adminActionLogs.map((log) => (
+                  <li key={log.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                          log.action === 'approve'
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                        }`}
+                      >
+                        {log.action}
+                      </span>
+                      <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
+                        {log.caseId}
+                      </span>
+                      <span className="text-slate-500 dark:text-slate-400">
+                        by {log.actor} ({log.channel === 'telegram_bot' ? 'Telegram Bot' : 'Dashboard'})
+                      </span>
+                      {log.creditsAdded > 0 && (
+                        <span className="font-bold text-amber-600 dark:text-amber-300">
+                          +{log.creditsAdded} cr
+                        </span>
+                      )}
+                      {log.reason && (
+                        <span className="text-slate-600 dark:text-slate-300">· {log.reason}</span>
+                      )}
+                    </div>
+                    <span className="font-mono text-[10px] text-slate-400">
+                      {log.createdAt.replace('T', ' ').slice(0, 19)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
             </div>
           )}
         </div>
       )}
 
-      {/* Scrollable Excel-style Payments Audit Table */}
-      <div
-        data-testid="admin-payments-audit-scrollbox"
-        className="mt-2.5 max-h-[430px] overflow-y-auto overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800"
-      >
+      {/* Payments Audit Table */}
+      <div className="mt-4 overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
         {loading && !data ? (
           <div className="flex items-center justify-center py-10">
             <Loader2 className="h-6 w-6 animate-spin text-[#0088FF]" />
@@ -709,79 +928,63 @@ export default function AdminPaymentsAuditPanel({
             {dict.admin.noPayments}
           </p>
         ) : (
-          <table className="edu-excel-table min-w-[900px] text-left text-xs">
-            <thead>
+          <table className="w-full min-w-[820px] text-left text-xs">
+            <thead className="border-b border-slate-200 bg-slate-50 uppercase text-slate-500 dark:border-slate-800 dark:bg-[#0B1220] dark:text-slate-400">
               <tr>
-                <th className="w-10 text-center">
-                  <input
-                    type="checkbox"
-                    aria-label={isKm ? 'ជ្រើសរើសទាំងអស់' : 'Select all'}
-                    checked={allSelected}
-                    onChange={toggleSelectAll}
-                    className="h-4 w-4 rounded border-slate-300 text-brand-600 focus:ring-brand-500"
-                  />
-                </th>
-                <th className="w-11 text-center">#</th>
-                <th>{dict.admin.colPaymentId}</th>
-                <th>{dict.admin.colUser}</th>
-                <th className="text-right">{dict.admin.colAmount}</th>
-                <th className="text-right">{dict.admin.colCredits}</th>
-                <th>{dict.admin.colMethod}</th>
-                <th>{dict.admin.colStatus}</th>
-                <th>{dict.admin.colTime}</th>
+                <th className="px-4 py-3">{dict.admin.colPaymentId}</th>
+                <th className="px-4 py-3">{dict.admin.colUser}</th>
+                <th className="px-4 py-3 text-right">{dict.admin.colAmount}</th>
+                <th className="px-4 py-3 text-right">{dict.admin.colCredits}</th>
+                <th className="px-4 py-3">{dict.admin.colMethod}</th>
+                <th className="px-4 py-3">{dict.admin.colStatus}</th>
+                <th className="px-4 py-3">{dict.admin.colTime}</th>
               </tr>
             </thead>
-            <tbody>
-              {payments.map((payment, rowIdx) => {
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+              {payments.map((payment) => {
                 const rowKey = payment.uniquePaymentId || payment.id;
-                const isSelected = selectedKeys.has(rowKey);
                 const amountDisplay = formatPaymentAmount(payment);
+                const isSettled = payment.status === 'paid' || payment.status === 'credited';
+                const canRecheck = payment.status === 'pending' || payment.status === 'verifying_manual';
                 const statusBadge =
                   payment.webhookStatus === 'duplicate_blocked'
                     ? {
                         text: dict.admin.alertDuplicate,
                         cls: 'bg-amber-500/15 text-amber-600 dark:text-amber-300',
                       }
-                    : payment.status === 'paid'
+                    : isSettled
                       ? {
-                          text: dict.admin.statusPaid,
+                          text:
+                            payment.status === 'credited'
+                              ? dict.admin.statusCredited
+                              : dict.admin.statusPaid,
                           cls: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
                         }
-                      : payment.status === 'failed'
+                      : payment.status === 'verifying_manual'
                         ? {
-                            text: dict.admin.statusFailed,
-                            cls: 'bg-rose-500/15 text-rose-600 dark:text-rose-400',
+                            text: dict.admin.statusVerifyingManual,
+                            cls: 'bg-amber-500/15 text-amber-700 dark:text-amber-300',
                           }
-                        : payment.isExpired
+                        : payment.status === 'failed'
                           ? {
-                              text: isKm ? 'ផុតកំណត់' : 'Expired',
-                              cls: 'bg-slate-200/80 text-slate-600 dark:bg-slate-700/60 dark:text-slate-300',
+                              text: dict.admin.statusFailed,
+                              cls: 'bg-rose-500/15 text-rose-600 dark:text-rose-400',
                             }
-                          : {
-                              text: dict.admin.statusPending,
-                              cls: 'bg-sky-500/15 text-[#0088FF]',
-                            };
+                          : payment.status === 'expired' || payment.isExpired
+                            ? {
+                                text: isKm ? 'ផុតកំណត់' : 'Expired',
+                                cls: 'bg-slate-200/80 text-slate-600 dark:bg-slate-700/60 dark:text-slate-300',
+                              }
+                            : {
+                                text: dict.admin.statusPending,
+                                cls: 'bg-sky-500/15 text-[#0088FF]',
+                              };
 
                 const isRechecking = recheckingId === rowKey;
 
                 return (
-                  <tr
-                    key={payment.id}
-                    className={isSelected ? '!bg-brand-50/80 dark:!bg-brand-950/35' : undefined}
-                  >
-                    <td className="text-center">
-                      <input
-                        type="checkbox"
-                        aria-label={`${isKm ? 'ជ្រើសរើស' : 'Select'} ${payment.uniquePaymentId}`}
-                        checked={isSelected}
-                        onChange={() => toggleSelectRow(rowKey)}
-                        className="h-4 w-4 rounded border-slate-300 text-brand-600 focus:ring-brand-500"
-                      />
-                    </td>
-                    <td className="text-center font-mono text-[11px] text-slate-400 tabular-nums">
-                      {rowIdx + 1}
-                    </td>
-                    <td>
+                  <tr key={payment.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
+                    <td className="px-4 py-3">
                       <p className="font-mono text-[11px] font-semibold text-slate-700 dark:text-slate-200">
                         {payment.uniquePaymentId}
                       </p>
@@ -790,8 +993,13 @@ export default function AdminPaymentsAuditPanel({
                           MD5: {payment.qrMd5.slice(0, 10)}…
                         </p>
                       )}
+                      {payment.manualCaseId && (
+                        <p className="mt-0.5 font-mono text-[10px] font-semibold text-amber-600 dark:text-amber-300">
+                          Case: {payment.manualCaseId}
+                        </p>
+                      )}
                     </td>
-                    <td>
+                    <td className="px-4 py-3">
                       <p className="font-semibold text-slate-900 dark:text-white">
                         {payment.userName}
                       </p>
@@ -801,7 +1009,7 @@ export default function AdminPaymentsAuditPanel({
                         </p>
                       )}
                     </td>
-                    <td className="text-right tabular-nums">
+                    <td className="px-4 py-3 text-right tabular-nums">
                       <p className="font-bold text-slate-900 dark:text-white">
                         {amountDisplay.primary}
                       </p>
@@ -809,21 +1017,26 @@ export default function AdminPaymentsAuditPanel({
                         <p className="text-[10px] text-slate-400">{amountDisplay.secondary}</p>
                       )}
                     </td>
-                    <td className="text-right font-bold tabular-nums text-amber-600 dark:text-amber-300">
-                      {payment.status === 'paid' ? `+${payment.credits.toLocaleString()}` : '0'}
+                    <td className="px-4 py-3 text-right font-bold tabular-nums text-amber-600 dark:text-amber-300">
+                      {isSettled ? `+${payment.credits.toLocaleString()}` : '0'}
                     </td>
-                    <td className="font-medium text-slate-700 dark:text-slate-300">
+                    <td className="px-4 py-3 font-medium text-slate-700 dark:text-slate-300">
                       {payment.method}
                     </td>
-                    <td>
+                    <td className="px-4 py-3">
                       <span
                         className={`inline-flex rounded-full px-2.5 py-0.5 text-[10px] font-bold ${statusBadge.cls}`}
                       >
                         {statusBadge.text}
                       </span>
+                      {payment.verifiedBy && (
+                        <p className="mt-0.5 font-mono text-[10px] text-slate-400">
+                          {payment.verifiedBy}
+                        </p>
+                      )}
                     </td>
-                    <td className="whitespace-nowrap text-slate-500 dark:text-slate-400">
-                      <p className="tabular-nums">{payment.createdAt.replace('T', ' ').slice(0, 19)}</p>
+                    <td className="whitespace-nowrap px-4 py-3 text-slate-500 dark:text-slate-400">
+                      <p>{payment.createdAt.replace('T', ' ').slice(0, 19)}</p>
                       <div className="mt-1 flex items-center gap-1.5">
                         <button
                           type="button"
@@ -834,7 +1047,7 @@ export default function AdminPaymentsAuditPanel({
                           <Eye className="h-3 w-3" />
                           {isKm ? 'លម្អិត' : 'Receipt'}
                         </button>
-                        {payment.status === 'pending' && (
+                        {canRecheck && (
                           <button
                             type="button"
                             disabled={isRechecking}
@@ -850,16 +1063,6 @@ export default function AdminPaymentsAuditPanel({
                             {isKm ? 'ពិនិត្យ MD5' : 'Re-check MD5'}
                           </button>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteIds([rowKey])}
-                          className="inline-flex items-center gap-1 rounded-md border border-rose-200 px-1.5 py-0.5 text-[10px] font-semibold text-rose-600 transition hover:bg-rose-50 dark:border-rose-500/30 dark:text-rose-400 dark:hover:bg-rose-500/10"
-                          title={isKm ? 'លុបប្រតិបត្តិការនេះ' : 'Delete payment record'}
-                          aria-label={isKm ? `លុប ${payment.uniquePaymentId}` : `Delete ${payment.uniquePaymentId}`}
-                        >
-                          <Trash2 className="h-3 w-3" />
-                          {isKm ? 'លុប' : 'Delete'}
-                        </button>
                       </div>
                     </td>
                   </tr>
@@ -923,7 +1126,7 @@ export default function AdminPaymentsAuditPanel({
                 <dd className="font-bold text-amber-600 dark:text-amber-300">
                   {(selectedReceipt.creditsExpected ?? selectedReceipt.credits).toLocaleString()}
                   {' / '}
-                  {selectedReceipt.status === 'paid'
+                  {selectedReceipt.status === 'paid' || selectedReceipt.status === 'credited'
                     ? `+${selectedReceipt.credits.toLocaleString()}`
                     : '0'}
                 </dd>
@@ -940,6 +1143,36 @@ export default function AdminPaymentsAuditPanel({
                   {selectedReceipt.status.toUpperCase()} · {selectedReceipt.webhookStatus}
                 </dd>
               </div>
+              {selectedReceipt.verifiedBy && (
+                <div className="flex justify-between gap-3">
+                  <dt className="text-slate-500 dark:text-slate-400">
+                    {isKm ? 'បានផ្ទៀងផ្ទាត់ដោយ' : 'Verified by'}
+                  </dt>
+                  <dd className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                    {selectedReceipt.verifiedBy}
+                  </dd>
+                </div>
+              )}
+              {selectedReceipt.manualCaseId && (
+                <div className="flex justify-between gap-3">
+                  <dt className="text-slate-500 dark:text-slate-400">
+                    {dict.topup.modalCaseIdLabel}
+                  </dt>
+                  <dd className="font-mono font-semibold text-amber-600 dark:text-amber-300">
+                    {selectedReceipt.manualCaseId}
+                  </dd>
+                </div>
+              )}
+              {selectedReceipt.referenceCode && (
+                <div className="flex justify-between gap-3">
+                  <dt className="text-slate-500 dark:text-slate-400">
+                    {dict.topup.modalRefLabel}
+                  </dt>
+                  <dd className="break-all font-mono text-slate-700 dark:text-slate-200">
+                    {selectedReceipt.referenceCode}
+                  </dd>
+                </div>
+              )}
               {selectedReceipt.qrMd5 && (
                 <div className="flex flex-col gap-0.5 rounded-lg bg-slate-50 p-2.5 dark:bg-[#0B1220]">
                   <dt className="text-[10px] font-semibold uppercase text-slate-400">MD5</dt>
@@ -984,10 +1217,34 @@ export default function AdminPaymentsAuditPanel({
                   </dd>
                 </div>
               )}
+              {linkedManualCase?.receiptImageData && (
+                <div className="pt-1">
+                  <dt className="mb-1 text-[10px] font-semibold uppercase text-slate-400">
+                    {isKm ? 'រូបថតវិក្កយបត្រ' : 'Uploaded Receipt Photo'}
+                  </dt>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLightboxImage({
+                        src: linkedManualCase.receiptImageData!,
+                        title: `${linkedManualCase.caseId} · ${linkedManualCase.tranId}`,
+                      })
+                    }
+                    className="w-full overflow-hidden rounded-xl border border-slate-200 bg-slate-100 dark:border-slate-700 dark:bg-[#0B1220]"
+                  >
+                    <img
+                      src={linkedManualCase.receiptImageData}
+                      alt={linkedManualCase.caseId}
+                      className="max-h-56 w-full object-contain"
+                    />
+                  </button>
+                </div>
+              )}
             </dl>
 
             <div className="mt-5 flex items-center justify-end gap-2">
-              {selectedReceipt.status === 'pending' && (
+              {(selectedReceipt.status === 'pending' ||
+                selectedReceipt.status === 'verifying_manual') && (
                 <button
                   type="button"
                   disabled={recheckingId === (selectedReceipt.uniquePaymentId || selectedReceipt.id)}
@@ -1016,55 +1273,32 @@ export default function AdminPaymentsAuditPanel({
         </div>
       )}
 
-      {/* Delete Confirmation Modal */}
-      {confirmDeleteIds && confirmDeleteIds.length > 0 && (
+      {/* Full-size Receipt Photo Lightbox */}
+      {lightboxImage && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
-          onClick={() => !deleting && setConfirmDeleteIds(null)}
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+          onClick={() => setLightboxImage(null)}
         >
           <div
-            role="dialog"
-            aria-modal="true"
-            aria-label={isKm ? 'បញ្ជាក់ការលុបប្រតិបត្តិការ' : 'Confirm payment deletion'}
-            data-testid="admin-payments-delete-confirm-modal"
-            className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-700 dark:bg-[#111A2E]"
+            className="relative max-h-[90vh] max-w-3xl overflow-hidden rounded-2xl border border-slate-700 bg-[#0B1220] p-3 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-start gap-3">
-              <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-rose-500/15 text-rose-600 dark:text-rose-400">
-                <AlertTriangle className="h-5 w-5" />
-              </div>
-              <div>
-                <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
-                  {isKm ? 'បញ្ជាក់ការលុបទិន្នន័យទូទាត់' : 'Confirm Delete Payment Record'}
-                </h3>
-                <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-                  {isKm
-                    ? `តើអ្នកប្រាកដជាចង់លុបប្រតិបត្តិការចំនួន ${confirmDeleteIds.length} នេះចេញពីតារាងមែនទេ? សកម្មភាពនេះមិនអាចត្រឡប់វិញបានទេ។`
-                    : `Are you sure you want to permanently delete ${confirmDeleteIds.length} selected payment record(s)? This cannot be undone.`}
-                </p>
-              </div>
-            </div>
-            <div className="mt-5 flex items-center justify-end gap-2">
+            <div className="mb-2 flex items-center justify-between gap-3 px-1">
+              <span className="font-mono text-xs font-bold text-white">{lightboxImage.title}</span>
               <button
                 type="button"
-                disabled={deleting}
-                onClick={() => setConfirmDeleteIds(null)}
-                className="rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                onClick={() => setLightboxImage(null)}
+                aria-label="Close"
+                className="rounded-lg p-1 text-slate-300 hover:bg-white/10"
               >
-                {isKm ? 'បោះបង់' : 'Cancel'}
-              </button>
-              <button
-                type="button"
-                disabled={deleting}
-                data-testid="admin-payments-confirm-delete-btn"
-                onClick={() => void handleConfirmDelete()}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-rose-700 disabled:opacity-60"
-              >
-                {deleting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
-                {isKm ? 'បញ្ជាក់ និងលុប' : 'Confirm Delete'}
+                <X className="h-4 w-4" />
               </button>
             </div>
+            <img
+              src={lightboxImage.src}
+              alt={lightboxImage.title}
+              className="max-h-[80vh] w-auto max-w-full rounded-xl object-contain"
+            />
           </div>
         </div>
       )}

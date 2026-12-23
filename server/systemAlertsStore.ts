@@ -174,6 +174,7 @@ export async function pushSystemAndTelegramAlert(input: {
   dedupeKey?: string;
   dedupeWindowMs?: number;
   bypassCategoryToggle?: boolean;
+  skipTelegram?: boolean;
 }): Promise<{ recorded: boolean; entry: SystemAlertEntry | null; telegramDelivered: boolean }> {
   const dedupeKey = cleanText(input.dedupeKey, 160);
   const windowMs = Math.max(0, input.dedupeWindowMs ?? 0);
@@ -210,7 +211,8 @@ export async function pushSystemAndTelegramAlert(input: {
   };
 
   let telegramDelivered = false;
-  const shouldDeliver = input.bypassCategoryToggle || shouldSendCategoryToTelegram(entry.category);
+  const shouldDeliver =
+    !input.skipTelegram && (input.bypassCategoryToggle || shouldSendCategoryToTelegram(entry.category));
   if (shouldDeliver && resolveActiveTelegramToken() && resolveActiveAdminChatId()) {
     const tgRes = await sendAdminTelegramAlert({
       text: formatTelegramAlertText(entry),

@@ -11,6 +11,7 @@ import {
   Pencil,
   Trash2,
   X,
+  DollarSign,
   TrendingUp,
   Loader2,
   Star,
@@ -25,12 +26,16 @@ import {
   CheckCircle2,
   Search,
   Database,
+  BarChart3,
   Activity,
   Copy,
   Check,
   LayoutDashboard,
   Sparkles,
+  Crown,
+  MessageSquare,
   Calendar,
+  Archive,
   Receipt,
   Coins,
   QrCode,
@@ -41,8 +46,6 @@ import {
   Send,
   ChevronRight,
   Gift,
-  Building2,
-  AlertTriangle,
 } from 'lucide-react';
 import type { AITool, Resource, Profile, Purchase, Testimonial, SiteContentRow, Role, UsageLog } from '@/lib/supabase';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
@@ -61,9 +64,9 @@ import {
   computeProExpiryIso,
   type UserCohort,
 } from '@/lib/subscriptionEngine';
-import AdminOverviewAnalytics from '@/components/AdminOverviewAnalytics';
+import AdminAiNetworkGraph from '@/components/AdminAiNetworkGraph';
 import AdminPaymentsAuditPanel, { AdminPaymentAlertsBell } from '@/components/AdminPaymentsAuditPanel';
-import BankReceivingCard from '@/components/BankReceivingCard';
+import { AdminReviewAlertWatcher } from '@/components/PaymentAlertCenter';
 import AdminPricingPlansEditor from '@/components/AdminPricingPlansEditor';
 import InvoiceModal from '@/components/InvoiceModal';
 import AdminSignaturePad from '@/components/AdminSignaturePad';
@@ -111,7 +114,6 @@ import {
 import { DEFAULT_CREDITS_PER_USD } from '@/lib/pricingConfig';
 import {
   adminManageUserProAndCredits,
-  deleteAdminPurchasesApi,
   fetchAdminUserWallets,
   updateAdminCreditExpiry,
   updateAdminCreditRate,
@@ -154,9 +156,6 @@ type Tab =
   | 'telegram'
   | 'system';
 
-type PurchasesSubTab = 'audit' | 'invoices' | 'bank_pricing' | 'invoice_settings';
-type UsersSubTab = 'directory' | 'topup' | 'rules';
-
 export default function AdminDashboardPage() {
   const { session, profile, loading } = useAuth();
   const { t, lang } = useLang();
@@ -177,9 +176,8 @@ export default function AdminDashboardPage() {
   const [tab, setTab] = useState<Tab>(() =>
     initialTabParam === 'telegram' ? 'telegram' : 'overview'
   );
-  const [purchasesSubTab, setPurchasesSubTab] = useState<PurchasesSubTab>('audit');
-  const [usersSubTab, setUsersSubTab] = useState<UsersSubTab>('directory');
   const [adminDrawerOpen, setAdminDrawerOpen] = useState(false);
+  const [openReviewCasesCount, setOpenReviewCasesCount] = useState(0);
   const [tools, setTools] = useState<AITool[]>([]);
   const [resources, setResources] = useState<Resource[]>([]);
   const [users, setUsers] = useState<Profile[]>([]);
@@ -262,6 +260,8 @@ export default function AdminDashboardPage() {
   const currentMonthKey = getMonthKey();
   const [selectedMonth, setSelectedMonth] = useState<string>(currentMonthKey);
   const [monthlyArchives, setMonthlyArchives] = useState<MonthlyAnalyticsArchive[]>(() => loadLocalArchives());
+  const [hoveredDayKey, setHoveredDayKey] = useState<string | null>(null);
+  const [hoveredToolId, setHoveredToolId] = useState<string | null>(null);
   const [invoicePurchase, setInvoicePurchase] = useState<Purchase | null>(null);
   const [editingInvoicePurchase, setEditingInvoicePurchase] = useState<Purchase | null>(null);
 
@@ -550,47 +550,6 @@ export default function AdminDashboardPage() {
     }
   }
 
-  async function handleDeletePurchases(ids: string[]) {
-    if (ids.length === 0) return;
-    await deleteAdminPurchasesApi(
-      {
-        accessToken: session?.access_token,
-        userEmail: profile?.email,
-        userName: profile?.full_name,
-        adminCode: verifiedAdminCode,
-      },
-      ids
-    );
-    const idSet = new Set(ids);
-    setPurchases((prev) => prev.filter((item) => !idSet.has(item.id)));
-    if (invoicePurchase && idSet.has(invoicePurchase.id)) {
-      setInvoicePurchase(null);
-    }
-    if (editingInvoicePurchase && idSet.has(editingInvoicePurchase.id)) {
-      setEditingInvoicePurchase(null);
-    }
-    try {
-      const rawOverrides = window.localStorage.getItem('edu-invoice-overrides-v1');
-      if (rawOverrides) {
-        const parsed = JSON.parse(rawOverrides) as Record<string, unknown>;
-        if (parsed && typeof parsed === 'object') {
-          let changed = false;
-          for (const id of ids) {
-            if (id in parsed) {
-              delete parsed[id];
-              changed = true;
-            }
-          }
-          if (changed) {
-            window.localStorage.setItem('edu-invoice-overrides-v1', JSON.stringify(parsed));
-          }
-        }
-      }
-    } catch {
-      // Ignore storage cleanup errors
-    }
-  }
-
   useEffect(() => {
     if (!session?.user || profile?.role !== 'admin' || !codeVerified) return;
     void refreshUserWallets();
@@ -798,6 +757,10 @@ export default function AdminDashboardPage() {
     selectedMonth === 'all' ? usageLogs : filterLogsByMonth(usageLogs, selectedMonth);
   const overviewPurchases =
     selectedMonth === 'all' ? purchases : filterPurchasesByMonth(purchases, selectedMonth);
+
+  const totalRevenue = overviewPurchases
+    .filter((p) => p.status === 'completed')
+    .reduce((sum, p) => sum + Number(p.amount), 0);
 
   const analytics = computeAdminAnalytics({
     usageLogs: overviewLogs,
@@ -1222,6 +1185,14 @@ export default function AdminDashboardPage() {
                         <tb.icon className="w-4 h-4" />
                       </span>
                       <span className="truncate flex-1">{tb.label}</span>
+                      {tb.key === 'purchases' && openReviewCasesCount > 0 && (
+                        <span
+                          data-testid="admin-sidebar-review-badge"
+                          className="grid min-w-[20px] h-5 px-1.5 place-items-center rounded-full bg-rose-500 text-[10px] font-extrabold text-white tabular-nums shadow-sm animate-edu-success-pop"
+                        >
+                          {openReviewCasesCount > 99 ? '99+' : openReviewCasesCount}
+                        </span>
+                      )}
                       <ChevronRight
                         className={`w-3.5 h-3.5 shrink-0 transition-all duration-150 ${
                           active
@@ -1289,6 +1260,10 @@ export default function AdminDashboardPage() {
 
   return (
     <div className="pt-14 md:pt-16 min-h-screen bg-slate-50/70 dark:bg-slate-950 overflow-x-hidden">
+      <AdminReviewAlertWatcher
+        onOpenQueue={() => setTab('purchases')}
+        onPendingCasesCount={setOpenReviewCasesCount}
+      />
       {/* Left-Edge Pinned Admin Sidebar (Desktop, iPad, Large Phones >=600px, Zoom-In & Zoom-Out Proof) */}
       <aside
         data-testid="admin-desktop-sidebar"
@@ -1382,23 +1357,443 @@ export default function AdminDashboardPage() {
             {/* Overview & Usage Analytics */}
             {tab === 'overview' && (
               <div className="space-y-6">
-                <AdminOverviewAnalytics
-                  lang={lang}
-                  users={users}
-                  tools={tools}
-                  courses={courses}
-                  allUsageLogs={usageLogs}
-                  overviewLogs={overviewLogs}
-                  allPurchases={purchases}
-                  analytics={analytics}
-                  meteredBreakdown={meteredBreakdown}
-                  selectedMonth={selectedMonth}
-                  currentMonthKey={currentMonthKey}
-                  availableArchiveMonths={availableArchiveMonths}
-                  monthlyArchives={monthlyArchives}
-                  onSelectMonth={setSelectedMonth}
-                  onArchiveSelectedMonth={archiveSelectedMonth}
-                />
+                {/* Monthly Rollover & Archive Selector */}
+                <div className="card p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div className="flex items-start sm:items-center gap-3">
+                    <div className="grid place-items-center w-10 h-10 rounded-xl bg-brand-600/10 text-brand-600 dark:text-brand-400 shrink-0">
+                      <Calendar className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                        {lang === 'km'
+                          ? 'ស្ថិតិប្រចាំខែ'
+                          : 'Monthly Analytics'}
+                      </div>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {lang === 'km'
+                          ? 'Reset ស្វ័យប្រវត្តិ · រក្សាទុកខែចាស់'
+                          : 'Auto rollover · Past months archived'}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      aria-label={lang === 'km' ? 'ជ្រើសរើសខែស្ថិតិ' : 'Select analytics month'}
+                      data-testid="admin-month-select"
+                      value={selectedMonth}
+                      onChange={(e) => setSelectedMonth(e.target.value)}
+                      className="input !w-auto !py-2 !px-3 text-xs font-semibold min-h-[40px]"
+                    >
+                      <option value={currentMonthKey}>
+                        {currentMonthKey} · {lang === 'km' ? 'ខែបច្ចុប្បន្ន (Reset ថ្មី)' : 'Current Month (Active)'}
+                      </option>
+                      <option value="all">
+                        {lang === 'km' ? 'គ្រប់ពេលវេលា (All Time)' : 'All Time'}
+                      </option>
+                      {availableArchiveMonths
+                        .filter((m) => m !== currentMonthKey)
+                        .map((m) => (
+                          <option key={m} value={m}>
+                            {m} ({lang === 'km' ? 'បានរក្សាទុក' : 'Archived'})
+                          </option>
+                        ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={archiveSelectedMonth}
+                      className="btn-outline !py-2 !px-3 text-xs min-h-[40px] whitespace-nowrap shrink-0"
+                    >
+                      <Archive className="w-4 h-4 text-accent-500" />
+                      {lang === 'km' ? 'រក្សាទុកខែនេះ' : 'Archive Month'}
+                    </button>
+                  </div>
+                </div>
+
+                {monthlyArchives.length > 0 && (
+                  <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+                    {monthlyArchives.slice(0, 6).map((arc) => (
+                      <button
+                        key={arc.monthKey}
+                        type="button"
+                        onClick={() => setSelectedMonth(arc.monthKey)}
+                        className={`shrink-0 rounded-xl border px-3 py-2 text-left transition ${
+                          selectedMonth === arc.monthKey
+                            ? 'border-brand-500 bg-brand-50 dark:bg-brand-950/40'
+                            : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-brand-300'
+                        }`}
+                      >
+                        <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400 tabular-nums">
+                          {arc.monthKey}
+                        </div>
+                        <div className="text-xs font-extrabold tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
+                          {arc.totalUsage} {lang === 'km' ? 'ដង' : 'runs'} · ${arc.revenue.toFixed(0)}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-4">
+                  <StatBox icon={Users} label={t('admin.totalUsers')} value={users.length} color="brand" />
+                  <StatBox
+                    icon={Crown}
+                    label={lang === 'km' ? 'អ្នកប្រើ Pro' : 'Pro Users'}
+                    value={`${analytics.proUsersCount} (${analytics.proRatePercent}%)`}
+                    color="amber"
+                  />
+                  <StatBox
+                    icon={Sparkles}
+                    label={lang === 'km' ? 'ការប្រើ AI សរុប' : 'AI Usage Runs'}
+                    value={analytics.totalUsage}
+                    subLabel={
+                      lang === 'km'
+                        ? `ថ្ងៃនេះ៖ ${analytics.usageToday}`
+                        : `Today: ${analytics.usageToday}`
+                    }
+                    color="accent"
+                  />
+                  <StatBox
+                    icon={GraduationCap}
+                    label={lang === 'km' ? 'វគ្គសិក្សាសរុប' : 'Courses'}
+                    value={courses.length}
+                    color="brand"
+                  />
+                  <StatBox
+                    icon={MessageSquare}
+                    label={lang === 'km' ? 'សកម្មភាពសហគមន៍' : 'Community'}
+                    value={analytics.totalCommunityEngagement}
+                    subLabel={`${posts.length} ${lang === 'km' ? 'អត្ថបទ' : 'posts'}`}
+                    color="accent"
+                  />
+                  <StatBox icon={DollarSign} label={t('admin.totalRevenue')} value={`$${totalRevenue.toFixed(2)}`} color="rose" />
+                </div>
+
+                {/* Most Reached Highlight Banner + Metered Cost Breakdown */}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div className="rounded-2xl border border-brand-200/80 dark:border-brand-800/60 bg-gradient-to-br from-brand-50/90 via-white to-slate-50 dark:from-brand-950/50 dark:via-slate-900 dark:to-slate-900 p-5 flex items-center justify-between gap-4">
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold uppercase tracking-wide text-brand-600 dark:text-brand-400">
+                        {lang === 'km' ? 'ឧបករណ៍ AI ដែលមាន Reach ខ្ពស់ជាងគេ' : 'Most Reached AI Tool'}
+                      </div>
+                      <div className="text-lg sm:text-xl font-extrabold mt-1 truncate">
+                        {analytics.mostReachedTool
+                          ? (() => {
+                              const matched = tools.find((tl) => tl.id === analytics.mostReachedTool?.toolId);
+                              return matched ? translateTool(matched, lang).name : analytics.mostReachedTool.name;
+                            })()
+                          : lang === 'km'
+                            ? 'មិនទាន់មានទិន្នន័យ'
+                            : 'No usage data yet'}
+                      </div>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                        {analytics.mostReachedTool
+                          ? lang === 'km'
+                            ? `ប្រើប្រាស់ ${analytics.mostReachedTool.count} ដង (${analytics.mostReachedTool.sharePercent}% នៃការប្រើសរុប)`
+                            : `${analytics.mostReachedTool.count} runs (${analytics.mostReachedTool.sharePercent}% of total usage)`
+                          : lang === 'km'
+                            ? 'នឹងបង្ហាញស្វ័យប្រវត្តិពេលសិស្សប្រើឧបករណ៍ AI'
+                            : 'Updates automatically as students use AI tools'}
+                      </p>
+                    </div>
+                    <div className="grid place-items-center w-12 h-12 rounded-2xl bg-brand-600 text-white shrink-0">
+                      <BarChart3 className="w-6 h-6" />
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl border border-accent-200/80 dark:border-accent-800/60 bg-gradient-to-br from-accent-50/90 via-white to-slate-50 dark:from-accent-950/50 dark:via-slate-900 dark:to-slate-900 p-5 flex items-center justify-between gap-4">
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold uppercase tracking-wide text-accent-600 dark:text-accent-400">
+                        {lang === 'km' ? 'ប្រភេទមុខងារពេញនិយមបំផុត' : 'Top Reached Category'}
+                      </div>
+                      <div className="text-lg sm:text-xl font-extrabold mt-1 truncate">
+                        {analytics.mostReachedCategory
+                          ? translateCategory(analytics.mostReachedCategory.category, lang)
+                          : lang === 'km'
+                            ? 'មិនទាន់មានទិន្នន័យ'
+                            : 'No category data yet'}
+                      </div>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                        {analytics.mostReachedCategory
+                          ? lang === 'km'
+                            ? `${analytics.mostReachedCategory.count} ដង · ${analytics.mostReachedCategory.sharePercent}%`
+                            : `${analytics.mostReachedCategory.count} runs · ${analytics.mostReachedCategory.sharePercent}% share`
+                          : lang === 'km'
+                            ? 'កំពុងរង់ចាំកំណត់ត្រាការប្រើប្រាស់'
+                            : 'Waiting for tool usage logs'}
+                      </p>
+                    </div>
+                    <div className="grid place-items-center w-12 h-12 rounded-2xl bg-accent-600 text-white shrink-0">
+                      <Activity className="w-6 h-6" />
+                    </div>
+                  </div>
+
+                  {/* Metered Pay-Per-Use AI Cost Tracking Card */}
+                  <div
+                    data-testid="metered-ai-card"
+                    className="rounded-2xl border border-amber-200/80 dark:border-amber-800/60 bg-gradient-to-br from-amber-50/90 via-white to-slate-50 dark:from-amber-950/40 dark:via-slate-900 dark:to-slate-900 p-5"
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-2">
+                      <span className="text-xs font-bold uppercase tracking-wide text-amber-700 dark:text-amber-300">
+                        {lang === 'km' ? 'ការប្រើ AI គិតថ្លៃតាមដង (ធ្វើម្តងគិតម្តង)' : 'Metered Pay-Per-Run AI'}
+                      </span>
+                      <Coins className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                    </div>
+                    <div className="flex items-baseline gap-2">
+                      <span className="text-2xl font-extrabold tabular-nums text-slate-900 dark:text-slate-100">
+                        {meteredBreakdown.totalMeteredRuns}
+                      </span>
+                      <span className="text-xs font-semibold text-amber-700 dark:text-amber-300 tabular-nums">
+                        ({meteredBreakdown.meteredSharePercent}% {lang === 'km' ? 'នៃការប្រើសរុប' : 'of runs'})
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5 mt-3 text-[11px]">
+                      <div className="rounded-lg bg-white/80 dark:bg-slate-800/70 px-2 py-1.5">
+                        <div className="text-slate-400 truncate">4x6 Photo</div>
+                        <div className="font-bold tabular-nums">{meteredBreakdown.photoStudioRuns}</div>
+                      </div>
+                      <div className="rounded-lg bg-white/80 dark:bg-slate-800/70 px-2 py-1.5">
+                        <div className="text-slate-400 truncate">{lang === 'km' ? 'បង្កើតរូប' : 'Image Gen'}</div>
+                        <div className="font-bold tabular-nums">{meteredBreakdown.imageGenRuns}</div>
+                      </div>
+                      <div className="rounded-lg bg-white/80 dark:bg-slate-800/70 px-2 py-1.5">
+                        <div className="text-slate-400 truncate">{lang === 'km' ? 'សំឡេង' : 'Voice Doc'}</div>
+                        <div className="font-bold tabular-nums">{meteredBreakdown.voiceReportRuns}</div>
+                      </div>
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-2 tabular-nums">
+                      {lang === 'km'
+                        ? `Standard Chat ធម្មតា៖ ${meteredBreakdown.standardChatRuns} ដង`
+                        : `Standard Chat & Study runs: ${meteredBreakdown.standardChatRuns}`}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Interactive AI Network Telemetry Graph */}
+                <AdminAiNetworkGraph analytics={analytics} tools={tools} lang={lang} />
+
+                {/* Usage Charts Row */}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                  {/* 7-Day Usage Bar Graph with Interactive Hover Tooltip */}
+                  <div className="card p-6">
+                    <div className="flex items-start justify-between gap-2 mb-5">
+                      <div>
+                        <h3 className="font-bold text-base flex items-center gap-2">
+                          <Activity className="w-4 h-4 text-brand-500" />
+                          {lang === 'km' ? 'ក្រាហ្វការប្រើប្រាស់ ៧ ថ្ងៃចុងក្រោយ' : 'Usage Over Last 7 Days'}
+                        </h3>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                          {lang === 'km'
+                            ? `សរុប ៧ ថ្ងៃ៖ ${analytics.usageLast7Days} ដង`
+                            : `${analytics.usageLast7Days} total runs in the past 7 days`}
+                        </p>
+                      </div>
+                      {hoveredDayKey && (
+                        <div
+                          data-testid="daily-chart-tooltip"
+                          className="rounded-lg bg-slate-900 dark:bg-slate-800 text-white px-2.5 py-1 text-xs font-bold tabular-nums shadow-sm animate-fade-in shrink-0"
+                        >
+                          {hoveredDayKey} ·{' '}
+                          {analytics.dailySeries.find((d) => d.dateKey === hoveredDayKey)?.count ?? 0}{' '}
+                          {lang === 'km' ? 'ដង' : 'runs'}
+                        </div>
+                      )}
+                    </div>
+                    {(() => {
+                      const maxDaily = Math.max(1, ...analytics.dailySeries.map((d) => d.count));
+                      return (
+                        <div className="grid grid-cols-7 gap-2 sm:gap-3 items-end h-44 pt-4">
+                          {analytics.dailySeries.map((pt) => {
+                            const heightPct = pt.count > 0 ? Math.max(14, Math.round((pt.count / maxDaily) * 100)) : 6;
+                            const isHovered = hoveredDayKey === pt.dateKey;
+                            return (
+                              <button
+                                key={pt.dateKey}
+                                type="button"
+                                data-testid={`daily-bar-${pt.dateKey}`}
+                                onMouseEnter={() => setHoveredDayKey(pt.dateKey)}
+                                onMouseLeave={() => setHoveredDayKey((curr) => (curr === pt.dateKey ? null : curr))}
+                                onFocus={() => setHoveredDayKey(pt.dateKey)}
+                                onBlur={() => setHoveredDayKey((curr) => (curr === pt.dateKey ? null : curr))}
+                                className={`relative flex flex-col items-center justify-end h-full gap-1.5 rounded-xl p-1 transition ${
+                                  isHovered ? 'bg-brand-50/80 dark:bg-brand-950/30' : ''
+                                }`}
+                              >
+                                <span className="text-[11px] font-bold tabular-nums text-slate-600 dark:text-slate-300">
+                                  {pt.count}
+                                </span>
+                                <div className="w-full max-w-[36px] flex-1 flex items-end bg-slate-100/70 dark:bg-slate-800/60 rounded-lg overflow-hidden p-0.5">
+                                  <div
+                                    className={`w-full rounded-md transition-all duration-300 ${
+                                      pt.count > 0
+                                        ? isHovered
+                                          ? 'bg-gradient-to-t from-brand-500 to-accent-400 scale-x-105'
+                                          : 'bg-gradient-to-t from-brand-600 to-accent-500'
+                                        : isHovered
+                                          ? 'bg-brand-300 dark:bg-brand-700'
+                                          : 'bg-slate-200 dark:bg-slate-700'
+                                    }`}
+                                    style={{ height: `${heightPct}%` }}
+                                  />
+                                </div>
+                                <span className="text-[10px] font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+                                  {pt.label}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      );
+                    })()}
+                  </div>
+
+                  {/* Most Reached AI Tools Ranked Graph with Hover Inspection */}
+                  <div className="card p-6">
+                    <div className="flex items-start justify-between gap-2 mb-5">
+                      <div>
+                        <h3 className="font-bold text-base flex items-center gap-2">
+                          <BarChart3 className="w-4 h-4 text-accent-500" />
+                          {lang === 'km' ? 'ការវិភាគ Reach ឧបករណ៍ AI ពេញនិយម' : 'Most Reached AI Tools'}
+                        </h3>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                          {lang === 'km'
+                            ? 'បង្ហាញឧបករណ៍ដែលសិស្សចូលប្រើច្រើនជាងគេ'
+                            : 'Ranked by total logged runs across all students'}
+                        </p>
+                      </div>
+                      {hoveredToolId && (() => {
+                        const found = analytics.topTools.find((tl) => tl.toolId === hoveredToolId);
+                        if (!found) return null;
+                        return (
+                          <div className="rounded-lg bg-slate-900 dark:bg-slate-800 text-white px-2.5 py-1 text-xs font-bold tabular-nums shrink-0 animate-fade-in">
+                            {translateCategory(found.category, lang)} · {found.count} ({found.sharePercent}%)
+                          </div>
+                        );
+                      })()}
+                    </div>
+                    {analytics.topTools.length === 0 ? (
+                      <div className="py-10 text-center text-sm text-slate-500">
+                        {lang === 'km' ? 'មិនទាន់មានទិន្នន័យការប្រើប្រាស់នៅឡើយទេ។' : 'No tool usage logs recorded yet.'}
+                      </div>
+                    ) : (
+                      <div className="max-h-[280px] overflow-y-auto pr-1 space-y-2.5">
+                        {(() => {
+                          const maxTool = Math.max(1, ...analytics.topTools.map((tl) => tl.count));
+                          return analytics.topTools.map((item, idx) => {
+                            const matched = tools.find((tl) => tl.id === item.toolId);
+                            const label = matched ? translateTool(matched, lang).name : item.name;
+                            const widthPct = Math.max(8, Math.round((item.count / maxTool) * 100));
+                            const isHovered = hoveredToolId === item.toolId;
+                            return (
+                              <div
+                                key={item.toolId}
+                                onMouseEnter={() => setHoveredToolId(item.toolId)}
+                                onMouseLeave={() => setHoveredToolId((curr) => (curr === item.toolId ? null : curr))}
+                                className={`rounded-xl p-2 transition ${
+                                  isHovered ? 'bg-slate-100/80 dark:bg-slate-800/70' : ''
+                                }`}
+                              >
+                                <div className="flex items-center justify-between text-xs mb-1 gap-2">
+                                  <span className="font-semibold truncate">
+                                    #{idx + 1} {label}
+                                  </span>
+                                  <span className="font-bold tabular-nums text-slate-600 dark:text-slate-300 shrink-0">
+                                    {item.count} ({item.sharePercent}%)
+                                  </span>
+                                </div>
+                                <div className="h-2.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                                  <div
+                                    className="h-full rounded-full bg-gradient-to-r from-brand-600 to-accent-500 transition-all duration-300"
+                                    style={{ width: `${widthPct}%` }}
+                                  />
+                                </div>
+                              </div>
+                            );
+                          });
+                        })()}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Category Reach + Top Enrolled Courses */}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                  <div className="card p-6 space-y-5">
+                    <div>
+                      <h3 className="font-bold text-base mb-1">
+                        {lang === 'km' ? 'សមាមាត្រតាមប្រភេទ AI & គណនី' : 'Category Reach & User Mix'}
+                      </h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {lang === 'km'
+                          ? `អ្នកប្រើសរុប ${users.length} · Pro ${analytics.proUsersCount} · Free ${analytics.freeUsersCount}`
+                          : `${users.length} Users · ${analytics.proUsersCount} Pro · ${analytics.freeUsersCount} Free`}
+                      </p>
+                      <div className="mt-3 h-3 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden flex">
+                        <div
+                          className="h-full bg-amber-500"
+                          style={{ width: `${analytics.proRatePercent}%` }}
+                          title={`Pro: ${analytics.proUsersCount}`}
+                        />
+                        <div
+                          className="h-full bg-brand-500"
+                          style={{ width: `${Math.max(0, 100 - analytics.proRatePercent)}%` }}
+                          title={`Free: ${analytics.freeUsersCount}`}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="max-h-[240px] overflow-y-auto pr-1 space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+                      {analytics.topCategories.map((cat) => (
+                        <div key={cat.category}>
+                          <div className="flex justify-between text-xs mb-1">
+                            <span className="font-semibold">{translateCategory(cat.category, lang)}</span>
+                            <span className="tabular-nums text-slate-500">
+                              {cat.count} ({cat.sharePercent}%)
+                            </span>
+                          </div>
+                          <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-accent-500"
+                              style={{ width: `${Math.max(8, cat.sharePercent)}%` }}
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="card p-6">
+                    <h3 className="font-bold text-base mb-4 flex items-center gap-2">
+                      <GraduationCap className="w-4 h-4 text-brand-500" />
+                      {lang === 'km' ? 'វគ្គសិក្សាដែលមានសិស្សចុះឈ្មោះច្រើនជាងគេ' : 'Top Enrolled Courses'}
+                    </h3>
+                    <div className="max-h-[260px] overflow-y-auto pr-1 space-y-3.5">
+                      {(() => {
+                        const maxEnrolled = Math.max(1, ...analytics.topCourses.map((c) => c.enrolledCount));
+                        return analytics.topCourses.map((course) => {
+                          const widthPct = Math.max(10, Math.round((course.enrolledCount / maxEnrolled) * 100));
+                          return (
+                            <div key={course.id}>
+                              <div className="flex items-center justify-between text-xs mb-1 gap-2">
+                                <span className="font-semibold truncate">
+                                  {lang === 'km' ? course.titleKm : course.titleEn}
+                                </span>
+                                <span className="font-bold tabular-nums text-slate-600 dark:text-slate-300 shrink-0">
+                                  {course.enrolledCount} {lang === 'km' ? 'នាក់' : 'students'}
+                                </span>
+                              </div>
+                              <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                                <div
+                                  className="h-full rounded-full bg-brand-600"
+                                  style={{ width: `${widthPct}%` }}
+                                />
+                              </div>
+                            </div>
+                          );
+                        });
+                      })()}
+                    </div>
+                  </div>
+                </div>
 
                 <div className="card p-6">
                   <h3 className="font-bold mb-4 flex items-center gap-2">
@@ -1408,7 +1803,6 @@ export default function AdminDashboardPage() {
                   <PurchaseTable
                     purchases={overviewPurchases.slice(0, 10)}
                     tools={tools}
-                    users={users}
                     onViewInvoice={(p) => setInvoicePurchase(p)}
                     onEditInvoice={(p) => setEditingInvoicePurchase(p)}
                   />
@@ -1776,21 +2170,20 @@ export default function AdminDashboardPage() {
                         data-testid="admin-tools-scrollbox"
                         className="max-h-[460px] overflow-y-auto overflow-x-auto"
                       >
-                        <table className="hidden md:table edu-excel-table">
-                          <thead>
+                        <table className="hidden md:table w-full text-sm">
+                          <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-900 text-left text-xs uppercase text-slate-500 border-b border-slate-200 dark:border-slate-800">
                             <tr>
-                              <th className="w-11 text-center">#</th>
-                              <th>{t('common.name')}</th>
-                              <th>{t('common.category')}</th>
-                              <th>{t('common.plan')}</th>
-                              <th>{lang === 'km' ? 'ស្ថានភាព / កម្រិតថ្ងៃ' : 'Access / Daily Cap'}</th>
-                              <th>{lang === 'km' ? 'ប្រព័ន្ធ AI' : 'AI Engine'}</th>
-                              <th>{t('common.price')}</th>
-                              <th>{t('common.actions')}</th>
+                              <th className="p-3">{t('common.name')}</th>
+                              <th className="p-3">{t('common.category')}</th>
+                              <th className="p-3">{t('common.plan')}</th>
+                              <th className="p-3">{lang === 'km' ? 'ស្ថានភាព / កម្រិតថ្ងៃ' : 'Access / Daily Cap'}</th>
+                              <th className="p-3">{lang === 'km' ? 'ប្រព័ន្ធ AI' : 'AI Engine'}</th>
+                              <th className="p-3">{t('common.price')}</th>
+                              <th className="p-3">{t('common.actions')}</th>
                             </tr>
                           </thead>
                           <tbody>
-                            {filteredTools.map((tool, rowIdx) => {
+                            {filteredTools.map((tool) => {
                               const Icon = getToolIcon(tool.icon);
                               const trTool = translateTool(tool, lang);
                               const isDisabled = toolSettings.disabledTools.includes(tool.slug);
@@ -1801,11 +2194,8 @@ export default function AdminDashboardPage() {
                                 walletRate || DEFAULT_CREDITS_PER_USD
                               );
                               return (
-                                <tr key={tool.id}>
-                                  <td className="text-center font-mono text-[11px] text-slate-400 tabular-nums">
-                                    {rowIdx + 1}
-                                  </td>
-                                  <td>
+                                <tr key={tool.id} className="border-t border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900/30">
+                                  <td className="p-3">
                                     <div className="flex items-center gap-2">
                                       <div className="grid place-items-center w-8 h-8 rounded-lg bg-brand-500/10 text-brand-600 dark:text-brand-400 shrink-0">
                                         <Icon className="w-4 h-4" />
@@ -2175,26 +2565,22 @@ export default function AdminDashboardPage() {
                         data-testid="admin-resources-scrollbox"
                         className="max-h-[460px] overflow-y-auto overflow-x-auto"
                       >
-                        <table className="hidden md:table edu-excel-table">
-                          <thead>
+                        <table className="hidden md:table w-full text-sm">
+                          <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-900 text-left text-xs uppercase text-slate-500 border-b border-slate-200 dark:border-slate-800">
                             <tr>
-                              <th className="w-11 text-center">#</th>
-                              <th>{t('common.name')}</th>
-                              <th>{t('common.category')}</th>
-                              <th>{t('admin.resourceType')}</th>
-                              <th>{t('common.status')}</th>
-                              <th>{t('common.actions')}</th>
+                              <th className="p-3">{t('common.name')}</th>
+                              <th className="p-3">{t('common.category')}</th>
+                              <th className="p-3">{t('admin.resourceType')}</th>
+                              <th className="p-3">{t('common.status')}</th>
+                              <th className="p-3">{t('common.actions')}</th>
                             </tr>
                           </thead>
                           <tbody>
-                            {filteredResources.map((r, rowIdx) => {
+                            {filteredResources.map((r) => {
                               const trRes = translateResource(r, lang);
                               return (
-                                <tr key={r.id}>
-                                  <td className="text-center font-mono text-[11px] text-slate-400 tabular-nums">
-                                    {rowIdx + 1}
-                                  </td>
-                                  <td className="font-medium">{trRes.name}</td>
+                                <tr key={r.id} className="border-t border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900/30">
+                                  <td className="p-3 font-medium">{trRes.name}</td>
                                   <td className="p-3 text-slate-500">{trRes.category}</td>
                                   <td className="p-3 capitalize text-slate-500">{trRes.type}</td>
                                   <td className="p-3">
@@ -2323,24 +2709,23 @@ export default function AdminDashboardPage() {
                         data-testid="admin-courses-scrollbox"
                         className="max-h-[460px] overflow-y-auto overflow-x-auto"
                       >
-                        <table className="hidden md:table edu-excel-table">
-                          <thead>
+                        <table className="hidden md:table w-full text-sm">
+                          <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-900 text-left text-xs uppercase text-slate-500 border-b border-slate-200 dark:border-slate-800">
                             <tr>
-                              <th className="w-11 text-center">#</th>
-                              <th>{t('common.name')}</th>
-                              <th>{lang === 'km' ? 'គ្រូបង្រៀន' : 'Instructor'}</th>
-                              <th>{lang === 'km' ? 'មេរៀន / Quiz' : 'Lessons / Quiz'}</th>
-                              <th>{t('common.plan')}</th>
-                              <th>{t('common.actions')}</th>
+                              <th className="p-3">{t('common.name')}</th>
+                              <th className="p-3">{lang === 'km' ? 'គ្រូបង្រៀន' : 'Instructor'}</th>
+                              <th className="p-3">{lang === 'km' ? 'មេរៀន / Quiz' : 'Lessons / Quiz'}</th>
+                              <th className="p-3">{t('common.plan')}</th>
+                              <th className="p-3">{t('common.actions')}</th>
                             </tr>
                           </thead>
                           <tbody>
-                            {filteredCourses.map((course, rowIdx) => (
-                              <tr key={course.id}>
-                                <td className="text-center font-mono text-[11px] text-slate-400 tabular-nums">
-                                  {rowIdx + 1}
-                                </td>
-                                <td>
+                            {filteredCourses.map((course) => (
+                              <tr
+                                key={course.id}
+                                className="border-t border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900/30"
+                              >
+                                <td className="p-3">
                                   <div className="font-medium">
                                     {lang === 'km' ? course.titleKm : course.titleEn}
                                   </div>
@@ -2499,59 +2884,6 @@ export default function AdminDashboardPage() {
                   </div>
                 </div>
 
-                {/* Organized Users Sub-Section Switcher */}
-                <div
-                  role="tablist"
-                  aria-label={lang === 'km' ? 'ផ្នែកគ្រប់គ្រងអ្នកប្រើ' : 'Users management sections'}
-                  className="flex flex-wrap items-center gap-2 mb-4 pb-2 border-b border-slate-200/80 dark:border-slate-800"
-                >
-                  {(
-                    [
-                      {
-                        key: 'directory',
-                        icon: Users,
-                        km: `បញ្ជីអ្នកប្រើ (${users.length})`,
-                        en: `Users Directory (${users.length})`,
-                      },
-                      {
-                        key: 'topup',
-                        icon: Coins,
-                        km: 'បញ្ចូល Credit / Pro តាម Email',
-                        en: 'Credit & Pro Top-Up',
-                      },
-                      {
-                        key: 'rules',
-                        icon: Sparkles,
-                        km: 'អត្រា Credit & ថ្ងៃផុតកំណត់',
-                        en: 'Credit Rate & Expiry Rules',
-                      },
-                    ] as const
-                  ).map((sub) => {
-                    const SubIcon = sub.icon;
-                    const active = usersSubTab === sub.key;
-                    return (
-                      <button
-                        key={sub.key}
-                        type="button"
-                        role="tab"
-                        aria-selected={active}
-                        data-testid={`admin-users-subtab-${sub.key}`}
-                        onClick={() => setUsersSubTab(sub.key)}
-                        className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition ${
-                          active
-                            ? 'bg-brand-600 text-white shadow-sm'
-                            : 'border border-slate-200 bg-white text-slate-600 hover:border-brand-400 hover:text-slate-900 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:text-white'
-                        }`}
-                      >
-                        <SubIcon className="w-3.5 h-3.5" />
-                        <span>{lang === 'km' ? sub.km : sub.en}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {usersSubTab === 'rules' && (
-                  <>
                 {/* Flexible Credit Rate & Promo Multiplier Bar */}
                 <div
                   data-testid="admin-credit-rate-card"
@@ -2745,11 +3077,8 @@ export default function AdminDashboardPage() {
                     </div>
                   )}
                 </div>
-                  </>
-                )}
 
-                {usersSubTab === 'topup' && (
-                /* Quick Pro & Credit Management by Email */
+                {/* Quick Pro & Credit Management by Email */}
                 <form
                   onSubmit={handleQuickEmailManage}
                   data-testid="admin-email-credit-card"
@@ -2978,10 +3307,7 @@ export default function AdminDashboardPage() {
                     </div>
                   )}
                 </form>
-                )}
 
-                {usersSubTab === 'directory' && (
-                  <>
                 {/* User Cohort Filter Tabs */}
                 <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-3 mb-3">
                   {(
@@ -3077,29 +3403,28 @@ export default function AdminDashboardPage() {
                         data-testid="admin-users-scrollbox"
                         className="max-h-[460px] overflow-y-auto overflow-x-auto"
                       >
-                        <table className="hidden md:table edu-excel-table">
-                          <thead>
+                        <table className="hidden md:table w-full text-sm">
+                          <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-900 text-left text-xs uppercase text-slate-500 border-b border-slate-200 dark:border-slate-800">
                             <tr>
-                              <th className="w-11 text-center">#</th>
-                              <th>{t('common.name')}</th>
-                              <th>{t('admin.userPlan')}</th>
-                              <th>{lang === 'km' ? 'Credit & ទឹកប្រាក់' : 'Credits & USD'}</th>
-                              <th>{lang === 'km' ? 'សុពលភាព & កម្រិតប្រចាំថ្ងៃ' : 'Expiry & Daily Cap'}</th>
-                              <th>{t('admin.userRole')}</th>
-                              <th>{t('common.actions')}</th>
+                              <th className="p-3">{t('common.name')}</th>
+                              <th className="p-3">{t('admin.userPlan')}</th>
+                              <th className="p-3">{lang === 'km' ? 'Credit & ទឹកប្រាក់' : 'Credits & USD'}</th>
+                              <th className="p-3">{lang === 'km' ? 'សុពលភាព & កម្រិតប្រចាំថ្ងៃ' : 'Expiry & Daily Cap'}</th>
+                              <th className="p-3">{t('admin.userRole')}</th>
+                              <th className="p-3">{t('common.actions')}</th>
                             </tr>
                           </thead>
                           <tbody>
                             {filteredUsers.length === 0 ? (
                               <tr>
-                                <td colSpan={7} className="p-8 text-center text-sm text-slate-500">
+                                <td colSpan={6} className="p-8 text-center text-sm text-slate-500">
                                   {lang === 'km'
                                     ? 'រកមិនឃើញអ្នកប្រើដែលត្រូវនឹង Email ឬឈ្មោះនេះទេ។'
                                     : 'No users matched that email, name, or ID.'}
                                 </td>
                               </tr>
                             ) : (
-                              filteredUsers.map((u, rowIdx) => {
+                              filteredUsers.map((u) => {
                                 const userInfo = userCohortAnalysis.perUser.get(u.id);
                                 const wallet = findWalletForUser(u);
                                 const daysLeft = computeDaysRemaining(u.pro_expires_at);
@@ -3112,11 +3437,8 @@ export default function AdminDashboardPage() {
                                     : userSettingsCap;
                                 const hasCap = typeof effectiveUserCap === 'number' && effectiveUserCap >= 0;
                                 return (
-                                  <tr key={u.id}>
-                                    <td className="text-center font-mono text-[11px] text-slate-400 tabular-nums">
-                                      {rowIdx + 1}
-                                    </td>
-                                    <td>
+                                  <tr key={u.id} className="border-t border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900/30">
+                                    <td className="p-3">
                                       <div className="font-medium text-slate-900 dark:text-slate-100">{u.full_name || '—'}</div>
                                       {u.email && (
                                         <div className="text-xs font-medium text-brand-600 dark:text-brand-400 truncate max-w-[240px]">
@@ -3349,238 +3671,149 @@ export default function AdminDashboardPage() {
                     </div>
                   );
                 })()}
-                  </>
-                )}
               </div>
               );
             })()}
 
             {/* Purchases & Digital Invoice QR Settings */}
             {tab === 'purchases' && (
-              <div className="space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100">
-                      {lang === 'km' ? 'គ្រប់គ្រងការទិញ ធនាគារ និងវិក្កយបត្រ' : 'Purchases, Bank & Invoices'}
-                    </h2>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                      {lang === 'km'
-                        ? 'រៀបចំតាមផ្នែកច្បាស់លាស់ ងាយស្រួលពិនិត្យ និងលុបទិន្នន័យដោយសុវត្ថិភាព។'
-                        : 'Organized sub-sections for payment audit, buyer invoices, bank receiving details, and digital signatures.'}
-                    </p>
-                  </div>
-                </div>
-
-                {/* Organized Purchases Sub-Section Switcher */}
-                <div
-                  role="tablist"
-                  aria-label={lang === 'km' ? 'ផ្នែកគ្រប់គ្រងការទិញ' : 'Purchases management sections'}
-                  className="flex flex-wrap items-center gap-2 pb-2 border-b border-slate-200/80 dark:border-slate-800"
-                >
-                  {(
-                    [
-                      {
-                        key: 'audit',
-                        icon: Activity,
-                        km: 'ប្រតិបត្តិការទូទាត់ (Audit)',
-                        en: 'Payments Audit',
-                      },
-                      {
-                        key: 'invoices',
-                        icon: Receipt,
-                        km: `អ្នកទិញ & វិក្កយបត្រ (${purchases.length})`,
-                        en: `Buyers & Invoices (${purchases.length})`,
-                      },
-                      {
-                        key: 'bank_pricing',
-                        icon: Building2,
-                        km: 'ព័ត៌មានធនាគារ & តម្លៃ',
-                        en: 'Bank & Pricing',
-                      },
-                      {
-                        key: 'invoice_settings',
-                        icon: Pencil,
-                        km: 'កំណត់វិក្កយបត្រ & ហត្ថលេខា',
-                        en: 'Invoice & Signature',
-                      },
-                    ] as const
-                  ).map((sub) => {
-                    const SubIcon = sub.icon;
-                    const active = purchasesSubTab === sub.key;
-                    return (
-                      <button
-                        key={sub.key}
-                        type="button"
-                        role="tab"
-                        aria-selected={active}
-                        data-testid={`admin-purchases-subtab-${sub.key}`}
-                        onClick={() => setPurchasesSubTab(sub.key)}
-                        className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition ${
-                          active
-                            ? 'bg-brand-600 text-white shadow-sm'
-                            : 'border border-slate-200 bg-white text-slate-600 hover:border-brand-400 hover:text-slate-900 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:text-white'
-                        }`}
-                      >
-                        <SubIcon className="w-3.5 h-3.5" />
-                        <span>{lang === 'km' ? sub.km : sub.en}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {purchasesSubTab === 'audit' && (
-                  <AdminPaymentsAuditPanel showBankCard={false} />
-                )}
-
-                {purchasesSubTab === 'invoices' && (
-                  <div className="card overflow-hidden p-4 sm:p-5">
-                    <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                      <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                        {t('admin.purchases')} ({purchases.length})
-                      </h3>
+              <div className="space-y-6">
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div className="grid place-items-center w-9 h-9 rounded-lg bg-amber-500/10 text-amber-600 dark:text-amber-400 shrink-0">
+                      <Coins className="w-4 h-4" />
                     </div>
+                    <div>
+                      <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                        {lang === 'km'
+                          ? 'តម្លៃកញ្ចប់ Pro និងចំនួន Credit (Pricing & Credits)'
+                          : 'Plan Prices & Credit Allocations'}
+                      </div>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {lang === 'km'
+                          ? 'កែប្រែតម្លៃ ចំនួន Credit និងអត្ថបទសម្រាប់ទំព័រតម្លៃ និង Pay QR។'
+                          : 'Customize USD rates, Credits, and plan descriptions synced with Pricing & Pay QR.'}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="admin-open-pricing-editor-btn"
+                    onClick={() => {
+                      setTab('content');
+                      setContentSection('pricing');
+                    }}
+                    className="btn-outline !py-2 !px-3.5 text-xs shrink-0"
+                  >
+                    <Coins className="w-4 h-4 text-amber-500" />
+                    {lang === 'km' ? 'កែប្រែតម្លៃ & Credit' : 'Edit Pricing & Credits'}
+                  </button>
+                </div>
+
+                <AdminPaymentsAuditPanel />
+                <InvoiceSettingsCard
+                  content={content}
+                  lang={lang}
+                  onSaveConfig={async (vals) => {
+                    setContentSaving(true);
+                    const nowIso = new Date().toISOString();
+                    const rows = [
+                      {
+                        section: 'invoice',
+                        key: 'qrUrl',
+                        value_en: vals.qrUrl.trim(),
+                        value_km: vals.qrUrl.trim(),
+                        updated_at: nowIso,
+                      },
+                      {
+                        section: 'invoice',
+                        key: 'bankInfo',
+                        value_en: vals.bankInfo.trim(),
+                        value_km: vals.bankInfo.trim(),
+                        updated_at: nowIso,
+                      },
+                      {
+                        section: 'invoice',
+                        key: 'supportContact',
+                        value_en: vals.supportContact.trim(),
+                        value_km: vals.supportContact.trim(),
+                        updated_at: nowIso,
+                      },
+                      {
+                        section: 'invoice',
+                        key: 'terms',
+                        value_en: vals.terms.trim(),
+                        value_km: vals.terms.trim(),
+                        updated_at: nowIso,
+                      },
+                      {
+                        section: 'invoice',
+                        key: 'signerName',
+                        value_en: vals.signerName.trim(),
+                        value_km: vals.signerName.trim(),
+                        updated_at: nowIso,
+                      },
+                      {
+                        section: 'invoice',
+                        key: 'signerRole',
+                        value_en: vals.signerRole.trim(),
+                        value_km: vals.signerRole.trim(),
+                        updated_at: nowIso,
+                      },
+                      {
+                        section: 'invoice',
+                        key: 'signatureDataUrl',
+                        value_en: sanitizeSignatureDataUrl(vals.signatureDataUrl) ?? '',
+                        value_km: sanitizeSignatureDataUrl(vals.signatureDataUrl) ?? '',
+                        updated_at: nowIso,
+                      },
+                    ];
+                    const { error } = await supabase
+                      .from('site_content')
+                      .upsert(rows, { onConflict: 'section,key' });
+                    setContentSaving(false);
+                    if (!error) {
+                      refreshContent();
+                      window.dispatchEvent(new Event('edu-site-content-updated'));
+                    }
+                    return error ? error.message : null;
+                  }}
+                  onPreviewInvoice={() => {
+                    if (purchases.length > 0) {
+                      setInvoicePurchase(purchases[0]);
+                    } else {
+                      const days = creditExpiryDays > 0 ? creditExpiryDays : 30;
+                      setInvoicePurchase({
+                        id: 'preview-inv-1',
+                        user_id: session?.user?.id ?? 'preview-user',
+                        item_type: 'plan',
+                        item_id: null,
+                        amount: 19.99,
+                        currency: 'USD',
+                        payment_method: 'khqr',
+                        card_last4: null,
+                        status: 'completed',
+                        billing_cycle: '1m',
+                        plan_months: 1,
+                        invoice_number: `INV-${new Date().getFullYear()}-SAMPLE`,
+                        expires_at: new Date(Date.now() + days * 86400 * 1000).toISOString(),
+                        created_at: new Date().toISOString(),
+                      });
+                    }
+                  }}
+                />
+
+                <div>
+                  <h2 className="text-xl font-bold mb-4">{t('admin.purchases')}</h2>
+                  <div className="card overflow-hidden">
                     <PurchaseTable
                       purchases={purchases}
                       tools={tools}
-                      users={users}
-                      enableSelection
                       onViewInvoice={(p) => setInvoicePurchase(p)}
                       onEditInvoice={(p) => setEditingInvoicePurchase(p)}
-                      onDeletePurchases={handleDeletePurchases}
                     />
                   </div>
-                )}
-
-                {purchasesSubTab === 'bank_pricing' && (
-                  <div className="space-y-4">
-                    <BankReceivingCard canEdit defaultEditing />
-                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-wrap items-center justify-between gap-3">
-                      <div className="flex items-center gap-3">
-                        <div className="grid place-items-center w-9 h-9 rounded-lg bg-amber-500/10 text-amber-600 dark:text-amber-400 shrink-0">
-                          <Coins className="w-4 h-4" />
-                        </div>
-                        <div>
-                          <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                            {lang === 'km'
-                              ? 'តម្លៃកញ្ចប់ Pro និងចំនួន Credit (Pricing & Credits)'
-                              : 'Plan Prices & Credit Allocations'}
-                          </div>
-                          <p className="text-xs text-slate-500 dark:text-slate-400">
-                            {lang === 'km'
-                              ? 'កែប្រែតម្លៃ ចំនួន Credit និងអត្ថបទសម្រាប់ទំព័រតម្លៃ និង Pay QR។'
-                              : 'Customize USD rates, Credits, and plan descriptions synced with Pricing & Pay QR.'}
-                          </p>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        data-testid="admin-open-pricing-editor-btn"
-                        onClick={() => {
-                          setTab('content');
-                          setContentSection('pricing');
-                        }}
-                        className="btn-outline !py-2 !px-3.5 text-xs shrink-0"
-                      >
-                        <Coins className="w-4 h-4 text-amber-500" />
-                        {lang === 'km' ? 'កែប្រែតម្លៃ & Credit' : 'Edit Pricing & Credits'}
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {purchasesSubTab === 'invoice_settings' && (
-                  <InvoiceSettingsCard
-                    content={content}
-                    lang={lang}
-                    onSaveConfig={async (vals) => {
-                      setContentSaving(true);
-                      const nowIso = new Date().toISOString();
-                      const rows = [
-                        {
-                          section: 'invoice',
-                          key: 'qrUrl',
-                          value_en: vals.qrUrl.trim(),
-                          value_km: vals.qrUrl.trim(),
-                          updated_at: nowIso,
-                        },
-                        {
-                          section: 'invoice',
-                          key: 'bankInfo',
-                          value_en: vals.bankInfo.trim(),
-                          value_km: vals.bankInfo.trim(),
-                          updated_at: nowIso,
-                        },
-                        {
-                          section: 'invoice',
-                          key: 'supportContact',
-                          value_en: vals.supportContact.trim(),
-                          value_km: vals.supportContact.trim(),
-                          updated_at: nowIso,
-                        },
-                        {
-                          section: 'invoice',
-                          key: 'terms',
-                          value_en: vals.terms.trim(),
-                          value_km: vals.terms.trim(),
-                          updated_at: nowIso,
-                        },
-                        {
-                          section: 'invoice',
-                          key: 'signerName',
-                          value_en: vals.signerName.trim(),
-                          value_km: vals.signerName.trim(),
-                          updated_at: nowIso,
-                        },
-                        {
-                          section: 'invoice',
-                          key: 'signerRole',
-                          value_en: vals.signerRole.trim(),
-                          value_km: vals.signerRole.trim(),
-                          updated_at: nowIso,
-                        },
-                        {
-                          section: 'invoice',
-                          key: 'signatureDataUrl',
-                          value_en: sanitizeSignatureDataUrl(vals.signatureDataUrl) ?? '',
-                          value_km: sanitizeSignatureDataUrl(vals.signatureDataUrl) ?? '',
-                          updated_at: nowIso,
-                        },
-                      ];
-                      const { error } = await supabase
-                        .from('site_content')
-                        .upsert(rows, { onConflict: 'section,key' });
-                      setContentSaving(false);
-                      if (!error) {
-                        refreshContent();
-                        window.dispatchEvent(new Event('edu-site-content-updated'));
-                      }
-                      return error ? error.message : null;
-                    }}
-                    onPreviewInvoice={() => {
-                      if (purchases.length > 0) {
-                        setInvoicePurchase(purchases[0]);
-                      } else {
-                        const days = creditExpiryDays > 0 ? creditExpiryDays : 30;
-                        setInvoicePurchase({
-                          id: 'preview-inv-1',
-                          user_id: session?.user?.id ?? 'preview-user',
-                          item_type: 'plan',
-                          item_id: null,
-                          amount: 19.99,
-                          currency: 'USD',
-                          payment_method: 'khqr',
-                          card_last4: null,
-                          status: 'completed',
-                          billing_cycle: '1m',
-                          plan_months: 1,
-                          invoice_number: `INV-${new Date().getFullYear()}-SAMPLE`,
-                          expires_at: new Date(Date.now() + days * 86400 * 1000).toISOString(),
-                          created_at: new Date().toISOString(),
-                        });
-                      }
-                    }}
-                  />
-                )}
+                </div>
               </div>
             )}
 
@@ -3774,23 +4007,19 @@ export default function AdminDashboardPage() {
                       data-testid="admin-posts-scrollbox"
                       className="max-h-[380px] overflow-y-auto overflow-x-auto"
                     >
-                      <table className="hidden md:table edu-excel-table">
-                        <thead>
+                      <table className="hidden md:table w-full text-sm">
+                        <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-900 text-left text-xs uppercase text-slate-500 border-b border-slate-200 dark:border-slate-800">
                           <tr>
-                            <th className="w-11 text-center">#</th>
-                            <th>{t('common.name')}</th>
-                            <th>{lang === 'km' ? 'អ្នកនិពន្ធ' : 'Author'}</th>
-                            <th>{t('common.status')}</th>
-                            <th>{t('common.actions')}</th>
+                            <th className="p-3">{t('common.name')}</th>
+                            <th className="p-3">{lang === 'km' ? 'អ្នកនិពន្ធ' : 'Author'}</th>
+                            <th className="p-3">{t('common.status')}</th>
+                            <th className="p-3">{t('common.actions')}</th>
                           </tr>
                         </thead>
                         <tbody>
-                          {posts.map((post, rowIdx) => (
-                            <tr key={post.id}>
-                              <td className="text-center font-mono text-[11px] text-slate-400 tabular-nums">
-                                {rowIdx + 1}
-                              </td>
-                              <td className="font-medium">
+                          {posts.map((post) => (
+                            <tr key={post.id} className="border-t border-slate-100 dark:border-slate-800">
+                              <td className="p-3 font-medium">
                                 {lang === 'km' && post.titleKm ? post.titleKm : post.title}
                               </td>
                               <td className="p-3 text-slate-500">{post.authorName}</td>
@@ -4321,6 +4550,37 @@ export default function AdminDashboardPage() {
   );
 }
 
+function StatBox({
+  icon: Icon,
+  label,
+  value,
+  subLabel,
+  color,
+}: {
+  icon: typeof Users;
+  label: string;
+  value: string | number;
+  subLabel?: string;
+  color: string;
+}) {
+  const colors: Record<string, string> = {
+    brand: 'from-brand-500/15 to-brand-500/5 text-brand-600 dark:text-brand-400',
+    accent: 'from-accent-500/15 to-accent-500/5 text-accent-600 dark:text-accent-400',
+    amber: 'from-amber-500/15 to-amber-500/5 text-amber-600 dark:text-amber-400',
+    rose: 'from-rose-500/15 to-rose-500/5 text-rose-600 dark:text-rose-400',
+  };
+  return (
+    <div className="card p-5">
+      <div className={`grid place-items-center w-10 h-10 rounded-xl bg-gradient-to-br ${colors[color]} mb-3`}>
+        <Icon className="w-5 h-5" />
+      </div>
+      <div className="text-xl sm:text-2xl font-extrabold tabular-nums">{value}</div>
+      <div className="text-sm text-slate-500 dark:text-slate-400">{label}</div>
+      {subLabel && <div className="text-[11px] font-medium text-brand-600 dark:text-brand-400 mt-1">{subLabel}</div>}
+    </div>
+  );
+}
+
 function InvoiceSettingsCard({
   content,
   lang,
@@ -4563,468 +4823,161 @@ function InvoiceSettingsCard({
 function PurchaseTable({
   purchases,
   tools,
-  users,
   onViewInvoice,
   onEditInvoice,
-  onDeletePurchases,
-  enableSelection = false,
 }: {
   purchases: Purchase[];
   tools: AITool[];
-  users?: Profile[];
   onViewInvoice: (p: Purchase) => void;
   onEditInvoice?: (p: Purchase) => void;
-  onDeletePurchases?: (ids: string[]) => Promise<void>;
-  enableSelection?: boolean;
 }) {
   const { t, lang } = useLang();
-  const isKm = lang === 'km';
   const overrides = loadLocalInvoiceOverrides();
-  const [searchQuery, setSearchQuery] = useState('');
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
-  const [confirmDeleteIds, setConfirmDeleteIds] = useState<string[] | null>(null);
-  const [deleting, setDeleting] = useState(false);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
-
-  const userById = new Map<string, Profile>();
-  for (const u of users ?? []) {
-    userById.set(u.id, u);
-  }
-
-  useEffect(() => {
-    const validIds = new Set(purchases.map((p) => p.id));
-    setSelectedIds((prev) => {
-      if (prev.size === 0) return prev;
-      let changed = false;
-      const next = new Set<string>();
-      for (const id of prev) {
-        if (validIds.has(id)) next.add(id);
-        else changed = true;
-      }
-      return changed ? next : prev;
-    });
-  }, [purchases]);
-
-  useEffect(() => {
-    if (!confirmDeleteIds) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !deleting) {
-        setConfirmDeleteIds(null);
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [confirmDeleteIds, deleting]);
-
-  const enriched = purchases.map((rawP) => {
-    const p = applyInvoicePurchaseOverride(rawP, overrides[rawP.id]);
-    const payMeta = classifyInvoicePayment(p.payment_method, p.card_last4, lang);
-    const matchedTool = p.item_type === 'tool' ? tools.find((tl) => tl.id === p.item_id) : undefined;
-    const cycleTag =
-      p.billing_cycle === '1y' || p.plan_months === 12
-        ? isKm
-          ? '១ ឆ្នាំ'
-          : '1 Year'
-        : p.item_type === 'plan'
-          ? isKm
-            ? '១ ខែ'
-            : '1 Month'
-          : '';
-    const toolName = matchedTool
-      ? translateTool(matchedTool, lang).name
-      : isKm
-        ? `ផែនការ Pro${cycleTag ? ` (${cycleTag})` : ''}`
-        : `Pro Plan${cycleTag ? ` (${cycleTag})` : ''}`;
-    const buyer = userById.get(p.user_id);
-    return { p, payMeta, toolName, buyer };
-  });
-
-  const qLower = searchQuery.trim().toLowerCase();
-  const filtered = enableSelection && qLower
-    ? enriched.filter(({ p, payMeta, toolName, buyer }) =>
-        (p.invoice_number || '').toLowerCase().includes(qLower) ||
-        (buyer?.full_name || '').toLowerCase().includes(qLower) ||
-        (buyer?.email || '').toLowerCase().includes(qLower) ||
-        payMeta.display.toLowerCase().includes(qLower) ||
-        toolName.toLowerCase().includes(qLower) ||
-        p.user_id.toLowerCase().includes(qLower)
-      )
-    : enriched;
-
-  const allSelected =
-    enableSelection &&
-    filtered.length > 0 &&
-    filtered.every(({ p }) => selectedIds.has(p.id));
-
-  function toggleSelectAll() {
-    if (allSelected) {
-      setSelectedIds(new Set());
-    } else {
-      setSelectedIds(new Set(filtered.map(({ p }) => p.id)));
-    }
-  }
-
-  function toggleSelectRow(id: string) {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }
-
-  async function handleConfirmDelete() {
-    if (!onDeletePurchases || !confirmDeleteIds || confirmDeleteIds.length === 0) return;
-    setDeleting(true);
-    setDeleteError(null);
-    try {
-      await onDeletePurchases(confirmDeleteIds);
-      const removed = new Set(confirmDeleteIds);
-      setSelectedIds((prev) => {
-        const next = new Set(prev);
-        for (const id of removed) next.delete(id);
-        return next;
-      });
-      setConfirmDeleteIds(null);
-    } catch (err) {
-      setDeleteError(
-        err instanceof Error
-          ? err.message
-          : isKm
-            ? 'មិនអាចលុបទិន្នន័យការទិញបានទេ'
-            : 'Failed to delete purchase record(s)'
-      );
-    } finally {
-      setDeleting(false);
-    }
-  }
-
   if (purchases.length === 0) {
-    return (
-      <div className="p-6 text-center text-sm text-slate-500">
-        {isKm ? 'មិនទាន់មានទិន្នន័យការទិញនៅឡើយទេ' : 'No purchase records yet.'}
-      </div>
-    );
+    return <div className="p-6 text-center text-sm text-slate-500">{t('admin.purchases')}</div>;
   }
-
   return (
-    <div className="space-y-3">
-      {enableSelection && (
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="relative flex-1 min-w-[220px]">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="search"
-              data-testid="admin-purchases-search-input"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={
-                isKm
-                  ? 'ស្វែងរកលេខវិក្កយបត្រ ឈ្មោះ ឬ Email អ្នកទិញ...'
-                  : 'Search invoice #, buyer name, email, or method...'
-              }
-              className="input !pl-9 !py-2 text-xs"
-            />
-          </div>
-
-          {selectedIds.size > 0 && onDeletePurchases && (
-            <div className="flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50/90 px-3 py-1.5 dark:border-rose-500/30 dark:bg-rose-950/30">
-              <span className="text-xs font-bold text-rose-700 dark:text-rose-300 tabular-nums">
-                {isKm ? `បានជ្រើស ${selectedIds.size}` : `${selectedIds.size} selected`}
-              </span>
-              <button
-                type="button"
-                onClick={() => setSelectedIds(new Set())}
-                className="rounded-lg border border-rose-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50 dark:border-rose-500/30 dark:bg-slate-900 dark:text-slate-300"
-              >
-                {isKm ? 'ដោះជ្រើស' : 'Clear'}
-              </button>
-              <button
-                type="button"
-                data-testid="admin-purchases-delete-selected-btn"
-                onClick={() => {
-                  setDeleteError(null);
-                  setConfirmDeleteIds(Array.from(selectedIds));
-                }}
-                className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-bold text-white transition hover:bg-rose-700"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                {isKm ? `លុប (${selectedIds.size})` : `Delete (${selectedIds.size})`}
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-
-      <div
-        data-testid="admin-purchases-scrollbox"
-        className="max-h-[430px] overflow-y-auto overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800"
-      >
-        <table className="hidden md:table edu-excel-table min-w-[780px]">
-          <thead>
-            <tr>
-              {enableSelection && (
-                <th className="w-10 text-center">
-                  <input
-                    type="checkbox"
-                    aria-label={isKm ? 'ជ្រើសរើសទាំងអស់' : 'Select all purchases'}
-                    checked={allSelected}
-                    onChange={toggleSelectAll}
-                    className="h-4 w-4 rounded border-slate-300 text-brand-600 focus:ring-brand-500"
-                  />
-                </th>
-              )}
-              <th className="w-11 text-center">#</th>
-              <th>{t('admin.purchaseItem')}</th>
-              {users && <th>{isKm ? 'អ្នកទិញ' : 'Buyer'}</th>}
-              <th>{t('admin.purchaseAmount')}</th>
-              <th>{t('admin.purchaseMethod')}</th>
-              <th>{t('admin.purchaseDate')}</th>
-              <th>{t('common.actions')}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {filtered.length === 0 ? (
-              <tr>
-                <td
-                  colSpan={(enableSelection ? 7 : 6) + (users ? 1 : 0)}
-                  className="p-8 text-center text-xs text-slate-500"
-                >
-                  {isKm ? 'រកមិនឃើញទិន្នន័យការទិញទេ។' : 'No matching purchase records.'}
+    <div
+      data-testid="admin-purchases-scrollbox"
+      className="max-h-[380px] overflow-y-auto overflow-x-auto"
+    >
+      <table className="hidden md:table w-full text-sm">
+        <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-slate-900 text-left text-xs uppercase text-slate-500 border-b border-slate-200 dark:border-slate-800">
+          <tr>
+            <th className="p-3">{t('admin.purchaseItem')}</th>
+            <th className="p-3">{t('admin.purchaseAmount')}</th>
+            <th className="p-3">{t('admin.purchaseMethod')}</th>
+            <th className="p-3">{t('admin.purchaseDate')}</th>
+            <th className="p-3">{t('common.actions')}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {purchases.map((rawP) => {
+            const p = applyInvoicePurchaseOverride(rawP, overrides[rawP.id]);
+            const payMeta = classifyInvoicePayment(p.payment_method, p.card_last4, lang);
+            const matchedTool = p.item_type === 'tool' ? tools.find((tl) => tl.id === p.item_id) : undefined;
+            const cycleTag =
+              p.billing_cycle === '1y' || p.plan_months === 12
+                ? lang === 'km'
+                  ? '១ ឆ្នាំ'
+                  : '1 Year'
+                : p.item_type === 'plan'
+                  ? lang === 'km'
+                    ? '១ ខែ'
+                    : '1 Month'
+                  : '';
+            const toolName = matchedTool
+              ? translateTool(matchedTool, lang).name
+              : lang === 'km'
+                ? `ផែនការ Pro${cycleTag ? ` (${cycleTag})` : ''}`
+                : `Pro Plan${cycleTag ? ` (${cycleTag})` : ''}`;
+            return (
+              <tr key={p.id} className="border-t border-slate-100 dark:border-slate-800">
+                <td className="p-3 font-medium">
+                  <div>{toolName}</div>
+                  {p.invoice_number && (
+                    <div className="text-[11px] font-mono text-slate-400">{p.invoice_number}</div>
+                  )}
+                </td>
+                <td className="p-3 font-semibold tabular-nums">${Number(p.amount).toFixed(2)}</td>
+                <td className="p-3">
+                  <span
+                    className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                      payMeta.kind === 'prepaid'
+                        ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                        : payMeta.kind === 'aba'
+                          ? 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
+                          : payMeta.kind === 'manual'
+                            ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                            : 'bg-slate-200/70 text-slate-700 dark:bg-slate-700/60 dark:text-slate-200'
+                    }`}
+                  >
+                    {payMeta.display}
+                  </span>
+                </td>
+                <td className="p-3 text-slate-500 tabular-nums">{new Date(p.created_at).toLocaleDateString()}</td>
+                <td className="p-3">
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onViewInvoice(p)}
+                      className="btn-outline !py-1.5 !px-2.5 text-xs whitespace-nowrap"
+                    >
+                      <Receipt className="w-3.5 h-3.5 text-brand-500" />
+                      {lang === 'km' ? 'វិក្កយបត្រ' : 'Invoice'}
+                    </button>
+                    {onEditInvoice && (
+                      <button
+                        type="button"
+                        onClick={() => onEditInvoice(p)}
+                        className="btn-outline !py-1.5 !px-2 text-xs whitespace-nowrap"
+                        title={lang === 'km' ? 'កែប្រែវិក្កយបត្រ' : 'Edit Invoice'}
+                      >
+                        <Pencil className="w-3.5 h-3.5 text-amber-500" />
+                      </button>
+                    )}
+                  </div>
                 </td>
               </tr>
-            ) : (
-              filtered.map(({ p, payMeta, toolName, buyer }, rowIdx) => {
-                const isSelected = selectedIds.has(p.id);
-                return (
-                  <tr
-                    key={p.id}
-                    className={isSelected ? '!bg-brand-50/80 dark:!bg-brand-950/35' : undefined}
-                  >
-                    {enableSelection && (
-                      <td className="text-center">
-                        <input
-                          type="checkbox"
-                          aria-label={`${isKm ? 'ជ្រើសរើស' : 'Select'} ${p.invoice_number || p.id}`}
-                          checked={isSelected}
-                          onChange={() => toggleSelectRow(p.id)}
-                          className="h-4 w-4 rounded border-slate-300 text-brand-600 focus:ring-brand-500"
-                        />
-                      </td>
-                    )}
-                    <td className="text-center font-mono text-[11px] text-slate-400 tabular-nums">
-                      {rowIdx + 1}
-                    </td>
-                    <td className="font-medium">
-                      <div>{toolName}</div>
-                      {p.invoice_number && (
-                        <div className="text-[11px] font-mono text-slate-400">{p.invoice_number}</div>
-                      )}
-                    </td>
-                    {users && (
-                      <td>
-                        <div className="font-semibold text-slate-800 dark:text-slate-100 truncate max-w-[180px]">
-                          {buyer?.full_name || '—'}
-                        </div>
-                        {buyer?.email && (
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[180px]">
-                            {buyer.email}
-                          </div>
-                        )}
-                      </td>
-                    )}
-                    <td className="font-semibold tabular-nums">${Number(p.amount).toFixed(2)}</td>
-                    <td>
-                      <span
-                        className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                          payMeta.kind === 'prepaid'
-                            ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
-                            : payMeta.kind === 'aba'
-                              ? 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
-                              : payMeta.kind === 'manual'
-                                ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                                : 'bg-slate-200/70 text-slate-700 dark:bg-slate-700/60 dark:text-slate-200'
-                        }`}
-                      >
-                        {payMeta.display}
-                      </span>
-                    </td>
-                    <td className="text-slate-500 tabular-nums whitespace-nowrap">
-                      {new Date(p.created_at).toLocaleDateString()}
-                    </td>
-                    <td>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => onViewInvoice(p)}
-                          className="btn-outline !py-1.5 !px-2.5 text-xs whitespace-nowrap"
-                        >
-                          <Receipt className="w-3.5 h-3.5 text-brand-500" />
-                          {isKm ? 'វិក្កយបត្រ' : 'Invoice'}
-                        </button>
-                        {onEditInvoice && (
-                          <button
-                            type="button"
-                            onClick={() => onEditInvoice(p)}
-                            className="btn-outline !py-1.5 !px-2 text-xs whitespace-nowrap"
-                            title={isKm ? 'កែប្រែវិក្កយបត្រ' : 'Edit Invoice'}
-                            aria-label={isKm ? 'កែប្រែវិក្កយបត្រ' : 'Edit Invoice'}
-                          >
-                            <Pencil className="w-3.5 h-3.5 text-amber-500" />
-                          </button>
-                        )}
-                        {onDeletePurchases && (
-                          <button
-                            type="button"
-                            data-testid={`admin-delete-purchase-${p.id}`}
-                            onClick={() => {
-                              setDeleteError(null);
-                              setConfirmDeleteIds([p.id]);
-                            }}
-                            className="btn-outline !py-1.5 !px-2 text-xs text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
-                            title={isKm ? 'លុប' : 'Delete'}
-                            aria-label={`${isKm ? 'លុប' : 'Delete'} ${p.invoice_number || p.id}`}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })
-            )}
-          </tbody>
-        </table>
-
-        {/* Mobile Compact Purchases List */}
-        <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
-          {filtered.map(({ p, payMeta, toolName, buyer }) => {
-            const isSelected = selectedIds.has(p.id);
-            return (
-              <div
-                key={p.id}
-                className={`p-3.5 flex items-center justify-between gap-2.5 ${
-                  isSelected ? 'bg-brand-50/70 dark:bg-brand-950/30' : ''
-                }`}
-              >
-                {enableSelection && (
-                  <input
-                    type="checkbox"
-                    aria-label={`${isKm ? 'ជ្រើសរើស' : 'Select'} ${p.invoice_number || p.id}`}
-                    checked={isSelected}
-                    onChange={() => toggleSelectRow(p.id)}
-                    className="h-4 w-4 shrink-0 rounded border-slate-300 text-brand-600 focus:ring-brand-500"
-                  />
-                )}
-                <div className="min-w-0 flex-1">
-                  <div className="font-semibold text-sm truncate">{toolName}</div>
-                  {buyer && (
-                    <div className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
-                      {buyer.full_name || buyer.email}
-                    </div>
-                  )}
-                  <div className="text-xs text-slate-500 tabular-nums mt-0.5">
-                    ${Number(p.amount).toFixed(2)} · {payMeta.badgeLabel} ·{' '}
-                    {new Date(p.created_at).toLocaleDateString()}
-                  </div>
-                </div>
-                <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => onViewInvoice(p)}
-                    className="btn-outline !py-1.5 !px-2 text-xs whitespace-nowrap"
-                  >
-                    <Receipt className="w-3.5 h-3.5 text-brand-500" />
-                    {isKm ? 'វិក្កយបត្រ' : 'Invoice'}
-                  </button>
-                  {onEditInvoice && (
-                    <button
-                      type="button"
-                      onClick={() => onEditInvoice(p)}
-                      className="btn-outline !py-1.5 !px-2 text-xs"
-                      aria-label={isKm ? 'កែប្រែវិក្កយបត្រ' : 'Edit Invoice'}
-                    >
-                      <Pencil className="w-3.5 h-3.5 text-amber-500" />
-                    </button>
-                  )}
-                  {onDeletePurchases && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDeleteError(null);
-                        setConfirmDeleteIds([p.id]);
-                      }}
-                      className="btn-outline !py-1.5 !px-2 text-xs text-rose-600 dark:text-rose-400"
-                      aria-label={isKm ? 'លុប' : 'Delete'}
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
-              </div>
             );
           })}
-        </div>
-      </div>
+        </tbody>
+      </table>
 
-      {/* Purchase Delete Confirmation Modal */}
-      {confirmDeleteIds && confirmDeleteIds.length > 0 && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
-          onClick={() => !deleting && setConfirmDeleteIds(null)}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label={isKm ? 'បញ្ជាក់ការលុបប្រវត្តិទិញ' : 'Confirm purchase deletion'}
-            data-testid="admin-purchases-delete-confirm-modal"
-            className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-700 dark:bg-[#111A2E]"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start gap-3">
-              <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-rose-500/15 text-rose-600 dark:text-rose-400">
-                <AlertTriangle className="h-5 w-5" />
+      {/* Mobile Compact Purchases List */}
+      <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
+        {purchases.map((rawP) => {
+          const p = applyInvoicePurchaseOverride(rawP, overrides[rawP.id]);
+          const payMeta = classifyInvoicePayment(p.payment_method, p.card_last4, lang);
+          const matchedTool = p.item_type === 'tool' ? tools.find((tl) => tl.id === p.item_id) : undefined;
+          const cycleTag =
+            p.billing_cycle === '1y' || p.plan_months === 12
+              ? lang === 'km'
+                ? '១ ឆ្នាំ'
+                : '1 Year'
+              : p.item_type === 'plan'
+                ? lang === 'km'
+                  ? '១ ខែ'
+                  : '1 Month'
+                : '';
+          const toolName = matchedTool
+            ? translateTool(matchedTool, lang).name
+            : lang === 'km'
+              ? `ផែនការ Pro${cycleTag ? ` (${cycleTag})` : ''}`
+              : `Pro Plan${cycleTag ? ` (${cycleTag})` : ''}`;
+          return (
+            <div key={p.id} className="p-3.5 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="font-semibold text-sm truncate">{toolName}</div>
+                <div className="text-xs text-slate-500 tabular-nums mt-0.5">
+                  ${Number(p.amount).toFixed(2)} · {payMeta.badgeLabel} ·{' '}
+                  {new Date(p.created_at).toLocaleDateString()}
+                </div>
               </div>
-              <div>
-                <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
-                  {isKm ? 'បញ្ជាក់ការលុបទិន្នន័យការទិញ' : 'Confirm Delete Purchase'}
-                </h3>
-                <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-                  {isKm
-                    ? `តើអ្នកប្រាកដជាចង់លុបវិក្កយបត្រចំនួន ${confirmDeleteIds.length} នេះចេញមែនទេ? សកម្មភាពនេះមិនអាចត្រឡប់វិញបានទេ។`
-                    : `Are you sure you want to permanently delete ${confirmDeleteIds.length} selected purchase record(s)? This cannot be undone.`}
-                </p>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onViewInvoice(p)}
+                  className="btn-outline !py-1.5 !px-2.5 text-xs whitespace-nowrap"
+                >
+                  <Receipt className="w-3.5 h-3.5 text-brand-500" />
+                  {lang === 'km' ? 'វិក្កយបត្រ' : 'Invoice'}
+                </button>
+                {onEditInvoice && (
+                  <button
+                    type="button"
+                    onClick={() => onEditInvoice(p)}
+                    className="btn-outline !py-1.5 !px-2 text-xs"
+                    aria-label={lang === 'km' ? 'កែប្រែវិក្កយបត្រ' : 'Edit Invoice'}
+                  >
+                    <Pencil className="w-3.5 h-3.5 text-amber-500" />
+                  </button>
+                )}
               </div>
             </div>
-            {deleteError && (
-              <div className="mt-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-600 dark:text-rose-300">
-                {deleteError}
-              </div>
-            )}
-            <div className="mt-5 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                disabled={deleting}
-                onClick={() => setConfirmDeleteIds(null)}
-                className="rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-              >
-                {isKm ? 'បោះបង់' : 'Cancel'}
-              </button>
-              <button
-                type="button"
-                disabled={deleting}
-                data-testid="admin-purchases-confirm-delete-btn"
-                onClick={() => void handleConfirmDelete()}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-rose-700 disabled:opacity-60"
-              >
-                {deleting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
-                {isKm ? 'បញ្ជាក់ និងលុប' : 'Confirm Delete'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+          );
+        })}
+      </div>
     </div>
   );
 }

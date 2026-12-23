@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { createServer } from 'node:http';
 import path from 'node:path';
@@ -58,6 +59,7 @@ import {
 } from './server/adminSettingsStore.ts';
 import {
   adminManageUserProAndCredits,
+  approveManualVerificationCase,
   changeUserPasswordInStore,
   checkBakongStatusForOwner,
   checkUserProCreditsForTool,
@@ -70,6 +72,7 @@ import {
   setAdminCreditExpiryDays,
   getCreditPerUsd,
   getDefaultCreditPerUsd,
+  getManualCaseReceiptImage,
   getPaymentStatusForOwner,
   getPublicToolCatalog,
   getWalletSummaryAsync,
@@ -81,14 +84,18 @@ import {
   deleteAdminPurchasesByIds,
   recheckPaymentByAdmin,
   reconcilePendingBakongPayments,
+  rejectManualVerificationCase,
   setAdminCreditPerUsd,
+  submitManualVerificationForOwner,
   updateBankReceivingInfo,
   updateUserPreferences,
   consumeProToolAtomically,
   verifyAndSettlePayment,
+  verifyPaymentActiveForOwner,
   verifySandboxPaymentForOwner,
 } from './server/walletStore.ts';
 import {
+  getBakongDailyLimitStatus,
   getBakongDiagnostics,
   getGatewayReadiness,
   isLiveGatewayConfigured,
@@ -119,12 +126,15 @@ import {
   validateTelegramWebhookSecret,
 } from './src/lib/telegramBot.ts';
 import {
+  buildPaymentReviewKeyboard,
   detectRecentTelegramChats,
   getSafeTelegramBotSnapshot,
   hydrateTelegramConfigFromSupabase,
   processTelegramWebhookUpdate,
   saveTelegramBotSettings,
   sendAdminTelegramAlert,
+  sendAdminTelegramAlertWithMarkup,
+  sendAdminTelegramPhoto,
   syncTelegramCommandsAndWebhook,
   syncTelegramConfigToSupabase,
   verifyTelegramWebhookSecretHeader,
@@ -267,6 +277,7 @@ async function startServer() {
     const anthropicConfigured = isAnthropicConfigured();
     const gatewayReadiness = getGatewayReadiness();
     const bakongDiagnostics = getBakongDiagnostics();
+    const bakongDailyLimit = getBakongDailyLimitStatus();
     res.json({
       ok: true,
       aiConfigured: geminiConfigured || openAiConfigured || anthropicConfigured,
@@ -277,6 +288,8 @@ async function startServer() {
       paymentGatewayConfigured: gatewayReadiness.configured,
       paymentMissingEnvVars: gatewayReadiness.missingEnvVars,
       paymentGatewayMessage: gatewayReadiness.message,
+      bakongDailyLimitPaused: bakongDailyLimit.paused,
+      bakongQuotaResetAt: bakongDailyLimit.untilMs ? new Date(bakongDailyLimit.untilMs).toISOString() : null,
       bakongAccountIdValid: bakongDiagnostics.accountIdValid,
       bakongMerchantNameAscii: bakongDiagnostics.merchantNameAscii,
       bakongMerchantCityAscii: bakongDiagnostics.merchantCityAscii,
@@ -1781,12 +1794,14 @@ async function startServer() {
     const pageSize = Number(req.query.pageSize) || 10;
     const accountNameHeader = req.headers['x-user-name'];
     const emailHeader = req.headers['x-user-email'];
+    const reconcile = String(req.query.reconcile ?? 'true').toLowerCase() !== 'false';
     const summary = await getWalletSummaryAsync({
       userId: caller.userId,
       page,
       pageSize,
       accountName: Array.isArray(accountNameHeader) ? accountNameHeader[0] : accountNameHeader,
       email: Array.isArray(emailHeader) ? emailHeader[0] : emailHeader,
+      reconcile,
     });
     res.json(summary);
   });
@@ -2241,6 +2256,168 @@ async function startServer() {
     }
   );
 
+  app.post('/api/payments/:txId/verify', async (req, res) => {
+    setNoCacheHeaders(res);
+    try {
+      const caller = await verifyCallerIdentity(req.headers);
+      if (!caller.authenticated || !caller.userId) {
+        res.status(401).json({ ok: false, code: 'UNAUTHORIZED', error: 'Authentication required.' });
+        return;
+      }
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const md5 = typeof body.md5 === 'string' ? body.md5.trim() : typeof body.qr_md5 === 'string' ? body.qr_md5.trim() : undefined;
+      const result = await verifyPaymentActiveForOwner({
+        userId: caller.userId,
+        tranId: String(req.params.txId || '').trim(),
+        md5,
+      });
+      res.status(result.status).json(result);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        code: 'PAYMENT_VERIFY_ERROR',
+        error: err instanceof Error ? err.message : 'Unable to verify payment status.',
+      });
+    }
+  });
+
+  app.post('/api/payments/:txId/manual-verification', async (req, res) => {
+    setNoCacheHeaders(res);
+    try {
+      const caller = await verifyCallerIdentity(req.headers);
+      if (!caller.authenticated || !caller.userId) {
+        res.status(401).json({ ok: false, code: 'UNAUTHORIZED', error: 'Authentication required.' });
+        return;
+      }
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const result = await submitManualVerificationForOwner({
+        userId: caller.userId,
+        tranId: String(req.params.txId || '').trim(),
+        referenceCode: body.reference_code ?? body.referenceCode,
+        receiptUrl: body.receipt_url ?? body.receiptUrl,
+        receiptImageData: body.receipt_image_data ?? body.receiptImageData,
+        receiptFileName: body.receipt_file_name ?? body.receiptFileName,
+        receiptMimeType: body.receipt_mime ?? body.receiptMimeType,
+        receiptSizeBytes: body.receipt_size ?? body.receiptSizeBytes,
+        notes: body.notes,
+        onCaseCreated: async (record, payment, receiptImage) => {
+          const amountLabel =
+            payment.currency === 'KHR'
+              ? `${Math.round(payment.amountUsd).toLocaleString()} KHR`
+              : `$${payment.amountUsd.toFixed(2)}`;
+          const summaryLines = [
+            `🧾 វិក្កយបត្រថ្មីត្រូវពិនិត្យ / Manual Payment Review`,
+            `Case: ${record.caseId}`,
+            `TXN: ${record.tranId}`,
+            `User: ${payment.userName || 'Student'}${payment.userEmail ? ` (${payment.userEmail})` : ''}`,
+            `Amount: ${amountLabel} (+${payment.credits} Credits)`,
+            `Method: ${payment.method}`,
+            record.referenceCode ? `Ref: ${record.referenceCode}` : '',
+            record.receiptUrl ? `Link: ${record.receiptUrl}` : '',
+            record.notes ? `Note: ${record.notes}` : '',
+          ].filter(Boolean);
+          const captionText = summaryLines.join('\n');
+          const markup = buildPaymentReviewKeyboard(record.caseId, 'km');
+
+          await pushSystemAndTelegramAlert({
+            category: 'payment',
+            severity: 'warning',
+            title: `Manual Payment Review (${record.caseId})`,
+            message: `Transaction ${record.tranId} (${amountLabel})${record.referenceCode ? ` · Ref: ${record.referenceCode}` : ''}${receiptImage ? ' · Photo attached' : ''} awaits verification.`,
+            userEmail: payment.userEmail || undefined,
+            userName: payment.userName || undefined,
+            source: 'Manual Verification',
+            dedupeKey: `manual_case:${record.caseId}`,
+            dedupeWindowMs: 60_000,
+            skipTelegram: true,
+          });
+
+          if (receiptImage) {
+            const photoRes = await sendAdminTelegramPhoto({
+              buffer: receiptImage.buffer,
+              mime: receiptImage.mime,
+              fileName: receiptImage.fileName,
+              caption: captionText,
+              replyMarkup: markup,
+              lang: 'km',
+            }).catch(() => ({ ok: false, delivered: false }));
+            if (!photoRes.delivered) {
+              await sendAdminTelegramAlertWithMarkup({
+                text: `${captionText}\n(Photo upload failed — please view receipt in Admin Dashboard.)`,
+                replyMarkup: markup,
+                lang: 'km',
+              }).catch(() => null);
+            }
+          } else {
+            await sendAdminTelegramAlertWithMarkup({
+              text: captionText,
+              replyMarkup: markup,
+              lang: 'km',
+            }).catch(() => null);
+          }
+        },
+      });
+      res.status(result.status).json(result);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        code: 'MANUAL_VERIFICATION_ERROR',
+        error: err instanceof Error ? err.message : 'Unable to submit manual verification.',
+      });
+    }
+  });
+
+  async function handleCronReconcile(req: express.Request, res: express.Response) {
+    setNoCacheHeaders(res);
+    const configured = (process.env.CRON_SECRET || '').trim();
+    if (configured) {
+      const authHeader = req.headers.authorization;
+      const raw = Array.isArray(authHeader) ? authHeader[0] : authHeader;
+      const provided = raw && raw.startsWith('Bearer ') ? raw.slice('Bearer '.length).trim() : '';
+      const a = Buffer.from(provided, 'utf8');
+      const b = Buffer.from(configured, 'utf8');
+      if (a.length === 0 || a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+        res.status(401).json({ ok: false, code: 'UNAUTHORIZED', error: 'Valid Bearer CRON_SECRET is required.' });
+        return;
+      }
+    } else if (process.env.NODE_ENV === 'production') {
+      res.status(401).json({ ok: false, code: 'UNAUTHORIZED', error: 'CRON_SECRET is not configured.' });
+      return;
+    }
+
+    try {
+      const rawMax = Number(req.query.maxChecks);
+      const maxChecks = Number.isFinite(rawMax) && rawMax > 0 ? Math.min(25, Math.floor(rawMax)) : 15;
+      const rawWindow = Number(process.env.PAYMENT_RECONCILE_WINDOW_HOURS || 24);
+      const windowHours = Number.isFinite(rawWindow) && rawWindow > 0 ? rawWindow : 24;
+      const result = await reconcilePendingBakongPayments({
+        maxChecks,
+        windowHours,
+        onSettled: async (settled) => {
+          await pushSystemAndTelegramAlert({
+            category: 'payment',
+            severity: 'info',
+            title: 'Reconciled Missed Payment Webhook',
+            message: `Auto-credited ${settled.tran_id || 'payment'} (+${settled.creditsAdded ?? 0} Credit) via cron reconciliation.`,
+            source: 'Payment Reconciler',
+            dedupeKey: `cron_settled:${settled.tran_id || ''}`,
+            dedupeWindowMs: 5 * 60_000,
+          });
+        },
+      });
+      res.status(200).json({ ok: true, ...result, windowHours, ranAt: new Date().toISOString() });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        code: 'RECONCILE_ERROR',
+        error: err instanceof Error ? err.message : 'Unable to reconcile payments.',
+      });
+    }
+  }
+
+  app.get('/api/cron/reconcile-payments', handleCronReconcile);
+  app.post('/api/cron/reconcile-payments', handleCronReconcile);
+
   app.post('/api/payments/:uniquePaymentId/verify-sandbox', async (req, res) => {
     const caller = await verifyCallerIdentity(req.headers);
     if (!caller.authenticated || !caller.userId) {
@@ -2304,6 +2481,72 @@ async function startServer() {
     const tranId = typeof body.tranId === 'string' ? body.tranId.trim() : typeof body.tran_id === 'string' ? body.tran_id.trim() : '';
     const md5 = typeof body.md5 === 'string' ? body.md5.trim() : '';
     const result = await recheckPaymentByAdmin({ tranId, md5 });
+    res.status(result.status).json(result);
+  });
+
+  app.get('/api/admin/payments/cases/:caseId/receipt', async (req, res) => {
+    setNoCacheHeaders(res);
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(auth.status).json({ error: auth.error });
+      return;
+    }
+    const img = getManualCaseReceiptImage(String(req.params.caseId || '').trim());
+    if (!img) {
+      res.status(404).json({ ok: false, error: 'Receipt image not found.' });
+      return;
+    }
+    res.setHeader('Content-Type', img.mime);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+    res.send(img.buffer);
+  });
+
+  app.post('/api/admin/payments/cases/:caseId/approve', async (req, res) => {
+    setNoCacheHeaders(res);
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(auth.status).json({ error: auth.error });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const actor = auth.caller.email || auth.caller.accountName || auth.caller.userId || 'admin';
+    const result = await approveManualVerificationCase({
+      caseId: String(req.params.caseId || '').trim(),
+      actor,
+      channel: 'admin_dashboard',
+      note: typeof body.note === 'string' ? body.note : undefined,
+    });
+    if (result.ok && !result.alreadyProcessed) {
+      void sendAdminTelegramAlert({
+        text: `✅ Approved via Admin Dashboard\nCase: ${result.caseRecord.caseId}\nTXN: ${result.caseRecord.tranId}\nCredits added: +${result.creditsAdded}\nBy: ${actor}`,
+        lang: 'km',
+      }).catch(() => null);
+    }
+    res.status(result.status).json(result);
+  });
+
+  app.post('/api/admin/payments/cases/:caseId/reject', async (req, res) => {
+    setNoCacheHeaders(res);
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(auth.status).json({ error: auth.error });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const actor = auth.caller.email || auth.caller.accountName || auth.caller.userId || 'admin';
+    const result = await rejectManualVerificationCase({
+      caseId: String(req.params.caseId || '').trim(),
+      actor,
+      channel: 'admin_dashboard',
+      reason: typeof body.reason === 'string' ? body.reason : '',
+    });
+    if (result.ok && !result.alreadyProcessed) {
+      void sendAdminTelegramAlert({
+        text: `❌ Rejected via Admin Dashboard\nCase: ${result.caseRecord.caseId}\nTXN: ${result.caseRecord.tranId}\nReason: ${result.caseRecord.rejectedReason || ''}\nBy: ${actor}`,
+        lang: 'km',
+      }).catch(() => null);
+    }
     res.status(result.status).json(result);
   });
 
@@ -2928,6 +3171,23 @@ async function startServer() {
     const baseUrl = (process.env.APP_URL || '').trim() || undefined;
     const outcome = await processTelegramWebhookUpdate(update, {
       baseUrl,
+      onPaymentReviewAction: async ({ action, caseId, actor, reason }) => {
+        if (action === 'approve') {
+          const resApprove = await approveManualVerificationCase({
+            caseId,
+            actor,
+            channel: 'telegram_bot',
+          });
+          return { ok: resApprove.ok, message: resApprove.message };
+        }
+        const resReject = await rejectManualVerificationCase({
+          caseId,
+          actor,
+          channel: 'telegram_bot',
+          reason: reason || 'Rejected via Telegram Bot.',
+        });
+        return { ok: resReject.ok, message: resReject.message };
+      },
       aiResponder: async (promptText) => {
         const settings = await getAuthoritativeAdminSettings();
         const available: CollabEngine[] = [];
@@ -3279,19 +3539,35 @@ async function startServer() {
   }
 
   function startPayWayReconciliationWorker() {
-    if (!isLiveGatewayConfigured()) return;
+    if (process.env.NODE_ENV === 'test' || !isLiveGatewayConfigured()) return;
+    const rawInterval = Number(process.env.PAYMENT_RECONCILE_INTERVAL_MS || 300_000);
+    const intervalMs = Math.max(30_000, Number.isFinite(rawInterval) ? rawInterval : 300_000);
     let inFlight = false;
     const timer = setInterval(async () => {
       if (inFlight) return;
       inFlight = true;
       try {
-        await reconcilePendingBakongPayments({ maxChecks: 5 });
+        await reconcilePendingBakongPayments({
+          maxChecks: 3,
+          skipExpired: true,
+          onSettled: async (settled) => {
+            await pushSystemAndTelegramAlert({
+              category: 'payment',
+              severity: 'info',
+              title: 'Reconciled Missed Payment Webhook',
+              message: `Auto-credited ${settled.tran_id || 'payment'} (+${settled.creditsAdded ?? 0} Credit) via background reconciliation.`,
+              source: 'Background Reconciler',
+              dedupeKey: `cron_settled:${settled.tran_id || ''}`,
+              dedupeWindowMs: 5 * 60_000,
+            });
+          },
+        });
       } catch {
         // Non-fatal background worker
       } finally {
         inFlight = false;
       }
-    }, 30_000);
+    }, intervalMs);
     if (typeof timer.unref === 'function') {
       timer.unref();
     }

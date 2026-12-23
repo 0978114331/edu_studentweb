@@ -38,7 +38,6 @@ export default function Footer() {
     {
       title: t('footer.company'),
       links: [
-        { label: t('nav.home'), to: '/' },
         { label: t('section.creators'), to: '/#creators' },
         { label: t('section.contact'), to: '/#contact' },
       ],
@@ -67,7 +66,7 @@ export default function Footer() {
                 alt={lang === 'km' ? 'និមិត្តសញ្ញា EDU' : 'EDU Logo'}
                 className="w-10 h-10 object-contain shrink-0"
               />
-              <span className="bg-gradient-to-r from-brand-600 to-accent-600 bg-clip-text text-transparent">
+              <span className="text-brand-600 dark:text-brand-400">
                 EDU
               </span>
             </Link>

@@ -5,8 +5,14 @@
     }
   },
   "rewrites": [
-    { "source": "/api/((?!payments/status/|health$|stats$|ai/).*)", "destination": "/api/index.ts?__vercel_path=$1" },
+    { "source": "/api/((?!payments/status/|cron/reconcile-payments$|health$|stats$|ai/).*)", "destination": "/api/index.ts?__vercel_path=$1" },
     { "source": "/((?!api/|assets/).*)", "destination": "/index.html" }
+  ],
+  "crons": [
+    {
+      "path": "/api/cron/reconcile-payments",
+      "schedule": "0 0 * * *"
+    }
   ],
   "headers": [
     {

@@ -115,18 +115,13 @@ export default function BankReceivingCard({
   return (
     <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-[#111A2E]">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex items-start gap-2.5">
+        <div className="flex items-center gap-2.5">
           <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#0088FF]/10 text-[#0088FF]">
             <Building2 className="h-4 w-4" />
           </div>
-          <div>
-            <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-              {dict.bankInfo.title}
-            </h2>
-            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-              {dict.bankInfo.subtitle}
-            </p>
-          </div>
+          <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+            {dict.bankInfo.title}
+          </h2>
         </div>
 
         {canEdit && !defaultEditing && (

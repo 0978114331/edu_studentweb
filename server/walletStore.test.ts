@@ -12,6 +12,7 @@ import {
   listAdminUserWallets,
   markAdminAlertsRead,
   processVerifiedPaymentWebhook,
+  reconcilePendingBakongPayments,
   resetWalletStoreForTests,
   signWebhookPayload,
   updateBankReceivingInfo,
@@ -23,11 +24,14 @@ import {
 import {
   buildPayWayPurchasePayload,
   computeCrc16Ccitt,
+  computeNextBakongQuotaResetMs,
   computePayWayHash,
   formatPayWayReqTime,
   generateDynamicKhqr,
+  getBakongDailyLimitStatus,
   getBakongDiagnostics,
   getGatewayReadiness,
+  isBakongDailyLimitPaused,
   isValidBakongAccountId,
   normalizeBakongCurrency,
   parseEmvTlv,
@@ -686,6 +690,12 @@ describe('walletStore', () => {
             headers: { 'Content-Type': 'application/json' },
           });
         }
+        if (target.includes('/rest/v1/rpc/credit_once')) {
+          return new Response(
+            JSON.stringify({ code: 'PGRST202', message: 'Could not find the function public.credit_once' }),
+            { status: 404, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
         if (target.includes('/rest/v1/rpc/settle_payment_atomic')) {
           settleRpcCalls += 1;
           if (settleMode === '23505') {
@@ -916,7 +926,10 @@ describe('walletStore', () => {
   });
 
   it('normalizes Bakong MD5, handles 429/500 errors, distinguishes BAKONG_NOT_FOUND vs RECORD_NOT_FOUND, and fails fast when Supabase refuses payment save', async () => {
-    const { checkBakongTransactionByMd5 } = await import('./paymentGateway.ts');
+    const { checkBakongTransactionByMd5, resetBakongRateLimitCacheForTests } = await import(
+      './paymentGateway.ts'
+    );
+    resetBakongRateLimitCacheForTests();
     const savedEnv = {
       PAYMENT_PROVIDER: process.env.PAYMENT_PROVIDER,
       BAKONG_ACCOUNT_ID: process.env.BAKONG_ACCOUNT_ID,
@@ -1018,6 +1031,77 @@ describe('walletStore', () => {
       assert.match(bkStatus.message, /errorCode 1/i);
       assert.match(bkStatus.message, /abaakhppxxx@abaa/i);
 
+      // Bakong errorCode 17 (daily request limit exceeded) is NOT misclassified as notFound,
+      // activates a token-scoped cooldown circuit breaker, surfaces BAKONG_DAILY_LIMIT, and resets on token change
+      let dailyLimitFetchCount = 0;
+      globalThis.fetch = (async () => {
+        dailyLimitFetchCount += 1;
+        return new Response(
+          JSON.stringify({
+            responseCode: 1,
+            errorCode: 17,
+            responseMessage: 'Daily request limit of 100 exceeded. Please try again tomorrow.',
+            data: null,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }) as typeof fetch;
+
+      const dailyLimitRes = await checkBakongTransactionByMd5(upperMd5);
+      assert.equal(dailyLimitFetchCount, 1);
+      assert.equal(dailyLimitRes.verified, false);
+      assert.equal(dailyLimitRes.notFound, false);
+      assert.equal(dailyLimitRes.errorCode, 17);
+      assert.match(String(dailyLimitRes.error || ''), /daily request limit|errorCode 17/i);
+
+      // Second call with the same token pauses without hitting fetch again
+      const cachedLimitRes = await checkBakongTransactionByMd5(upperMd5);
+      assert.equal(dailyLimitFetchCount, 1);
+      assert.equal(cachedLimitRes.verified, false);
+      assert.equal(cachedLimitRes.notFound, false);
+      assert.equal(cachedLimitRes.errorCode, 17);
+
+      // verifyAndSettlePayment surfaces BAKONG_DAILY_LIMIT without hitting fetch
+      const bkDailyLimitStatus = await verifyAndSettlePayment({
+        tranId: created.tran_id,
+        md5: created.qr_md5?.toUpperCase(),
+      });
+      assert.equal(dailyLimitFetchCount, 1);
+      assert.equal(bkDailyLimitStatus.diagnosticCode, 'BAKONG_DAILY_LIMIT');
+      assert.match(String(bkDailyLimitStatus.verificationError || bkDailyLimitStatus.message), /daily request limit|errorCode 17/i);
+
+      // Pause stays active for at least 1h (targeting next Cambodia midnight UTC+7) and short-circuits reconciliation
+      assert.equal(isBakongDailyLimitPaused(), true);
+      const pauseStatus = getBakongDailyLimitStatus();
+      assert.equal(pauseStatus.paused, true);
+      assert.ok(pauseStatus.remainingMinutes >= 60 && pauseStatus.remainingMinutes <= 24 * 60);
+      const sampleReset = computeNextBakongQuotaResetMs(Date.parse('2026-12-23T12:00:00.000Z'));
+      assert.equal(new Date(sampleReset).toISOString(), '2026-12-23T17:05:00.000Z');
+      const lateNightReset = computeNextBakongQuotaResetMs(Date.parse('2026-12-23T16:50:00.000Z'));
+      assert.equal(lateNightReset - Date.parse('2026-12-23T16:50:00.000Z'), 60 * 60_000);
+      const reconciledWhilePaused = await reconcilePendingBakongPayments({ maxChecks: 5 });
+      assert.equal(reconciledWhilePaused.checked, 0);
+      assert.equal(dailyLimitFetchCount, 1);
+
+      // Rotating BAKONG_API_TOKEN clears the pause and calls fetch again
+      process.env.BAKONG_API_TOKEN = 'new-bakong-token-with-quota';
+      globalThis.fetch = (async () => {
+        dailyLimitFetchCount += 1;
+        return new Response(
+          JSON.stringify({
+            responseCode: 1,
+            errorCode: 1,
+            responseMessage: 'Transaction could not be found.',
+            data: null,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }) as typeof fetch;
+      const afterRotate = await checkBakongTransactionByMd5(upperMd5);
+      assert.equal(dailyLimitFetchCount, 2);
+      assert.equal(afterRotate.notFound, true);
+      resetBakongRateLimitCacheForTests();
+
       // Supabase configured + HTTP 400 on /rest/v1/payments fails fast with 503 DATABASE_PERSIST_FAILED
       process.env.SUPABASE_URL = 'https://mock-proj.supabase.co';
       process.env.SUPABASE_SERVICE_ROLE_KEY = 'mock-service-role-key';
@@ -1040,6 +1124,7 @@ describe('walletStore', () => {
         assert.match(failedCreate.error, /qr_md5/i);
       }
     } finally {
+      resetBakongRateLimitCacheForTests();
       globalThis.fetch = origFetch;
       for (const [k, v] of Object.entries(savedEnv)) {
         if (v === undefined) delete process.env[k];
