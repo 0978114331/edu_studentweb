@@ -77,6 +77,8 @@ import {
   hydrateCreditRateFromSupabase,
   listAdminUserWallets,
   markAdminAlertsRead,
+  deleteAdminPaymentsByIds,
+  deleteAdminPurchasesByIds,
   recheckPaymentByAdmin,
   reconcilePendingBakongPayments,
   setAdminCreditPerUsd,
@@ -2317,6 +2319,48 @@ async function startServer() {
       : undefined;
     const result = await markAdminAlertsRead(alertIds);
     res.json(result);
+  });
+
+  app.post('/api/admin/payments/delete', async (req, res) => {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(auth.status).json({ error: auth.error });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const ids = Array.isArray(body.ids)
+      ? body.ids.filter((id): id is string => typeof id === 'string')
+      : [];
+    if (ids.length === 0) {
+      res.status(400).json({ error: 'No payment IDs provided.' });
+      return;
+    }
+    const result = await deleteAdminPaymentsByIds(ids);
+    res.json(result);
+  });
+
+  app.post('/api/admin/purchases/delete', async (req, res) => {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(auth.status).json({ error: auth.error });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const ids = Array.isArray(body.ids)
+      ? body.ids.filter((id): id is string => typeof id === 'string')
+      : [];
+    if (ids.length === 0) {
+      res.status(400).json({ error: 'No purchase IDs provided.' });
+      return;
+    }
+    try {
+      const result = await deleteAdminPurchasesByIds(ids);
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to delete purchases.',
+      });
+    }
   });
 
   app.get('/api/admin/users/wallets', async (req, res) => {

@@ -176,6 +176,9 @@ export function applyInvoicePurchaseOverride(
 export const DEFAULT_INVOICE_ORIGIN =
   'https://ais-pre-zafk3wtbe5ddlzptioku3n-886495721821.asia-southeast1.run.app';
 
+export const EDU_OFFICIAL_LOGO_PATH =
+  '/assets/aistudio/c27be6ea-8cd8-4d42-82c5-7d46549d0957_0d84879e.png';
+
 export function escapeInvoiceHtml(value: string): string {
   return value
     .replace(/&/g, '&amp;')
@@ -503,6 +506,7 @@ export function buildInvoiceHtmlDocument(
     .footer { grid-template-columns: 1fr; gap: 12px; }
   }
   @media print {
+    @page { size: A4 portrait; margin: 10mm; }
     body { background: #ffffff; padding: 0; }
     .sheet { box-shadow: none; max-width: 100%; }
   }
@@ -513,9 +517,12 @@ export function buildInvoiceHtmlDocument(
     <div class="edge"></div>
     <div class="inner">
       <div class="top">
-        <div>
-          <div class="brand">EDU AI Platform</div>
-          <div style="font-size:12px;color:#64748b;margin-top:4px;">Smart Education &amp; AI Studio · Cambodia</div>
+        <div style="display:flex;align-items:center;gap:12px;">
+          <img src="${escapeInvoiceHtml(data.config.qrUrl.replace(/\/$/, '') + EDU_OFFICIAL_LOGO_PATH)}" alt="EDU Logo" style="width:46px;height:46px;object-fit:contain;border-radius:10px;" onerror="this.style.display='none'" />
+          <div>
+            <div class="brand">EDU Platform</div>
+            <div style="font-size:12px;color:#64748b;margin-top:2px;">${isKm ? 'ស្ទូឌីយោរៀនសូត្រ និងឧបករណ៍ EDU ឆ្លាតវៃ' : 'Smart Education &amp; AI Studio · Cambodia'}</div>
+          </div>
         </div>
         <div>
           <div class="inv-title">INVOICE</div>
@@ -591,12 +598,12 @@ export function buildInvoiceHtmlDocument(
 
       ${data.purchaseNote ? `<div style="margin:0 32px 16px;padding:10px 14px;border-radius:8px;background:#f8fafc;border:1px solid #e2e8f0;font-size:12px;color:#334155;"><strong>${isKm ? 'កំណត់ចំណាំ៖ ' : 'Note: '}</strong>${escapeInvoiceHtml(data.purchaseNote)}</div>` : ''}
 
-      <div style="padding:4px 32px 22px;display:flex;justify-content:flex-end;">
+      <div style="padding:10px 32px 22px;display:flex;justify-content:flex-end;">
         <div style="min-width:210px;text-align:center;">
-          <div style="height:56px;display:flex;align-items:flex-end;justify-content:center;padding-bottom:4px;">
+          <div style="height:60px;overflow:hidden;display:flex;align-items:flex-end;justify-content:center;padding-bottom:4px;">
             ${
               sanitizeSignatureDataUrl(data.config.signatureDataUrl)
-                ? `<img src="${sanitizeSignatureDataUrl(data.config.signatureDataUrl)}" alt="Authorized Signature" style="max-height:52px;max-width:190px;object-fit:contain;" />`
+                ? `<img src="${sanitizeSignatureDataUrl(data.config.signatureDataUrl)}" alt="Authorized Signature" style="max-height:52px;max-width:180px;width:auto;height:auto;object-fit:contain;display:block;" />`
                 : `<span style="font-size:11px;color:#94a3b8;font-style:italic;">${isKm ? '(មិនទាន់មានហត្ថលេខា)' : '(No signature set)'}</span>`
             }
           </div>

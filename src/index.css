@@ -333,3 +333,95 @@ html {
 .katex .mtext {
   font-family: 'Kantumruy Pro', 'Plus Jakarta Sans', system-ui, sans-serif;
 }
+
+/* Excel-like Spreadsheet Table Styling for Admin Lists */
+.edu-excel-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8125rem;
+}
+.edu-excel-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background-color: rgb(241 245 249 / 0.98);
+  color: rgb(51 65 85);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  padding: 0.6rem 0.75rem;
+  border-bottom: 1.5px solid rgb(203 213 225);
+  border-right: 1px solid rgb(226 232 240);
+  white-space: nowrap;
+}
+.edu-excel-table thead th:last-child {
+  border-right: none;
+}
+html.dark .edu-excel-table thead th {
+  background-color: rgb(15 23 42 / 0.98);
+  color: rgb(203 213 225);
+  border-bottom-color: rgb(51 65 85);
+  border-right-color: rgb(30 41 59);
+}
+.edu-excel-table tbody tr:nth-child(even) {
+  background-color: rgb(248 250 252 / 0.7);
+}
+html.dark .edu-excel-table tbody tr:nth-child(even) {
+  background-color: rgb(15 23 42 / 0.35);
+}
+.edu-excel-table tbody tr:hover {
+  background-color: rgb(240 249 255 / 0.85);
+}
+html.dark .edu-excel-table tbody tr:hover {
+  background-color: rgb(30 41 59 / 0.55);
+}
+.edu-excel-table tbody td {
+  padding: 0.55rem 0.75rem;
+  border-bottom: 1px solid rgb(226 232 240);
+  border-right: 1px solid rgb(241 245 249);
+  vertical-align: middle;
+}
+.edu-excel-table tbody td:last-child {
+  border-right: none;
+}
+html.dark .edu-excel-table tbody td {
+  border-bottom-color: rgb(30 41 59);
+  border-right-color: rgb(30 41 59 / 0.65);
+}
+
+/* Clean Invoice-Only Print Output */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 10mm;
+  }
+  body.edu-invoice-open > *:not(.edu-invoice-portal-root) {
+    display: none !important;
+  }
+  .edu-invoice-portal-root {
+    position: static !important;
+    inset: auto !important;
+    display: block !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #ffffff !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+  .edu-invoice-sheet-dialog {
+    position: static !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    max-height: none !important;
+    overflow: visible !important;
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    margin: 0 !important;
+  }
+  * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+}

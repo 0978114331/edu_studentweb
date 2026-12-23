@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   CheckCircle2,
   Download,
   ExternalLink,
-  GraduationCap,
   Printer,
   QrCode,
   X,
@@ -13,6 +13,7 @@ import type { Purchase } from '@/lib/supabase';
 import { useLang } from '@/context/LanguageContext';
 import { useSiteContent } from '@/context/SiteContentContext';
 import {
+  EDU_OFFICIAL_LOGO_PATH,
   buildInvoiceData,
   buildInvoiceHtmlDocument,
   loadLocalInvoiceOverrides,
@@ -52,6 +53,19 @@ export default function InvoiceModal({
     window.addEventListener('edu-invoice-overrides-updated', onOverrides);
     return () => window.removeEventListener('edu-invoice-overrides-updated', onOverrides);
   }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    document.body.classList.add('edu-invoice-open');
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.classList.remove('edu-invoice-open');
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open, onClose]);
 
   const originUrl = typeof window !== 'undefined' ? window.location.origin : undefined;
 
@@ -95,7 +109,7 @@ export default function InvoiceModal({
     };
   }, [invoice?.config.qrUrl, open]);
 
-  if (!open || !purchase || !invoice) return null;
+  if (!open || !purchase || !invoice || typeof document === 'undefined') return null;
 
   function handleDownloadReceipt() {
     if (!invoice) return;
@@ -111,8 +125,10 @@ export default function InvoiceModal({
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  return (
-    <div className="fixed inset-0 z-[110] flex items-end sm:items-center justify-center p-2 sm:p-5 animate-fade-in">
+  const safeSignatureSrc = sanitizeSignatureDataUrl(invoice.config.signatureDataUrl);
+
+  return createPortal(
+    <div className="edu-invoice-portal-root fixed inset-0 z-[110] flex items-center justify-center p-2 sm:p-4 animate-fade-in">
       <div
         className="absolute inset-0 bg-slate-950/70 backdrop-blur-sm print:hidden"
         onClick={onClose}
@@ -123,10 +139,10 @@ export default function InvoiceModal({
         aria-modal="true"
         aria-label={isKm ? 'វិក្កយបត្រឌីជីថល EDU' : 'EDU Digital Invoice'}
         data-testid="digital-invoice-modal"
-        className="relative w-full max-w-2xl max-h-[92vh] overflow-y-auto overflow-x-hidden rounded-2xl bg-white text-slate-900 shadow-2xl border border-slate-200 animate-fade-in-up print:shadow-none print:max-h-none print:border-0 print:rounded-none"
+        className="edu-invoice-sheet-dialog relative w-full max-w-[700px] max-h-[92dvh] overflow-y-auto overflow-x-hidden rounded-2xl bg-white text-slate-900 shadow-2xl border border-slate-200 animate-fade-in-up"
       >
         {/* Sticky Top Action Bar (hidden on print) */}
-        <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 px-3.5 sm:px-6 py-2.5 sm:py-3 bg-slate-50/95 backdrop-blur border-b border-slate-200 print:hidden">
+        <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 px-3.5 sm:px-5 py-2.5 bg-slate-50/95 backdrop-blur border-b border-slate-200 print:hidden">
           <div className="flex items-center gap-2 min-w-0">
             <span
               className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold shrink-0 ${
@@ -157,7 +173,7 @@ export default function InvoiceModal({
               type="button"
               onClick={handleDownloadReceipt}
               data-testid="invoice-download-btn"
-              className="px-2.5 sm:px-3 py-1.5 min-h-[36px] rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 text-xs font-semibold inline-flex items-center gap-1.5 transition"
+              className="px-2.5 py-1.5 min-h-[34px] rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 text-xs font-semibold inline-flex items-center gap-1.5 transition"
             >
               <Download className="w-3.5 h-3.5 shrink-0" />
               <span>{isKm ? 'ទាញយក' : 'Download'}</span>
@@ -166,7 +182,7 @@ export default function InvoiceModal({
               type="button"
               onClick={() => window.print()}
               data-testid="invoice-print-btn"
-              className="px-2.5 sm:px-3 py-1.5 min-h-[36px] rounded-lg bg-[#1e3a5f] text-white hover:bg-[#162d4b] text-xs font-semibold inline-flex items-center gap-1.5 transition"
+              className="px-2.5 py-1.5 min-h-[34px] rounded-lg bg-[#1e3a5f] text-white hover:bg-[#162d4b] text-xs font-semibold inline-flex items-center gap-1.5 transition"
             >
               <Printer className="w-3.5 h-3.5 shrink-0" />
               <span>{isKm ? 'បោះពុម្ព' : 'Print'}</span>
@@ -174,7 +190,7 @@ export default function InvoiceModal({
             <button
               type="button"
               onClick={onClose}
-              className="min-h-[36px] min-w-[36px] grid place-items-center rounded-lg text-slate-500 hover:bg-slate-200/80 hover:text-slate-800 transition"
+              className="min-h-[34px] min-w-[34px] grid place-items-center rounded-lg text-slate-500 hover:bg-slate-200/80 hover:text-slate-800 transition"
               aria-label={isKm ? 'បិទវិក្កយបត្រ' : 'Close invoice'}
             >
               <X className="w-4 h-4" />
@@ -183,39 +199,42 @@ export default function InvoiceModal({
         </div>
 
         {/* Digital Invoice Sheet */}
-        <div className="grid grid-cols-[8px_1fr] sm:grid-cols-[12px_1fr] bg-white">
+        <div className="grid grid-cols-[6px_1fr] sm:grid-cols-[10px_1fr] bg-white">
           <div
             aria-hidden="true"
             className="bg-gradient-to-b from-sky-500 via-blue-600 to-[#1e3a5f]"
           />
 
           <div className="flex flex-col min-w-0">
-            {/* Document Header: EDU Brand + INVOICE Title & Metadata */}
-            <div className="px-4 sm:px-8 pt-5 sm:pt-6 pb-4 sm:pb-5 flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b border-slate-100">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="grid place-items-center w-11 h-11 sm:w-12 sm:h-12 rounded-xl bg-gradient-to-br from-sky-500 to-blue-700 text-white shadow-sm shrink-0">
-                  <GraduationCap className="w-5 h-5 sm:w-6 sm:h-6" />
-                </div>
+            {/* Document Header: Official EDU Brand Logo + INVOICE Title & Metadata */}
+            <div className="px-3.5 sm:px-6 pt-4 pb-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100">
+              <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+                <img
+                  src={EDU_OFFICIAL_LOGO_PATH}
+                  alt={isKm ? 'និមិត្តសញ្ញា EDU Platform' : 'EDU Platform Logo'}
+                  data-testid="invoice-brand-logo"
+                  className="w-10 h-10 sm:w-11 sm:h-11 object-contain rounded-xl bg-white p-0.5 border border-slate-200/80 shrink-0"
+                />
                 <div className="min-w-0">
-                  <div className="text-base sm:text-lg font-extrabold tracking-tight text-slate-900">
+                  <div className="text-sm sm:text-base font-extrabold tracking-tight text-slate-900">
                     EDU Platform
                   </div>
-                  <div className="text-xs text-slate-500 font-medium">
+                  <div className="text-[11px] text-slate-500 font-medium truncate">
                     {isKm ? 'ស្ទូឌីយោរៀនសូត្រ និងឧបករណ៍ EDU ឆ្លាតវៃ' : 'Smart Learning & EDU Studio · Cambodia'}
                   </div>
                 </div>
               </div>
 
-              <div className="rounded-xl bg-slate-50 sm:bg-transparent p-3 sm:p-0 border border-slate-200/70 sm:border-0 sm:text-right flex sm:block items-center justify-between gap-3">
+              <div className="rounded-xl bg-slate-50 sm:bg-transparent px-3 py-2 sm:p-0 border border-slate-200/70 sm:border-0 sm:text-right flex sm:block items-center justify-between gap-2">
                 <div>
-                  <div className="text-xl sm:text-3xl font-black tracking-wider text-slate-900 leading-none">
+                  <div className="text-lg sm:text-2xl font-black tracking-wider text-slate-900 leading-none">
                     INVOICE
                   </div>
-                  <div className="text-[11px] font-semibold text-sky-700 sm:hidden mt-1">
+                  <div className="text-[10px] font-semibold text-sky-700 sm:hidden mt-0.5">
                     {isKm ? 'វិក្កយបត្រឌីជីថលផ្លូវការ' : 'Official Receipt'}
                   </div>
                 </div>
-                <div className="sm:mt-2 space-y-0.5 text-xs text-slate-600 tabular-nums text-right">
+                <div className="sm:mt-1.5 space-y-0.5 text-[11px] text-slate-600 tabular-nums text-right">
                   <div>
                     <span className="font-semibold text-slate-500">
                       {isKm ? 'ថ្ងៃចេញ៖ ' : 'Date: '}
@@ -233,30 +252,30 @@ export default function InvoiceModal({
             </div>
 
             {/* Billed To & Payment Method Tiles */}
-            <div className="px-4 sm:px-8 py-4 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs sm:text-sm">
-              <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3 sm:p-3.5 min-w-0">
+            <div className="px-3.5 sm:px-6 py-3 grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 px-3 py-2.5 min-w-0">
                 <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                   {isKm ? 'វិក្កយបត្រជូន (Invoice To)' : 'Invoice To'}
                 </div>
-                <div className="font-extrabold text-sm sm:text-base text-slate-900 mt-0.5 truncate">
+                <div className="font-extrabold text-sm text-slate-900 mt-0.5 truncate">
                   {invoice.customerName}
                 </div>
                 {invoice.customerEmail && (
-                  <div className="text-xs text-slate-600 break-all mt-0.5">
+                  <div className="text-[11px] text-slate-600 break-all mt-0.5">
                     {invoice.customerEmail}
                   </div>
                 )}
               </div>
 
-              <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3 sm:p-3.5 sm:text-right min-w-0">
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 px-3 py-2.5 sm:text-right min-w-0">
                 <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                   {isKm ? 'វិធីទូទាត់ (Payment Method)' : 'Payment Method'}
                 </div>
-                <div className="font-bold text-sm text-slate-800 mt-0.5 flex flex-wrap sm:justify-end items-center gap-1.5">
+                <div className="font-bold text-xs sm:text-sm text-slate-800 mt-0.5 flex flex-wrap sm:justify-end items-center gap-1.5">
                   <span>{invoice.paymentDisplay}</span>
                 </div>
                 <div
-                  className={`inline-flex items-center gap-1 text-xs font-bold mt-1 ${
+                  className={`inline-flex items-center gap-1 text-[11px] font-bold mt-1 ${
                     invoice.statusTone === 'pending'
                       ? 'text-amber-600'
                       : invoice.statusTone === 'failed'
@@ -272,35 +291,35 @@ export default function InvoiceModal({
               </div>
             </div>
 
-            {/* Mobile Itemized Receipt Card (zero horizontal overflow on narrow phones) */}
-            <div className="sm:hidden print:hidden px-4 pb-4">
+            {/* Mobile Itemized Receipt Card (zero horizontal overflow on narrow phones, hidden on print) */}
+            <div className="sm:hidden print:hidden px-3.5 pb-3">
               <div className="rounded-xl border border-slate-200 overflow-hidden shadow-xs">
-                <div className="bg-[#1e3a5f] text-white px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs font-bold">
+                <div className="bg-[#1e3a5f] text-white px-3 py-2 flex items-center justify-between gap-2 text-xs font-bold">
                   <span>{isKm ? 'បរិយាយសេវាកម្ម' : 'Service Details'}</span>
                   <span className="tabular-nums">{invoice.unitPriceFormatted}</span>
                 </div>
-                <div className="bg-slate-50/60 p-3.5 space-y-3">
+                <div className="bg-slate-50/60 p-3 space-y-2.5">
                   <div>
-                    <div className="font-extrabold text-sm text-slate-900">
+                    <div className="font-extrabold text-xs sm:text-sm text-slate-900">
                       {invoice.serviceTitle}
                     </div>
-                    <ul className="mt-2 space-y-1 text-xs text-slate-600">
+                    <ul className="mt-1.5 space-y-0.5 text-[11px] text-slate-600">
                       {invoice.unlockedFeatures.map((feat) => (
                         <li key={feat} className="flex items-start gap-1.5">
-                          <span className="text-sky-600 font-bold leading-5">•</span>
+                          <span className="text-sky-600 font-bold leading-4">•</span>
                           <span>{feat}</span>
                         </li>
                       ))}
                     </ul>
                   </div>
 
-                  <div className="pt-2.5 border-t border-slate-200/80 grid grid-cols-2 gap-2 text-xs">
+                  <div className="pt-2 border-t border-slate-200/80 grid grid-cols-2 gap-2 text-[11px]">
                     <div>
                       <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                         {isKm ? 'រយៈពេល & សុពលភាព' : 'Cycle & Validity'}
                       </div>
                       <div className="font-bold text-slate-800 mt-0.5">{invoice.cycleLabel}</div>
-                      <div className="text-[11px] font-semibold text-sky-700 mt-0.5 tabular-nums">
+                      <div className="text-[10px] font-semibold text-sky-700 mt-0.5 tabular-nums">
                         {invoice.validityLabel}
                       </div>
                     </div>
@@ -308,7 +327,7 @@ export default function InvoiceModal({
                       <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                         {isKm ? 'តម្លៃសេវា' : 'Price'}
                       </div>
-                      <div className="font-extrabold text-sm text-slate-900 mt-0.5 tabular-nums">
+                      <div className="font-extrabold text-xs text-slate-900 mt-0.5 tabular-nums">
                         {invoice.unitPriceFormatted}
                       </div>
                     </div>
@@ -318,44 +337,44 @@ export default function InvoiceModal({
             </div>
 
             {/* Desktop & Print Navy Itemized Table */}
-            <div className="hidden sm:block print:block px-8 pb-5">
+            <div className="hidden sm:block print:block px-6 pb-3.5">
               <table className="w-full border-collapse text-left">
                 <thead>
-                  <tr className="bg-[#1e3a5f] text-white text-xs font-bold">
-                    <th className="py-2.5 px-3.5 rounded-tl-lg">
+                  <tr className="bg-[#1e3a5f] text-white text-[11px] font-bold">
+                    <th className="py-2 px-3 rounded-tl-lg">
                       {isKm ? 'បរិយាយសេវាកម្ម' : 'Service Description'}
                     </th>
-                    <th className="py-2.5 px-3">
+                    <th className="py-2 px-3">
                       {isKm ? 'រយៈពេល & សុពលភាព' : 'Cycle & Validity'}
                     </th>
-                    <th className="py-2.5 px-3 text-right">
+                    <th className="py-2 px-3 text-right">
                       {isKm ? 'តម្លៃ' : 'Price'}
                     </th>
-                    <th className="py-2.5 px-3.5 text-right rounded-tr-lg">
+                    <th className="py-2 px-3 text-right rounded-tr-lg">
                       {isKm ? 'សរុប' : 'Total'}
                     </th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-200 text-xs sm:text-sm">
+                <tbody className="divide-y divide-slate-200 text-xs">
                   <tr className="bg-slate-50/60">
-                    <td className="py-3.5 px-3.5 align-top">
+                    <td className="py-2.5 px-3 align-top">
                       <div className="font-extrabold text-slate-900">{invoice.serviceTitle}</div>
-                      <ul className="mt-1.5 space-y-0.5 text-[11px] text-slate-600">
+                      <ul className="mt-1 space-y-0.5 text-[11px] text-slate-600">
                         {invoice.unlockedFeatures.map((feat) => (
                           <li key={feat}>• {feat}</li>
                         ))}
                       </ul>
                     </td>
-                    <td className="py-3.5 px-3 align-top">
+                    <td className="py-2.5 px-3 align-top">
                       <div className="font-bold text-slate-800">{invoice.cycleLabel}</div>
-                      <div className="text-[11px] font-semibold text-sky-700 mt-1 tabular-nums">
+                      <div className="text-[11px] font-semibold text-sky-700 mt-0.5 tabular-nums">
                         {invoice.validityLabel}
                       </div>
                     </td>
-                    <td className="py-3.5 px-3 align-top text-right font-semibold text-slate-700 tabular-nums whitespace-nowrap">
+                    <td className="py-2.5 px-3 align-top text-right font-semibold text-slate-700 tabular-nums whitespace-nowrap">
                       {invoice.unitPriceFormatted}
                     </td>
-                    <td className="py-3.5 px-3.5 align-top text-right font-extrabold text-slate-900 tabular-nums whitespace-nowrap">
+                    <td className="py-2.5 px-3 align-top text-right font-extrabold text-slate-900 tabular-nums whitespace-nowrap">
                       {invoice.unitPriceFormatted}
                     </td>
                   </tr>
@@ -364,25 +383,25 @@ export default function InvoiceModal({
             </div>
 
             {/* Bottom Summary: Totals & Scannable QR Code */}
-            <div className="px-4 sm:px-8 pb-5 sm:pb-6 flex flex-col-reverse sm:flex-row sm:items-end justify-between gap-4 sm:gap-5">
+            <div className="px-3.5 sm:px-6 pb-3 flex flex-col-reverse sm:flex-row sm:items-end justify-between gap-3 sm:gap-4">
               <div
                 data-testid="invoice-qr-block"
-                className="flex items-center gap-3 rounded-xl border border-slate-200 bg-slate-50/80 p-3 w-full sm:w-auto"
+                className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50/80 p-2.5 w-full sm:w-auto"
               >
                 {qrDataUrl ? (
                   <img
                     src={qrDataUrl}
                     alt={isKm ? 'QR Code បើកគេហទំព័រ EDU' : 'EDU Platform QR Code'}
                     data-testid="invoice-qr-image"
-                    className="w-16 h-16 sm:w-20 sm:h-20 rounded-lg bg-white p-1 border border-slate-200 shrink-0"
+                    className="w-14 h-14 sm:w-16 sm:h-16 rounded-lg bg-white p-1 border border-slate-200 shrink-0"
                   />
                 ) : (
-                  <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-lg bg-white border border-slate-200 flex items-center justify-center shrink-0 text-slate-400">
-                    <QrCode className="w-7 h-7 sm:w-8 sm:h-8" />
+                  <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-lg bg-white border border-slate-200 flex items-center justify-center shrink-0 text-slate-400">
+                    <QrCode className="w-6 h-6" />
                   </div>
                 )}
-                <div className="min-w-0 flex-1 sm:max-w-[205px]">
-                  <div className="text-[11px] font-extrabold text-[#1e3a5f] uppercase tracking-wide">
+                <div className="min-w-0 flex-1 sm:max-w-[195px]">
+                  <div className="text-[10px] font-extrabold text-[#1e3a5f] uppercase tracking-wide">
                     {isKm ? 'ស្កេន QR បើកគេហទំព័រ' : 'Scan QR to Access EDU'}
                   </div>
                   <p className="text-[10px] text-slate-500 mt-0.5 leading-snug">
@@ -394,15 +413,15 @@ export default function InvoiceModal({
                     href={invoice.config.qrUrl}
                     target="_blank"
                     rel="noreferrer"
-                    className="inline-flex items-center gap-1 text-[10px] font-semibold text-sky-700 hover:underline mt-1 max-w-full"
+                    className="inline-flex items-center gap-1 text-[10px] font-semibold text-sky-700 hover:underline mt-0.5 max-w-full"
                   >
-                    <span className="truncate max-w-[190px] sm:max-w-[170px]">{invoice.config.qrUrl}</span>
+                    <span className="truncate max-w-[180px] sm:max-w-[165px]">{invoice.config.qrUrl}</span>
                     <ExternalLink className="w-2.5 h-2.5 shrink-0" />
                   </a>
                 </div>
               </div>
 
-              <div className="w-full sm:w-auto sm:min-w-[250px] rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 sm:border-0 sm:bg-transparent sm:p-0 space-y-2">
+              <div className="w-full sm:w-auto sm:min-w-[235px] rounded-xl border border-slate-200 bg-slate-50/70 p-3 sm:border-0 sm:bg-transparent sm:p-0 space-y-1.5">
                 <div className="flex items-center justify-between text-xs text-slate-600 px-0.5">
                   <span>{isKm ? 'សរុបរង (Subtotal)' : 'Subtotal'}</span>
                   <span className="font-bold text-slate-900 tabular-nums">
@@ -410,7 +429,7 @@ export default function InvoiceModal({
                   </span>
                 </div>
                 <div
-                  className={`flex items-center justify-between rounded-lg text-white px-3.5 py-2 text-xs font-bold shadow-sm ${
+                  className={`flex items-center justify-between rounded-lg text-white px-3 py-1.5 text-xs font-bold shadow-sm ${
                     invoice.statusTone === 'pending'
                       ? 'bg-amber-500'
                       : invoice.statusTone === 'failed'
@@ -421,7 +440,7 @@ export default function InvoiceModal({
                   <span>{invoice.statusLabel}</span>
                   <span className="tabular-nums">{invoice.unitPriceFormatted}</span>
                 </div>
-                <div className="flex items-center justify-between pt-2 border-t-2 border-slate-300 px-0.5 text-base font-black text-[#1e3a5f]">
+                <div className="flex items-center justify-between pt-1.5 border-t-2 border-slate-300 px-0.5 text-sm sm:text-base font-black text-[#1e3a5f]">
                   <span>{isKm ? 'សរុបរួម (Grand Total)' : 'Grand Total'}</span>
                   <span className="tabular-nums">{invoice.grandTotalFormatted}</span>
                 </div>
@@ -429,8 +448,8 @@ export default function InvoiceModal({
             </div>
 
             {invoice.purchaseNote && (
-              <div className="px-4 sm:px-8 pb-4">
-                <div className="rounded-lg border border-slate-200 bg-slate-50/80 px-3.5 py-2 text-xs text-slate-700">
+              <div className="px-3.5 sm:px-6 pb-2.5">
+                <div className="rounded-lg border border-slate-200 bg-slate-50/80 px-3 py-1.5 text-xs text-slate-700">
                   <span className="font-bold text-slate-900">
                     {isKm ? 'កំណត់ចំណាំ៖ ' : 'Note: '}
                   </span>
@@ -439,15 +458,15 @@ export default function InvoiceModal({
               </div>
             )}
 
-            {/* Auto-placed Authorized Admin Signature */}
-            <div className="px-4 sm:px-8 pb-5 flex justify-end">
-              <div className="min-w-[190px] sm:min-w-[220px] text-center" data-testid="invoice-signature-block">
-                <div className="h-14 flex items-end justify-center pb-1">
-                  {sanitizeSignatureDataUrl(invoice.config.signatureDataUrl) ? (
+            {/* Strictly Bounded Auto-Placed Signature Above Line (Zero Overlap) */}
+            <div className="px-3.5 sm:px-6 pt-1 pb-3.5 flex justify-end">
+              <div className="w-[200px] sm:w-[220px] text-center" data-testid="invoice-signature-block">
+                <div className="h-[58px] overflow-hidden flex items-end justify-center pb-1">
+                  {safeSignatureSrc ? (
                     <img
-                      src={sanitizeSignatureDataUrl(invoice.config.signatureDataUrl) ?? undefined}
+                      src={safeSignatureSrc}
                       alt={invoice.config.signerName}
-                      className="max-h-13 max-w-[190px] object-contain"
+                      className="max-h-[52px] max-w-[180px] w-auto h-auto object-contain block"
                     />
                   ) : (
                     <span className="text-[11px] italic text-slate-400">
@@ -455,11 +474,11 @@ export default function InvoiceModal({
                     </span>
                   )}
                 </div>
-                <div className="border-t border-slate-400 pt-1.5">
-                  <div className="text-xs sm:text-sm font-extrabold text-[#1e3a5f]">
+                <div className="border-t border-slate-400 pt-1">
+                  <div className="text-xs font-extrabold text-[#1e3a5f] truncate">
                     {invoice.config.signerName}
                   </div>
-                  <div className="text-[10px] sm:text-[11px] text-slate-500 tabular-nums">
+                  <div className="text-[10px] text-slate-500 tabular-nums truncate">
                     {invoice.config.signerRole} · {invoice.issuedDate}
                   </div>
                 </div>
@@ -467,20 +486,20 @@ export default function InvoiceModal({
             </div>
 
             {/* Dark Navy Footer */}
-            <div className="bg-[#1e3a5f] text-slate-200 px-4 sm:px-8 py-4 sm:py-5 grid grid-cols-1 sm:grid-cols-3 gap-3.5 sm:gap-4 text-[11px] leading-relaxed">
+            <div className="bg-[#1e3a5f] text-slate-200 px-3.5 sm:px-6 py-3 sm:py-3.5 grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-3.5 text-[10px] sm:text-[11px] leading-relaxed">
               <div>
                 <div className="font-extrabold text-white mb-0.5">
                   {isKm ? 'ព័ត៌មានបង់ប្រាក់' : 'Payment Info'}
                 </div>
                 <p className="text-slate-300">{invoice.config.bankInfo}</p>
               </div>
-              <div className="pt-2.5 sm:pt-0 border-t border-white/10 sm:border-0">
+              <div className="pt-2 sm:pt-0 border-t border-white/10 sm:border-0">
                 <div className="font-extrabold text-white mb-0.5">
                   {isKm ? 'សំណួរ និងជំនួយ' : 'Support & Questions'}
                 </div>
                 <p className="text-slate-300 break-words">{invoice.config.supportContact}</p>
               </div>
-              <div className="pt-2.5 sm:pt-0 border-t border-white/10 sm:border-0">
+              <div className="pt-2 sm:pt-0 border-t border-white/10 sm:border-0">
                 <div className="font-extrabold text-white mb-0.5">
                   {isKm ? 'លក្ខខណ្ឌសេវាកម្ម' : 'Terms & Conditions'}
                 </div>
@@ -490,6 +509,7 @@ export default function InvoiceModal({
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

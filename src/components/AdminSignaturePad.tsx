@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Eraser, PenTool, Undo2 } from 'lucide-react';
+import { Eraser, PenTool, Sparkles, Undo2 } from 'lucide-react';
 import { sanitizeSignatureDataUrl } from '@/lib/invoiceModel';
 
 interface Point {
   x: number;
   y: number;
+  t: number;
 }
 
 interface Stroke {
   color: string;
+  baseWidth: number;
   points: Point[];
 }
 
@@ -21,7 +23,61 @@ interface AdminSignaturePadProps {
 const LOGICAL_WIDTH = 520;
 const LOGICAL_HEIGHT = 170;
 
-function drawSmoothStroke(ctx: CanvasRenderingContext2D, stroke: Stroke) {
+const PEN_COLORS: Array<{ hex: '#1d4ed8' | '#1e3a8a' | '#0f172a'; labelKm: string; labelEn: string }> = [
+  { hex: '#1d4ed8', labelKm: 'ពណ៌ប៊ិចខៀវ (Pen Blue)', labelEn: 'Royal Pen Blue' },
+  { hex: '#1e3a8a', labelKm: 'ពណ៌ទឹកប៊ិចក្រមៅ (Navy)', labelEn: 'Deep Navy Ink' },
+  { hex: '#0f172a', labelKm: 'ពណ៌ទឹកប៊ិចខ្មៅ (Black)', labelEn: 'Ink Black' },
+];
+
+/**
+ * Applies weighted moving-average smoothing + Chaikin corner-cutting passes
+ * so jagged mouse or touchscreen gestures become smooth, clean pen calligraphy.
+ */
+function smoothPenPoints(rawPoints: Point[], passes = 2): Point[] {
+  if (rawPoints.length <= 2) return rawPoints;
+
+  // Step 1: Weighted moving average to suppress hand/mouse micro-tremor
+  let pts = rawPoints.map((pt, idx) => {
+    if (idx === 0 || idx === rawPoints.length - 1) return pt;
+    const prev = rawPoints[idx - 1];
+    const next = rawPoints[idx + 1];
+    return {
+      x: prev.x * 0.22 + pt.x * 0.56 + next.x * 0.22,
+      y: prev.y * 0.22 + pt.y * 0.56 + next.y * 0.22,
+      t: pt.t,
+    };
+  });
+
+  // Step 2: Chaikin corner cutting for silky continuous curvature
+  for (let p = 0; p < passes; p++) {
+    if (pts.length <= 2) break;
+    const nextPts: Point[] = [pts[0]];
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i];
+      const b = pts[i + 1];
+      nextPts.push({
+        x: a.x * 0.75 + b.x * 0.25,
+        y: a.y * 0.75 + b.y * 0.25,
+        t: a.t * 0.75 + b.t * 0.25,
+      });
+      nextPts.push({
+        x: a.x * 0.25 + b.x * 0.75,
+        y: a.y * 0.25 + b.y * 0.75,
+        t: a.t * 0.25 + b.t * 0.75,
+      });
+    }
+    nextPts.push(pts[pts.length - 1]);
+    pts = nextPts;
+  }
+
+  return pts;
+}
+
+/**
+ * Draws a stroke with velocity-responsive fountain/ballpoint nib tapering
+ * and quadratic Bezier interpolation for crisp pen-like ink flow.
+ */
+function drawPenStroke(ctx: CanvasRenderingContext2D, stroke: Stroke) {
   const pts = stroke.points;
   if (pts.length === 0) return;
 
@@ -29,30 +85,70 @@ function drawSmoothStroke(ctx: CanvasRenderingContext2D, stroke: Stroke) {
   ctx.fillStyle = stroke.color;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-  ctx.lineWidth = 2.6;
 
   if (pts.length === 1) {
     ctx.beginPath();
-    ctx.arc(pts[0].x, pts[0].y, 1.5, 0, Math.PI * 2);
+    ctx.arc(pts[0].x, pts[0].y, stroke.baseWidth * 0.55, 0, Math.PI * 2);
     ctx.fill();
     return;
   }
 
-  ctx.beginPath();
-  ctx.moveTo(pts[0].x, pts[0].y);
-  for (let i = 1; i < pts.length - 1; i++) {
-    const midX = (pts[i].x + pts[i + 1].x) / 2;
-    const midY = (pts[i].y + pts[i + 1].y) / 2;
-    ctx.quadraticCurveTo(pts[i].x, pts[i].y, midX, midY);
+  if (pts.length === 2) {
+    ctx.lineWidth = stroke.baseWidth;
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    ctx.lineTo(pts[1].x, pts[1].y);
+    ctx.stroke();
+    return;
   }
+
+  let prevWidth = stroke.baseWidth * 0.85;
+  for (let i = 1; i < pts.length; i++) {
+    const p0 = pts[i - 1];
+    const p1 = pts[i];
+    const dist = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+    const dt = Math.max(1, p1.t - p0.t);
+    const velocity = dist / dt; // px/ms
+
+    // Faster sweeps taper slightly thinner; slower turns carry fuller ink
+    const velocityFactor = Math.max(0.62, Math.min(1.12, 1.12 - velocity * 0.22));
+    // Gentle tail taper on final 15% of points for natural pen lift
+    const tailProgress = i / Math.max(1, pts.length - 1);
+    const tailFactor = tailProgress > 0.86 ? Math.max(0.55, 1 - (tailProgress - 0.86) * 2.8) : 1;
+
+    const targetWidth = stroke.baseWidth * velocityFactor * tailFactor;
+    const width = prevWidth * 0.55 + targetWidth * 0.45;
+    prevWidth = width;
+
+    const midX = (p0.x + p1.x) / 2;
+    const midY = (p0.y + p1.y) / 2;
+
+    ctx.lineWidth = width;
+    ctx.beginPath();
+    if (i === 1) {
+      ctx.moveTo(p0.x, p0.y);
+      ctx.lineTo(midX, midY);
+    } else {
+      const prevMidX = (pts[i - 2].x + p0.x) / 2;
+      const prevMidY = (pts[i - 2].y + p0.y) / 2;
+      ctx.moveTo(prevMidX, prevMidY);
+      ctx.quadraticCurveTo(p0.x, p0.y, midX, midY);
+    }
+    ctx.stroke();
+  }
+
+  const lastPrev = pts[pts.length - 2];
   const last = pts[pts.length - 1];
+  ctx.lineWidth = Math.max(1.1, prevWidth * 0.82);
+  ctx.beginPath();
+  ctx.moveTo((lastPrev.x + last.x) / 2, (lastPrev.y + last.y) / 2);
   ctx.lineTo(last.x, last.y);
   ctx.stroke();
 }
 
 /**
  * Renders strokes onto an offscreen canvas and trims empty borders so the
- * exported transparent PNG fits neatly inside every digital invoice box.
+ * exported transparent PNG fits cleanly inside every digital invoice box.
  */
 function exportTrimmedSignaturePng(strokes: Stroke[]): string | null {
   if (strokes.length === 0) return null;
@@ -66,7 +162,7 @@ function exportTrimmedSignaturePng(strokes: Stroke[]): string | null {
 
   ctx.scale(scale, scale);
   for (const stroke of strokes) {
-    drawSmoothStroke(ctx, stroke);
+    drawPenStroke(ctx, stroke);
   }
 
   const { width, height } = off;
@@ -92,15 +188,15 @@ function exportTrimmedSignaturePng(strokes: Stroke[]): string | null {
 
   if (!found) return null;
 
-  const pad = 16;
+  const pad = 12;
   const cropX = Math.max(0, minX - pad);
   const cropY = Math.max(0, minY - pad);
   const cropW = Math.min(width - cropX, maxX - minX + pad * 2);
   const cropH = Math.min(height - cropY, maxY - minY + pad * 2);
 
-  // Cap output dimensions to stay comfortably under signature size limit
-  const maxOutW = 460;
-  const maxOutH = 150;
+  // Strict max bounds so rendered signature fits comfortably inside invoice box
+  const maxOutW = 400;
+  const maxOutH = 124;
   const fitRatio = Math.min(1, maxOutW / Math.max(1, cropW), maxOutH / Math.max(1, cropH));
   const outW = Math.max(1, Math.round(cropW * fitRatio));
   const outH = Math.max(1, Math.round(cropH * fitRatio));
@@ -120,7 +216,9 @@ export default function AdminSignaturePad({ value, onChange, lang }: AdminSignat
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const strokesRef = useRef<Stroke[]>([]);
   const activeStrokeRef = useRef<Stroke | null>(null);
-  const [inkColor, setInkColor] = useState<'#1e3a5f' | '#0f172a'>('#1e3a5f');
+  const [inkColor, setInkColor] = useState<'#1d4ed8' | '#1e3a8a' | '#0f172a'>('#1d4ed8');
+  const [penNibWidth, setPenNibWidth] = useState<number>(2.5);
+  const [autoCleanPen, setAutoCleanPen] = useState<boolean>(true);
   const [hasNewStrokes, setHasNewStrokes] = useState(false);
   const [strokeCount, setStrokeCount] = useState(0);
 
@@ -138,10 +236,10 @@ export default function AdminSignaturePad({ value, onChange, lang }: AdminSignat
     ctx.restore();
 
     for (const stroke of strokesRef.current) {
-      drawSmoothStroke(ctx, stroke);
+      drawPenStroke(ctx, stroke);
     }
     if (activeStrokeRef.current) {
-      drawSmoothStroke(ctx, activeStrokeRef.current);
+      drawPenStroke(ctx, activeStrokeRef.current);
     }
   }, []);
 
@@ -164,6 +262,7 @@ export default function AdminSignaturePad({ value, onChange, lang }: AdminSignat
     return {
       x: ((e.clientX - rect.left) / Math.max(1, rect.width)) * LOGICAL_WIDTH,
       y: ((e.clientY - rect.top) / Math.max(1, rect.height)) * LOGICAL_HEIGHT,
+      t: e.timeStamp || performance.now(),
     };
   };
 
@@ -178,7 +277,7 @@ export default function AdminSignaturePad({ value, onChange, lang }: AdminSignat
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     e.currentTarget.setPointerCapture(e.pointerId);
     const pt = getLogicalPoint(e);
-    activeStrokeRef.current = { color: inkColor, points: [pt] };
+    activeStrokeRef.current = { color: inkColor, baseWidth: penNibWidth, points: [pt] };
     redrawCanvas();
   };
 
@@ -187,8 +286,8 @@ export default function AdminSignaturePad({ value, onChange, lang }: AdminSignat
     if (!active) return;
     const pt = getLogicalPoint(e);
     const last = active.points[active.points.length - 1];
-    // Skip micro jitter under 1.2px for cleaner curves
-    if (last && Math.hypot(pt.x - last.x, pt.y - last.y) < 1.2) return;
+    // Filter out tiny pointer tremor under 2px for cleaner pen curves
+    if (last && Math.hypot(pt.x - last.x, pt.y - last.y) < 2.0) return;
     active.points.push(pt);
     redrawCanvas();
   };
@@ -196,10 +295,34 @@ export default function AdminSignaturePad({ value, onChange, lang }: AdminSignat
   const handlePointerEnd = () => {
     const active = activeStrokeRef.current;
     if (!active) return;
-    strokesRef.current.push(active);
+    const cleanedStroke: Stroke = {
+      ...active,
+      points: autoCleanPen ? smoothPenPoints(active.points, 2) : active.points,
+    };
+    strokesRef.current.push(cleanedStroke);
     activeStrokeRef.current = null;
     redrawCanvas();
     commitStrokes();
+  };
+
+  const handleBeautifyAll = () => {
+    if (strokesRef.current.length === 0) return;
+    strokesRef.current = strokesRef.current.map((s) => ({
+      ...s,
+      color: inkColor,
+      points: smoothPenPoints(s.points, 2),
+    }));
+    redrawCanvas();
+    commitStrokes();
+  };
+
+  const handleColorSwitch = (color: '#1d4ed8' | '#1e3a8a' | '#0f172a') => {
+    setInkColor(color);
+    if (strokesRef.current.length > 0) {
+      strokesRef.current = strokesRef.current.map((s) => ({ ...s, color }));
+      redrawCanvas();
+      commitStrokes();
+    }
   };
 
   const handleUndo = () => {
@@ -222,30 +345,76 @@ export default function AdminSignaturePad({ value, onChange, lang }: AdminSignat
     <div className="space-y-2.5" data-testid="admin-signature-pad">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
-          <PenTool className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+          <PenTool className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
           <span>
             {isKm
-              ? 'ហត្ថលេខាអនុញ្ញាត (គូសដោយម៉ៅ ឬដៃលើអេក្រង់)'
-              : 'Authorized Signature (Draw with mouse or finger)'}
+              ? 'ហត្ថលេខាអនុញ្ញាត (គូសដោយម៉ៅ ឬដៃលើអេក្រង់ · ស្វ័យប្រវត្តិស្អាតដូចប៊ិច)'
+              : 'Authorized Signature (Smooth Ballpoint Pen Ink)'}
           </span>
         </div>
-        <div className="flex items-center gap-1.5">
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {PEN_COLORS.map((c) => (
+            <button
+              key={c.hex}
+              type="button"
+              onClick={() => handleColorSwitch(c.hex)}
+              title={isKm ? c.labelKm : c.labelEn}
+              aria-label={isKm ? c.labelKm : c.labelEn}
+              style={{ backgroundColor: c.hex }}
+              className={`w-5 h-5 rounded-full border-2 transition ${
+                inkColor === c.hex ? 'border-sky-400 scale-110 ring-2 ring-blue-500/30' : 'border-slate-300 dark:border-slate-600'
+              }`}
+            />
+          ))}
+
+          <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 overflow-hidden text-[10px] font-semibold">
+            {[
+              { w: 2.0, km: 'ស្តើង', en: 'Fine' },
+              { w: 2.5, km: 'កណ្តាល', en: 'Pen' },
+              { w: 3.1, km: 'ក្រាស់', en: 'Bold' },
+            ].map((nib) => (
+              <button
+                key={nib.en}
+                type="button"
+                onClick={() => setPenNibWidth(nib.w)}
+                className={`px-1.5 py-0.5 transition ${
+                  penNibWidth === nib.w
+                    ? 'bg-blue-600 text-white'
+                    : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100'
+                }`}
+              >
+                {isKm ? nib.km : nib.en}
+              </button>
+            ))}
+          </div>
+
           <button
             type="button"
-            onClick={() => setInkColor('#1e3a5f')}
-            aria-label={isKm ? 'ពណ៌ទឹកប៊ិចខៀវ' : 'Navy ink'}
-            className={`w-5 h-5 rounded-full bg-[#1e3a5f] border-2 transition ${
-              inkColor === '#1e3a5f' ? 'border-sky-400 scale-110' : 'border-transparent'
+            onClick={() => setAutoCleanPen((v) => !v)}
+            aria-pressed={autoCleanPen}
+            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition ${
+              autoCleanPen
+                ? 'border-blue-500/40 bg-blue-50 text-blue-700 dark:bg-blue-500/15 dark:text-blue-300'
+                : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
             }`}
-          />
-          <button
-            type="button"
-            onClick={() => setInkColor('#0f172a')}
-            aria-label={isKm ? 'ពណ៌ទឹកប៊ិចខ្មៅ' : 'Black ink'}
-            className={`w-5 h-5 rounded-full bg-[#0f172a] border-2 transition ${
-              inkColor === '#0f172a' ? 'border-sky-400 scale-110' : 'border-transparent'
-            }`}
-          />
+          >
+            <Sparkles className="w-3 h-3" />
+            {isKm ? 'សម្រួលប៊ិច' : 'Auto-Pen'}
+          </button>
+
+          {strokeCount > 0 && (
+            <button
+              type="button"
+              onClick={handleBeautifyAll}
+              className="inline-flex items-center gap-1 rounded-lg border border-sky-200 dark:border-sky-500/30 bg-sky-50 dark:bg-sky-500/10 px-2 py-1 text-[11px] font-semibold text-sky-700 dark:text-sky-300 hover:bg-sky-100"
+              title={isKm ? 'សម្អាតខ្សែហត្ថលេខាឱ្យរលោងថែម' : 'Smooth & clean drawn strokes'}
+            >
+              <Sparkles className="w-3 h-3" />
+              {isKm ? 'សម្អាត' : 'Clean'}
+            </button>
+          )}
+
           <button
             type="button"
             disabled={strokeCount === 0}
@@ -268,7 +437,7 @@ export default function AdminSignaturePad({ value, onChange, lang }: AdminSignat
 
       <div className="relative rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-600 bg-white overflow-hidden">
         {!hasNewStrokes && safePreview && (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-3 opacity-85">
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-3 opacity-90">
             <img
               src={safePreview}
               alt={isKm ? 'ហត្ថលេខាដែលបានរក្សាទុក' : 'Saved signature'}
@@ -278,7 +447,7 @@ export default function AdminSignaturePad({ value, onChange, lang }: AdminSignat
         )}
         {!hasNewStrokes && !safePreview && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-xs text-slate-400 select-none">
-            {isKm ? 'គូសហត្ថលេខារបស់អ្នកនៅទីនេះ...' : 'Sign smoothly here...'}
+            {isKm ? 'គូសហត្ថលេខារបស់អ្នកនៅទីនេះ (ប៊ិចពណ៌ខៀវស្វ័យប្រវត្តិ)...' : 'Sign smoothly here (auto-smoothed blue pen ink)...'}
           </div>
         )}
         <canvas
@@ -294,8 +463,8 @@ export default function AdminSignaturePad({ value, onChange, lang }: AdminSignat
 
       <p className="text-[11px] text-slate-500 dark:text-slate-400">
         {isKm
-          ? 'ប្រព័ន្ធនឹងសម្រួលខ្សែហត្ថលេខាឱ្យរលោង និងដាក់ចូលកន្លែងហត្ថលេខាលើវិក្កយបត្រដោយស្វ័យប្រវត្តិ។ កុំភ្លេចចុច «រក្សាទុក» ខាងក្រោម។'
-          : 'Strokes are smoothed, auto-cropped, and placed automatically on every invoice. Click Save below to apply.'}
+          ? 'ប្រព័ន្ធនឹងសម្រួលខ្សែហត្ថលេខាឱ្យរលោងដូចប៊ិចពណ៌ខៀវ កាត់ស៊ុមទំនេរស្វ័យប្រវត្តិ និងដាក់ចំប្រអប់ហត្ថលេខាលើវិក្កយបត្រដោយមិនបាំងអក្សរ។ កុំភ្លេចចុច «រក្សាទុក» ខាងក្រោម។'
+          : 'Strokes are smoothed into clean pen ink, auto-trimmed, and fitted strictly inside the invoice signature box without overlapping totals. Click Save below to apply.'}
       </p>
     </div>
   );

@@ -551,6 +551,44 @@ export async function markAdminAlertsReadApi(
   return data;
 }
 
+export async function deleteAdminPaymentsApi(
+  auth: AuthHeadersInput,
+  ids: string[]
+): Promise<{ ok: true; deletedCount: number; deletedIds: string[] }> {
+  const { res, data, parseError } = await safeFetchJson<{
+    ok: true;
+    deletedCount: number;
+    deletedIds: string[];
+  }>('/api/admin/payments/delete', {
+    method: 'POST',
+    headers: buildHeaders(auth),
+    body: JSON.stringify({ ids }),
+  });
+  if (!res.ok || !data) {
+    throw new Error(extractApiError(data, parseError, 'Failed to delete payment records'));
+  }
+  return data;
+}
+
+export async function deleteAdminPurchasesApi(
+  auth: AuthHeadersInput,
+  ids: string[]
+): Promise<{ ok: true; deletedCount: number; deletedIds: string[] }> {
+  const { res, data, parseError } = await safeFetchJson<{
+    ok: true;
+    deletedCount: number;
+    deletedIds: string[];
+  }>('/api/admin/purchases/delete', {
+    method: 'POST',
+    headers: buildHeaders(auth),
+    body: JSON.stringify({ ids }),
+  });
+  if (!res.ok || !data) {
+    throw new Error(extractApiError(data, parseError, 'Failed to delete purchase records'));
+  }
+  return data;
+}
+
 export interface BankReceivingInfo {
   bankName: string;
   accountNumber: string;

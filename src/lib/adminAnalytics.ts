@@ -499,4 +499,304 @@ export function rolloverMonthlyArchives(params: {
   return { archives, changed };
 }
 
+const MONTH_LABELS_EN = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
+const MONTH_LABELS_KM = ['មករា', 'កុម្ភៈ', 'មីនា', 'មេសា', 'ឧសភា', 'មិថុនា', 'កក្កដា', 'សីហា', 'កញ្ញា', 'តុលា', 'វិច្ឆិកា', 'ធ្នូ'] as const;
+
+export interface SalesMonthPoint {
+  monthIndex: number;
+  monthKey: string;
+  labelEn: string;
+  labelKm: string;
+  revenue: number;
+  purchasesCount: number;
+  usageCount: number;
+  activeUsersCount: number;
+}
+
+export interface SalesAndYearOverview {
+  year: number;
+  availableYears: number[];
+  monthKey: string;
+  monthRevenue: number;
+  monthPurchasesCount: number;
+  prevMonthRevenue: number;
+  monthGrowthPercent: number | null;
+  yearRevenue: number;
+  yearPurchasesCount: number;
+  allTimeRevenue: number;
+  allTimePurchasesCount: number;
+  peakMonth: SalesMonthPoint | null;
+  monthlySeries: SalesMonthPoint[];
+}
+
+export function computeSalesAndYearOverview(params: {
+  purchases: Array<{ user_id: string; amount: number; status: string; created_at: string }>;
+  usageLogs: UsageLog[];
+  referenceDate?: Date;
+  year?: number;
+  activeMonthKey?: string;
+}): SalesAndYearOverview {
+  const ref = params.referenceDate ?? new Date();
+  const targetYear = params.year ?? ref.getFullYear();
+  const activeMonthKey =
+    params.activeMonthKey && /^\d{4}-\d{2}$/.test(params.activeMonthKey)
+      ? params.activeMonthKey
+      : getMonthKey(ref);
+
+  const yearsSet = new Set<number>([ref.getFullYear(), targetYear]);
+  const revByMonth = new Map<string, { revenue: number; count: number }>();
+  const usageByMonth = new Map<string, { count: number; users: Set<string> }>();
+
+  let allTimeRevenue = 0;
+  let allTimePurchasesCount = 0;
+  let yearRevenue = 0;
+  let yearPurchasesCount = 0;
+
+  for (const p of params.purchases) {
+    if (p.status !== 'completed') continue;
+    const amt = Number(p.amount) || 0;
+    const d = new Date(p.created_at);
+    if (Number.isNaN(d.getTime())) continue;
+    const y = d.getFullYear();
+    const mk = getMonthKey(d);
+    yearsSet.add(y);
+    allTimeRevenue += amt;
+    allTimePurchasesCount++;
+    if (y === targetYear) {
+      yearRevenue += amt;
+      yearPurchasesCount++;
+    }
+    const existing = revByMonth.get(mk) ?? { revenue: 0, count: 0 };
+    existing.revenue += amt;
+    existing.count += 1;
+    revByMonth.set(mk, existing);
+  }
+
+  for (const log of params.usageLogs) {
+    const d = new Date(log.created_at);
+    if (Number.isNaN(d.getTime())) continue;
+    yearsSet.add(d.getFullYear());
+    const mk = getMonthKey(d);
+    const existing = usageByMonth.get(mk) ?? { count: 0, users: new Set<string>() };
+    existing.count += 1;
+    if (log.user_id) existing.users.add(log.user_id);
+    usageByMonth.set(mk, existing);
+  }
+
+  const monthlySeries: SalesMonthPoint[] = [];
+  for (let m = 0; m < 12; m++) {
+    const mk = `${targetYear}-${String(m + 1).padStart(2, '0')}`;
+    const rev = revByMonth.get(mk);
+    const usg = usageByMonth.get(mk);
+    monthlySeries.push({
+      monthIndex: m,
+      monthKey: mk,
+      labelEn: MONTH_LABELS_EN[m],
+      labelKm: MONTH_LABELS_KM[m],
+      revenue: rev ? Number(rev.revenue.toFixed(2)) : 0,
+      purchasesCount: rev?.count ?? 0,
+      usageCount: usg?.count ?? 0,
+      activeUsersCount: usg?.users.size ?? 0,
+    });
+  }
+
+  const activeRev = revByMonth.get(activeMonthKey) ?? { revenue: 0, count: 0 };
+  const [ayStr, amStr] = activeMonthKey.split('-');
+  const prevDate = new Date(Number(ayStr), Number(amStr) - 2, 1);
+  const prevKey = getMonthKey(prevDate);
+  const prevRev = revByMonth.get(prevKey)?.revenue ?? 0;
+  const monthGrowthPercent =
+    prevRev > 0 ? Math.round(((activeRev.revenue - prevRev) / prevRev) * 100) : null;
+
+  let peakMonth: SalesMonthPoint | null = null;
+  for (const pt of monthlySeries) {
+    if (!peakMonth) {
+      if (pt.revenue > 0 || pt.usageCount > 0) peakMonth = pt;
+      continue;
+    }
+    if (pt.revenue > peakMonth.revenue || (pt.revenue === peakMonth.revenue && pt.usageCount > peakMonth.usageCount)) {
+      peakMonth = pt;
+    }
+  }
+
+  return {
+    year: targetYear,
+    availableYears: Array.from(yearsSet).sort((a, b) => b - a),
+    monthKey: activeMonthKey,
+    monthRevenue: Number(activeRev.revenue.toFixed(2)),
+    monthPurchasesCount: activeRev.count,
+    prevMonthRevenue: Number(prevRev.toFixed(2)),
+    monthGrowthPercent,
+    yearRevenue: Number(yearRevenue.toFixed(2)),
+    yearPurchasesCount,
+    allTimeRevenue: Number(allTimeRevenue.toFixed(2)),
+    allTimePurchasesCount,
+    peakMonth,
+    monthlySeries,
+  };
+}
+
+export interface DailyAiToolRow {
+  dateKey: string;
+  label: string;
+  totalRuns: number;
+  uniqueUsers: number;
+  topToolId: string | null;
+  topToolSlug: string | null;
+  topToolName: string | null;
+  topToolCount: number;
+  topToolSharePercent: number;
+}
+
+export interface MonthlyAiToolRank {
+  toolId: string;
+  slug: string;
+  name: string;
+  category: string;
+  count: number;
+  todayCount: number;
+  sharePercent: number;
+}
+
+export interface DailyAiToolInsights {
+  dailyChronological: DailyAiToolRow[];
+  dailyLatestFirst: DailyAiToolRow[];
+  activeUsersToday: number;
+  activeUsersLast7Days: number;
+  activeUsersPeriod: number;
+  topToolToday: { toolId: string; slug: string; name: string; count: number } | null;
+  monthlyToolRanking: MonthlyAiToolRank[];
+}
+
+export function computeDailyAiToolInsights(params: {
+  usageLogs: UsageLog[];
+  tools: AITool[];
+  referenceDate?: Date;
+  days?: number;
+}): DailyAiToolInsights {
+  const ref = params.referenceDate ?? new Date();
+  const numDays = Math.max(7, Math.min(31, params.days ?? 14));
+  const todayKey = toLocalDateKey(ref);
+
+  const toolById = new Map<string, AITool>();
+  for (const t of params.tools) {
+    toolById.set(t.id, t);
+  }
+
+  const dayMeta = new Map<
+    string,
+    { label: string; totalRuns: number; users: Set<string>; toolCounts: Map<string, number> }
+  >();
+  const orderedKeys: string[] = [];
+
+  for (let offset = numDays - 1; offset >= 0; offset--) {
+    const dt = new Date(ref);
+    dt.setHours(0, 0, 0, 0);
+    dt.setDate(dt.getDate() - offset);
+    const dk = toLocalDateKey(dt);
+    const label = `${dt.getMonth() + 1}/${dt.getDate()}`;
+    orderedKeys.push(dk);
+    dayMeta.set(dk, { label, totalRuns: 0, users: new Set<string>(), toolCounts: new Map<string, number>() });
+  }
+
+  const last7Set = new Set(orderedKeys.slice(-7));
+  const users7d = new Set<string>();
+  const usersPeriod = new Set<string>();
+  const totalToolCounts = new Map<string, number>();
+  const todayToolCounts = new Map<string, number>();
+
+  for (const log of params.usageLogs) {
+    if (log.user_id) usersPeriod.add(log.user_id);
+    totalToolCounts.set(log.tool_id, (totalToolCounts.get(log.tool_id) ?? 0) + 1);
+
+    const parsed = new Date(log.created_at);
+    if (Number.isNaN(parsed.getTime())) continue;
+    const dk = toLocalDateKey(parsed);
+    if (dk === todayKey) {
+      todayToolCounts.set(log.tool_id, (todayToolCounts.get(log.tool_id) ?? 0) + 1);
+    }
+    if (last7Set.has(dk) && log.user_id) {
+      users7d.add(log.user_id);
+    }
+    const bucket = dayMeta.get(dk);
+    if (bucket) {
+      bucket.totalRuns += 1;
+      if (log.user_id) bucket.users.add(log.user_id);
+      bucket.toolCounts.set(log.tool_id, (bucket.toolCounts.get(log.tool_id) ?? 0) + 1);
+    }
+  }
+
+  const dailyChronological: DailyAiToolRow[] = orderedKeys.map((dk) => {
+    const bucket = dayMeta.get(dk)!;
+    let topToolId: string | null = null;
+    let topToolCount = 0;
+    for (const [tid, cnt] of bucket.toolCounts.entries()) {
+      if (cnt > topToolCount) {
+        topToolCount = cnt;
+        topToolId = tid;
+      }
+    }
+    const matched = topToolId ? toolById.get(topToolId) : undefined;
+    return {
+      dateKey: dk,
+      label: bucket.label,
+      totalRuns: bucket.totalRuns,
+      uniqueUsers: bucket.users.size,
+      topToolId,
+      topToolSlug: matched?.slug ?? topToolId,
+      topToolName: matched?.name ?? topToolId,
+      topToolCount,
+      topToolSharePercent: bucket.totalRuns > 0 ? Math.round((topToolCount / bucket.totalRuns) * 100) : 0,
+    };
+  });
+
+  const dailyLatestFirst = [...dailyChronological].reverse();
+  const activeUsersToday = dayMeta.get(todayKey)?.users.size ?? 0;
+
+  let topTodayId: string | null = null;
+  let topTodayCount = 0;
+  for (const [tid, cnt] of todayToolCounts.entries()) {
+    if (cnt > topTodayCount) {
+      topTodayCount = cnt;
+      topTodayId = tid;
+    }
+  }
+  const topTodayToolObj = topTodayId ? toolById.get(topTodayId) : undefined;
+  const topToolToday = topTodayId
+    ? {
+        toolId: topTodayId,
+        slug: topTodayToolObj?.slug ?? topTodayId,
+        name: topTodayToolObj?.name ?? topTodayId,
+        count: topTodayCount,
+      }
+    : null;
+
+  const totalPeriodRuns = params.usageLogs.length;
+  const monthlyToolRanking: MonthlyAiToolRank[] = Array.from(totalToolCounts.entries())
+    .map(([toolId, count]) => {
+      const tl = toolById.get(toolId);
+      return {
+        toolId,
+        slug: tl?.slug ?? toolId,
+        name: tl?.name ?? toolId,
+        category: tl?.category ?? 'General',
+        count,
+        todayCount: todayToolCounts.get(toolId) ?? 0,
+        sharePercent: totalPeriodRuns > 0 ? Math.round((count / totalPeriodRuns) * 100) : 0,
+      };
+    })
+    .sort((a, b) => b.count - a.count);
+
+  return {
+    dailyChronological,
+    dailyLatestFirst,
+    activeUsersToday,
+    activeUsersLast7Days: users7d.size,
+    activeUsersPeriod: usersPeriod.size,
+    topToolToday,
+    monthlyToolRanking,
+  };
+}
+
+
 

@@ -11,6 +11,7 @@ import {
   Loader2,
   RefreshCw,
   ShieldAlert,
+  Trash2,
   Volume2,
   VolumeX,
   X,
@@ -20,6 +21,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useLang } from '@/context/LanguageContext';
 import { formatTemplate, getDashboardDict } from '@/lib/dashboardI18n';
 import {
+  deleteAdminPaymentsApi,
   fetchAdminPayments,
   markAdminAlertsReadApi,
   recheckAdminPayment,
@@ -343,7 +345,11 @@ interface DiagnosticNotice {
   tone: 'emerald' | 'amber' | 'sky' | 'rose';
 }
 
-export default function AdminPaymentsAuditPanel() {
+export default function AdminPaymentsAuditPanel({
+  showBankCard = true,
+}: {
+  showBankCard?: boolean;
+}) {
   const { session } = useAuth();
   const { lang } = useLang();
   const dict = getDashboardDict(lang);
@@ -357,6 +363,9 @@ export default function AdminPaymentsAuditPanel() {
   const [recheckingId, setRecheckingId] = useState<string | null>(null);
   const [diagnostic, setDiagnostic] = useState<DiagnosticNotice | null>(null);
   const [selectedReceipt, setSelectedReceipt] = useState<AdminPaymentRow | null>(null);
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
+  const [confirmDeleteIds, setConfirmDeleteIds] = useState<string[] | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const handleNewPaymentIds = useCallback((newIds: string[]) => {
     if (!chimeEnabledRef.current || newIds.length === 0) return;
@@ -433,16 +442,70 @@ export default function AdminPaymentsAuditPanel() {
   };
 
   useEffect(() => {
-    if (!selectedReceipt) return;
+    if (!selectedReceipt && !confirmDeleteIds) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setSelectedReceipt(null);
+      if (e.key === 'Escape') {
+        if (confirmDeleteIds && !deleting) setConfirmDeleteIds(null);
+        else if (selectedReceipt) setSelectedReceipt(null);
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedReceipt]);
+  }, [selectedReceipt, confirmDeleteIds, deleting]);
 
   const summary = data?.summary;
   const payments = data?.payments ?? [];
+  const allRowKeys = payments.map((p) => p.uniquePaymentId || p.id);
+  const allSelected = allRowKeys.length > 0 && allRowKeys.every((k) => selectedKeys.has(k));
+
+  const toggleSelectAll = () => {
+    if (allSelected) {
+      setSelectedKeys(new Set());
+    } else {
+      setSelectedKeys(new Set(allRowKeys));
+    }
+  };
+
+  const toggleSelectRow = (rowKey: string) => {
+    setSelectedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(rowKey)) next.delete(rowKey);
+      else next.add(rowKey);
+      return next;
+    });
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!confirmDeleteIds || confirmDeleteIds.length === 0 || !session?.access_token) return;
+    setDeleting(true);
+    try {
+      await deleteAdminPaymentsApi({ accessToken: session.access_token }, confirmDeleteIds);
+      setSelectedKeys((prev) => {
+        const next = new Set(prev);
+        for (const id of confirmDeleteIds) next.delete(id);
+        return next;
+      });
+      setConfirmDeleteIds(null);
+      setDiagnostic({
+        paymentId: confirmDeleteIds.length === 1 ? confirmDeleteIds[0] : `${confirmDeleteIds.length} items`,
+        code: 'DELETED',
+        message: isKm
+          ? `បានលុបទិន្នន័យទូទាត់ចំនួន ${confirmDeleteIds.length} រួចរាល់។`
+          : `Deleted ${confirmDeleteIds.length} payment record(s).`,
+        tone: 'emerald',
+      });
+      reload();
+    } catch (err) {
+      setDiagnostic({
+        paymentId: 'DELETE',
+        code: 'ERROR',
+        message: err instanceof Error ? err.message : 'Unable to delete payment records.',
+        tone: 'rose',
+      });
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   const diagToneClasses: Record<DiagnosticNotice['tone'], string> = {
     emerald:
@@ -551,9 +614,11 @@ export default function AdminPaymentsAuditPanel() {
       </div>
 
       {/* Editable Bank & Account Receiving Info */}
-      <div className="mt-4">
-        <BankReceivingCard canEdit defaultEditing />
-      </div>
+      {showBankCard && (
+        <div className="mt-4">
+          <BankReceivingCard canEdit defaultEditing />
+        </div>
+      )}
 
       {diagnostic && (
         <div
@@ -583,8 +648,58 @@ export default function AdminPaymentsAuditPanel() {
         </div>
       )}
 
-      {/* Payments Audit Table (Read/Audit view — no manual Approve button) */}
-      <div className="mt-4 overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+      {/* Selection Toolbar & Row Counter */}
+      {payments.length > 0 && (
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/80 px-3 py-2 text-xs dark:border-slate-800 dark:bg-[#0B1220]">
+          <div className="flex items-center gap-2.5 text-slate-600 dark:text-slate-300">
+            <label className="inline-flex items-center gap-2 cursor-pointer font-semibold select-none">
+              <input
+                type="checkbox"
+                checked={allSelected}
+                onChange={toggleSelectAll}
+                className="h-4 w-4 rounded border-slate-300 text-brand-600 focus:ring-brand-500"
+              />
+              <span>{isKm ? 'ជ្រើសរើសទាំងអស់' : 'Select All'}</span>
+            </label>
+            <span className="text-slate-400">·</span>
+            <span className="tabular-nums font-semibold">
+              {isKm ? `សរុប ${payments.length} ប្រតិបត្តិការ` : `${payments.length} transactions`}
+            </span>
+            {selectedKeys.size > 0 && (
+              <span className="rounded-md bg-brand-500/15 px-2 py-0.5 font-bold text-brand-700 dark:text-brand-300 tabular-nums">
+                {isKm ? `បានជ្រើស ${selectedKeys.size}` : `${selectedKeys.size} selected`}
+              </span>
+            )}
+          </div>
+
+          {selectedKeys.size > 0 && (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setSelectedKeys(new Set())}
+                className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              >
+                {isKm ? 'បោះបង់' : 'Clear'}
+              </button>
+              <button
+                type="button"
+                data-testid="admin-payments-delete-selected"
+                onClick={() => setConfirmDeleteIds(Array.from(selectedKeys))}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1 text-[11px] font-bold text-white shadow-xs transition hover:bg-rose-700"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                {isKm ? `លុបដែលបានជ្រើស (${selectedKeys.size})` : `Delete Selected (${selectedKeys.size})`}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Scrollable Excel-style Payments Audit Table */}
+      <div
+        data-testid="admin-payments-audit-scrollbox"
+        className="mt-2.5 max-h-[430px] overflow-y-auto overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800"
+      >
         {loading && !data ? (
           <div className="flex items-center justify-center py-10">
             <Loader2 className="h-6 w-6 animate-spin text-[#0088FF]" />
@@ -594,21 +709,32 @@ export default function AdminPaymentsAuditPanel() {
             {dict.admin.noPayments}
           </p>
         ) : (
-          <table className="w-full min-w-[820px] text-left text-xs">
-            <thead className="border-b border-slate-200 bg-slate-50 uppercase text-slate-500 dark:border-slate-800 dark:bg-[#0B1220] dark:text-slate-400">
+          <table className="edu-excel-table min-w-[900px] text-left text-xs">
+            <thead>
               <tr>
-                <th className="px-4 py-3">{dict.admin.colPaymentId}</th>
-                <th className="px-4 py-3">{dict.admin.colUser}</th>
-                <th className="px-4 py-3 text-right">{dict.admin.colAmount}</th>
-                <th className="px-4 py-3 text-right">{dict.admin.colCredits}</th>
-                <th className="px-4 py-3">{dict.admin.colMethod}</th>
-                <th className="px-4 py-3">{dict.admin.colStatus}</th>
-                <th className="px-4 py-3">{dict.admin.colTime}</th>
+                <th className="w-10 text-center">
+                  <input
+                    type="checkbox"
+                    aria-label={isKm ? 'ជ្រើសរើសទាំងអស់' : 'Select all'}
+                    checked={allSelected}
+                    onChange={toggleSelectAll}
+                    className="h-4 w-4 rounded border-slate-300 text-brand-600 focus:ring-brand-500"
+                  />
+                </th>
+                <th className="w-11 text-center">#</th>
+                <th>{dict.admin.colPaymentId}</th>
+                <th>{dict.admin.colUser}</th>
+                <th className="text-right">{dict.admin.colAmount}</th>
+                <th className="text-right">{dict.admin.colCredits}</th>
+                <th>{dict.admin.colMethod}</th>
+                <th>{dict.admin.colStatus}</th>
+                <th>{dict.admin.colTime}</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
-              {payments.map((payment) => {
+            <tbody>
+              {payments.map((payment, rowIdx) => {
                 const rowKey = payment.uniquePaymentId || payment.id;
+                const isSelected = selectedKeys.has(rowKey);
                 const amountDisplay = formatPaymentAmount(payment);
                 const statusBadge =
                   payment.webhookStatus === 'duplicate_blocked'
@@ -639,8 +765,23 @@ export default function AdminPaymentsAuditPanel() {
                 const isRechecking = recheckingId === rowKey;
 
                 return (
-                  <tr key={payment.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
-                    <td className="px-4 py-3">
+                  <tr
+                    key={payment.id}
+                    className={isSelected ? '!bg-brand-50/80 dark:!bg-brand-950/35' : undefined}
+                  >
+                    <td className="text-center">
+                      <input
+                        type="checkbox"
+                        aria-label={`${isKm ? 'ជ្រើសរើស' : 'Select'} ${payment.uniquePaymentId}`}
+                        checked={isSelected}
+                        onChange={() => toggleSelectRow(rowKey)}
+                        className="h-4 w-4 rounded border-slate-300 text-brand-600 focus:ring-brand-500"
+                      />
+                    </td>
+                    <td className="text-center font-mono text-[11px] text-slate-400 tabular-nums">
+                      {rowIdx + 1}
+                    </td>
+                    <td>
                       <p className="font-mono text-[11px] font-semibold text-slate-700 dark:text-slate-200">
                         {payment.uniquePaymentId}
                       </p>
@@ -650,7 +791,7 @@ export default function AdminPaymentsAuditPanel() {
                         </p>
                       )}
                     </td>
-                    <td className="px-4 py-3">
+                    <td>
                       <p className="font-semibold text-slate-900 dark:text-white">
                         {payment.userName}
                       </p>
@@ -660,7 +801,7 @@ export default function AdminPaymentsAuditPanel() {
                         </p>
                       )}
                     </td>
-                    <td className="px-4 py-3 text-right tabular-nums">
+                    <td className="text-right tabular-nums">
                       <p className="font-bold text-slate-900 dark:text-white">
                         {amountDisplay.primary}
                       </p>
@@ -668,21 +809,21 @@ export default function AdminPaymentsAuditPanel() {
                         <p className="text-[10px] text-slate-400">{amountDisplay.secondary}</p>
                       )}
                     </td>
-                    <td className="px-4 py-3 text-right font-bold tabular-nums text-amber-600 dark:text-amber-300">
+                    <td className="text-right font-bold tabular-nums text-amber-600 dark:text-amber-300">
                       {payment.status === 'paid' ? `+${payment.credits.toLocaleString()}` : '0'}
                     </td>
-                    <td className="px-4 py-3 font-medium text-slate-700 dark:text-slate-300">
+                    <td className="font-medium text-slate-700 dark:text-slate-300">
                       {payment.method}
                     </td>
-                    <td className="px-4 py-3">
+                    <td>
                       <span
                         className={`inline-flex rounded-full px-2.5 py-0.5 text-[10px] font-bold ${statusBadge.cls}`}
                       >
                         {statusBadge.text}
                       </span>
                     </td>
-                    <td className="whitespace-nowrap px-4 py-3 text-slate-500 dark:text-slate-400">
-                      <p>{payment.createdAt.replace('T', ' ').slice(0, 19)}</p>
+                    <td className="whitespace-nowrap text-slate-500 dark:text-slate-400">
+                      <p className="tabular-nums">{payment.createdAt.replace('T', ' ').slice(0, 19)}</p>
                       <div className="mt-1 flex items-center gap-1.5">
                         <button
                           type="button"
@@ -709,6 +850,16 @@ export default function AdminPaymentsAuditPanel() {
                             {isKm ? 'ពិនិត្យ MD5' : 'Re-check MD5'}
                           </button>
                         )}
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteIds([rowKey])}
+                          className="inline-flex items-center gap-1 rounded-md border border-rose-200 px-1.5 py-0.5 text-[10px] font-semibold text-rose-600 transition hover:bg-rose-50 dark:border-rose-500/30 dark:text-rose-400 dark:hover:bg-rose-500/10"
+                          title={isKm ? 'លុបប្រតិបត្តិការនេះ' : 'Delete payment record'}
+                          aria-label={isKm ? `លុប ${payment.uniquePaymentId}` : `Delete ${payment.uniquePaymentId}`}
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          {isKm ? 'លុប' : 'Delete'}
+                        </button>
                       </div>
                     </td>
                   </tr>
@@ -859,6 +1010,59 @@ export default function AdminPaymentsAuditPanel() {
                 className="rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
               >
                 {isKm ? 'បិទ' : 'Close'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Confirmation Modal */}
+      {confirmDeleteIds && confirmDeleteIds.length > 0 && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
+          onClick={() => !deleting && setConfirmDeleteIds(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={isKm ? 'បញ្ជាក់ការលុបប្រតិបត្តិការ' : 'Confirm payment deletion'}
+            data-testid="admin-payments-delete-confirm-modal"
+            className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-700 dark:bg-[#111A2E]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-rose-500/15 text-rose-600 dark:text-rose-400">
+                <AlertTriangle className="h-5 w-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                  {isKm ? 'បញ្ជាក់ការលុបទិន្នន័យទូទាត់' : 'Confirm Delete Payment Record'}
+                </h3>
+                <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                  {isKm
+                    ? `តើអ្នកប្រាកដជាចង់លុបប្រតិបត្តិការចំនួន ${confirmDeleteIds.length} នេះចេញពីតារាងមែនទេ? សកម្មភាពនេះមិនអាចត្រឡប់វិញបានទេ។`
+                    : `Are you sure you want to permanently delete ${confirmDeleteIds.length} selected payment record(s)? This cannot be undone.`}
+                </p>
+              </div>
+            </div>
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => setConfirmDeleteIds(null)}
+                className="rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                {isKm ? 'បោះបង់' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                data-testid="admin-payments-confirm-delete-btn"
+                onClick={() => void handleConfirmDelete()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-rose-700 disabled:opacity-60"
+              >
+                {deleting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+                {isKm ? 'បញ្ជាក់ និងលុប' : 'Confirm Delete'}
               </button>
             </div>
           </div>

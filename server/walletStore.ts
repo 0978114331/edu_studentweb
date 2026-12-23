@@ -3616,6 +3616,124 @@ export async function markAdminAlertsRead(alertIds?: string[]) {
   });
 }
 
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export async function deleteAdminPaymentsByIds(
+  rawIds: string[]
+): Promise<{ ok: true; deletedCount: number; deletedIds: string[] }> {
+  const cleanIds = Array.from(
+    new Set(
+      rawIds
+        .map((id) => (typeof id === 'string' ? id.trim() : ''))
+        .filter((id) => id.length > 0)
+    )
+  ).slice(0, 200);
+
+  if (cleanIds.length === 0) {
+    return { ok: true, deletedCount: 0, deletedIds: [] };
+  }
+
+  const targetSet = new Set(cleanIds);
+
+  return withTxLock(async () => {
+    const store = loadLedger();
+    const removedPayments = store.payments.filter(
+      (p) => targetSet.has(p.id) || targetSet.has(p.uniquePaymentId)
+    );
+    const removedUniqueIds = new Set(removedPayments.map((p) => p.uniquePaymentId));
+    const removedUuids = new Set(
+      removedPayments.map((p) => p.id).filter((id) => UUID_PATTERN.test(id))
+    );
+    for (const id of cleanIds) {
+      if (UUID_PATTERN.test(id)) removedUuids.add(id);
+      removedUniqueIds.add(id);
+    }
+
+    store.payments = store.payments.filter(
+      (p) => !targetSet.has(p.id) && !targetSet.has(p.uniquePaymentId)
+    );
+    saveLedger(store);
+
+    const supa = getSupabaseServiceEnv();
+    if (supa) {
+      const headers = {
+        apikey: supa.serviceKey,
+        Authorization: `Bearer ${supa.serviceKey}`,
+        Prefer: 'return=minimal',
+      };
+      try {
+        const uniqueList = Array.from(removedUniqueIds).filter(Boolean);
+        if (uniqueList.length > 0) {
+          const filter = `unique_payment_id=in.(${uniqueList.map((id) => encodeURIComponent(id)).join(',')})`;
+          await fetch(`${supa.url}/rest/v1/payments?${filter}`, {
+            method: 'DELETE',
+            headers,
+            signal: AbortSignal.timeout(4000),
+          });
+        }
+        const uuidList = Array.from(removedUuids);
+        if (uuidList.length > 0) {
+          const filter = `id=in.(${uuidList.map((id) => encodeURIComponent(id)).join(',')})`;
+          await fetch(`${supa.url}/rest/v1/payments?${filter}`, {
+            method: 'DELETE',
+            headers,
+            signal: AbortSignal.timeout(4000),
+          });
+        }
+      } catch {
+        // Non-blocking remote delete
+      }
+    }
+
+    return {
+      ok: true,
+      deletedCount: removedPayments.length,
+      deletedIds: cleanIds,
+    };
+  });
+}
+
+export async function deleteAdminPurchasesByIds(
+  rawIds: string[]
+): Promise<{ ok: true; deletedCount: number; deletedIds: string[] }> {
+  const cleanIds = Array.from(
+    new Set(
+      rawIds
+        .map((id) => (typeof id === 'string' ? id.trim() : ''))
+        .filter((id) => id.length > 0)
+    )
+  ).slice(0, 200);
+
+  if (cleanIds.length === 0) {
+    return { ok: true, deletedCount: 0, deletedIds: [] };
+  }
+
+  const supa = getSupabaseServiceEnv();
+  const uuidList = cleanIds.filter((id) => UUID_PATTERN.test(id));
+  if (supa && uuidList.length > 0) {
+    const filter = `id=in.(${uuidList.map((id) => encodeURIComponent(id)).join(',')})`;
+    const res = await fetch(`${supa.url}/rest/v1/purchases?${filter}`, {
+      method: 'DELETE',
+      headers: {
+        apikey: supa.serviceKey,
+        Authorization: `Bearer ${supa.serviceKey}`,
+        Prefer: 'return=minimal',
+      },
+      signal: AbortSignal.timeout(4500),
+    });
+    if (!res.ok) {
+      throw new Error(`Supabase delete failed (${res.status})`);
+    }
+  }
+
+  return {
+    ok: true,
+    deletedCount: cleanIds.length,
+    deletedIds: cleanIds,
+  };
+}
+
 export function getBankReceivingInfo(): BankReceivingInfo {
   const store = loadLedger();
   const info = store.bankInfo ?? DEFAULT_BANK_RECEIVING_INFO;
