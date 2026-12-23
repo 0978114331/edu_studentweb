@@ -4,6 +4,7 @@ import type { AITool } from '@/lib/supabase';
 import { getToolIcon } from '@/data/catalog';
 import { useLang } from '@/context/LanguageContext';
 import { translateTool } from '@/lib/i18nCatalog';
+import { getCompactToolDisplay } from '@/lib/toolCardVisuals';
 
 interface ToolCardProps {
   tool: AITool;
@@ -15,39 +16,42 @@ export default function ToolCard({ tool, isFavorite, onToggleFavorite }: ToolCar
   const { t, lang } = useLang();
   const Icon = getToolIcon(tool.icon);
   const tr = translateTool(tool, lang);
+  const compactVisual = getCompactToolDisplay(tool, lang);
 
   const targetPath = tool.slug === 'photo-studio' ? '/photo-studio' : `/tools/${tool.slug}`;
 
   return (
     <>
-      {/* Compact mobile 3-4 column mini card (matching Subject cards) */}
+      {/* Compact mobile 3-column mini card matching LandingPage aesthetic */}
       <Link
         to={targetPath}
-        className="sm:hidden relative rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-2.5 flex flex-col items-center text-center shadow-sm hover:border-brand-400 active:scale-[0.98] transition min-h-[118px]"
+        className="sm:hidden relative card edu-desktop-lift animate-edu-reveal flex min-h-[116px] flex-col items-center justify-center p-3 text-center hover:border-brand-500 active:scale-[0.98] group"
       >
         {tool.is_pro && (
           <span
             aria-hidden="true"
-            className="absolute top-2 right-2 text-brand-500 dark:text-brand-400"
+            className="absolute top-2.5 right-2.5 text-brand-600 dark:text-brand-400"
           >
-            <Lock className="w-3 h-3" />
+            <Lock className="w-3.5 h-3.5" />
           </span>
         )}
-        <div className="grid place-items-center w-10 h-10 rounded-xl bg-brand-50 dark:bg-brand-950/60 text-brand-600 dark:text-brand-400 mb-1.5">
-          <Icon className="w-5 h-5" />
+        <div
+          className={`grid h-10 w-10 place-items-center rounded-2xl ${compactVisual.tone} ring-1 ring-inset ring-brand-500/15 dark:ring-brand-400/25 mb-2 transition-transform duration-200 group-hover:scale-110`}
+        >
+          <Icon className="h-5 w-5" />
         </div>
-        <h3 className="font-bold text-[11px] text-slate-900 dark:text-slate-100 leading-tight line-clamp-2">
-          {tr.name}
+        <h3 className="text-[11px] font-bold leading-tight text-slate-900 dark:text-slate-100 line-clamp-2">
+          {compactVisual.title}
         </h3>
-        <div className="mt-auto pt-1.5 flex items-center justify-center gap-1 text-[10px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
-          <Star className="w-3 h-3 fill-amber-400 text-amber-400 shrink-0" />
+        <div className="mt-1.5 flex items-center justify-center gap-1 text-[10px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
+          <Star className="w-3 h-3 fill-brand-500 text-brand-500 shrink-0" />
           <span className="tabular-nums">{Number(tool.rating).toFixed(1)}</span>
           <span aria-hidden="true">·</span>
           <span
             className={
               tool.is_pro
-                ? 'text-brand-600 dark:text-brand-400 font-semibold'
-                : 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                ? 'text-brand-700 dark:text-brand-400 font-semibold'
+                : 'text-sky-600 dark:text-sky-400 font-semibold'
             }
           >
             {tool.is_pro ? t('common.pro') : t('common.free')}

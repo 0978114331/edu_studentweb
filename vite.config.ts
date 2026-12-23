@@ -24,7 +24,7 @@ export default defineConfig({
         name: 'EDUCATION',
         short_name: 'EDU',
         description: 'Learn Smarter. Grow Further. All-in-one AI learning platform for students and teachers.',
-        theme_color: '#2475F5',
+        theme_color: '#ffffff',
         background_color: '#ffffff',
         display: 'standalone',
         start_url: '/',

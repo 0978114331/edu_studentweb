@@ -27,11 +27,17 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const root = document.documentElement;
     const isDark = theme === 'dark';
+    const headerHex = isDark ? '#020617' : '#ffffff';
     root.classList.toggle('dark', isDark);
     root.style.colorScheme = isDark ? 'dark' : 'light';
+    root.style.backgroundColor = headerHex;
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) {
-      metaTheme.setAttribute('content', isDark ? '#111b2e' : '#ffffff');
+      metaTheme.setAttribute('content', headerHex);
+    }
+    const metaIosStatus = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
+    if (metaIosStatus) {
+      metaIosStatus.setAttribute('content', isDark ? 'black-translucent' : 'default');
     }
     localStorage.setItem('edu-theme', theme);
   }, [theme]);

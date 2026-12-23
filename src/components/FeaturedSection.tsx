@@ -83,7 +83,7 @@ export default function FeaturedSection() {
             {t('common.viewAll')} <ArrowRight className="w-4 h-4" />
           </Link>
         </div>
-        <div className="grid grid-cols-3 min-[460px]:grid-cols-4 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-5">
+        <div className="grid grid-cols-3 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-5">
           {tools.map((tl) => (
             <ToolCard
               key={tl.id}

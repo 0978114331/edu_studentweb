@@ -4,15 +4,12 @@ import {
   Archive,
   BarChart3,
   Calendar,
-  Coins,
   Crown,
   DollarSign,
   Flame,
-  GraduationCap,
   Layers,
   Sparkles,
   TrendingUp,
-  UserCheck,
   Users,
 } from 'lucide-react';
 import type { AITool, Profile, Purchase, UsageLog } from '@/lib/supabase';
@@ -92,6 +89,7 @@ export default function AdminOverviewAnalytics({
   const [hoveredMonthIdx, setHoveredMonthIdx] = useState<number | null>(null);
   const [hoveredDayKey, setHoveredDayKey] = useState<string | null>(null);
   const [hoveredToolId, setHoveredToolId] = useState<string | null>(null);
+  const [hoveredRadarKey, setHoveredRadarKey] = useState<string | null>(null);
   const [dailyWindow, setDailyWindow] = useState<7 | 14>(14);
 
   const activeMonthForSales =
@@ -555,8 +553,11 @@ export default function AdminOverviewAnalytics({
 
       {/* Row 2: Radar Category Distribution + Monthly/Annual Sales & AI Usage Smooth Curve (Image 2 Center Showcase) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-        {/* Hexagon Radar Chart (Category Strength) */}
-        <div className="lg:col-span-4 rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-5 flex flex-col justify-between">
+        {/* Hexagon Radar Chart (Category Strength + Satellite Orbit + Hover Signal) */}
+        <div
+          data-testid="ai-category-radar-card"
+          className="lg:col-span-4 rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-5 flex flex-col justify-between"
+        >
           <div>
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
@@ -568,15 +569,52 @@ export default function AdminOverviewAnalytics({
               </span>
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              {isKm ? 'ប្រៀបធៀបកម្រិតប្រើប្រាស់តាមប្រភេទមុខងារ' : 'Usage intensity across top AI categories'}
+              {isKm
+                ? 'ដាក់ Mouse លើចំណុចផ្កាយរណបដើម្បីមើលសញ្ញាប្រភេទនីមួយៗ'
+                : 'Hover any orbital node to inspect category activity'}
             </p>
+            {(() => {
+              const activeAxis = radarAxes.find((a) => a.key === hoveredRadarKey) ?? null;
+              return (
+                <div
+                  data-testid="radar-hover-signal"
+                  className={`mt-2 min-h-[28px] rounded-xl px-3 py-1.5 text-xs flex items-center justify-between gap-2 border transition-all duration-150 ${
+                    activeAxis
+                      ? 'bg-sky-50 border-sky-200 text-sky-900 dark:bg-sky-950/60 dark:border-sky-700/70 dark:text-sky-100 font-bold shadow-xs'
+                      : 'bg-slate-50/70 border-slate-200/70 text-slate-500 dark:bg-slate-950/40 dark:border-slate-800 dark:text-slate-400'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className={`w-2 h-2 rounded-full shrink-0 ${
+                        activeAxis ? 'bg-sky-500' : 'bg-slate-400 dark:bg-slate-600'
+                      }`}
+                    />
+                    <span className="truncate">
+                      {activeAxis
+                        ? activeAxis.label
+                        : isKm
+                          ? 'សញ្ញាផ្កាយរណបសកម្ម · រង់ចាំការប៉ះ'
+                          : 'Orbital Telemetry · Ready'}
+                    </span>
+                  </div>
+                  <span className="font-mono font-extrabold tabular-nums shrink-0">
+                    {activeAxis
+                      ? `${activeAxis.count} ${isKm ? 'ដង' : 'runs'} (${activeAxis.sharePercent}%)`
+                      : `${radarAxes.length} nodes`}
+                  </span>
+                </div>
+              );
+            })()}
           </div>
 
-          <div className="my-3 flex items-center justify-center">
+          <div className="my-2 flex items-center justify-center">
             {(() => {
               const cx = 135;
               const cy = 115;
-              const maxR = 74;
+              const maxR = 72;
+              const orbitOuterR = 86;
+              const orbitInnerR = 54;
               const maxCount = Math.max(1, ...radarAxes.map((a) => a.count));
               const ringScales = [0.25, 0.5, 0.75, 1];
               const angleOf = (i: number) => -Math.PI / 2 + (i * 2 * Math.PI) / radarAxes.length;
@@ -588,15 +626,18 @@ export default function AdminOverviewAnalytics({
                 ptAt(i, a.count > 0 ? Math.max(0.18, a.count / maxCount) : 0.12)
               );
               const dataPoly = dataPoints.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+              const isAnyHovered = hoveredRadarKey !== null;
 
               return (
-                <svg viewBox="0 0 270 230" className="w-full max-w-[270px] h-auto select-none">
+                <svg viewBox="-16 0 302 230" className="w-full max-w-[296px] h-auto select-none">
                   <defs>
                     <linearGradient id="eduRadarFill" x1="0%" y1="0%" x2="100%" y2="100%">
-                      <stop offset="0%" stopColor="#06b6d4" stopOpacity="0.55" />
-                      <stop offset="100%" stopColor="#a855f7" stopOpacity="0.55" />
+                      <stop offset="0%" stopColor="#0ea5e9" stopOpacity="0.48" />
+                      <stop offset="100%" stopColor="#6366f1" stopOpacity="0.46" />
                     </linearGradient>
                   </defs>
+
+                  {/* Concentric Hexagon Grid Rings */}
                   {ringScales.map((s) => {
                     const pts = radarAxes
                       .map((_, i) => {
@@ -615,40 +656,135 @@ export default function AdminOverviewAnalytics({
                       />
                     );
                   })}
-                  {radarAxes.map((_, i) => {
+
+                  {/* Outer & Inner Satellite Orbital Tracks */}
+                  <circle
+                    cx={cx}
+                    cy={cy}
+                    r={orbitOuterR}
+                    fill="none"
+                    stroke="#38bdf8"
+                    strokeWidth="1"
+                    strokeOpacity="0.32"
+                    strokeDasharray="3 5"
+                  />
+                  <circle
+                    cx={cx}
+                    cy={cy}
+                    r={orbitInnerR}
+                    fill="none"
+                    stroke="#818cf8"
+                    strokeWidth="0.9"
+                    strokeOpacity="0.28"
+                    strokeDasharray="2 4"
+                  />
+
+                  {/* Animated Orbiting Satellites (Compositor Transform Only) */}
+                  <g
+                    className={isAnyHovered ? 'edu-radar-orbit-fast' : 'edu-radar-orbit'}
+                    style={{ transformOrigin: `${cx}px ${cy}px` }}
+                  >
+                    <circle cx={cx} cy={cy - orbitOuterR} r="5.5" fill="#0ea5e9" fillOpacity="0.2" />
+                    <circle cx={cx} cy={cy - orbitOuterR} r="2.8" fill="#0ea5e9" stroke="#ffffff" strokeWidth="1" />
+                    <circle cx={cx} cy={cy + orbitOuterR} r="2.3" fill="#6366f1" stroke="#ffffff" strokeWidth="0.9" />
+                  </g>
+                  <g
+                    className="edu-radar-orbit-reverse"
+                    style={{ transformOrigin: `${cx}px ${cy}px` }}
+                  >
+                    <circle cx={cx + orbitInnerR} cy={cy} r="2.4" fill="#10b981" stroke="#ffffff" strokeWidth="0.9" />
+                  </g>
+
+                  {/* Spoke Axes */}
+                  {radarAxes.map((axis, i) => {
                     const outer = ptAt(i, 1);
+                    const isActive = hoveredRadarKey === axis.key;
                     return (
                       <line
-                        key={`axis-${i}`}
+                        key={`axis-${axis.key}`}
                         x1={cx}
                         y1={cy}
                         x2={outer.x}
                         y2={outer.y}
-                        stroke="currentColor"
-                        strokeWidth="1"
-                        className="text-slate-200 dark:text-slate-800"
+                        stroke={isActive ? '#0ea5e9' : 'currentColor'}
+                        strokeWidth={isActive ? '2.2' : '1'}
+                        className={isActive ? '' : 'text-slate-200 dark:text-slate-800'}
                       />
                     );
                   })}
+
                   <polygon
                     points={dataPoly}
                     fill="url(#eduRadarFill)"
-                    stroke="#38bdf8"
+                    stroke="#0ea5e9"
                     strokeWidth="2"
                   />
-                  {dataPoints.map((p, idx) => (
-                    <circle
-                      key={`dot-${idx}`}
-                      cx={p.x}
-                      cy={p.y}
-                      r="3.5"
-                      fill="#7c3aed"
-                      stroke="#ffffff"
-                      strokeWidth="1.5"
-                    />
-                  ))}
+
+                  {/* Core Beacon */}
+                  <circle cx={cx} cy={cy} r="3" fill="#0ea5e9" fillOpacity="0.85" />
+
+                  {/* Interactive Vertex Satellite Nodes */}
+                  {dataPoints.map((p, idx) => {
+                    const axis = radarAxes[idx];
+                    const isActive = hoveredRadarKey === axis.key;
+                    return (
+                      <g
+                        key={`dot-${axis.key}`}
+                        data-testid={`radar-node-${axis.key}`}
+                        className="cursor-pointer focus:outline-none"
+                        role="button"
+                        tabIndex={0}
+                        aria-label={`${axis.label}: ${axis.count} (${axis.sharePercent}%)`}
+                        onMouseEnter={() => setHoveredRadarKey(axis.key)}
+                        onMouseLeave={() =>
+                          setHoveredRadarKey((curr) => (curr === axis.key ? null : curr))
+                        }
+                        onFocus={() => setHoveredRadarKey(axis.key)}
+                        onBlur={() =>
+                          setHoveredRadarKey((curr) => (curr === axis.key ? null : curr))
+                        }
+                        onClick={() =>
+                          setHoveredRadarKey((curr) => (curr === axis.key ? null : axis.key))
+                        }
+                      >
+                        <circle cx={p.x} cy={p.y} r="13" fill="transparent" />
+                        {isActive && (
+                          <>
+                            <circle
+                              cx={p.x}
+                              cy={p.y}
+                              r="10"
+                              fill="none"
+                              stroke="#0ea5e9"
+                              strokeWidth="1.5"
+                              strokeOpacity="0.7"
+                              strokeDasharray="3 2"
+                            />
+                            <circle
+                              cx={p.x}
+                              cy={p.y}
+                              r="7"
+                              fill="#0ea5e9"
+                              fillOpacity="0.22"
+                            />
+                          </>
+                        )}
+                        <circle
+                          cx={p.x}
+                          cy={p.y}
+                          r={isActive ? '5.2' : '3.6'}
+                          fill={isActive ? '#0284c7' : '#6366f1'}
+                          stroke="#ffffff"
+                          strokeWidth="1.6"
+                        />
+                      </g>
+                    );
+                  })}
+
+                  {/* Interactive Outer Category Labels */}
                   {radarAxes.map((axis, i) => {
                     const labelPt = ptAt(i, 1.24);
+                    const isActive = hoveredRadarKey === axis.key;
                     const anchor =
                       Math.abs(labelPt.x - cx) < 10
                         ? 'middle'
@@ -656,14 +792,25 @@ export default function AdminOverviewAnalytics({
                           ? 'start'
                           : 'end';
                     const shortLabel =
-                      axis.label.length > 13 ? `${axis.label.slice(0, 12)}…` : axis.label;
+                      axis.label.length > 18 ? `${axis.label.slice(0, 17)}…` : axis.label;
                     return (
                       <text
                         key={axis.key}
                         x={labelPt.x}
                         y={labelPt.y + 3}
                         textAnchor={anchor}
-                        className="fill-slate-600 dark:fill-slate-300 text-[10px] font-semibold"
+                        onMouseEnter={() => setHoveredRadarKey(axis.key)}
+                        onMouseLeave={() =>
+                          setHoveredRadarKey((curr) => (curr === axis.key ? null : curr))
+                        }
+                        onClick={() =>
+                          setHoveredRadarKey((curr) => (curr === axis.key ? null : axis.key))
+                        }
+                        className={`cursor-pointer text-[10px] transition-colors ${
+                          isActive
+                            ? 'fill-sky-600 dark:fill-sky-400 font-extrabold'
+                            : 'fill-slate-600 dark:fill-slate-300 font-semibold'
+                        }`}
                       >
                         {shortLabel}
                       </text>
@@ -674,15 +821,35 @@ export default function AdminOverviewAnalytics({
             })()}
           </div>
 
-          <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 pt-3 border-t border-slate-100 dark:border-slate-800 text-xs">
-            {radarAxes.slice(0, 4).map((axis) => (
-              <div key={axis.key} className="flex items-center justify-between gap-2">
-                <span className="truncate text-slate-600 dark:text-slate-300">{axis.label}</span>
-                <span className="font-bold tabular-nums text-slate-900 dark:text-white">
-                  {axis.count}
-                </span>
-              </div>
-            ))}
+          <div className="grid grid-cols-2 gap-1.5 pt-3 border-t border-slate-100 dark:border-slate-800 text-xs">
+            {radarAxes.slice(0, 4).map((axis) => {
+              const isActive = hoveredRadarKey === axis.key;
+              return (
+                <button
+                  key={axis.key}
+                  type="button"
+                  onMouseEnter={() => setHoveredRadarKey(axis.key)}
+                  onMouseLeave={() =>
+                    setHoveredRadarKey((curr) => (curr === axis.key ? null : curr))
+                  }
+                  onClick={() =>
+                    setHoveredRadarKey((curr) => (curr === axis.key ? null : axis.key))
+                  }
+                  className={`flex items-center justify-between gap-2 rounded-lg px-2 py-1 text-left transition ${
+                    isActive
+                      ? 'bg-sky-50 text-sky-900 ring-1 ring-sky-400/50 dark:bg-sky-950/60 dark:text-sky-100'
+                      : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                  }`}
+                >
+                  <span className="truncate font-medium text-slate-600 dark:text-slate-300">
+                    {axis.label}
+                  </span>
+                  <span className="font-bold tabular-nums text-slate-900 dark:text-white">
+                    {axis.count}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -1369,98 +1536,8 @@ export default function AdminOverviewAnalytics({
         </div>
       </div>
 
-      {/* Row 4: Image 3 — Preserve Exact Existing EDU AI Core Network Topology Graph */}
+      {/* Row 4: EDU AI Core Network Topology Graph */}
       <AdminAiNetworkGraph analytics={analytics} tools={tools} lang={lang} />
-
-      {/* Row 5: User Mix + Top Enrolled Courses + Community Engagement */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        <div className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-5 space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <h3 className="font-bold text-sm sm:text-base flex items-center gap-2 text-slate-900 dark:text-white">
-                <UserCheck className="w-4 h-4 text-brand-500" />
-                {isKm ? 'សមាមាត្រគណនី Pro / Free & ប្រភេទ AI' : 'Pro vs Free Mix & Category Share'}
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-                {isKm
-                  ? `អ្នកប្រើសរុប ${users.length} · Pro ${analytics.proUsersCount} · Free ${analytics.freeUsersCount} · សហគមន៍ ${analytics.totalCommunityEngagement}`
-                  : `${users.length} Users · ${analytics.proUsersCount} Pro · ${analytics.freeUsersCount} Free · ${analytics.totalCommunityEngagement} Community`}
-              </p>
-            </div>
-            <Coins className="w-4 h-4 text-amber-500 shrink-0" />
-          </div>
-
-          <div className="h-3 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden flex">
-            <div
-              className="h-full bg-amber-500"
-              style={{ width: `${analytics.proRatePercent}%` }}
-              title={`Pro: ${analytics.proUsersCount}`}
-            />
-            <div
-              className="h-full bg-brand-600"
-              style={{ width: `${Math.max(0, 100 - analytics.proRatePercent)}%` }}
-              title={`Free: ${analytics.freeUsersCount}`}
-            />
-          </div>
-
-          <div className="max-h-[200px] overflow-y-auto pr-1 space-y-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
-            {analytics.topCategories.map((cat) => (
-              <div key={cat.category}>
-                <div className="flex justify-between text-xs mb-1">
-                  <span className="font-semibold text-slate-700 dark:text-slate-200">
-                    {translateCategory(cat.category, lang)}
-                  </span>
-                  <span className="font-mono tabular-nums text-slate-500">
-                    {cat.count} ({cat.sharePercent}%)
-                  </span>
-                </div>
-                <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                  <div
-                    className="h-full rounded-full bg-accent-500"
-                    style={{ width: `${Math.max(8, cat.sharePercent)}%` }}
-                  />
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <div className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-5">
-          <h3 className="font-bold text-sm sm:text-base mb-4 flex items-center gap-2 text-slate-900 dark:text-white">
-            <GraduationCap className="w-4 h-4 text-brand-500" />
-            {isKm ? 'វគ្គសិក្សាដែលមានសិស្សចុះឈ្មោះច្រើនជាងគេ' : 'Top Enrolled Courses'}
-          </h3>
-          <div className="max-h-[245px] overflow-y-auto pr-1 space-y-3.5">
-            {(() => {
-              const maxEnrolled = Math.max(1, ...analytics.topCourses.map((c) => c.enrolledCount));
-              return analytics.topCourses.map((course) => {
-                const widthPct = Math.max(
-                  10,
-                  Math.round((course.enrolledCount / maxEnrolled) * 100)
-                );
-                return (
-                  <div key={course.id}>
-                    <div className="flex items-center justify-between text-xs mb-1 gap-2">
-                      <span className="font-semibold truncate text-slate-800 dark:text-slate-200">
-                        {isKm ? course.titleKm : course.titleEn}
-                      </span>
-                      <span className="font-bold tabular-nums text-slate-600 dark:text-slate-300 shrink-0">
-                        {course.enrolledCount} {isKm ? 'នាក់' : 'students'}
-                      </span>
-                    </div>
-                    <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-brand-600"
-                        style={{ width: `${widthPct}%` }}
-                      />
-                    </div>
-                  </div>
-                );
-              });
-            })()}
-          </div>
-        </div>
-      </div>
     </div>
   );
 }

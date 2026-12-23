@@ -203,8 +203,8 @@ export default function Navbar() {
           : '-translate-y-full opacity-0 pointer-events-none md:translate-y-0 md:opacity-100 md:pointer-events-auto'
       } ${
         scrolled
-          ? 'glass-strong shadow-soft'
-          : 'bg-white/95 dark:bg-slate-950/90 backdrop-blur-md border-b border-slate-200/50 dark:border-slate-800/50'
+          ? 'bg-white dark:bg-slate-950 md:bg-white/95 md:dark:bg-slate-950/95 md:backdrop-blur-xl border-b border-slate-200/80 dark:border-slate-800/80 shadow-soft'
+          : 'bg-white dark:bg-slate-950 border-b border-slate-200/60 dark:border-slate-800/60'
       }`}
     >
       <nav className="w-full px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-1.5 sm:gap-4 h-14 md:h-16">
@@ -212,9 +212,9 @@ export default function Navbar() {
           <img
             src="/assets/aistudio/c27be6ea-8cd8-4d42-82c5-7d46549d0957_0d84879e.png"
             alt={isKm ? 'និមិត្តសញ្ញា EDU' : 'EDU Logo'}
-            className="w-11 h-11 sm:w-10 sm:h-10 md:w-11 md:h-11 object-contain shrink-0"
+            className="w-10 h-10 md:w-11 md:h-11 object-contain shrink-0"
           />
-          <span className="text-brand-600 dark:text-brand-400 tracking-tight text-sm sm:text-lg">
+          <span className="text-brand-600 dark:text-brand-400 tracking-tight text-base sm:text-lg">
             EDU
           </span>
         </Link>
