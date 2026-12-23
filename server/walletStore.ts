@@ -45,6 +45,7 @@ export interface WalletUserRecord {
   balance: number;
   plan?: 'free' | 'pro';
   proExpiresAt?: string | null;
+  creditExpiresAt?: string | null;
   language: WalletLanguage;
   theme: WalletTheme;
   notificationsEnabled: boolean;
@@ -128,6 +129,7 @@ interface WalletLedgerStore {
   alerts: AdminAlertRecord[];
   bankInfo?: BankReceivingInfo;
   creditPerUsd?: number;
+  defaultCreditExpiryDays?: number;
 }
 
 const DATA_DIR = path.resolve(process.cwd(), '.data');
@@ -464,6 +466,180 @@ export async function setAdminCreditPerUsd(
 
 export function creditsToUsd(credits: number, rate = getCreditPerUsd()): number {
   return Math.round((credits / Math.max(rate, 1)) * 100) / 100;
+}
+
+export const SYSTEM_DEFAULT_CREDIT_EXPIRY_DAYS = 30;
+
+export function getCreditExpiryDays(): number {
+  const store = loadLedger();
+  if (
+    typeof store.defaultCreditExpiryDays === 'number' &&
+    Number.isFinite(store.defaultCreditExpiryDays) &&
+    store.defaultCreditExpiryDays >= 0 &&
+    store.defaultCreditExpiryDays <= 3650
+  ) {
+    return Math.round(store.defaultCreditExpiryDays);
+  }
+  return SYSTEM_DEFAULT_CREDIT_EXPIRY_DAYS;
+}
+
+export async function hydrateCreditExpiryDaysFromSupabase(): Promise<number> {
+  const supa = getSupabaseServiceEnv();
+  if (!supa) return getCreditExpiryDays();
+  try {
+    const res = await fetch(
+      `${supa.url}/rest/v1/site_content?id=eq.wallet.default_credit_expiry_days&select=value_en&limit=1`,
+      {
+        headers: {
+          apikey: supa.serviceKey,
+          Authorization: `Bearer ${supa.serviceKey}`,
+        },
+        signal: AbortSignal.timeout(3000),
+      }
+    );
+    if (res.ok) {
+      const rows = (await res.json()) as Array<{ value_en?: string | null }>;
+      const raw = Number(rows?.[0]?.value_en);
+      if (Number.isFinite(raw) && raw >= 0 && raw <= 3650) {
+        const rounded = Math.round(raw);
+        const store = loadLedger();
+        if (store.defaultCreditExpiryDays !== rounded) {
+          store.defaultCreditExpiryDays = rounded;
+          saveLedger(store);
+        }
+        return rounded;
+      }
+    }
+  } catch {
+    // Non-blocking remote read fallback
+  }
+  return getCreditExpiryDays();
+}
+
+export async function setAdminCreditExpiryDays(
+  daysInput: unknown
+): Promise<
+  | {
+      ok: true;
+      status: number;
+      defaultCreditExpiryDays: number;
+      systemDefaultCreditExpiryDays: number;
+    }
+  | { ok: false; status: number; code: string; error: string }
+> {
+  const isReset =
+    daysInput === null ||
+    daysInput === undefined ||
+    String(daysInput).trim() === '' ||
+    String(daysInput).trim().toLowerCase() === 'default';
+
+  let nextDays = SYSTEM_DEFAULT_CREDIT_EXPIRY_DAYS;
+  if (!isReset) {
+    const parsed = Number(daysInput);
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 3650) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_EXPIRY_DAYS',
+        error: 'Credit validity days must be between 0 (never expires) and 3,650 days.',
+      };
+    }
+    nextDays = Math.round(parsed);
+  }
+
+  return withTxLock(async () => {
+    const store = loadLedger();
+    store.defaultCreditExpiryDays = nextDays;
+    saveLedger(store);
+
+    const supa = getSupabaseServiceEnv();
+    if (supa) {
+      try {
+        await fetch(`${supa.url}/rest/v1/site_content?on_conflict=id`, {
+          method: 'POST',
+          headers: {
+            apikey: supa.serviceKey,
+            Authorization: `Bearer ${supa.serviceKey}`,
+            'Content-Type': 'application/json',
+            Prefer: 'resolution=merge-duplicates,return=minimal',
+          },
+          body: JSON.stringify([
+            {
+              id: 'wallet.default_credit_expiry_days',
+              section: 'wallet',
+              value_en: String(nextDays),
+              value_km: String(nextDays),
+              updated_at: new Date().toISOString(),
+            },
+          ]),
+          signal: AbortSignal.timeout(3500),
+        });
+      } catch {
+        // Non-blocking remote sync
+      }
+    }
+
+    return {
+      ok: true,
+      status: 200,
+      defaultCreditExpiryDays: nextDays,
+      systemDefaultCreditExpiryDays: SYSTEM_DEFAULT_CREDIT_EXPIRY_DAYS,
+    };
+  });
+}
+
+export function resolveEffectiveCreditState(
+  user: Pick<WalletUserRecord, 'credit' | 'balance' | 'creditExpiresAt'>,
+  nowMs = Date.now()
+): {
+  credit: number;
+  balance: number;
+  creditsExpired: boolean;
+  expiredCreditAmount: number;
+  creditExpiresAt: string | null;
+} {
+  const rawCredit = Math.max(0, Number(user.credit) || 0);
+  const rawBalance = Math.max(0, Math.round((Number(user.balance) || 0) * 100) / 100);
+  const expiresAt = typeof user.creditExpiresAt === 'string' && user.creditExpiresAt.trim()
+    ? user.creditExpiresAt.trim()
+    : null;
+  if (expiresAt) {
+    const expMs = Date.parse(expiresAt);
+    if (Number.isFinite(expMs) && expMs <= nowMs) {
+      return {
+        credit: 0,
+        balance: 0,
+        creditsExpired: rawCredit > 0 || rawBalance > 0,
+        expiredCreditAmount: rawCredit,
+        creditExpiresAt: expiresAt,
+      };
+    }
+  }
+  return {
+    credit: rawCredit,
+    balance: rawBalance,
+    creditsExpired: false,
+    expiredCreditAmount: 0,
+    creditExpiresAt: expiresAt,
+  };
+}
+
+function computeGrantedCreditExpiryIso(
+  existingExpiry?: string | null,
+  hadActiveCredit = false,
+  nowMs = Date.now(),
+  daysOverride?: number
+): string | null {
+  const days = typeof daysOverride === 'number' ? Math.round(daysOverride) : getCreditExpiryDays();
+  if (days <= 0) return null;
+  const candidateMs = nowMs + days * 24 * 60 * 60 * 1000;
+  if (hadActiveCredit && existingExpiry) {
+    const existingMs = Date.parse(existingExpiry);
+    if (Number.isFinite(existingMs) && existingMs > candidateMs) {
+      return new Date(existingMs).toISOString();
+    }
+  }
+  return new Date(candidateMs).toISOString();
 }
 
 export function hasConfiguredWebhookSecret(): boolean {
@@ -1283,6 +1459,12 @@ function loadLedger(): WalletLedgerStore {
         parsed.creditPerUsd <= 10_000
           ? { creditPerUsd: Math.round(parsed.creditPerUsd) }
           : {}),
+        ...(typeof parsed.defaultCreditExpiryDays === 'number' &&
+        Number.isFinite(parsed.defaultCreditExpiryDays) &&
+        parsed.defaultCreditExpiryDays >= 0 &&
+        parsed.defaultCreditExpiryDays <= 3650
+          ? { defaultCreditExpiryDays: Math.round(parsed.defaultCreditExpiryDays) }
+          : {}),
       };
       return cachedLedger;
     }
@@ -1415,12 +1597,16 @@ function ensureUserRecord(
 
 function safePublicUser(user: WalletUserRecord) {
   const activePlan = resolveActiveWalletPlan(user);
+  const eff = resolveEffectiveCreditState(user);
   return {
     userId: user.userId,
     accountName: user.accountName,
     email: user.email,
-    credit: user.credit,
-    balance: user.balance,
+    credit: eff.credit,
+    balance: eff.balance,
+    creditExpiresAt: eff.creditExpiresAt,
+    creditsExpired: eff.creditsExpired,
+    ...(eff.expiredCreditAmount > 0 ? { expiredCreditAmount: eff.expiredCreditAmount } : {}),
     ...(activePlan ? { plan: activePlan } : {}),
     ...(user.proExpiresAt !== undefined ? { proExpiresAt: user.proExpiresAt } : {}),
     language: user.language,
@@ -1637,6 +1823,7 @@ export function getPublicToolCatalog(settings?: ServerToolSettingsLike | null) {
   return {
     creditPerUsd: getCreditPerUsd(),
     defaultCreditPerUsd: getDefaultCreditPerUsd(),
+    defaultCreditExpiryDays: getCreditExpiryDays(),
     tools: SERVER_TOOLS.filter((tool) => tool.active).map(
       (tool) => getServerToolBySlug(tool.slug, settings) ?? tool
     ),
@@ -1698,12 +1885,18 @@ export function getWalletSummary(params: {
       createdAt: p.createdAt,
     }));
 
+  const eff = resolveEffectiveCreditState(user);
+
   return {
     user: safePublicUser(user),
-    balance: user.balance,
-    balanceUsd: user.balance,
-    credit: user.credit,
-    credits: user.credit,
+    balance: eff.balance,
+    balanceUsd: eff.balance,
+    credit: eff.credit,
+    credits: eff.credit,
+    creditExpiresAt: eff.creditExpiresAt,
+    creditsExpired: eff.creditsExpired,
+    expiredCreditAmount: eff.expiredCreditAmount,
+    defaultCreditExpiryDays: getCreditExpiryDays(),
     creditPerUsd: getCreditPerUsd(),
     sandboxAvailable: isSandboxVerificationEnabled(),
     totalTransactions,
@@ -2670,6 +2863,17 @@ export async function verifyAndSettlePayment(params: {
         }
         user.updatedAt = now;
 
+        if (!isDup) {
+          const expiryDays = getCreditExpiryDays();
+          const overrideDays =
+            billingCycleForUpgrade === '1y' && expiryDays > 0 ? Math.max(expiryDays, 365) : expiryDays;
+          user.creditExpiresAt = computeGrantedCreditExpiryIso(
+            user.creditExpiresAt,
+            false,
+            Date.now(),
+            overrideDays
+          );
+        }
         if (!isDup && billingCycleForUpgrade) {
           user.plan = 'pro';
           user.proExpiresAt = addSubscriptionDurationIso(billingCycleForUpgrade, user.proExpiresAt ?? null);
@@ -2720,9 +2924,20 @@ export async function verifyAndSettlePayment(params: {
 
     payment.status = 'paid';
     payment.webhookStatus = 'verified_paid';
-    user.credit += payment.credits;
+    const effBeforeTopup = resolveEffectiveCreditState(user);
+    const hadActiveCredit = effBeforeTopup.credit > 0 && !effBeforeTopup.creditsExpired;
+    user.credit = (effBeforeTopup.creditsExpired ? 0 : Math.max(0, Number(user.credit) || 0)) + payment.credits;
     const paidUsd = toNormalizedUsd(payment.amountUsd, payment.currency);
-    user.balance = Math.round((Math.max(0, Number(user.balance) || 0) + paidUsd) * 100) / 100;
+    const baseUsd = effBeforeTopup.creditsExpired ? 0 : Math.max(0, Number(user.balance) || 0);
+    user.balance = Math.round((baseUsd + paidUsd) * 100) / 100;
+    const expiryDays = getCreditExpiryDays();
+    const overrideDays = billingCycleForUpgrade === '1y' && expiryDays > 0 ? Math.max(expiryDays, 365) : expiryDays;
+    user.creditExpiresAt = computeGrantedCreditExpiryIso(
+      user.creditExpiresAt,
+      hadActiveCredit,
+      Date.now(),
+      overrideDays
+    );
     if (billingCycleForUpgrade) {
       user.plan = 'pro';
       user.proExpiresAt = addSubscriptionDurationIso(billingCycleForUpgrade, user.proExpiresAt ?? null);
@@ -3071,15 +3286,18 @@ export async function checkUserProCreditsForTool(params: {
     email: params.email,
   });
 
-  if (user.credit < tool.cost) {
+  const eff = resolveEffectiveCreditState(user);
+  if (eff.credit < tool.cost) {
     return {
       ok: false,
       status: 409,
       code: 'INSUFFICIENT_CREDIT',
-      error: `Not enough credit for ${tool.name}. ${tool.cost} Credit ($${(tool.cost / rate).toFixed(2)}) required, ${user.credit} available.`,
+      error: eff.creditsExpired
+        ? `Your credits expired on ${eff.creditExpiresAt?.slice(0, 10) || 'the expiry date'}. Please top up to continue using ${tool.name}.`
+        : `Not enough credit for ${tool.name}. ${tool.cost} Credit ($${(tool.cost / rate).toFixed(2)}) required, ${eff.credit} available.`,
       required: tool.cost,
-      balance: user.balance,
-      credit: user.credit,
+      balance: eff.balance,
+      credit: eff.credit,
       toolName: tool.name,
       toolSlug: tool.slug,
     };
@@ -3090,8 +3308,8 @@ export async function checkUserProCreditsForTool(params: {
     requiresCredits: true,
     tool,
     required: tool.cost,
-    credit: user.credit,
-    balance: user.balance,
+    credit: eff.credit,
+    balance: eff.balance,
     creditPerUsd: rate,
   };
 }
@@ -3149,35 +3367,57 @@ export async function consumeProToolAtomically(params: {
     });
     const rate = getCreditPerUsd();
 
+    const eff = resolveEffectiveCreditState(user);
     if (!tool.is_pro || tool.cost <= 0) {
       return {
         ok: true,
         tool,
         charged: 0,
-        balance: user.balance,
-        credit: user.credit,
+        balance: eff.balance,
+        credit: eff.credit,
         creditPerUsd: rate,
         transaction: null,
       };
     }
 
-    // Atomic check-before-deduct (prevents negative balances and double spending under concurrency).
-    if (user.credit < tool.cost) {
+    // Atomic check-before-deduct (prevents negative balances, expired-credit spend, and double spending under concurrency).
+    if (eff.credit < tool.cost) {
+      if (eff.creditsExpired && (user.credit > 0 || user.balance > 0)) {
+        const nowExp = new Date().toISOString();
+        const expiredAmt = Math.max(0, Number(user.credit) || 0);
+        user.credit = 0;
+        user.balance = 0;
+        user.updatedAt = nowExp;
+        if (expiredAmt > 0) {
+          store.transactions.unshift({
+            id: crypto.randomUUID(),
+            userId: user.userId,
+            type: 'admin_adjust',
+            description: `Expired unused credits (-${expiredAmt} Credit)`,
+            creditDelta: -expiredAmt,
+            amountUsd: 0,
+            createdAt: nowExp,
+          });
+        }
+        saveLedger(store);
+      }
       return {
         ok: false,
         status: 409,
         code: 'INSUFFICIENT_CREDIT',
-        error: `Not enough credit. ${tool.cost} Credit required, ${user.credit} available.`,
+        error: eff.creditsExpired
+          ? `Your credits expired on ${eff.creditExpiresAt?.slice(0, 10) || 'the expiry date'}. Please top up to continue.`
+          : `Not enough credit. ${tool.cost} Credit required, ${eff.credit} available.`,
         required: tool.cost,
-        balance: user.balance,
-        credit: user.credit,
+        balance: eff.balance,
+        credit: eff.credit,
         toolName: tool.name,
       };
     }
 
     const now = new Date().toISOString();
-    const beforeBalance = Math.max(0, Number(user.balance) || 0);
-    user.credit -= tool.cost;
+    const beforeBalance = eff.balance;
+    user.credit = eff.credit - tool.cost;
     user.balance =
       user.credit <= 0
         ? 0
@@ -3496,6 +3736,8 @@ export interface AdminManagedUserRecord {
   accountName: string;
   credit: number;
   balance: number;
+  creditExpiresAt?: string | null;
+  creditsExpired?: boolean;
   plan?: 'free' | 'pro';
   pro_expires_at?: string | null;
   pro_daily_limit?: number | null;
@@ -3545,6 +3787,7 @@ async function fetchSupabaseAdminAuthUsersMap(): Promise<{
 export async function listAdminUserWallets(): Promise<{
   ok: true;
   creditPerUsd: number;
+  defaultCreditExpiryDays: number;
   users: AdminManagedUserRecord[];
 }> {
   const rate = getCreditPerUsd();
@@ -3553,16 +3796,15 @@ export async function listAdminUserWallets(): Promise<{
 
   for (const user of Object.values(store.users)) {
     const activePlan = resolveActiveWalletPlan(user);
-    const creditVal = Math.max(0, Number(user.credit) || 0);
-    const storedBal = Number(user.balance);
+    const eff = resolveEffectiveCreditState(user);
     byUserId.set(user.userId, {
       userId: user.userId,
       email: user.email || '',
       accountName: user.accountName || 'Student',
-      credit: creditVal,
-      balance: Number.isFinite(storedBal)
-        ? Math.max(0, Math.round(storedBal * 100) / 100)
-        : creditsToUsd(creditVal, rate),
+      credit: eff.credit,
+      balance: eff.balance,
+      creditExpiresAt: eff.creditExpiresAt,
+      creditsExpired: eff.creditsExpired,
       ...(activePlan ? { plan: activePlan } : {}),
       ...(user.proExpiresAt !== undefined ? { pro_expires_at: user.proExpiresAt } : {}),
       updatedAt: user.updatedAt || user.createdAt || new Date().toISOString(),
@@ -3609,6 +3851,11 @@ export async function listAdminUserWallets(): Promise<{
             const resolvedBalance = Number.isFinite(remoteBalance)
               ? Math.max(0, Math.round(remoteBalance * 100) / 100)
               : (local?.balance ?? creditsToUsd(resolvedCredit, rate));
+            const effMerged = resolveEffectiveCreditState({
+              credit: resolvedCredit,
+              balance: resolvedBalance,
+              creditExpiresAt: local?.creditExpiresAt ?? null,
+            });
             byUserId.set(row.id, {
               userId: row.id,
               email: authUser?.email || local?.email || '',
@@ -3618,8 +3865,10 @@ export async function listAdminUserWallets(): Promise<{
                 authUser?.user_metadata?.name ||
                 local?.accountName ||
                 'Student',
-              credit: resolvedCredit,
-              balance: resolvedBalance,
+              credit: effMerged.credit,
+              balance: effMerged.balance,
+              creditExpiresAt: effMerged.creditExpiresAt,
+              creditsExpired: effMerged.creditsExpired,
               plan: row.plan === 'pro' ? 'pro' : 'free',
               pro_expires_at: row.pro_expires_at ?? null,
               pro_daily_limit:
@@ -3639,6 +3888,7 @@ export async function listAdminUserWallets(): Promise<{
   return {
     ok: true,
     creditPerUsd: rate,
+    defaultCreditExpiryDays: getCreditExpiryDays(),
     users: Array.from(byUserId.values()),
   };
 }
@@ -3650,6 +3900,8 @@ export async function adminManageUserProAndCredits(input: {
   creditMode?: unknown;
   creditAmount?: unknown;
   preserveUsd?: unknown;
+  creditExpiresAt?: unknown;
+  creditExpiryMode?: unknown;
   plan?: unknown;
   proDuration?: unknown;
   proExpiresAt?: unknown;
@@ -3783,8 +4035,9 @@ export async function adminManageUserProAndCredits(input: {
       user.email = resolvedEmail;
     }
 
-    const beforeCredit = Math.max(0, Number(user.credit) || 0);
-    const beforeBalance = Math.max(0, Number(user.balance) || 0);
+    const effBefore = resolveEffectiveCreditState(user);
+    const beforeCredit = effBefore.credit;
+    const beforeBalance = effBefore.balance;
     let afterCredit = beforeCredit;
     if (creditMode === 'set') {
       afterCredit = Math.max(0, roundedCreditAmount);
@@ -3800,6 +4053,31 @@ export async function adminManageUserProAndCredits(input: {
       user.balance = Math.round(beforeBalance * 100) / 100;
     } else {
       user.balance = creditsToUsd(afterCredit, rate);
+    }
+    const creditExpiryMode =
+      input.creditExpiryMode === 'custom' ||
+      input.creditExpiryMode === 'none' ||
+      input.creditExpiryMode === 'default' ||
+      input.creditExpiryMode === 'keep'
+        ? input.creditExpiryMode
+        : undefined;
+    if (creditExpiryMode === 'none') {
+      user.creditExpiresAt = null;
+    } else if (creditExpiryMode === 'custom' && typeof input.creditExpiresAt === 'string') {
+      const trimmed = input.creditExpiresAt.trim();
+      user.creditExpiresAt = trimmed
+        ? trimmed.includes('T')
+          ? trimmed
+          : new Date(`${trimmed}T23:59:59.000Z`).toISOString()
+        : null;
+    } else if (
+      creditExpiryMode === 'default' ||
+      (creditExpiryMode === undefined && creditDelta > 0)
+    ) {
+      user.creditExpiresAt = computeGrantedCreditExpiryIso(
+        user.creditExpiresAt,
+        beforeCredit > 0 && !effBefore.creditsExpired
+      );
     }
     user.updatedAt = now;
 
@@ -3984,6 +4262,8 @@ export async function adminManageUserProAndCredits(input: {
     const effectiveExpiry =
       finalExpiry !== undefined ? finalExpiry : (user.proExpiresAt ?? currentRemoteExpiry);
 
+    const effAfter = resolveEffectiveCreditState(user);
+
     return {
       ok: true,
       status: 200,
@@ -3993,8 +4273,10 @@ export async function adminManageUserProAndCredits(input: {
         userId: user.userId,
         email: user.email || resolvedEmail,
         accountName: user.accountName,
-        credit: user.credit,
-        balance: user.balance,
+        credit: effAfter.credit,
+        balance: effAfter.balance,
+        creditExpiresAt: effAfter.creditExpiresAt,
+        creditsExpired: effAfter.creditsExpired,
         plan: effectivePlan,
         pro_expires_at: effectiveExpiry,
         pro_daily_limit: parsedDailyCap !== undefined ? parsedDailyCap : currentRemoteCap,

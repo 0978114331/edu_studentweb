@@ -22,6 +22,10 @@ import {
   createPendingPayment,
   getAdminPaymentsAndAlertsAsync,
   getBankReceivingInfo,
+  getCreditExpiryDays,
+  SYSTEM_DEFAULT_CREDIT_EXPIRY_DAYS,
+  hydrateCreditExpiryDaysFromSupabase,
+  setAdminCreditExpiryDays,
   getCreditPerUsd,
   getDefaultCreditPerUsd,
   getPaymentStatusForOwner,
@@ -284,7 +288,7 @@ app.post('/api/admin/tool-settings', async (req, res) => {
 // ---------------------------------------------------------------------------
 
 app.get('/api/wallet/tools', async (_req, res) => {
-  await hydrateCreditRateFromSupabase();
+  await Promise.all([hydrateCreditRateFromSupabase(), hydrateCreditExpiryDaysFromSupabase()]);
   const settings = await getAuthoritativeAdminSettings();
   res.json(getPublicToolCatalog(settings));
 });
@@ -851,7 +855,7 @@ app.get('/api/admin/users/wallets', async (req, res) => {
     res.status(auth.status).json({ error: auth.error });
     return;
   }
-  await hydrateCreditRateFromSupabase();
+  await Promise.all([hydrateCreditRateFromSupabase(), hydrateCreditExpiryDaysFromSupabase()]);
   const data = await listAdminUserWallets();
   res.json(data);
 });
@@ -888,6 +892,36 @@ async function handleSaveCreditRate(req: express.Request, res: express.Response)
 app.post('/api/admin/wallet/rate', handleSaveCreditRate);
 app.patch('/api/admin/wallet/rate', handleSaveCreditRate);
 
+app.get('/api/admin/wallet/expiry', async (req, res) => {
+  const auth = await isCallerAuthorizedAdmin(req.headers);
+  if (!auth.ok) {
+    res.status(auth.status).json({ error: auth.error });
+    return;
+  }
+  await hydrateCreditExpiryDaysFromSupabase();
+  res.json({
+    ok: true,
+    defaultCreditExpiryDays: getCreditExpiryDays(),
+    systemDefaultCreditExpiryDays: SYSTEM_DEFAULT_CREDIT_EXPIRY_DAYS,
+  });
+});
+
+async function handleSaveCreditExpiry(req: express.Request, res: express.Response) {
+  const auth = await isCallerAuthorizedAdmin(req.headers);
+  if (!auth.ok) {
+    res.status(auth.status).json({ error: auth.error });
+    return;
+  }
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  const daysInput =
+    body.reset === true ? null : (body.defaultCreditExpiryDays ?? body.days ?? null);
+  const result = await setAdminCreditExpiryDays(daysInput);
+  res.status(result.status).json(result);
+}
+
+app.post('/api/admin/wallet/expiry', handleSaveCreditExpiry);
+app.patch('/api/admin/wallet/expiry', handleSaveCreditExpiry);
+
 app.post('/api/admin/users/manage', async (req, res) => {
   const auth = await isCallerAuthorizedAdmin(req.headers);
   if (!auth.ok) {
@@ -902,6 +936,8 @@ app.post('/api/admin/users/manage', async (req, res) => {
     creditMode: body.creditMode,
     creditAmount: body.creditAmount,
     preserveUsd: body.preserveUsd,
+    creditExpiresAt: body.creditExpiresAt,
+    creditExpiryMode: body.creditExpiryMode,
     plan: body.plan,
     proDuration: body.proDuration,
     proExpiresAt: body.proExpiresAt,

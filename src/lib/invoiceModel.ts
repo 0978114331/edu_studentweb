@@ -5,25 +5,172 @@ export interface InvoiceConfig {
   bankInfo: string;
   supportContact: string;
   terms: string;
+  signatureDataUrl: string | null;
+  signerName: string;
+  signerRole: string;
 }
+
+export type InvoicePaymentKind = 'prepaid' | 'aba' | 'manual' | 'wing' | 'card';
 
 export interface InvoiceLineView {
   invoiceNo: string;
   issuedDate: string;
   expiresDate: string | null;
   statusLabel: string;
+  statusTone: 'paid' | 'pending' | 'failed';
   customerName: string;
   customerEmail: string | null;
+  paymentKind: InvoicePaymentKind;
+  paymentBadgeLabel: string;
   paymentDisplay: string;
+  purchaseNote: string | null;
   serviceTitle: string;
   unlockedFeatures: string[];
   cycleLabel: string;
   validityLabel: string;
+  autoExpiryApplied: boolean;
   unitPriceFormatted: string;
   subtotalFormatted: string;
   grandTotalFormatted: string;
   currency: string;
   config: InvoiceConfig;
+}
+
+export const MAX_SIGNATURE_DATA_URL_LENGTH = 250_000;
+
+const SAFE_SIGNATURE_RE = /^data:image\/(?:png|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
+
+/**
+ * Strictly accepts only base64 PNG/WebP data URLs within a safe size cap
+ * so Admin-drawn signatures can be rendered and exported safely without XSS/SVG risk.
+ */
+export function sanitizeSignatureDataUrl(raw?: string | null): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_SIGNATURE_DATA_URL_LENGTH) return null;
+  return SAFE_SIGNATURE_RE.test(trimmed) ? trimmed : null;
+}
+
+export function classifyInvoicePayment(
+  rawMethod: string | null | undefined,
+  cardLast4: string | null | undefined,
+  lang: 'en' | 'km'
+): { kind: InvoicePaymentKind; badgeLabel: string; display: string } {
+  const isKm = lang === 'km';
+  const cleaned = (rawMethod || '').trim();
+  const lower = cleaned.toLowerCase();
+
+  if (lower.includes('aba') || lower.includes('payway')) {
+    return {
+      kind: 'aba',
+      badgeLabel: 'ABA Pay',
+      display: isKm ? 'ABA Pay (ទូទាត់ផ្ទាល់)' : 'ABA Pay (Direct)',
+    };
+  }
+  if (lower.includes('khqr') || lower.includes('bakong') || lower === 'qr' || lower.includes('qr ')) {
+    return {
+      kind: 'prepaid',
+      badgeLabel: isKm ? 'Prepaid (បង់ជាមុន)' : 'Prepaid',
+      display: isKm ? 'Prepaid · KHQR (បង់ជាមុន)' : 'Prepaid · KHQR',
+    };
+  }
+  if (
+    lower.includes('chat') ||
+    lower.includes('manual') ||
+    lower.includes('direct') ||
+    lower.includes('admin') ||
+    lower.includes('telegram') ||
+    lower.includes('messenger') ||
+    lower.includes('cash') ||
+    lower.includes('transfer')
+  ) {
+    return {
+      kind: 'manual',
+      badgeLabel: isKm ? 'បង់ផ្ទាល់ / ឆាត' : 'Direct / Chat',
+      display: cleaned || (isKm ? 'បង់ផ្ទាល់តាមឆាត (Admin បញ្ជាក់)' : 'Direct / Chat (Admin Verified)'),
+    };
+  }
+  if (lower.includes('wing')) {
+    return {
+      kind: 'wing',
+      badgeLabel: 'Wing Bank',
+      display: 'Wing Bank',
+    };
+  }
+  const upper = (cleaned || 'card').toUpperCase();
+  return {
+    kind: 'card',
+    badgeLabel: cardLast4 ? `${upper} · ${cardLast4}` : upper,
+    display: cardLast4 ? `${upper} (•••• ${cardLast4})` : upper,
+  };
+}
+
+export interface InvoicePurchaseOverride {
+  payment_method?: string;
+  status?: 'pending' | 'completed' | 'failed';
+  amount?: number;
+  created_at?: string;
+  expires_at?: string | null;
+  note?: string | null;
+  invoice_number?: string | null;
+}
+
+const INVOICE_OVERRIDES_STORAGE_KEY = 'edu-invoice-overrides-v1';
+
+export function loadLocalInvoiceOverrides(): Record<string, InvoicePurchaseOverride> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(INVOICE_OVERRIDES_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, InvoicePurchaseOverride>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveLocalInvoiceOverride(
+  purchaseId: string,
+  override: InvoicePurchaseOverride
+): void {
+  if (typeof window === 'undefined' || !purchaseId) return;
+  try {
+    const current = loadLocalInvoiceOverrides();
+    current[purchaseId] = override;
+    window.localStorage.setItem(INVOICE_OVERRIDES_STORAGE_KEY, JSON.stringify(current));
+    window.dispatchEvent(new Event('edu-invoice-overrides-updated'));
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
+export function applyInvoicePurchaseOverride(
+  purchase: Purchase,
+  override?: InvoicePurchaseOverride | null
+): Purchase {
+  if (!override) return purchase;
+  return {
+    ...purchase,
+    ...(typeof override.payment_method === 'string' && override.payment_method.trim()
+      ? { payment_method: override.payment_method.trim() }
+      : {}),
+    ...(override.status === 'pending' || override.status === 'completed' || override.status === 'failed'
+      ? { status: override.status }
+      : {}),
+    ...(typeof override.amount === 'number' && Number.isFinite(override.amount) && override.amount >= 0
+      ? { amount: override.amount }
+      : {}),
+    ...(typeof override.created_at === 'string' && override.created_at.trim()
+      ? { created_at: override.created_at.trim() }
+      : {}),
+    ...(override.expires_at !== undefined ? { expires_at: override.expires_at } : {}),
+    ...(override.note !== undefined ? { note: override.note } : {}),
+    ...(typeof override.invoice_number === 'string' && override.invoice_number.trim()
+      ? { invoice_number: override.invoice_number.trim() }
+      : {}),
+  };
 }
 
 export const DEFAULT_INVOICE_ORIGIN =
@@ -90,7 +237,26 @@ export function resolveInvoiceConfig(
       : 'Instant digital activation upon payment. Valid through the expiry date stated.'
   );
 
-  return { qrUrl, bankInfo, supportContact, terms };
+  const rawSignature = readContentValue(content, 'invoice', 'signatureDataUrl', lang, '');
+  const signatureDataUrl = sanitizeSignatureDataUrl(rawSignature);
+
+  const signerName = readContentValue(
+    content,
+    'invoice',
+    'signerName',
+    lang,
+    lang === 'km' ? 'អ្នកគ្រប់គ្រង EDU Platform' : 'EDU Platform Admin'
+  );
+
+  const signerRole = readContentValue(
+    content,
+    'invoice',
+    'signerRole',
+    lang,
+    lang === 'km' ? 'ហត្ថលេខាអនុញ្ញាត' : 'Authorized Signature'
+  );
+
+  return { qrUrl, bankInfo, supportContact, terms, signatureDataUrl, signerName, signerRole };
 }
 
 export function buildUnlockedFeaturesList(
@@ -135,30 +301,65 @@ export function buildInvoiceData(params: {
   itemName?: string;
   siteContent?: Record<string, SiteContentRow>;
   originUrl?: string;
+  defaultCreditExpiryDays?: number;
+  purchaseOverride?: InvoicePurchaseOverride | null;
 }): InvoiceLineView {
-  const { purchase, lang, customerName, customerEmail, itemName, siteContent, originUrl } = params;
+  const {
+    purchase: rawPurchase,
+    lang,
+    customerName,
+    customerEmail,
+    itemName,
+    siteContent,
+    originUrl,
+    defaultCreditExpiryDays,
+    purchaseOverride,
+  } = params;
+  const purchase = applyInvoicePurchaseOverride(rawPurchase, purchaseOverride);
   const isKm = lang === 'km';
   const locale = isKm ? 'km-KH' : 'en-US';
 
+  const issuedDateObj = new Date(purchase.created_at || Date.now());
+  const safeIssuedObj = Number.isFinite(issuedDateObj.getTime()) ? issuedDateObj : new Date();
+
   const invoiceNo =
     purchase.invoice_number ||
-    `INV-${new Date(purchase.created_at).getFullYear()}-${purchase.id.slice(0, 6).toUpperCase()}`;
+    `INV-${safeIssuedObj.getFullYear()}-${purchase.id.slice(0, 6).toUpperCase()}`;
 
-  const issuedDate = new Date(purchase.created_at).toLocaleDateString(locale, {
+  const issuedDate = safeIssuedObj.toLocaleDateString(locale, {
     year: 'numeric',
     month: 'short',
     day: 'numeric',
   });
 
-  const expiresDate = purchase.expires_at
-    ? new Date(purchase.expires_at).toLocaleDateString(locale, {
-        year: 'numeric',
-        month: 'short',
-        day: 'numeric',
-      })
-    : null;
-
   const isAnnual = purchase.billing_cycle === '1y' || purchase.plan_months === 12;
+  let autoExpiryApplied = false;
+  let effectiveExpiryIso: string | null = purchase.expires_at ?? null;
+  if (!effectiveExpiryIso) {
+    const fallbackDays =
+      isAnnual
+        ? 365
+        : typeof defaultCreditExpiryDays === 'number' && defaultCreditExpiryDays > 0
+          ? Math.round(defaultCreditExpiryDays)
+          : 0;
+    if (fallbackDays > 0) {
+      effectiveExpiryIso = new Date(
+        safeIssuedObj.getTime() + fallbackDays * 24 * 60 * 60 * 1000
+      ).toISOString();
+      autoExpiryApplied = true;
+    }
+  }
+
+  const expiresDateObj = effectiveExpiryIso ? new Date(effectiveExpiryIso) : null;
+  const expiresDate =
+    expiresDateObj && Number.isFinite(expiresDateObj.getTime())
+      ? expiresDateObj.toLocaleDateString(locale, {
+          year: 'numeric',
+          month: 'short',
+          day: 'numeric',
+        })
+      : null;
+
   const cycleLabel = isAnnual
     ? isKm
       ? 'ប្រចាំឆ្នាំ (១២ ខែ)'
@@ -168,8 +369,8 @@ export function buildInvoiceData(params: {
         ? 'ប្រចាំខែ (១ ខែ)'
         : 'Monthly (1 Month)'
       : isKm
-        ? 'ទិញម្តង (អចិន្ត្រៃយ៍)'
-        : 'One-Time Unlock';
+        ? 'កញ្ចប់ Credit / Tool'
+        : 'Credit / Tool Purchase';
 
   const validityLabel = expiresDate
     ? isKm
@@ -189,27 +390,55 @@ export function buildInvoiceData(params: {
         ? 'ឧបករណ៍ AI ពិសេស EDU'
         : 'EDU Premium AI Tool');
 
-  const paymentMethod = (purchase.payment_method || 'card').toUpperCase();
-  const paymentDisplay = purchase.card_last4
-    ? `${paymentMethod} (•••• ${purchase.card_last4})`
-    : paymentMethod;
+  const classifiedPayment = classifyInvoicePayment(
+    purchase.payment_method,
+    purchase.card_last4,
+    lang
+  );
+
+  const rawStatus = String(purchase.status || 'completed').toLowerCase();
+  const statusTone: 'paid' | 'pending' | 'failed' =
+    rawStatus === 'pending' ? 'pending' : rawStatus === 'failed' ? 'failed' : 'paid';
+  const statusLabel =
+    statusTone === 'pending'
+      ? isKm
+        ? 'កំពុងរង់ចាំ (PENDING)'
+        : 'PENDING'
+      : statusTone === 'failed'
+        ? isKm
+          ? 'បរាជ័យ (FAILED)'
+          : 'FAILED'
+        : classifiedPayment.kind === 'prepaid'
+          ? isKm
+            ? 'បានបង់ជាមុន (PREPAID)'
+            : 'PREPAID'
+          : isKm
+            ? 'បានទូទាត់រួច (PAID)'
+            : 'PAID';
 
   const currency = purchase.currency || 'USD';
   const formattedAmount = `$${Number(purchase.amount).toFixed(2)}`;
   const config = resolveInvoiceConfig(siteContent, lang, originUrl);
+  const purchaseNote =
+    typeof purchase.note === 'string' && purchase.note.trim() ? purchase.note.trim() : null;
 
   return {
     invoiceNo,
     issuedDate,
     expiresDate,
-    statusLabel: isKm ? 'បានទូទាត់រួច (PAID)' : 'PAID',
+    statusLabel,
+    statusTone,
     customerName: customerName || (isKm ? 'សមាជិក EDU' : 'EDU Member'),
     customerEmail: customerEmail || null,
-    paymentDisplay,
+    paymentKind: classifiedPayment.kind,
+    paymentBadgeLabel: classifiedPayment.badgeLabel,
+    paymentDisplay: classifiedPayment.display,
+    purchaseNote,
     serviceTitle,
     unlockedFeatures: buildUnlockedFeaturesList(purchase, lang),
     cycleLabel,
     validityLabel,
+    autoExpiryApplied,
     unitPriceFormatted: formattedAmount,
     subtotalFormatted: `${formattedAmount} ${currency}`,
     grandTotalFormatted: `${formattedAmount} ${currency}`,
@@ -343,13 +572,37 @@ export function buildInvoiceHtmlDocument(
             <span>${isKm ? 'សរុបរង (Subtotal)' : 'Subtotal'}</span>
             <strong>${escapeInvoiceHtml(data.subtotalFormatted)}</strong>
           </div>
-          <div class="status-pill">
+          <div class="status-pill" style="${
+            data.statusTone === 'pending'
+              ? 'background:#f59e0b;'
+              : data.statusTone === 'failed'
+                ? 'background:#e11d48;'
+                : 'background:#0ea5e9;'
+          }">
             <span>${escapeInvoiceHtml(data.statusLabel)}</span>
             <span>${escapeInvoiceHtml(data.unitPriceFormatted)}</span>
           </div>
           <div class="grand">
             <span>${isKm ? 'សរុបរួម (Grand Total)' : 'Grand Total'}</span>
             <span>${escapeInvoiceHtml(data.grandTotalFormatted)}</span>
+          </div>
+        </div>
+      </div>
+
+      ${data.purchaseNote ? `<div style="margin:0 32px 16px;padding:10px 14px;border-radius:8px;background:#f8fafc;border:1px solid #e2e8f0;font-size:12px;color:#334155;"><strong>${isKm ? 'កំណត់ចំណាំ៖ ' : 'Note: '}</strong>${escapeInvoiceHtml(data.purchaseNote)}</div>` : ''}
+
+      <div style="padding:4px 32px 22px;display:flex;justify-content:flex-end;">
+        <div style="min-width:210px;text-align:center;">
+          <div style="height:56px;display:flex;align-items:flex-end;justify-content:center;padding-bottom:4px;">
+            ${
+              sanitizeSignatureDataUrl(data.config.signatureDataUrl)
+                ? `<img src="${sanitizeSignatureDataUrl(data.config.signatureDataUrl)}" alt="Authorized Signature" style="max-height:52px;max-width:190px;object-fit:contain;" />`
+                : `<span style="font-size:11px;color:#94a3b8;font-style:italic;">${isKm ? '(មិនទាន់មានហត្ថលេខា)' : '(No signature set)'}</span>`
+            }
+          </div>
+          <div style="border-top:1.5px solid #334155;padding-top:6px;">
+            <div style="font-size:13px;font-weight:800;color:#1e3a5f;">${escapeInvoiceHtml(data.config.signerName)}</div>
+            <div style="font-size:11px;color:#64748b;margin-top:1px;">${escapeInvoiceHtml(data.config.signerRole)} · ${escapeInvoiceHtml(data.issuedDate)}</div>
           </div>
         </div>
       </div>

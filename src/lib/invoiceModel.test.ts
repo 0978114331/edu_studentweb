@@ -4,7 +4,9 @@ import {
   DEFAULT_INVOICE_ORIGIN,
   buildInvoiceData,
   buildInvoiceHtmlDocument,
+  classifyInvoicePayment,
   resolveInvoiceConfig,
+  sanitizeSignatureDataUrl,
 } from './invoiceModel';
 import type { Purchase, SiteContentRow } from './supabase';
 
@@ -67,7 +69,7 @@ test('buildInvoiceData computes itemized service details, features, validity, an
 
   assert.equal(data.invoiceNo, 'INV-2026-EDU101');
   assert.equal(data.customerName, 'Sokha Dara');
-  assert.equal(data.paymentDisplay, 'KHQR');
+  assert.equal(data.paymentDisplay, 'Prepaid · KHQR');
   assert.equal(data.grandTotalFormatted, '$19.99 USD');
   assert.ok(data.unlockedFeatures.length >= 3);
   assert.ok(data.validityLabel.includes('→'));
@@ -79,3 +81,92 @@ test('buildInvoiceData computes itemized service details, features, validity, an
   assert.ok(html.includes('https://edu.example.com'));
   assert.ok(html.includes('Grand Total'));
 });
+
+test('classifyInvoicePayment recognizes KHQR as prepaid, ABA Pay as direct, and chat/manual payments', () => {
+  const khqrEn = classifyInvoicePayment('khqr', null, 'en');
+  assert.equal(khqrEn.kind, 'prepaid');
+  assert.equal(khqrEn.display, 'Prepaid · KHQR');
+
+  const khqrKm = classifyInvoicePayment('KHQR', null, 'km');
+  assert.equal(khqrKm.kind, 'prepaid');
+  assert.ok(khqrKm.display.includes('បង់ជាមុន'));
+
+  const aba = classifyInvoicePayment('ABA Pay', null, 'en');
+  assert.equal(aba.kind, 'aba');
+  assert.equal(aba.display, 'ABA Pay (Direct)');
+
+  const manual = classifyInvoicePayment('Direct / Chat', null, 'en');
+  assert.equal(manual.kind, 'manual');
+  assert.equal(manual.badgeLabel, 'Direct / Chat');
+});
+
+test('sanitizeSignatureDataUrl allows PNG/WebP base64 only and rejects unsafe or oversized payloads', () => {
+  const validPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/jW0AAAAASUVORK5CYII=';
+  const validWebp = 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=';
+  assert.equal(sanitizeSignatureDataUrl(validPng), validPng);
+  assert.equal(sanitizeSignatureDataUrl(validWebp), validWebp);
+  assert.equal(sanitizeSignatureDataUrl('javascript:alert(1)'), null);
+  assert.equal(sanitizeSignatureDataUrl('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4='), null);
+  assert.equal(sanitizeSignatureDataUrl(`data:image/png;base64,${'A'.repeat(260_000)}`), null);
+});
+
+test('buildInvoiceData applies defaultCreditExpiryDays fallback and embeds escaped signature in HTML', () => {
+  const validPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/jW0AAAAASUVORK5CYII=';
+  const purchaseNoExpiry: Purchase = {
+    ...samplePurchase,
+    id: 'pur-no-exp',
+    billing_cycle: '1m',
+    plan_months: 1,
+    expires_at: null,
+    created_at: '2026-12-01T00:00:00.000Z',
+    payment_method: 'Direct / Chat',
+    note: 'Paid via Telegram <verified>',
+  };
+
+  const siteContent: Record<string, SiteContentRow> = {
+    'invoice.signatureDataUrl': {
+      id: 'sc-sig-1',
+      section: 'invoice',
+      key: 'signatureDataUrl',
+      value_en: validPng,
+      value_km: validPng,
+      updated_at: '2026-12-01T00:00:00.000Z',
+    },
+    'invoice.signerName': {
+      id: 'sc-sig-2',
+      section: 'invoice',
+      key: 'signerName',
+      value_en: 'Admin <EDU>',
+      value_km: 'Admin <EDU>',
+      updated_at: '2026-12-01T00:00:00.000Z',
+    },
+    'invoice.signerRole': {
+      id: 'sc-sig-3',
+      section: 'invoice',
+      key: 'signerRole',
+      value_en: 'Founder',
+      value_km: 'ស្ថាបនិក',
+      updated_at: '2026-12-01T00:00:00.000Z',
+    },
+  };
+
+  const data = buildInvoiceData({
+    purchase: purchaseNoExpiry,
+    siteContent,
+    lang: 'en',
+    customerName: 'Chanthy',
+    customerEmail: 'chanthy@edu.app',
+    defaultCreditExpiryDays: 45,
+  });
+
+  assert.equal(data.expiresDate, 'Jan 15, 2027');
+  assert.equal(data.config.signatureDataUrl, validPng);
+  assert.equal(data.config.signerName, 'Admin <EDU>');
+
+  const html = buildInvoiceHtmlDocument(data, null, 'en');
+  assert.ok(html.includes(validPng));
+  assert.ok(html.includes('Admin &lt;EDU&gt;'));
+  assert.ok(html.includes('Paid via Telegram &lt;verified&gt;'));
+  assert.ok(!html.includes('<verified>'));
+});
+

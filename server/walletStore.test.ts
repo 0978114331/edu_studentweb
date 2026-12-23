@@ -1347,5 +1347,103 @@ describe('walletStore', () => {
       assert.equal(consumedPro.credit, 4);
     }
   });
+
+  it('enforces Admin-configurable credit expiry days, expires unused credits automatically, and supports custom/none overrides', async () => {
+    const {
+      checkUserProCreditsForTool,
+      getCreditExpiryDays,
+      setAdminCreditExpiryDays,
+    } = await import('./walletStore.ts');
+
+    assert.equal(getCreditExpiryDays(), 30);
+
+    const bad = await setAdminCreditExpiryDays(-5);
+    assert.equal(bad.ok, false);
+    const badHuge = await setAdminCreditExpiryDays(9999);
+    assert.equal(badHuge.ok, false);
+
+    const set7 = await setAdminCreditExpiryDays(7);
+    assert.equal(set7.ok, true);
+    assert.equal(getCreditExpiryDays(), 7);
+
+    // Granted credits automatically receive a ~7 day expiry timestamp
+    const granted = await adminManageUserProAndCredits({
+      userId: 'user-exp-auto',
+      email: 'exp-auto@example.com',
+      creditMode: 'set',
+      creditAmount: 20,
+    });
+    assert.equal(granted.ok, true);
+    if (!granted.ok) return;
+    assert.ok(granted.user.creditExpiresAt);
+    const deltaDays = (Date.parse(granted.user.creditExpiresAt!) - Date.now()) / 86_400_000;
+    assert.ok(deltaDays > 6.5 && deltaDays < 7.5);
+
+    // Using credits before expiry works normally
+    const spentBeforeExpiry = await consumeProToolAtomically({
+      userId: 'user-exp-auto',
+      toolSlug: 'photo-studio',
+    });
+    assert.equal(spentBeforeExpiry.ok, true);
+    if (spentBeforeExpiry.ok) {
+      assert.equal(spentBeforeExpiry.credit, 19);
+    }
+
+    // Setting a past custom expiry causes unused credits to expire to 0 automatically
+    const pastIso = new Date(Date.now() - 86_400_000).toISOString();
+    const expiredSet = await adminManageUserProAndCredits({
+      userId: 'user-exp-past',
+      email: 'exp-past@example.com',
+      creditMode: 'set',
+      creditAmount: 50,
+      creditExpiryMode: 'custom',
+      creditExpiresAt: pastIso,
+    });
+    assert.equal(expiredSet.ok, true);
+
+    const expiredSummary = getWalletSummary({ userId: 'user-exp-past' });
+    assert.equal(expiredSummary.credit, 0);
+    assert.equal(expiredSummary.creditsExpired, true);
+    assert.equal(expiredSummary.expiredCreditAmount, 50);
+
+    const precheckExpired = await checkUserProCreditsForTool({
+      userId: 'user-exp-past',
+      toolSlug: 'photo-studio',
+    });
+    assert.equal(precheckExpired.ok, false);
+    if (!precheckExpired.ok) {
+      assert.equal(precheckExpired.code, 'INSUFFICIENT_CREDIT');
+    }
+
+    const consumeExpired = await consumeProToolAtomically({
+      userId: 'user-exp-past',
+      toolSlug: 'photo-studio',
+    });
+    assert.equal(consumeExpired.ok, false);
+    if (!consumeExpired.ok) {
+      assert.equal(consumeExpired.code, 'INSUFFICIENT_CREDIT');
+    }
+
+    // Admin can explicitly disable expiry for a specific user or globally (0 = never)
+    const noExpUser = await adminManageUserProAndCredits({
+      userId: 'user-exp-none',
+      email: 'exp-none@example.com',
+      creditMode: 'set',
+      creditAmount: 10,
+      creditExpiryMode: 'none',
+    });
+    assert.equal(noExpUser.ok, true);
+    if (noExpUser.ok) {
+      assert.equal(noExpUser.user.creditExpiresAt, null);
+    }
+
+    const setNever = await setAdminCreditExpiryDays(0);
+    assert.equal(setNever.ok, true);
+    assert.equal(getCreditExpiryDays(), 0);
+    const resetDefault = await setAdminCreditExpiryDays(30);
+    assert.equal(resetDefault.ok, true);
+    assert.equal(getCreditExpiryDays(), 30);
+  });
 });
+
 

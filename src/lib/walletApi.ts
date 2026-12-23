@@ -8,6 +8,9 @@ export interface WalletUser {
   balance: number;
   plan?: 'free' | 'pro';
   proExpiresAt?: string | null;
+  creditExpiresAt?: string | null;
+  creditsExpired?: boolean;
+  expiredCreditAmount?: number;
   language: 'km' | 'en';
   theme: 'dark' | 'light';
   notificationsEnabled: boolean;
@@ -93,6 +96,10 @@ export interface WalletSummaryResponse {
   user: WalletUser;
   balance: number;
   credit: number;
+  creditExpiresAt?: string | null;
+  creditsExpired?: boolean;
+  expiredCreditAmount?: number;
+  defaultCreditExpiryDays?: number;
   creditPerUsd: number;
   sandboxAvailable: boolean;
   totalTransactions: number;
@@ -233,11 +240,13 @@ function extractApiError(
 export async function fetchWalletTools(): Promise<{
   creditPerUsd: number;
   defaultCreditPerUsd?: number;
+  defaultCreditExpiryDays?: number;
   tools: ServerToolItem[];
 }> {
   const { res, data, parseError } = await safeFetchJson<{
     creditPerUsd: number;
     defaultCreditPerUsd?: number;
+    defaultCreditExpiryDays?: number;
     tools: ServerToolItem[];
   }>('/api/wallet/tools');
   if (!res.ok || !data) {
@@ -585,6 +594,8 @@ export interface AdminUserWalletItem {
   accountName: string;
   credit: number;
   balance: number;
+  creditExpiresAt?: string | null;
+  creditsExpired?: boolean;
   plan?: 'free' | 'pro';
   pro_expires_at?: string | null;
   pro_daily_limit?: number | null;
@@ -595,6 +606,7 @@ export interface AdminUserWalletItem {
 export interface AdminUserWalletsResponse {
   ok: true;
   creditPerUsd: number;
+  defaultCreditExpiryDays?: number;
   users: AdminUserWalletItem[];
 }
 
@@ -621,6 +633,8 @@ export interface AdminManageUserPayload {
   creditMode?: 'none' | 'add' | 'set';
   creditAmount?: number;
   preserveUsd?: boolean;
+  creditExpiresAt?: string | null;
+  creditExpiryMode?: 'default' | 'custom' | 'none' | 'keep';
   plan?: 'free' | 'pro';
   proDuration?: 'none' | '1m' | '1y' | 'permanent' | 'clear' | 'custom';
   proExpiresAt?: string | null;
@@ -676,6 +690,32 @@ export async function updateAdminCreditRate(
   );
   if (!res.ok || !data) {
     throw new Error(extractApiError(data, parseError, 'Failed to update credit exchange rate'));
+  }
+  return data;
+}
+
+export interface AdminCreditExpiryResponse {
+  ok: true;
+  defaultCreditExpiryDays: number;
+  systemDefaultCreditExpiryDays: number;
+}
+
+export async function updateAdminCreditExpiry(
+  auth: AuthHeadersInput,
+  defaultCreditExpiryDays: number | null
+): Promise<AdminCreditExpiryResponse> {
+  const { res, data, parseError } = await safeFetchJson<AdminCreditExpiryResponse>(
+    '/api/admin/wallet/expiry',
+    {
+      method: 'POST',
+      headers: buildHeaders(auth),
+      body: JSON.stringify(
+        defaultCreditExpiryDays === null ? { reset: true } : { defaultCreditExpiryDays }
+      ),
+    }
+  );
+  if (!res.ok || !data) {
+    throw new Error(extractApiError(data, parseError, 'Failed to update credit expiry policy'));
   }
   return data;
 }

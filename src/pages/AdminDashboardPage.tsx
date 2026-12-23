@@ -68,9 +68,17 @@ import AdminAiNetworkGraph from '@/components/AdminAiNetworkGraph';
 import AdminPaymentsAuditPanel, { AdminPaymentAlertsBell } from '@/components/AdminPaymentsAuditPanel';
 import AdminPricingPlansEditor from '@/components/AdminPricingPlansEditor';
 import InvoiceModal from '@/components/InvoiceModal';
+import AdminSignaturePad from '@/components/AdminSignaturePad';
+import AdminInvoiceEditModal from '@/components/AdminInvoiceEditModal';
 import StudioTemplatesManagerCard from '@/components/StudioTemplatesManagerCard';
 import AdminTelegramBotManager from '@/components/AdminTelegramBotManager';
-import { resolveInvoiceConfig } from '@/lib/invoiceModel';
+import {
+  applyInvoicePurchaseOverride,
+  classifyInvoicePayment,
+  loadLocalInvoiceOverrides,
+  resolveInvoiceConfig,
+  sanitizeSignatureDataUrl,
+} from '@/lib/invoiceModel';
 import {
   DEFAULT_HOME_TOOL_SLUGS,
   findMissingCatalogTools,
@@ -106,6 +114,7 @@ import { DEFAULT_CREDITS_PER_USD } from '@/lib/pricingConfig';
 import {
   adminManageUserProAndCredits,
   fetchAdminUserWallets,
+  updateAdminCreditExpiry,
   updateAdminCreditRate,
   type AdminManageUserResponse,
   type AdminUserWalletItem,
@@ -240,6 +249,10 @@ export default function AdminDashboardPage() {
   );
   const [adminRateSaving, setAdminRateSaving] = useState(false);
   const [adminRateNotice, setAdminRateNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [creditExpiryDays, setCreditExpiryDays] = useState<number>(30);
+  const [adminExpiryInput, setAdminExpiryInput] = useState<string>('30');
+  const [adminExpirySaving, setAdminExpirySaving] = useState(false);
+  const [adminExpiryNotice, setAdminExpiryNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Analytics rollover, hover tooltips, and invoices
   const currentMonthKey = getMonthKey();
@@ -248,6 +261,7 @@ export default function AdminDashboardPage() {
   const [hoveredDayKey, setHoveredDayKey] = useState<string | null>(null);
   const [hoveredToolId, setHoveredToolId] = useState<string | null>(null);
   const [invoicePurchase, setInvoicePurchase] = useState<Purchase | null>(null);
+  const [editingInvoicePurchase, setEditingInvoicePurchase] = useState<Purchase | null>(null);
 
   // Content management
   const { content, refresh: refreshContent } = useSiteContent();
@@ -451,6 +465,10 @@ export default function AdminDashboardPage() {
         setWalletRate(res.creditPerUsd);
         setAdminRateInput(String(res.creditPerUsd));
       }
+      if (typeof res.defaultCreditExpiryDays === 'number' && res.defaultCreditExpiryDays >= 0) {
+        setCreditExpiryDays(res.defaultCreditExpiryDays);
+        setAdminExpiryInput(String(res.defaultCreditExpiryDays));
+      }
       const nextMap: Record<string, AdminUserWalletItem> = {};
       for (const item of res.users) {
         nextMap[item.userId] = item;
@@ -458,6 +476,42 @@ export default function AdminDashboardPage() {
       setUserWallets(nextMap);
     } catch {
       // Wallet endpoint unavailable in purely static mode
+    }
+  }
+
+  async function handleSaveAdminCreditExpiry(targetDays: number | null) {
+    setAdminExpirySaving(true);
+    setAdminExpiryNotice(null);
+    try {
+      const res = await updateAdminCreditExpiry(
+        {
+          accessToken: session?.access_token,
+          userEmail: profile?.email,
+          userName: profile?.full_name,
+          adminCode: verifiedAdminCode,
+        },
+        targetDays
+      );
+      setCreditExpiryDays(res.defaultCreditExpiryDays);
+      setAdminExpiryInput(String(res.defaultCreditExpiryDays));
+      setAdminExpiryNotice({
+        ok: true,
+        text:
+          res.defaultCreditExpiryDays === 0
+            ? lang === 'km'
+              ? 'បានកំណត់៖ Credit មិនផុតកំណត់ទេ (0 ថ្ងៃ)។'
+              : 'Updated: Credits never expire (0 days).'
+            : lang === 'km'
+              ? `បានកំណត់សុពលភាព Credit ថ្មី៖ ${res.defaultCreditExpiryDays} ថ្ងៃ (ផុតកំណត់ស្វ័យប្រវត្តិទោះសល់ Credit)`
+              : `Default credit validity updated to ${res.defaultCreditExpiryDays} days (auto-expires unused credits).`,
+      });
+    } catch (err) {
+      setAdminExpiryNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Unable to update credit expiry policy.',
+      });
+    } finally {
+      setAdminExpirySaving(false);
     }
   }
 
@@ -1736,6 +1790,7 @@ export default function AdminDashboardPage() {
                     purchases={overviewPurchases.slice(0, 10)}
                     tools={tools}
                     onViewInvoice={(p) => setInvoicePurchase(p)}
+                    onEditInvoice={(p) => setEditingInvoicePurchase(p)}
                   />
                 </div>
                 <div className="card p-6">
@@ -2920,6 +2975,95 @@ export default function AdminDashboardPage() {
                   )}
                 </div>
 
+                {/* Admin-Configurable Default Credit Expiry Rule */}
+                <div
+                  data-testid="admin-credit-expiry-card"
+                  className="card p-4 mb-4 border-sky-500/20 space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="grid place-items-center w-7 h-7 rounded-lg bg-sky-500/15 text-sky-600 dark:text-sky-300 shrink-0">
+                          <Calendar className="w-4 h-4" />
+                        </span>
+                        <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                          {lang === 'km'
+                            ? 'កំណត់ថ្ងៃផុតកំណត់ Credit (សុពលភាពស្វ័យប្រវត្តិ)'
+                            : 'Credit Validity & Auto-Expiry Policy'}
+                        </h3>
+                      </div>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                        {lang === 'km'
+                          ? `បច្ចុប្បន្ន៖ ${creditExpiryDays === 0 ? 'គ្មានកំណត់ (0 ថ្ងៃ)' : `${creditExpiryDays} ថ្ងៃ`} · ទោះសល់ Credit ច្រើនក៏ផុតកំណត់តាមកាលបរិច្ឆេទដែរ។ ប្រើអស់មុនគឺអស់។`
+                          : `Active: ${creditExpiryDays === 0 ? 'Never expires' : `${creditExpiryDays} days`} · Unused credits expire automatically on the expiry date; faster usage runs out normally.`}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {[7, 30, 60, 90, 365, 0].map((d) => {
+                        const isSelected = creditExpiryDays === d;
+                        return (
+                          <button
+                            key={d}
+                            type="button"
+                            disabled={adminExpirySaving}
+                            onClick={() => void handleSaveAdminCreditExpiry(d)}
+                            className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold border transition tabular-nums ${
+                              isSelected
+                                ? 'bg-sky-500 text-white border-sky-500 shadow-xs'
+                                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-sky-400'
+                            }`}
+                          >
+                            {d === 0
+                              ? lang === 'km' ? 'មិនផុតកំណត់' : 'Never'
+                              : lang === 'km' ? `${d} ថ្ងៃ` : `${d}d`}
+                          </button>
+                        );
+                      })}
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          min="0"
+                          max="3650"
+                          step="1"
+                          aria-label={lang === 'km' ? 'ចំនួនថ្ងៃផុតកំណត់ Credit' : 'Credit expiry days'}
+                          value={adminExpiryInput}
+                          onChange={(e) => setAdminExpiryInput(e.target.value)}
+                          className="input !w-20 !py-1.5 text-xs font-bold tabular-nums text-center"
+                        />
+                        <button
+                          type="button"
+                          disabled={adminExpirySaving}
+                          onClick={() =>
+                            void handleSaveAdminCreditExpiry(
+                              Math.max(0, Math.min(3650, Math.floor(Number(adminExpiryInput) || 0)))
+                            )
+                          }
+                          className="btn-primary !py-1.5 !px-3 text-xs"
+                        >
+                          {adminExpirySaving ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Save className="w-3.5 h-3.5" />
+                          )}
+                          {lang === 'km' ? 'រក្សាទុក' : 'Save'}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                  {adminExpiryNotice && (
+                    <div
+                      className={`text-xs font-semibold rounded-xl px-3 py-2 ${
+                        adminExpiryNotice.ok
+                          ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20'
+                          : 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20'
+                      }`}
+                    >
+                      {adminExpiryNotice.text}
+                    </div>
+                  )}
+                </div>
+
                 {/* Quick Pro & Credit Management by Email */}
                 <form
                   onSubmit={handleQuickEmailManage}
@@ -3588,6 +3732,27 @@ export default function AdminDashboardPage() {
                         value_km: vals.terms.trim(),
                         updated_at: nowIso,
                       },
+                      {
+                        section: 'invoice',
+                        key: 'signerName',
+                        value_en: vals.signerName.trim(),
+                        value_km: vals.signerName.trim(),
+                        updated_at: nowIso,
+                      },
+                      {
+                        section: 'invoice',
+                        key: 'signerRole',
+                        value_en: vals.signerRole.trim(),
+                        value_km: vals.signerRole.trim(),
+                        updated_at: nowIso,
+                      },
+                      {
+                        section: 'invoice',
+                        key: 'signatureDataUrl',
+                        value_en: sanitizeSignatureDataUrl(vals.signatureDataUrl) ?? '',
+                        value_km: sanitizeSignatureDataUrl(vals.signatureDataUrl) ?? '',
+                        updated_at: nowIso,
+                      },
                     ];
                     const { error } = await supabase
                       .from('site_content')
@@ -3603,6 +3768,7 @@ export default function AdminDashboardPage() {
                     if (purchases.length > 0) {
                       setInvoicePurchase(purchases[0]);
                     } else {
+                      const days = creditExpiryDays > 0 ? creditExpiryDays : 30;
                       setInvoicePurchase({
                         id: 'preview-inv-1',
                         user_id: session?.user?.id ?? 'preview-user',
@@ -3613,10 +3779,10 @@ export default function AdminDashboardPage() {
                         payment_method: 'khqr',
                         card_last4: null,
                         status: 'completed',
-                        billing_cycle: '1y',
-                        plan_months: 12,
+                        billing_cycle: '1m',
+                        plan_months: 1,
                         invoice_number: `INV-${new Date().getFullYear()}-SAMPLE`,
-                        expires_at: new Date(Date.now() + 365 * 86400 * 1000).toISOString(),
+                        expires_at: new Date(Date.now() + days * 86400 * 1000).toISOString(),
                         created_at: new Date().toISOString(),
                       });
                     }
@@ -3630,6 +3796,7 @@ export default function AdminDashboardPage() {
                       purchases={purchases}
                       tools={tools}
                       onViewInvoice={(p) => setInvoicePurchase(p)}
+                      onEditInvoice={(p) => setEditingInvoicePurchase(p)}
                     />
                   </div>
                 </div>
@@ -4348,9 +4515,23 @@ export default function AdminDashboardPage() {
             customerName={matchedUser?.full_name}
             customerEmail={matchedUser?.email}
             itemName={matchedTool ? translateTool(matchedTool, lang).name : undefined}
+            defaultCreditExpiryDays={creditExpiryDays}
           />
         );
       })()}
+
+      {editingInvoicePurchase && (
+        <AdminInvoiceEditModal
+          purchase={editingInvoicePurchase}
+          defaultCreditExpiryDays={creditExpiryDays}
+          lang={lang}
+          onClose={() => setEditingInvoicePurchase(null)}
+          onSaved={(updated) => {
+            setPurchases((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+            setEditingInvoicePurchase(null);
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -4399,6 +4580,9 @@ function InvoiceSettingsCard({
     bankInfo: string;
     supportContact: string;
     terms: string;
+    signerName: string;
+    signerRole: string;
+    signatureDataUrl: string | null;
   }) => Promise<string | null>;
   onPreviewInvoice: () => void;
 }) {
@@ -4410,6 +4594,9 @@ function InvoiceSettingsCard({
   const [bankInfo, setBankInfo] = useState(resolved.bankInfo);
   const [supportContact, setSupportContact] = useState(resolved.supportContact);
   const [terms, setTerms] = useState(resolved.terms);
+  const [signerName, setSignerName] = useState(resolved.signerName);
+  const [signerRole, setSignerRole] = useState(resolved.signerRole);
+  const [signatureDataUrl, setSignatureDataUrl] = useState<string | null>(resolved.signatureDataUrl);
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -4419,13 +4606,24 @@ function InvoiceSettingsCard({
     setBankInfo(next.bankInfo);
     setSupportContact(next.supportContact);
     setTerms(next.terms);
+    setSignerName(next.signerName);
+    setSignerRole(next.signerRole);
+    setSignatureDataUrl(next.signatureDataUrl);
   }, [content, lang, originUrl]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setSaving(true);
     setStatusMsg(null);
-    const err = await onSaveConfig({ qrUrl, bankInfo, supportContact, terms });
+    const err = await onSaveConfig({
+      qrUrl,
+      bankInfo,
+      supportContact,
+      terms,
+      signerName,
+      signerRole,
+      signatureDataUrl,
+    });
     setSaving(false);
     if (err) {
       setStatusMsg({ ok: false, text: err });
@@ -4433,8 +4631,8 @@ function InvoiceSettingsCard({
       setStatusMsg({
         ok: true,
         text: isKm
-          ? 'បានរក្សាទុកតំណ QR និងព័ត៌មានវិក្កយបត្ររួចរាល់!'
-          : 'Invoice QR link & footer settings saved!',
+          ? 'បានរក្សាទុកតំណ QR ហត្ថលេខា និងព័ត៌មានវិក្កយបត្ររួចរាល់!'
+          : 'Invoice QR link, signature & footer settings saved!',
       });
       setTimeout(() => setStatusMsg(null), 4000);
     }
@@ -4450,13 +4648,13 @@ function InvoiceSettingsCard({
           <div>
             <h3 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white">
               {isKm
-                ? 'កំណត់តំណភ្ជាប់ QR វិក្កយបត្រ និងព័ត៌មានបាតទំព័រ'
-                : 'Digital Invoice QR Link & Footer Settings'}
+                ? 'កំណត់តំណភ្ជាប់ QR ហត្ថលេខា និងវិក្កយបត្រឌីជីថល'
+                : 'Digital Invoice QR Link, Signature & Footer'}
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               {isKm
-                ? 'QR Code នៅលើវិក្កយបត្រទាំងអស់នឹងបើកតំណភ្ជាប់ខាងក្រោមនៅពេលអតិថិជនស្កេន។'
-                : 'Every invoice QR code links directly to this web URL when scanned.'}
+                ? 'QR Code ហត្ថលេខា និងឈ្មោះអ្នកចុះហត្ថលេខានឹងដាក់ចូលវិក្កយបត្រទាំងអស់ដោយស្វ័យប្រវត្តិ។'
+                : 'QR link, drawn signature, and signer name appear automatically on every invoice.'}
             </p>
           </div>
         </div>
@@ -4472,7 +4670,7 @@ function InvoiceSettingsCard({
         </button>
       </div>
 
-      <form onSubmit={handleSubmit} className="space-y-3">
+      <form onSubmit={handleSubmit} className="space-y-4">
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           <div>
             <label
@@ -4539,6 +4737,48 @@ function InvoiceSettingsCard({
               className="input text-xs sm:text-sm"
             />
           </div>
+
+          <div>
+            <label
+              htmlFor="invoice-signer-name-input"
+              className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1"
+            >
+              {isKm ? 'ឈ្មោះអ្នកចុះហត្ថលេខា' : 'Signer Name'}
+            </label>
+            <input
+              id="invoice-signer-name-input"
+              type="text"
+              value={signerName}
+              onChange={(e) => setSignerName(e.target.value)}
+              placeholder={isKm ? 'ឧ. អ្នកគ្រប់គ្រង EDU Platform' : 'e.g. EDU Platform Admin'}
+              className="input text-xs sm:text-sm"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="invoice-signer-role-input"
+              className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1"
+            >
+              {isKm ? 'តួនាទីអ្នកចុះហត្ថលេខា' : 'Signer Title / Role'}
+            </label>
+            <input
+              id="invoice-signer-role-input"
+              type="text"
+              value={signerRole}
+              onChange={(e) => setSignerRole(e.target.value)}
+              placeholder={isKm ? 'ឧ. ហត្ថលេខាអនុញ្ញាត' : 'e.g. Authorized Signature'}
+              className="input text-xs sm:text-sm"
+            />
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-900/40 p-3.5 sm:p-4">
+          <AdminSignaturePad
+            value={signatureDataUrl}
+            onChange={setSignatureDataUrl}
+            lang={lang}
+          />
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
@@ -4558,7 +4798,7 @@ function InvoiceSettingsCard({
 
           <button type="submit" disabled={saving} className="btn-primary !py-2 !px-4 text-xs">
             {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-            {isKm ? 'រក្សាទុកការកំណត់ QR' : 'Save QR & Invoice Info'}
+            {isKm ? 'រក្សាទុកការកំណត់ & ហត្ថលេខា' : 'Save Invoice & Signature'}
           </button>
         </div>
       </form>
@@ -4570,12 +4810,15 @@ function PurchaseTable({
   purchases,
   tools,
   onViewInvoice,
+  onEditInvoice,
 }: {
   purchases: Purchase[];
   tools: AITool[];
   onViewInvoice: (p: Purchase) => void;
+  onEditInvoice?: (p: Purchase) => void;
 }) {
   const { t, lang } = useLang();
+  const overrides = loadLocalInvoiceOverrides();
   if (purchases.length === 0) {
     return <div className="p-6 text-center text-sm text-slate-500">{t('admin.purchases')}</div>;
   }
@@ -4595,7 +4838,9 @@ function PurchaseTable({
           </tr>
         </thead>
         <tbody>
-          {purchases.map((p) => {
+          {purchases.map((rawP) => {
+            const p = applyInvoicePurchaseOverride(rawP, overrides[rawP.id]);
+            const payMeta = classifyInvoicePayment(p.payment_method, p.card_last4, lang);
             const matchedTool = p.item_type === 'tool' ? tools.find((tl) => tl.id === p.item_id) : undefined;
             const cycleTag =
               p.billing_cycle === '1y' || p.plan_months === 12
@@ -4621,17 +4866,43 @@ function PurchaseTable({
                   )}
                 </td>
                 <td className="p-3 font-semibold tabular-nums">${Number(p.amount).toFixed(2)}</td>
-                <td className="p-3 text-slate-500">{p.payment_method} {p.card_last4 ? `****${p.card_last4}` : ''}</td>
+                <td className="p-3">
+                  <span
+                    className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                      payMeta.kind === 'prepaid'
+                        ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                        : payMeta.kind === 'aba'
+                          ? 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
+                          : payMeta.kind === 'manual'
+                            ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                            : 'bg-slate-200/70 text-slate-700 dark:bg-slate-700/60 dark:text-slate-200'
+                    }`}
+                  >
+                    {payMeta.display}
+                  </span>
+                </td>
                 <td className="p-3 text-slate-500 tabular-nums">{new Date(p.created_at).toLocaleDateString()}</td>
                 <td className="p-3">
-                  <button
-                    type="button"
-                    onClick={() => onViewInvoice(p)}
-                    className="btn-outline !py-1.5 !px-2.5 text-xs whitespace-nowrap"
-                  >
-                    <Receipt className="w-3.5 h-3.5 text-brand-500" />
-                    {lang === 'km' ? 'វិក្កយបត្រ' : 'Invoice'}
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onViewInvoice(p)}
+                      className="btn-outline !py-1.5 !px-2.5 text-xs whitespace-nowrap"
+                    >
+                      <Receipt className="w-3.5 h-3.5 text-brand-500" />
+                      {lang === 'km' ? 'វិក្កយបត្រ' : 'Invoice'}
+                    </button>
+                    {onEditInvoice && (
+                      <button
+                        type="button"
+                        onClick={() => onEditInvoice(p)}
+                        className="btn-outline !py-1.5 !px-2 text-xs whitespace-nowrap"
+                        title={lang === 'km' ? 'កែប្រែវិក្កយបត្រ' : 'Edit Invoice'}
+                      >
+                        <Pencil className="w-3.5 h-3.5 text-amber-500" />
+                      </button>
+                    )}
+                  </div>
                 </td>
               </tr>
             );
@@ -4641,7 +4912,9 @@ function PurchaseTable({
 
       {/* Mobile Compact Purchases List */}
       <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
-        {purchases.map((p) => {
+        {purchases.map((rawP) => {
+          const p = applyInvoicePurchaseOverride(rawP, overrides[rawP.id]);
+          const payMeta = classifyInvoicePayment(p.payment_method, p.card_last4, lang);
           const matchedTool = p.item_type === 'tool' ? tools.find((tl) => tl.id === p.item_id) : undefined;
           const cycleTag =
             p.billing_cycle === '1y' || p.plan_months === 12
@@ -4663,18 +4936,30 @@ function PurchaseTable({
               <div className="min-w-0">
                 <div className="font-semibold text-sm truncate">{toolName}</div>
                 <div className="text-xs text-slate-500 tabular-nums mt-0.5">
-                  ${Number(p.amount).toFixed(2)} · {p.payment_method || 'card'} ·{' '}
+                  ${Number(p.amount).toFixed(2)} · {payMeta.badgeLabel} ·{' '}
                   {new Date(p.created_at).toLocaleDateString()}
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => onViewInvoice(p)}
-                className="btn-outline !py-1.5 !px-2.5 text-xs whitespace-nowrap shrink-0"
-              >
-                <Receipt className="w-3.5 h-3.5 text-brand-500" />
-                {lang === 'km' ? 'វិក្កយបត្រ' : 'Invoice'}
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onViewInvoice(p)}
+                  className="btn-outline !py-1.5 !px-2.5 text-xs whitespace-nowrap"
+                >
+                  <Receipt className="w-3.5 h-3.5 text-brand-500" />
+                  {lang === 'km' ? 'វិក្កយបត្រ' : 'Invoice'}
+                </button>
+                {onEditInvoice && (
+                  <button
+                    type="button"
+                    onClick={() => onEditInvoice(p)}
+                    className="btn-outline !py-1.5 !px-2 text-xs"
+                    aria-label={lang === 'km' ? 'កែប្រែវិក្កយបត្រ' : 'Edit Invoice'}
+                  >
+                    <Pencil className="w-3.5 h-3.5 text-amber-500" />
+                  </button>
+                )}
+              </div>
             </div>
           );
         })}
@@ -5605,6 +5890,9 @@ function EditUserModal({
   const [creditAction, setCreditAction] = useState<'none' | 'add' | 'deduct' | 'set'>('none');
   const [creditValue, setCreditValue] = useState('20');
   const [preserveUsd, setPreserveUsd] = useState(false);
+  const [creditExpiresDate, setCreditExpiresDate] = useState(
+    wallet?.creditExpiresAt ? wallet.creditExpiresAt.slice(0, 10) : ''
+  );
   const initialLimit =
     user.plan === 'pro' && typeof user.pro_daily_limit === 'number' && user.pro_daily_limit >= 0
       ? user.pro_daily_limit
@@ -5683,6 +5971,8 @@ function EditUserModal({
         creditMode: serverCreditMode,
         creditAmount: serverCreditAmount,
         preserveUsd,
+        creditExpiryMode: creditExpiresDate.trim() ? 'custom' : creditAction !== 'none' ? 'default' : 'keep',
+        creditExpiresAt: creditExpiresDate.trim() || undefined,
         plan,
         proDuration:
           plan === 'free'
@@ -5855,6 +6145,21 @@ function EditUserModal({
               value={dailyLimit}
               onChange={(e) => setDailyLimit(e.target.value)}
               placeholder={lang === 'km' ? '0 = បិទ ឬទំនេរ = តាមទូទៅ' : '0 = block, empty = default'}
+              className="input"
+            />
+          </Field>
+          <Field
+            label={
+              lang === 'km'
+                ? 'ថ្ងៃផុតកំណត់ Credit (ទំនេរ = តាមលំនាំដើម)'
+                : 'Credit Expiry Date (empty = Default)'
+            }
+          >
+            <input
+              type="date"
+              data-testid="edit-user-credit-expiry"
+              value={creditExpiresDate}
+              onChange={(e) => setCreditExpiresDate(e.target.value)}
               className="input"
             />
           </Field>

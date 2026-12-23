@@ -69,6 +69,11 @@ import EverydayToolDialog, {
   type EverydayToolId,
 } from '@/components/everyday-tools/EverydayToolDialog';
 import InvoiceModal from '@/components/InvoiceModal';
+import {
+  applyInvoicePurchaseOverride,
+  classifyInvoicePayment,
+  loadLocalInvoiceOverrides,
+} from '@/lib/invoiceModel';
 import KhqrPaymentModal from '@/components/KhqrPaymentModal';
 import BankReceivingCard from '@/components/BankReceivingCard';
 import UserAvatar from '@/components/UserAvatar';
@@ -115,7 +120,7 @@ const PAYMENT_METHOD_CARDS: ReadonlyArray<{
     logoSrc: '/assets/aistudio/image_2dbcb038.png',
   },
 ];
-const PAGE_SIZE = 10;
+const PAGE_SIZE = 50;
 
 function formatUsd(value: number | null | undefined): string {
   const safe = typeof value === 'number' && Number.isFinite(value) ? value : Number(value) || 0;
@@ -409,6 +414,11 @@ export default function DashboardPage() {
   const [creditPerUsd, setCreditPerUsd] = useState(20);
   const [walletPlan, setWalletPlan] = useState<'free' | 'pro' | null>(null);
   const [walletProExpiresAt, setWalletProExpiresAt] = useState<string | null>(null);
+  const [creditExpiresAt, setCreditExpiresAt] = useState<string | null>(null);
+  const [creditsExpired, setCreditsExpired] = useState(false);
+  const [expiredCreditAmount, setExpiredCreditAmount] = useState(0);
+  const [defaultCreditExpiryDays, setDefaultCreditExpiryDays] = useState(30);
+  const [invoiceOverridesVersion, setInvoiceOverridesVersion] = useState(0);
   const [sandboxAvailable, setSandboxAvailable] = useState(false);
   const [notificationsEnabled, setNotificationsEnabled] = useState(true);
   const [transactions, setTransactions] = useState<WalletTransaction[]>([]);
@@ -473,6 +483,12 @@ export default function DashboardPage() {
           data.user?.plan === 'pro' || data.user?.plan === 'free' ? data.user.plan : null
         );
         setWalletProExpiresAt(data.user?.proExpiresAt ?? null);
+        setCreditExpiresAt(data.creditExpiresAt ?? data.user?.creditExpiresAt ?? null);
+        setCreditsExpired(Boolean(data.creditsExpired ?? data.user?.creditsExpired));
+        setExpiredCreditAmount(Number(data.expiredCreditAmount ?? data.user?.expiredCreditAmount ?? 0) || 0);
+        if (typeof data.defaultCreditExpiryDays === 'number' && Number.isFinite(data.defaultCreditExpiryDays)) {
+          setDefaultCreditExpiryDays(Math.max(0, Math.round(data.defaultCreditExpiryDays)));
+        }
         setSandboxAvailable(Boolean(data.sandboxAvailable));
         setTransactions(Array.isArray(data.transactions) ? data.transactions : []);
         setTotalTransactions(Number(data.totalTransactions ?? 0) || 0);
@@ -530,18 +546,24 @@ export default function DashboardPage() {
           if (!active) return;
           setServerTools(res.tools);
           if (res.creditPerUsd) setCreditPerUsd(res.creditPerUsd);
+          if (typeof res.defaultCreditExpiryDays === 'number' && Number.isFinite(res.defaultCreditExpiryDays)) {
+            setDefaultCreditExpiryDays(Math.max(0, Math.round(res.defaultCreditExpiryDays)));
+          }
         })
         .catch(() => {
           // Catalog stays empty gracefully
         });
     };
     loadServerTools();
+    const handleInvoiceOverridesUpdated = () => setInvoiceOverridesVersion((v) => v + 1);
     window.addEventListener('edu-tool-settings-updated', loadServerTools);
     window.addEventListener('edu-site-content-updated', loadServerTools);
+    window.addEventListener('edu-invoice-overrides-updated', handleInvoiceOverridesUpdated);
     return () => {
       active = false;
       window.removeEventListener('edu-tool-settings-updated', loadServerTools);
       window.removeEventListener('edu-site-content-updated', loadServerTools);
+      window.removeEventListener('edu-invoice-overrides-updated', handleInvoiceOverridesUpdated);
     };
   }, []);
 
@@ -1536,6 +1558,99 @@ export default function DashboardPage() {
                   </span>
                 </div>
 
+                {/* Credit Expiry Policy Note */}
+                {(() => {
+                  const expMs = creditExpiresAt ? Date.parse(creditExpiresAt) : NaN;
+                  const hasValidExp = Number.isFinite(expMs);
+                  const formattedExpDate = hasValidExp ? new Date(expMs).toISOString().slice(0, 10) : null;
+                  const daysLeft = hasValidExp ? Math.max(0, Math.ceil((expMs - Date.now()) / 86_400_000)) : null;
+
+                  if (creditsExpired) {
+                    return (
+                      <div
+                        data-testid="credit-expiry-note"
+                        className="flex items-start gap-2.5 rounded-xl border border-rose-200/90 bg-rose-50/80 px-4 py-3 text-xs text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200"
+                      >
+                        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-500 dark:text-rose-400" />
+                        <div className="space-y-0.5">
+                          <p className="font-semibold">
+                            {isKm
+                              ? `Credit ដែលនៅសល់បានផុតកំណត់${formattedExpDate ? ` ថ្ងៃ ${formattedExpDate}` : ''}${expiredCreditAmount > 0 ? ` (${expiredCreditAmount.toLocaleString('en-US')} CR)` : ''}`
+                              : `Unused credits expired${formattedExpDate ? ` on ${formattedExpDate}` : ''}${expiredCreditAmount > 0 ? ` (${expiredCreditAmount.toLocaleString('en-US')} CR)` : ''}`}
+                          </p>
+                          <p className="text-[11px] opacity-90">
+                            {isKm
+                              ? 'សូមបញ្ចូល Credit បន្ថែមដើម្បីបន្តប្រើប្រាស់ Tool Pro។ Credit ថ្មីនឹងមានសុពលភាពតាមកំណត់របស់ Admin។'
+                              : 'Top up credits to continue using Pro tools. Newly added credits follow the Admin validity period.'}
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  if (hasValidExp && formattedExpDate && daysLeft !== null) {
+                    const expiringSoon = daysLeft <= 7;
+                    return (
+                      <div
+                        data-testid="credit-expiry-note"
+                        className={`flex items-start gap-2.5 rounded-xl border px-4 py-3 text-xs ${
+                          expiringSoon
+                            ? 'border-amber-200/90 bg-amber-50/80 text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200'
+                            : 'border-slate-200/80 bg-slate-50/80 text-slate-700 dark:border-white/[0.08] dark:bg-[#1E1E1E] dark:text-zinc-300'
+                        }`}
+                      >
+                        <Clock
+                          className={`mt-0.5 h-4 w-4 shrink-0 ${
+                            expiringSoon ? 'text-amber-500 dark:text-amber-400' : 'text-slate-400 dark:text-zinc-400'
+                          }`}
+                        />
+                        <div className="space-y-0.5">
+                          <p className="font-semibold">
+                            {isKm
+                              ? `សុពលភាព Credit៖ ផុតកំណត់ថ្ងៃ ${formattedExpDate} (នៅសល់ ${daysLeft} ថ្ងៃ)`
+                              : `Credit validity: expires ${formattedExpDate} (${daysLeft} ${daysLeft === 1 ? 'day' : 'days'} left)`}
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                            {isKm
+                              ? 'ចំណាំ៖ ទោះនៅសល់ Credit ក៏ដោយ វានឹងផុតកំណត់ដោយស្វ័យប្រវត្តិតាមកាលបរិច្ឆេទខាងលើ។ បើប្រើអស់មុនថ្ងៃផុតកំណត់ គឺអស់តាមការប្រើប្រាស់ជាក់ស្ដែង។'
+                              : 'Note: Remaining unused credits expire automatically on the date above. If you use them faster, they run out normally before expiry.'}
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  if (defaultCreditExpiryDays === 0) {
+                    return (
+                      <div
+                        data-testid="credit-expiry-note"
+                        className="flex items-center gap-2 rounded-xl border border-slate-200/80 bg-slate-50/70 px-4 py-2.5 text-[11px] text-slate-600 dark:border-white/[0.08] dark:bg-[#1E1E1E] dark:text-zinc-400"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                        <span>
+                          {isKm
+                            ? 'ចំណាំ៖ Credit របស់អ្នកមិនមានថ្ងៃផុតកំណត់ទេ (ប្រើបានរហូតដល់អស់)។'
+                            : 'Note: Your credits do not expire (valid until fully used).'}
+                        </span>
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div
+                      data-testid="credit-expiry-note"
+                      className="flex items-start gap-2.5 rounded-xl border border-slate-200/80 bg-slate-50/70 px-4 py-2.5 text-[11px] text-slate-600 dark:border-white/[0.08] dark:bg-[#1E1E1E] dark:text-zinc-400"
+                    >
+                      <Clock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400 dark:text-zinc-500" />
+                      <span>
+                        {isKm
+                          ? `ចំណាំ៖ Credit មានសុពលភាព ${defaultCreditExpiryDays} ថ្ងៃតាមការកំណត់របស់ Admin។ ទោះនៅសល់ក៏ផុតកំណត់ពេលដល់ថ្ងៃកំណត់ ឬអស់មុនបើប្រើប្រាស់អស់។`
+                          : `Note: Credits remain valid for ${defaultCreditExpiryDays} days as set by Admin. Unused balance expires on the due date, or sooner if fully used.`}
+                      </span>
+                    </div>
+                  );
+                })()}
+
                 {/* Focused Action Buttons (View Plan & Analysis, avoiding redundant Navbar duplicates) */}
                 <div className="flex flex-wrap items-center gap-2.5">
                   <Link
@@ -1875,32 +1990,64 @@ export default function DashboardPage() {
                       {dict.account.viewPlans}
                     </Link>
                   </div>
-                  <div className="space-y-2">
-                    {purchases.slice(0, 5).map((purchase) => (
-                      <div
-                        key={purchase.id}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200/80 px-4 py-3 text-sm dark:border-white/[0.08]"
-                      >
-                        <div>
-                          <p className="font-semibold text-slate-900 dark:text-white">
-                            {purchase.item_type === 'plan'
-                              ? dict.account.proBadge
-                              : purchase.invoice_number || purchase.item_id || dict.account.viewInvoice}
-                          </p>
-                          <p className="text-xs font-mono tabular-nums text-slate-500 dark:text-zinc-400">
-                            {purchase.created_at.slice(0, 10)} · ${Number(purchase.amount).toFixed(2)}
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setActiveInvoice(purchase)}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-white/[0.12] dark:text-zinc-200 dark:hover:bg-white/[0.05]"
-                        >
-                          <Receipt className="h-3.5 w-3.5" />
-                          {dict.account.viewInvoice}
-                        </button>
-                      </div>
-                    ))}
+                  <div
+                    data-testid="billing-invoices-scroll-container"
+                    className="max-h-[300px] space-y-2 overflow-y-auto pr-1"
+                    data-override-version={invoiceOverridesVersion}
+                  >
+                    {(() => {
+                      const localOverrides = loadLocalInvoiceOverrides();
+                      return purchases.map((rawPurchase) => {
+                        const purchase = applyInvoicePurchaseOverride(
+                          rawPurchase,
+                          localOverrides[rawPurchase.id] ?? null
+                        );
+                        const paymentInfo = classifyInvoicePayment(
+                          purchase.payment_method,
+                          purchase.card_last4,
+                          lang
+                        );
+                        const badgeClass =
+                          paymentInfo.kind === 'prepaid'
+                            ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                            : paymentInfo.kind === 'aba'
+                              ? 'bg-sky-500/10 text-sky-700 dark:text-sky-300'
+                              : paymentInfo.kind === 'manual'
+                                ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                                : 'bg-slate-500/10 text-slate-700 dark:text-zinc-300';
+                        return (
+                          <div
+                            key={rawPurchase.id}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200/80 px-4 py-3 text-sm dark:border-white/[0.08]"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <p className="font-semibold text-slate-900 dark:text-white">
+                                  {purchase.item_type === 'plan'
+                                    ? dict.account.proBadge
+                                    : purchase.invoice_number || purchase.item_id || dict.account.viewInvoice}
+                                </p>
+                                <span className={`inline-flex items-center rounded-md px-2 py-0.5 text-[10px] font-semibold ${badgeClass}`}>
+                                  {paymentInfo.badgeLabel}
+                                </span>
+                              </div>
+                              <p className="text-xs font-mono tabular-nums text-slate-500 dark:text-zinc-400">
+                                {purchase.created_at.slice(0, 10)} · ${Number(purchase.amount).toFixed(2)}
+                                {purchase.expires_at ? ` · ${isKm ? 'ផុតកំណត់' : 'Exp'} ${purchase.expires_at.slice(0, 10)}` : ''}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setActiveInvoice(rawPurchase)}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-white/[0.12] dark:text-zinc-200 dark:hover:bg-white/[0.05]"
+                            >
+                              <Receipt className="h-3.5 w-3.5" />
+                              {dict.account.viewInvoice}
+                            </button>
+                          </div>
+                        );
+                      });
+                    })()}
                   </div>
                 </div>
               )}
@@ -2310,6 +2457,7 @@ export default function DashboardPage() {
         purchase={activeInvoice}
         customerName={displayedName}
         customerEmail={userEmail}
+        defaultCreditExpiryDays={defaultCreditExpiryDays}
         onClose={() => setActiveInvoice(null)}
       />
       <KhqrPaymentModal

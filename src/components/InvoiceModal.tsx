@@ -12,7 +12,13 @@ import QRCode from 'qrcode';
 import type { Purchase } from '@/lib/supabase';
 import { useLang } from '@/context/LanguageContext';
 import { useSiteContent } from '@/context/SiteContentContext';
-import { buildInvoiceData, buildInvoiceHtmlDocument } from '@/lib/invoiceModel';
+import {
+  buildInvoiceData,
+  buildInvoiceHtmlDocument,
+  loadLocalInvoiceOverrides,
+  sanitizeSignatureDataUrl,
+  type InvoicePurchaseOverride,
+} from '@/lib/invoiceModel';
 
 interface InvoiceModalProps {
   open: boolean;
@@ -21,6 +27,8 @@ interface InvoiceModalProps {
   customerName?: string | null;
   customerEmail?: string | null;
   itemName?: string;
+  defaultCreditExpiryDays?: number;
+  purchaseOverride?: InvoicePurchaseOverride | null;
 }
 
 export default function InvoiceModal({
@@ -30,16 +38,27 @@ export default function InvoiceModal({
   customerName,
   customerEmail,
   itemName,
+  defaultCreditExpiryDays,
+  purchaseOverride,
 }: InvoiceModalProps) {
   const { lang } = useLang();
   const isKm = lang === 'km';
   const { content } = useSiteContent();
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+  const [overrideVersion, setOverrideVersion] = useState(0);
+
+  useEffect(() => {
+    const onOverrides = () => setOverrideVersion((v) => v + 1);
+    window.addEventListener('edu-invoice-overrides-updated', onOverrides);
+    return () => window.removeEventListener('edu-invoice-overrides-updated', onOverrides);
+  }, []);
 
   const originUrl = typeof window !== 'undefined' ? window.location.origin : undefined;
 
   const invoice = useMemo(() => {
     if (!purchase) return null;
+    const localOverrides = loadLocalInvoiceOverrides();
+    const resolvedOverride = purchaseOverride ?? localOverrides[purchase.id] ?? null;
     return buildInvoiceData({
       purchase,
       lang,
@@ -48,8 +67,11 @@ export default function InvoiceModal({
       itemName,
       siteContent: content,
       originUrl,
+      defaultCreditExpiryDays,
+      purchaseOverride: resolvedOverride,
     });
-  }, [content, customerEmail, customerName, itemName, lang, originUrl, purchase]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [content, customerEmail, customerName, defaultCreditExpiryDays, itemName, lang, originUrl, overrideVersion, purchase, purchaseOverride]);
 
   useEffect(() => {
     if (!open || !invoice?.config.qrUrl) {
@@ -106,9 +128,25 @@ export default function InvoiceModal({
         {/* Sticky Top Action Bar (hidden on print) */}
         <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 px-3.5 sm:px-6 py-2.5 sm:py-3 bg-slate-50/95 backdrop-blur border-b border-slate-200 print:hidden">
           <div className="flex items-center gap-2 min-w-0">
-            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 text-emerald-700 px-2 py-0.5 text-[10px] font-bold shrink-0">
+            <span
+              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold shrink-0 ${
+                invoice.statusTone === 'pending'
+                  ? 'bg-amber-100 text-amber-700'
+                  : invoice.statusTone === 'failed'
+                    ? 'bg-rose-100 text-rose-700'
+                    : invoice.paymentKind === 'prepaid'
+                      ? 'bg-sky-100 text-sky-700'
+                      : 'bg-emerald-100 text-emerald-700'
+              }`}
+            >
               <CheckCircle2 className="w-3 h-3" />
-              {isKm ? 'រួចរាល់' : 'PAID'}
+              {invoice.statusTone === 'pending'
+                ? isKm ? 'កំពុងរង់ចាំ' : 'PENDING'
+                : invoice.statusTone === 'failed'
+                  ? isKm ? 'បរាជ័យ' : 'FAILED'
+                  : invoice.paymentKind === 'prepaid'
+                    ? 'PREPAID'
+                    : isKm ? 'រួចរាល់' : 'PAID'}
             </span>
             <span className="text-xs font-bold text-slate-700 tabular-nums truncate">
               {invoice.invoiceNo}
@@ -214,11 +252,21 @@ export default function InvoiceModal({
                 <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                   {isKm ? 'វិធីទូទាត់ (Payment Method)' : 'Payment Method'}
                 </div>
-                <div className="font-bold text-sm text-slate-800 mt-0.5">
-                  {invoice.paymentDisplay}
+                <div className="font-bold text-sm text-slate-800 mt-0.5 flex flex-wrap sm:justify-end items-center gap-1.5">
+                  <span>{invoice.paymentDisplay}</span>
                 </div>
-                <div className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700 mt-1">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <div
+                  className={`inline-flex items-center gap-1 text-xs font-bold mt-1 ${
+                    invoice.statusTone === 'pending'
+                      ? 'text-amber-600'
+                      : invoice.statusTone === 'failed'
+                        ? 'text-rose-600'
+                        : invoice.paymentKind === 'prepaid'
+                          ? 'text-sky-700'
+                          : 'text-emerald-700'
+                  }`}
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                   <span>{invoice.statusLabel}</span>
                 </div>
               </div>
@@ -361,13 +409,59 @@ export default function InvoiceModal({
                     {invoice.subtotalFormatted}
                   </span>
                 </div>
-                <div className="flex items-center justify-between rounded-lg bg-sky-500 text-white px-3.5 py-2 text-xs font-bold shadow-sm">
+                <div
+                  className={`flex items-center justify-between rounded-lg text-white px-3.5 py-2 text-xs font-bold shadow-sm ${
+                    invoice.statusTone === 'pending'
+                      ? 'bg-amber-500'
+                      : invoice.statusTone === 'failed'
+                        ? 'bg-rose-600'
+                        : 'bg-sky-500'
+                  }`}
+                >
                   <span>{invoice.statusLabel}</span>
                   <span className="tabular-nums">{invoice.unitPriceFormatted}</span>
                 </div>
                 <div className="flex items-center justify-between pt-2 border-t-2 border-slate-300 px-0.5 text-base font-black text-[#1e3a5f]">
                   <span>{isKm ? 'សរុបរួម (Grand Total)' : 'Grand Total'}</span>
                   <span className="tabular-nums">{invoice.grandTotalFormatted}</span>
+                </div>
+              </div>
+            </div>
+
+            {invoice.purchaseNote && (
+              <div className="px-4 sm:px-8 pb-4">
+                <div className="rounded-lg border border-slate-200 bg-slate-50/80 px-3.5 py-2 text-xs text-slate-700">
+                  <span className="font-bold text-slate-900">
+                    {isKm ? 'កំណត់ចំណាំ៖ ' : 'Note: '}
+                  </span>
+                  {invoice.purchaseNote}
+                </div>
+              </div>
+            )}
+
+            {/* Auto-placed Authorized Admin Signature */}
+            <div className="px-4 sm:px-8 pb-5 flex justify-end">
+              <div className="min-w-[190px] sm:min-w-[220px] text-center" data-testid="invoice-signature-block">
+                <div className="h-14 flex items-end justify-center pb-1">
+                  {sanitizeSignatureDataUrl(invoice.config.signatureDataUrl) ? (
+                    <img
+                      src={sanitizeSignatureDataUrl(invoice.config.signatureDataUrl) ?? undefined}
+                      alt={invoice.config.signerName}
+                      className="max-h-13 max-w-[190px] object-contain"
+                    />
+                  ) : (
+                    <span className="text-[11px] italic text-slate-400">
+                      {isKm ? '(មិនទាន់មានហត្ថលេខា)' : '(No signature set)'}
+                    </span>
+                  )}
+                </div>
+                <div className="border-t border-slate-400 pt-1.5">
+                  <div className="text-xs sm:text-sm font-extrabold text-[#1e3a5f]">
+                    {invoice.config.signerName}
+                  </div>
+                  <div className="text-[10px] sm:text-[11px] text-slate-500 tabular-nums">
+                    {invoice.config.signerRole} · {invoice.issuedDate}
+                  </div>
                 </div>
               </div>
             </div>

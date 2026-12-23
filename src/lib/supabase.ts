@@ -64,6 +64,7 @@ export interface Purchase {
   plan_months?: number | null;
   invoice_number?: string | null;
   expires_at?: string | null;
+  note?: string | null;
   created_at: string;
 }
 
