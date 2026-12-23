@@ -77,7 +77,7 @@ function createInitialDb(): MockDatabase {
     { id: 'tool-15', name: 'AI Quiz Generator', slug: 'ai-quiz-generator', description: 'Create quizzes from any topic.', icon: 'ListChecks', category: 'Study', is_pro: false, usage_limit_free: 8, price: 0, rating: 4.6, reviews_count: 230, created_at: baseTime },
     { id: 'tool-16', name: 'AI Flashcard Generator', slug: 'ai-flashcards', description: 'Turn notes into study flashcards.', icon: 'Layers', category: 'Study', is_pro: false, usage_limit_free: 8, price: 0, rating: 4.5, reviews_count: 190, created_at: baseTime },
     { id: 'tool-17', name: 'AI Voice Report Summarizer', slug: 'ai-voice-report', description: 'Record or upload voice audio to transcribe and summarize into clean structured reports.', icon: 'Mic', category: 'Audio', is_pro: false, usage_limit_free: 10, price: 0, rating: 4.9, reviews_count: 145, created_at: baseTime },
-    { id: 'tool-18', name: '4x6 AI Photo Studio', slug: 'photo-studio', description: 'Create 4x6 ID photos with AI background removal, outfits, eyeglasses, and print sheets.', icon: 'Camera', category: 'Photo', is_pro: false, usage_limit_free: 5, price: 0, rating: 4.9, reviews_count: 290, created_at: baseTime },
+    { id: 'tool-18', name: '4x6 AI Photo Studio', slug: 'photo-studio', description: 'Create 4x6 ID photos with AI background removal, outfits, eyeglasses, and print sheets.', icon: 'Camera', category: 'Photo', is_pro: true, usage_limit_free: 0, price: 0.05, rating: 4.9, reviews_count: 290, created_at: baseTime },
   ];
 
   const resources: Resource[] = [

@@ -1,16 +1,53 @@
 import { parseSseBuffer } from '@/lib/sseParser';
 import { supabase } from '@/lib/supabase';
 
+export interface WalletUpdateDetail {
+  charged: number;
+  credit: number;
+  balance: number;
+  creditPerUsd?: number;
+  toolSlug?: string;
+}
+
 export class AiClientError extends Error {
   code?: string;
   engine?: string;
+  status?: number;
+  required?: number;
+  credit?: number;
+  balance?: number;
+  toolName?: string;
+  toolSlug?: string;
 
-  constructor(message: string, opts?: { code?: string; engine?: string }) {
+  constructor(
+    message: string,
+    opts?: {
+      code?: string;
+      engine?: string;
+      status?: number;
+      required?: number;
+      credit?: number;
+      balance?: number;
+      toolName?: string;
+      toolSlug?: string;
+    }
+  ) {
     super(message);
     this.name = 'AiClientError';
     this.code = opts?.code;
     this.engine = opts?.engine;
+    this.status = opts?.status;
+    this.required = opts?.required;
+    this.credit = opts?.credit;
+    this.balance = opts?.balance;
+    this.toolName = opts?.toolName;
+    this.toolSlug = opts?.toolSlug;
   }
+}
+
+function emitWalletUpdated(wallet?: WalletUpdateDetail | null): void {
+  if (typeof window === 'undefined' || !wallet || typeof wallet.credit !== 'number') return;
+  window.dispatchEvent(new CustomEvent<WalletUpdateDetail>('edu-wallet-updated', { detail: wallet }));
 }
 
 async function buildAiRequestHeaders(): Promise<Record<string, string>> {
@@ -85,11 +122,30 @@ export async function streamAssistantChat(params: {
       let message = `Request failed (${response.status})`;
       let code: string | undefined;
       let engine: string | undefined;
+      let required: number | undefined;
+      let credit: number | undefined;
+      let balance: number | undefined;
+      let toolName: string | undefined;
+      let toolSlug: string | undefined;
       try {
-        const errBody = (await response.json()) as { error?: string; code?: string; engine?: string };
+        const errBody = (await response.json()) as {
+          error?: string;
+          code?: string;
+          engine?: string;
+          required?: number;
+          credit?: number;
+          balance?: number;
+          toolName?: string;
+          toolSlug?: string;
+        };
         if (errBody?.error) message = errBody.error;
         if (errBody?.code) code = errBody.code;
         if (errBody?.engine) engine = errBody.engine;
+        if (typeof errBody?.required === 'number') required = errBody.required;
+        if (typeof errBody?.credit === 'number') credit = errBody.credit;
+        if (typeof errBody?.balance === 'number') balance = errBody.balance;
+        if (errBody?.toolName) toolName = errBody.toolName;
+        if (errBody?.toolSlug) toolSlug = errBody.toolSlug;
       } catch {
         // Keep status-based message
       }
@@ -97,7 +153,16 @@ export async function streamAssistantChat(params: {
         await new Promise((r) => setTimeout(r, 350));
         continue;
       }
-      throw new AiClientError(message, { code, engine });
+      throw new AiClientError(message, {
+        code,
+        engine,
+        status: response.status,
+        required,
+        credit,
+        balance,
+        toolName,
+        toolSlug,
+      });
     }
 
     const contentType = response.headers.get('content-type') ?? '';
@@ -107,10 +172,24 @@ export async function streamAssistantChat(params: {
           error?: string;
           code?: string;
           engine?: string;
+          required?: number;
+          credit?: number;
+          balance?: number;
+          toolName?: string;
+          toolSlug?: string;
         };
         throw new AiClientError(
           jsonBody.error || 'AI service returned an unexpected JSON response.',
-          { code: jsonBody.code, engine: jsonBody.engine }
+          {
+            code: jsonBody.code,
+            engine: jsonBody.engine,
+            status: response.status,
+            required: jsonBody.required,
+            credit: jsonBody.credit,
+            balance: jsonBody.balance,
+            toolName: jsonBody.toolName,
+            toolSlug: jsonBody.toolSlug,
+          }
         );
       }
       throw new Error('AI API endpoint is unavailable on this preview. Please refresh or check that the app server is running.');
@@ -135,6 +214,11 @@ export async function streamAssistantChat(params: {
           throw new AiClientError(evt.error, {
             code: evt.code,
             engine: evt.engine ?? streamEngine,
+            required: evt.required,
+            credit: evt.credit,
+            balance: evt.balance,
+            toolName: evt.toolName,
+            toolSlug: evt.toolSlug,
           });
         }
         if (evt.engine || evt.model || evt.enginesUsed) {
@@ -144,6 +228,9 @@ export async function streamAssistantChat(params: {
             fallbackFrom: evt.fallbackFrom,
             enginesUsed: Array.isArray(evt.enginesUsed) ? evt.enginesUsed : undefined,
           });
+        }
+        if (evt.wallet) {
+          emitWalletUpdated(evt.wallet);
         }
         if (evt.text) {
           if (evt.text.trim()) receivedRealText = true;
@@ -237,6 +324,7 @@ export async function runAiToolDetailed(params: {
   engine?: string;
   model?: string;
   enginesUsed?: string[];
+  wallet?: WalletUpdateDetail;
 }> {
   const headers = await buildAiRequestHeaders();
   const response = await fetch('/api/ai/tool', {
@@ -268,14 +356,26 @@ export async function runAiToolDetailed(params: {
     engine?: string;
     model?: string;
     enginesUsed?: string[];
+    wallet?: WalletUpdateDetail;
     error?: string;
     code?: string;
+    required?: number;
+    credit?: number;
+    balance?: number;
+    toolName?: string;
+    toolSlug?: string;
   };
 
   if (!response.ok) {
     throw new AiClientError(payload.error || `Request failed (${response.status})`, {
       code: payload.code,
       engine: payload.engine,
+      status: response.status,
+      required: payload.required,
+      credit: payload.credit,
+      balance: payload.balance,
+      toolName: payload.toolName,
+      toolSlug: payload.toolSlug,
     });
   }
 
@@ -285,11 +385,14 @@ export async function runAiToolDetailed(params: {
     });
   }
 
+  emitWalletUpdated(payload.wallet);
+
   return {
     output: payload.output,
     engine: payload.engine,
     model: payload.model,
     enginesUsed: Array.isArray(payload.enginesUsed) ? payload.enginesUsed : undefined,
+    wallet: payload.wallet,
   };
 }
 
@@ -312,7 +415,13 @@ export async function generateAiImage(params: {
   styleHint?: string;
   slug?: string;
   signal?: AbortSignal;
-}): Promise<{ imageDataUrl: string; revisedPrompt?: string; model: string; engine: string }> {
+}): Promise<{
+  imageDataUrl: string;
+  revisedPrompt?: string;
+  model: string;
+  engine: string;
+  wallet?: WalletUpdateDetail;
+}> {
   const headers = await buildAiRequestHeaders();
   const response = await fetch('/api/ai/image', {
     method: 'POST',
@@ -337,14 +446,26 @@ export async function generateAiImage(params: {
     revisedPrompt?: string;
     model?: string;
     engine?: string;
+    wallet?: WalletUpdateDetail;
     error?: string;
     code?: string;
+    required?: number;
+    credit?: number;
+    balance?: number;
+    toolName?: string;
+    toolSlug?: string;
   };
 
   if (!response.ok) {
     throw new AiClientError(payload.error || `Request failed (${response.status})`, {
       code: payload.code,
       engine: payload.engine,
+      status: response.status,
+      required: payload.required,
+      credit: payload.credit,
+      balance: payload.balance,
+      toolName: payload.toolName,
+      toolSlug: payload.toolSlug,
     });
   }
 
@@ -354,11 +475,14 @@ export async function generateAiImage(params: {
     });
   }
 
+  emitWalletUpdated(payload.wallet);
+
   return {
     imageDataUrl: payload.imageDataUrl,
     revisedPrompt: payload.revisedPrompt,
     model: payload.model ?? 'studio-image',
     engine: payload.engine ?? 'cloud',
+    wallet: payload.wallet,
   };
 }
 
@@ -374,7 +498,13 @@ export async function runVirtualTryOn(params: {
   sizeLabel: string;
   mode?: 'tryon' | 'retouch';
   signal?: AbortSignal;
-}): Promise<{ imageDataUrl: string; model: string; engine: string; fallbackFrom?: string }> {
+}): Promise<{
+  imageDataUrl: string;
+  model: string;
+  engine: string;
+  fallbackFrom?: string;
+  wallet?: WalletUpdateDetail;
+}> {
   const headers = await buildAiRequestHeaders();
   const response = await fetch('/api/ai/image', {
     method: 'POST',
@@ -405,14 +535,26 @@ export async function runVirtualTryOn(params: {
     model?: string;
     engine?: string;
     fallbackFrom?: string;
+    wallet?: WalletUpdateDetail;
     error?: string;
     code?: string;
+    required?: number;
+    credit?: number;
+    balance?: number;
+    toolName?: string;
+    toolSlug?: string;
   };
 
   if (!response.ok) {
     throw new AiClientError(payload.error || `Request failed (${response.status})`, {
       code: payload.code,
       engine: payload.engine,
+      status: response.status,
+      required: payload.required,
+      credit: payload.credit,
+      balance: payload.balance,
+      toolName: payload.toolName,
+      toolSlug: payload.toolSlug,
     });
   }
 
@@ -422,11 +564,14 @@ export async function runVirtualTryOn(params: {
     });
   }
 
+  emitWalletUpdated(payload.wallet);
+
   return {
     imageDataUrl: payload.imageDataUrl,
     model: payload.model ?? 'studio-ai',
     engine: payload.engine ?? 'cloud',
     fallbackFrom: payload.fallbackFrom,
+    wallet: payload.wallet,
   };
 }
 

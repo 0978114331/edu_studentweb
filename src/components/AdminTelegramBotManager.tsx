@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowDown,
@@ -121,6 +122,7 @@ export default function AdminTelegramBotManager() {
   const [simMessages, setSimMessages] = useState<SimChatMessage[]>(() => {
     const initial = buildTelegramReplyPayload(DEFAULT_TELEGRAM_BOT_CONFIG, {
       text: '/start',
+      baseUrl: typeof window !== 'undefined' ? window.location.origin : undefined,
       lang: isKm ? 'km' : 'en',
     });
     return [
@@ -174,6 +176,7 @@ export default function AdminTelegramBotManager() {
           setConfig(normalized);
           const welcome = buildTelegramReplyPayload(normalized, {
             text: '/start',
+            baseUrl: typeof window !== 'undefined' ? window.location.origin : undefined,
             lang: isKm ? 'km' : 'en',
           });
           setSimMessages([
@@ -1523,8 +1526,8 @@ export default function AdminTelegramBotManager() {
                           </h3>
                           <p className="text-xs text-slate-500 dark:text-slate-400">
                             {isKm
-                              ? 'ចាប់យក Email សមាជិកថ្មី មតិពីអ្នកប្រើប្រាស់ និងបញ្ហា System រួចផ្ញើចូល Telegram របស់អ្នកភ្លាមៗ។'
-                              : 'Forward new user emails, feedback messages, and system errors directly to your Admin Telegram.'}
+                              ? 'ចាប់យកសមាជិកចុះឈ្មោះថ្មី មតិពីអ្នកប្រើ បញ្ហា System និងការសាកល្បង Hack ភ្លាមៗទៅកាន់ Telegram របស់អ្នក។'
+                              : 'Forward new user signups, feedback messages, system errors, and security/hack alerts to Admin Telegram.'}
                           </p>
                         </div>
                       </div>
@@ -1679,8 +1682,8 @@ export default function AdminTelegramBotManager() {
                         },
                         {
                           key: 'notifyOnUserActivity' as const,
-                          labelKm: 'ពេល User ចូលប្រើប្រាស់ (Login & Payment)',
-                          labelEn: 'User Logins & Payment Activity',
+                          labelKm: 'ការទូទាត់ & សកម្មភាពគណនី (Payments)',
+                          labelEn: 'Payments & Account Activity',
                         },
                         {
                           key: 'notifyOnFeedback' as const,
@@ -1802,19 +1805,48 @@ export default function AdminTelegramBotManager() {
                             key={rIdx}
                             className={`grid gap-1.5 ${row.length === 1 ? 'grid-cols-1' : 'grid-cols-2'}`}
                           >
-                            {row.map((btn, bIdx) =>
-                              btn.url && !btn.callback_data ? (
-                                <a
-                                  key={bIdx}
-                                  href={btn.url}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="flex items-center justify-center gap-1 rounded-xl bg-white/95 px-2.5 py-2 text-[11px] font-semibold text-[#229ED9] shadow-sm transition hover:bg-white dark:bg-[#233242] dark:text-sky-300 dark:hover:bg-[#2B3E52]"
-                                >
-                                  <span className="truncate">{btn.text}</span>
-                                  <ExternalLink className="h-3 w-3 shrink-0" />
-                                </a>
-                              ) : (
+                            {row.map((btn, bIdx) => {
+                              const appOrigin =
+                                typeof window !== 'undefined' ? window.location.origin : '';
+                              const internalTarget =
+                                btn.internalPath && btn.internalPath.startsWith('/')
+                                  ? btn.internalPath
+                                  : btn.url && appOrigin && btn.url.startsWith(appOrigin)
+                                    ? btn.url.slice(appOrigin.length) || '/'
+                                    : undefined;
+
+                              if (
+                                internalTarget &&
+                                (!btn.callback_data || btn.callback_data === 'menu_home')
+                              ) {
+                                return (
+                                  <Link
+                                    key={bIdx}
+                                    to={internalTarget}
+                                    className="flex items-center justify-center gap-1 rounded-xl bg-white/95 px-2.5 py-2 text-[11px] font-semibold text-[#229ED9] shadow-sm transition hover:bg-white dark:bg-[#233242] dark:text-sky-300 dark:hover:bg-[#2B3E52]"
+                                  >
+                                    <span className="truncate">{btn.text}</span>
+                                    <ExternalLink className="h-3 w-3 shrink-0" />
+                                  </Link>
+                                );
+                              }
+
+                              if (btn.url && !btn.callback_data) {
+                                return (
+                                  <a
+                                    key={bIdx}
+                                    href={btn.url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="flex items-center justify-center gap-1 rounded-xl bg-white/95 px-2.5 py-2 text-[11px] font-semibold text-[#229ED9] shadow-sm transition hover:bg-white dark:bg-[#233242] dark:text-sky-300 dark:hover:bg-[#2B3E52]"
+                                  >
+                                    <span className="truncate">{btn.text}</span>
+                                    <ExternalLink className="h-3 w-3 shrink-0" />
+                                  </a>
+                                );
+                              }
+
+                              return (
                                 <button
                                   key={bIdx}
                                   type="button"
@@ -1828,8 +1860,8 @@ export default function AdminTelegramBotManager() {
                                 >
                                   <span className="truncate">{btn.text}</span>
                                 </button>
-                              )
-                            )}
+                              );
+                            })}
                           </div>
                         ))}
                       </div>

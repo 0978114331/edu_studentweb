@@ -5,6 +5,7 @@ import {
   canUserAccessTool,
   isToolVisibleInCatalog,
   parseAdminSettingsFromJson,
+  resolveEffectiveToolPlan,
   type AdminPlatformSettings,
 } from '@/lib/toolPermissions';
 
@@ -12,6 +13,10 @@ export function useToolPermissions(): {
   settings: AdminPlatformSettings;
   canAccessTool: (slug: string | null | undefined) => boolean;
   isVisibleInCatalog: (slug: string | null | undefined) => boolean;
+  resolveToolPlan: (
+    tool: { slug: string; is_pro?: boolean; price?: number; cost?: number },
+    creditPerUsd?: number
+  ) => { is_pro: boolean; price: number; creditCost: number };
   getQuotaParamsForTool: (slug: string | null | undefined) => {
     adminDefaultLimit: number | null;
     adminToolLimit: number | null;
@@ -31,6 +36,14 @@ export function useToolPermissions(): {
 
   const isVisibleInCatalog = useCallback(
     (slug: string | null | undefined) => isToolVisibleInCatalog(slug, settings),
+    [settings]
+  );
+
+  const resolveToolPlan = useCallback(
+    (
+      tool: { slug: string; is_pro?: boolean; price?: number; cost?: number },
+      creditPerUsd = 20
+    ) => resolveEffectiveToolPlan(tool, settings, creditPerUsd),
     [settings]
   );
 
@@ -58,6 +71,7 @@ export function useToolPermissions(): {
     settings,
     canAccessTool,
     isVisibleInCatalog,
+    resolveToolPlan,
     getQuotaParamsForTool,
   };
 }

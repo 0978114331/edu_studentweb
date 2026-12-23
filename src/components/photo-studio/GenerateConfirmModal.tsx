@@ -3,6 +3,9 @@ import { Check, Sparkles, X } from 'lucide-react';
 interface GenerateConfirmModalProps {
   open: boolean;
   isKm: boolean;
+  isProTool?: boolean;
+  creditCost?: number;
+  usdCost?: number;
   portraitUrl: string;
   sizeLabel: string;
   bgColor: string;
@@ -18,6 +21,9 @@ interface GenerateConfirmModalProps {
 export default function GenerateConfirmModal({
   open,
   isKm,
+  isProTool = true,
+  creditCost = 1,
+  usdCost = 0.05,
   portraitUrl,
   sizeLabel,
   bgColor,
@@ -30,6 +36,9 @@ export default function GenerateConfirmModal({
   onClose,
 }: GenerateConfirmModalProps) {
   if (!open) return null;
+
+  const cleanCredits = Math.max(1, Math.round(creditCost || 1));
+  const cleanUsd = (Number.isFinite(usdCost) && usdCost > 0 ? usdCost : cleanCredits * 0.05).toFixed(2);
 
   return (
     <div
@@ -131,9 +140,13 @@ export default function GenerateConfirmModal({
           </div>
 
           <div className="rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/60 px-3 py-2 text-[11px] text-emerald-800 dark:text-emerald-300 font-medium leading-relaxed">
-            {isKm
-              ? 'ប្រព័ន្ធនឹងកាត់កូតា/គិតចំនួនដង តែពេលបង្កើតរូបជោគជ័យប៉ុណ្ណោះ។ ប្រសិនបើអ្នកចុច "បោះបង់" កំឡុងពេលដំណើរការ នឹងមិនកាត់កូតាឡើយ។'
-              : 'Credits only apply if generation completes successfully. Cancelling in progress charges nothing.'}
+            {isProTool
+              ? isKm
+                ? `ប្រព័ន្ធនឹងកាត់ ${cleanCredits} Credit ($${cleanUsd}) តែពេលបង្កើតរូប 4×6 ចេញជាលទ្ធផលជោគជ័យប៉ុណ្ណោះ។ បើចុច "បោះបង់" ឬបរាជ័យ នឹងមិនកាត់ Credit ឬលុយឡើយ។`
+                : `Deducts ${cleanCredits} Credit ($${cleanUsd}) only when your 4×6 photo completes. Cancelling or errors charge $0.00.`
+              : isKm
+                ? 'មុខងារនេះកំពុងបើកឱ្យប្រើឥតគិតថ្លៃ (Free) — មិនមានការកាត់ Credit ឬទឹកប្រាក់ឡើយ។'
+                : 'This tool is currently set to Free — zero credits will be charged.'}
           </div>
 
           <div className="grid grid-cols-2 gap-2.5 pt-1">

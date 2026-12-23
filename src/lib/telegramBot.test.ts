@@ -161,4 +161,43 @@ test('detectTelegramBotSelfChatWarning catches using the Bot ID as Admin Chat ID
   assert.equal(detectTelegramBotSelfChatWarning(token, '741852963', true), null);
 });
 
+test('DEFAULT_TELEGRAM_BOT_CONFIG buttons carry working link actions, #contact support route, and 20 Credits/USD', () => {
+  const main = buildTelegramMainMenuKeyboard(DEFAULT_TELEGRAM_BOT_CONFIG, {
+    baseUrl: 'https://edu.example.com',
+    lang: 'km',
+  });
+  const flat = main.flat();
+  assert.equal(flat.length, 6);
+  assert.equal(flat[0].url, 'https://edu.example.com/courses');
+  assert.equal(flat[1].url, 'https://edu.example.com/toolai');
+  assert.equal(flat[2].url, 'https://edu.example.com/pricing');
+  assert.equal(flat[3].url, 'https://edu.example.com/analytics');
+  assert.equal(flat[4].url, 'https://edu.example.com/assistant');
+  assert.equal(flat[5].url, 'https://edu.example.com/#contact');
 
+  for (const cmd of ['/courses', '/toolai', '/pricing', '/analytics', '/tutor', '/contact']) {
+    const res = buildTelegramReplyPayload(DEFAULT_TELEGRAM_BOT_CONFIG, {
+      text: cmd,
+      baseUrl: 'https://edu.example.com',
+      lang: 'km',
+    });
+    assert.equal(res.matchedType, 'menu', `Expected ${cmd} to resolve to a menu payload`);
+    assert.ok(res.inlineKeyboard[0]?.[0]?.url?.startsWith('https://edu.example.com/'));
+  }
+
+  const migrated = normalizeTelegramBotConfig({
+    ...DEFAULT_TELEGRAM_BOT_CONFIG,
+    autoReplies: [
+      {
+        id: 'rule_price',
+        keyword: 'តម្លៃ',
+        matchMode: 'contains',
+        replyKm: '💎 អត្រាបញ្ចូល Credit គឺ $1.00 = 100 Credit។',
+        replyEn: '💎 Standard rate is $1.00 = 100 Credits.',
+        attachMainMenu: true,
+      },
+    ],
+  });
+  assert.match(migrated.autoReplies[0].replyKm, /\$1\.00 = 20 Credit/);
+  assert.match(migrated.autoReplies[0].replyEn, /\$1\.00 = 20 Credits/);
+});

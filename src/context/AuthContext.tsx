@@ -52,21 +52,21 @@ function buildFallbackProfile(user: User): Profile {
   };
 }
 
-function notifyUserAuthAlert(params: {
-  eventType: 'signup' | 'signin';
+function notifyNewSignupAlert(params: {
   email?: string | null;
   fullName?: string | null;
   provider?: string;
   accessToken?: string | null;
   userId?: string | null;
 }): void {
-  const email = typeof params.email === 'string' ? params.email.trim() : '';
+  const email = typeof params.email === 'string' ? params.email.trim().toLowerCase() : '';
   if (!email) return;
-  if (typeof window !== 'undefined' && params.eventType === 'signin' && params.userId) {
-    const key = `edu-auth-alerted-${params.userId}`;
+  if (typeof window !== 'undefined') {
+    const dedupeToken = params.userId || email;
+    const key = `edu-signup-alerted-${dedupeToken}`;
     try {
-      if (window.sessionStorage.getItem(key)) return;
-      window.sessionStorage.setItem(key, '1');
+      if (window.localStorage.getItem(key)) return;
+      window.localStorage.setItem(key, '1');
     } catch {
       // ignore storage errors
     }
@@ -79,7 +79,7 @@ function notifyUserAuthAlert(params: {
     method: 'POST',
     headers,
     body: JSON.stringify({
-      eventType: params.eventType,
+      eventType: 'signup',
       email,
       fullName: params.fullName || undefined,
       provider: params.provider || 'Email',
@@ -137,21 +137,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setSession(newSession);
       if (newSession?.user) {
         if (event === 'SIGNED_IN') {
-          const meta = (newSession.user.user_metadata as Record<string, unknown> | undefined) ?? {};
-          const appMeta = (newSession.user.app_metadata as Record<string, unknown> | undefined) ?? {};
-          notifyUserAuthAlert({
-            eventType: 'signin',
-            email: newSession.user.email,
-            fullName:
-              typeof meta.full_name === 'string'
-                ? meta.full_name
-                : typeof meta.name === 'string'
-                  ? meta.name
-                  : null,
-            provider: typeof appMeta.provider === 'string' ? appMeta.provider : 'Email',
-            accessToken: newSession.access_token,
-            userId: newSession.user.id,
-          });
+          // Only notify on genuinely brand-new signups (e.g. fresh OAuth registrations), never repeat logins
+          const createdAtMs = Date.parse(newSession.user.created_at || '');
+          const isBrandNewUser =
+            Number.isFinite(createdAtMs) && Math.abs(Date.now() - createdAtMs) < 180_000;
+          if (isBrandNewUser) {
+            const meta = (newSession.user.user_metadata as Record<string, unknown> | undefined) ?? {};
+            const appMeta = (newSession.user.app_metadata as Record<string, unknown> | undefined) ?? {};
+            notifyNewSignupAlert({
+              email: newSession.user.email,
+              fullName:
+                typeof meta.full_name === 'string'
+                  ? meta.full_name
+                  : typeof meta.name === 'string'
+                    ? meta.name
+                    : null,
+              provider: typeof appMeta.provider === 'string' ? appMeta.provider : 'Email',
+              accessToken: newSession.access_token,
+              userId: newSession.user.id,
+            });
+          }
         }
         setProfile((prev) => (prev?.id === newSession.user.id ? prev : buildFallbackProfile(newSession.user)));
         loadProfile(newSession.user).finally(() => {
@@ -189,8 +194,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       options: { data: { full_name: fullName.trim() } },
     });
     if (!error) {
-      notifyUserAuthAlert({
-        eventType: 'signup',
+      notifyNewSignupAlert({
         email,
         fullName: fullName.trim(),
         provider: 'Email',

@@ -101,7 +101,7 @@ export const TOOL_CATALOG: ToolMeta[] = [
   { name: 'AI Quiz Generator', slug: 'ai-quiz-generator', description: 'Create quizzes from any topic.', icon: 'ListChecks', category: 'Study', is_pro: false, usage_limit_free: 8 },
   { name: 'AI Flashcard Generator', slug: 'ai-flashcards', description: 'Turn notes into study flashcards.', icon: 'Layers', category: 'Study', is_pro: false, usage_limit_free: 8 },
   { name: 'AI Voice Report Summarizer', slug: 'ai-voice-report', description: 'Record or upload voice audio to transcribe and summarize into clean structured reports.', icon: 'Mic', category: 'Audio', is_pro: false, usage_limit_free: 10 },
-  { name: '4x6 AI Photo Studio', slug: 'photo-studio', description: 'Create 4x6 ID photos with AI background removal, outfits, eyeglasses, and print sheets.', icon: 'Camera', category: 'Photo', is_pro: false, usage_limit_free: 5 },
+  { name: '4x6 AI Photo Studio', slug: 'photo-studio', description: 'Create 4x6 ID photos with AI background removal, outfits, eyeglasses, and print sheets.', icon: 'Camera', category: 'Photo', is_pro: true, usage_limit_free: 0 },
 ];
 
 export interface ResourceMeta {

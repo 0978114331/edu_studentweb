@@ -26,6 +26,8 @@ export interface VerifiedCaller {
   authenticated: boolean;
   userId: string | null;
   role: string | null;
+  email?: string | null;
+  accountName?: string | null;
   profile: Pick<Profile, 'plan' | 'role' | 'pro_expires_at' | 'pro_daily_limit'> | null;
   bearerToken: string | null;
 }
@@ -183,14 +185,25 @@ export async function verifyCallerIdentity(
       if (!userRes.ok) {
         return { authenticated: false, userId: null, role: null, profile: null, bearerToken: null };
       }
-      const userData = (await userRes.json()) as { id?: string };
+      const userData = (await userRes.json()) as {
+        id?: string;
+        email?: string;
+        user_metadata?: { full_name?: string; name?: string };
+      };
       const userId = typeof userData?.id === 'string' ? userData.id : null;
+      const email = typeof userData?.email === 'string' ? userData.email : null;
+      const accountName =
+        typeof userData?.user_metadata?.full_name === 'string'
+          ? userData.user_metadata.full_name
+          : typeof userData?.user_metadata?.name === 'string'
+            ? userData.user_metadata.name
+            : null;
       if (!userId) {
         return { authenticated: false, userId: null, role: null, profile: null, bearerToken: null };
       }
 
       const profileRes = await fetch(
-        `${supa.url}/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}&select=id,role,plan,pro_expires_at,pro_daily_limit&limit=1`,
+        `${supa.url}/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}&select=id,full_name,role,plan,pro_expires_at,pro_daily_limit&limit=1`,
         {
           headers: {
             apikey: supa.anonKey,
@@ -201,13 +214,17 @@ export async function verifyCallerIdentity(
       );
       if (profileRes.ok) {
         const rows = (await profileRes.json()) as Array<
-          Pick<Profile, 'plan' | 'role' | 'pro_expires_at' | 'pro_daily_limit'>
+          Pick<Profile, 'plan' | 'role' | 'pro_expires_at' | 'pro_daily_limit'> & {
+            full_name?: string | null;
+          }
         >;
         const prof = rows?.[0] ?? null;
         return {
           authenticated: true,
           userId,
           role: prof?.role ?? 'user',
+          email,
+          accountName: prof?.full_name || accountName,
           profile: prof,
           bearerToken: token,
         };
@@ -216,6 +233,8 @@ export async function verifyCallerIdentity(
         authenticated: true,
         userId,
         role: 'user',
+        email,
+        accountName,
         profile: null,
         bearerToken: token,
       };

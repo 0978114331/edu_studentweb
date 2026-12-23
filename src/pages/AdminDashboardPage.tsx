@@ -75,10 +75,12 @@ import {
   DEFAULT_HOME_TOOL_SLUGS,
   findMissingCatalogTools,
   isBuiltInCatalogSlug,
+  isCatalogFallbackId,
 } from '@/lib/toolCatalogSync';
 import {
   normalizeAdminToolSettings,
   parseAdminSettingsFromJson,
+  resolveEffectiveToolPlan,
   type AdminPlatformSettings,
   type AiEngineId,
   type GlobalAiEngineSetting,
@@ -315,6 +317,38 @@ export default function AdminDashboardPage() {
       setToolSettingsNotice(lang === 'km' ? 'បានរក្សាទុកការកំណត់ឧបករណ៍' : 'Tool settings saved');
     }
     setTimeout(() => setToolSettingsNotice(null), 2500);
+  }
+
+  async function handleToggleToolPlan(tool: AITool) {
+    const effective = resolveEffectiveToolPlan(
+      tool,
+      toolSettings,
+      walletRate || DEFAULT_CREDITS_PER_USD
+    );
+    const nextIsPro = !effective.is_pro;
+    const nextPrice = nextIsPro ? (effective.price > 0 ? effective.price : 0.05) : 0;
+
+    setTools((prev) =>
+      prev.map((item) =>
+        item.slug === tool.slug ? { ...item, is_pro: nextIsPro, price: nextPrice } : item
+      )
+    );
+
+    if (!isCatalogFallbackId(tool.id)) {
+      await supabase
+        .from('ai_tools')
+        .update({ is_pro: nextIsPro, price: nextPrice })
+        .eq('id', tool.id);
+    }
+
+    await saveToolSettings({
+      ...toolSettings,
+      toolPlanOverrides: {
+        ...(toolSettings.toolPlanOverrides ?? {}),
+        [tool.slug]: { is_pro: nextIsPro, price: nextPrice },
+      },
+    });
+    window.dispatchEvent(new Event('edu-site-content-updated'));
   }
   const [healthStatus, setHealthStatus] = useState<{
     aiConfigured: boolean;
@@ -2085,6 +2119,11 @@ export default function AdminDashboardPage() {
                               const trTool = translateTool(tool, lang);
                               const isDisabled = toolSettings.disabledTools.includes(tool.slug);
                               const toolCap = toolSettings.toolDailyLimits[tool.slug] ?? null;
+                              const effectivePlan = resolveEffectiveToolPlan(
+                                tool,
+                                toolSettings,
+                                walletRate || DEFAULT_CREDITS_PER_USD
+                              );
                               return (
                                 <tr key={tool.id} className="border-t border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900/30">
                                   <td className="p-3">
@@ -2097,7 +2136,24 @@ export default function AdminDashboardPage() {
                                   </td>
                                   <td className="p-3 text-slate-500">{trTool.category}</td>
                                   <td className="p-3">
-                                    {tool.is_pro ? <span className="badge-pro">{t('common.pro')}</span> : <span className="badge-free">{t('common.free')}</span>}
+                                    <button
+                                      type="button"
+                                      disabled={toolSettingsSaving}
+                                      data-testid={`admin-toggle-plan-${tool.slug}`}
+                                      onClick={() => void handleToggleToolPlan(tool)}
+                                      title={
+                                        lang === 'km'
+                                          ? 'ចុចដើម្បីប្តូរ Free / Pro'
+                                          : 'Click to switch Free / Pro'
+                                      }
+                                      className="inline-flex items-center gap-1 rounded-full transition hover:opacity-80 cursor-pointer"
+                                    >
+                                      {effectivePlan.is_pro ? (
+                                        <span className="badge-pro">{t('common.pro')}</span>
+                                      ) : (
+                                        <span className="badge-free">{t('common.free')}</span>
+                                      )}
+                                    </button>
                                   </td>
                                   <td className="p-3">
                                     <div className="flex items-center gap-2">
@@ -2188,11 +2244,18 @@ export default function AdminDashboardPage() {
                                       <option value="anthropic">Claude</option>
                                     </select>
                                   </td>
-                                  <td className="p-3 font-semibold tabular-nums">${Number(tool.price).toFixed(2)}</td>
+                                  <td className="p-3 font-semibold tabular-nums">${effectivePlan.price.toFixed(2)}</td>
                                   <td className="p-3">
                                     <div className="flex items-center gap-1">
                                       <button
-                                        onClick={() => { setEditingTool(tool); setShowToolModal(true); }}
+                                        onClick={() => {
+                                          setEditingTool({
+                                            ...tool,
+                                            is_pro: effectivePlan.is_pro,
+                                            price: effectivePlan.price,
+                                          });
+                                          setShowToolModal(true);
+                                        }}
                                         className="btn-ghost !p-2"
                                         aria-label={`${t('common.edit')} ${trTool.name}`}
                                       >
@@ -2220,6 +2283,11 @@ export default function AdminDashboardPage() {
                             const trTool = translateTool(tool, lang);
                             const isDisabled = toolSettings.disabledTools.includes(tool.slug);
                             const toolCap = toolSettings.toolDailyLimits[tool.slug] ?? null;
+                            const effectivePlan = resolveEffectiveToolPlan(
+                              tool,
+                              toolSettings,
+                              walletRate || DEFAULT_CREDITS_PER_USD
+                            );
                             return (
                               <div key={tool.id} className="p-3.5 space-y-2.5">
                                 <div className="flex items-center justify-between gap-3">
@@ -2232,14 +2300,33 @@ export default function AdminDashboardPage() {
                                       <div className="flex items-center gap-2 text-xs text-slate-500 mt-0.5">
                                         <span className="truncate">{trTool.category}</span>
                                         <span>·</span>
-                                        {tool.is_pro ? <span className="badge-pro">{t('common.pro')}</span> : <span className="badge-free">{t('common.free')}</span>}
-                                        <span className="tabular-nums font-semibold">${Number(tool.price).toFixed(2)}</span>
+                                        <button
+                                          type="button"
+                                          disabled={toolSettingsSaving}
+                                          data-testid={`admin-mobile-toggle-plan-${tool.slug}`}
+                                          onClick={() => void handleToggleToolPlan(tool)}
+                                          className="inline-flex items-center"
+                                        >
+                                          {effectivePlan.is_pro ? (
+                                            <span className="badge-pro">{t('common.pro')}</span>
+                                          ) : (
+                                            <span className="badge-free">{t('common.free')}</span>
+                                          )}
+                                        </button>
+                                        <span className="tabular-nums font-semibold">${effectivePlan.price.toFixed(2)}</span>
                                       </div>
                                     </div>
                                   </div>
                                   <div className="flex items-center gap-1 shrink-0">
                                     <button
-                                      onClick={() => { setEditingTool(tool); setShowToolModal(true); }}
+                                      onClick={() => {
+                                        setEditingTool({
+                                          ...tool,
+                                          is_pro: effectivePlan.is_pro,
+                                          price: effectivePlan.price,
+                                        });
+                                        setShowToolModal(true);
+                                      }}
                                       className="min-w-[38px] min-h-[38px] grid place-items-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
                                       aria-label={`${t('common.edit')} ${trTool.name}`}
                                     >
@@ -4120,21 +4207,25 @@ export default function AdminDashboardPage() {
             }
             const wasDeleted = toolSettings.deletedTools?.includes(saved.slug);
             const hasCustomHome = Array.isArray(toolSettings.homeToolSlugs);
-            if (wasDeleted || (!editingTool && hasCustomHome)) {
-              const nextDeleted = (toolSettings.deletedTools ?? []).filter(
-                (s) => s !== saved.slug
-              );
-              const nextHome = hasCustomHome
+            const nextDeleted = wasDeleted
+              ? (toolSettings.deletedTools ?? []).filter((s) => s !== saved.slug)
+              : toolSettings.deletedTools;
+            const nextHome =
+              !editingTool && hasCustomHome
                 ? Array.from(new Set([...(toolSettings.homeToolSlugs ?? []), saved.slug]))
                 : toolSettings.homeToolSlugs ?? null;
-              await saveToolSettings({
-                ...toolSettings,
-                deletedTools: nextDeleted,
-                homeToolSlugs: nextHome,
-              });
-            } else {
-              window.dispatchEvent(new Event('edu-tool-settings-updated'));
-            }
+            await saveToolSettings({
+              ...toolSettings,
+              deletedTools: nextDeleted,
+              homeToolSlugs: nextHome,
+              toolPlanOverrides: {
+                ...(toolSettings.toolPlanOverrides ?? {}),
+                [saved.slug]: {
+                  is_pro: Boolean(saved.is_pro),
+                  price: saved.is_pro ? Math.max(0.05, Number(saved.price) || 0.05) : 0,
+                },
+              },
+            });
             window.dispatchEvent(new Event('edu-site-content-updated'));
             setShowToolModal(false);
           }}
@@ -4613,6 +4704,9 @@ function ToolModal({ tool, onClose, onSave }: { tool: AITool | null; onClose: ()
     e.preventDefault();
     setSaving(true);
     setError(null);
+    const normalizedPrice = form.is_pro
+      ? Math.max(0.05, Number(form.price) || 0.05)
+      : 0;
     const payload = {
       name: form.name,
       slug: form.slug || form.name.toLowerCase().replace(/\s+/g, '-'),
@@ -4621,10 +4715,15 @@ function ToolModal({ tool, onClose, onSave }: { tool: AITool | null; onClose: ()
       category: form.category,
       is_pro: form.is_pro,
       usage_limit_free: Number(form.usage_limit_free),
-      price: Number(form.price),
+      price: normalizedPrice,
       rating: Number(form.rating),
       reviews_count: Number(form.reviews_count),
     };
+    if (tool && isCatalogFallbackId(tool.id)) {
+      setSaving(false);
+      onSave({ ...tool, ...payload });
+      return;
+    }
     let result;
     if (tool) {
       result = await supabase.from('ai_tools').update(payload).eq('id', tool.id).select().maybeSingle();
@@ -4636,7 +4735,7 @@ function ToolModal({ tool, onClose, onSave }: { tool: AITool | null; onClose: ()
       setError(result.error.message);
       return;
     }
-    onSave(result.data as AITool);
+    onSave((result.data as AITool | null) ?? ({ ...(tool ?? {}), ...payload } as AITool));
   }
 
   return (
@@ -4672,14 +4771,26 @@ function ToolModal({ tool, onClose, onSave }: { tool: AITool | null; onClose: ()
             <input type="number" value={form.usage_limit_free} onChange={(e) => setForm({ ...form, usage_limit_free: Number(e.target.value) })} className="input" />
           </Field>
           <Field label={t('admin.toolPrice')}>
-            <input type="number" step="0.01" value={form.price} onChange={(e) => setForm({ ...form, price: Number(e.target.value) })} className="input" />
+            <input type="number" step="0.01" min="0" value={form.price} onChange={(e) => setForm({ ...form, price: Number(e.target.value) })} className="input" />
           </Field>
           <Field label={t('admin.toolRating')}>
             <input type="number" step="0.1" max="5" value={form.rating} onChange={(e) => setForm({ ...form, rating: Number(e.target.value) })} className="input" />
           </Field>
         </div>
         <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={form.is_pro} onChange={(e) => setForm({ ...form, is_pro: e.target.checked })} className="rounded" />
+          <input
+            type="checkbox"
+            checked={form.is_pro}
+            onChange={(e) => {
+              const checked = e.target.checked;
+              setForm({
+                ...form,
+                is_pro: checked,
+                price: checked ? (Number(form.price) > 0 ? Number(form.price) : 0.05) : 0,
+              });
+            }}
+            className="rounded"
+          />
           {t('admin.toolIsPro')}
         </label>
         {error && <div className="text-sm text-rose-600 bg-rose-50 dark:bg-rose-950/40 rounded-lg p-2">{error}</div>}

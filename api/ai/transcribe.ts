@@ -10,7 +10,13 @@ import {
   detectTranscriptLanguage,
   normalizeAudioMime,
 } from '../_lib/transcriptClean';
+import { verifyCallerIdentity } from '../_lib/adminSettingsStore';
 import { assertToolEnabledForRequest, resolveToolSlugForAiRoute } from '../_lib/toolPermissions';
+import {
+  checkUserProCreditsForTool,
+  consumeProToolAtomically,
+  getServerToolBySlug,
+} from '../_lib/walletStore';
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.statusCode = status;
@@ -100,6 +106,34 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     const activeOpenAi = openAiReady && enabledEngines.openai !== false;
     const activeAnthropic = anthropicReady && enabledEngines.anthropic !== false;
     const allowFailover = perm.settings.autoFailover !== false;
+
+    const proDef = mode === 'meeting' ? getServerToolBySlug(targetSlug, perm.settings) : null;
+    const caller =
+      mode === 'meeting' && proDef?.is_pro && proDef.cost > 0
+        ? await verifyCallerIdentity(req.headers as Record<string, string | string[] | undefined>)
+        : null;
+    const creditCheck =
+      mode === 'meeting'
+        ? await checkUserProCreditsForTool({
+            userId: caller?.userId,
+            toolSlug: targetSlug,
+            accountName: caller?.accountName,
+            email: caller?.email,
+            settings: perm.settings,
+          })
+        : { ok: true as const, requiresCredits: false };
+    if (!creditCheck.ok) {
+      sendJson(res, creditCheck.status, {
+        error: creditCheck.error,
+        code: creditCheck.code,
+        required: creditCheck.required,
+        credit: creditCheck.credit,
+        balance: creditCheck.balance,
+        toolName: creditCheck.toolName,
+        toolSlug: creditCheck.toolSlug,
+      });
+      return;
+    }
 
     if (!activeGemini && !activeOpenAi) {
       const anyConfigured = geminiReady || openAiReady;
@@ -333,11 +367,50 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       }
     }
 
+    let walletPayload:
+      | {
+          charged: number;
+          credit: number;
+          balance: number;
+          creditPerUsd: number;
+          toolSlug: string;
+        }
+      | undefined;
+    if (creditCheck.requiresCredits && caller?.userId && targetSlug && finalText.trim()) {
+      const consumed = await consumeProToolAtomically({
+        userId: caller.userId,
+        toolSlug: targetSlug,
+        accountName: caller.accountName,
+        email: caller.email,
+        settings: perm.settings,
+      });
+      if (!consumed.ok) {
+        sendJson(res, consumed.status, {
+          error: consumed.error,
+          code: consumed.code,
+          required: consumed.required,
+          credit: consumed.credit,
+          balance: consumed.balance,
+          toolName: consumed.toolName,
+          toolSlug: targetSlug,
+        });
+        return;
+      }
+      walletPayload = {
+        charged: consumed.charged,
+        credit: consumed.credit,
+        balance: consumed.balance,
+        creditPerUsd: consumed.creditPerUsd,
+        toolSlug: consumed.tool.slug,
+      };
+    }
+
     sendJson(res, 200, {
       text: finalText,
       detectedLang: detectTranscriptLanguage(finalText),
       engine: primaryEngine,
       enginesUsed,
+      ...(walletPayload ? { wallet: walletPayload } : {}),
     });
   } catch (err) {
     const mapped = mapGeminiError(err);

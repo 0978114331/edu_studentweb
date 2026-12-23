@@ -59,7 +59,6 @@ import {
   fetchWalletMe,
   fetchWalletTools,
   updateWalletSettings,
-  consumeProToolApi,
   verifySandboxPayment,
   type PaymentMethod,
   type PendingPayment,
@@ -79,7 +78,7 @@ import { TelegramPlaneIcon } from '@/pages/TelegramBotPage';
 type DashboardTab = 'topup' | 'account' | 'free' | 'pro' | 'settings';
 
 const VALID_TABS = new Set<DashboardTab>(['topup', 'account', 'free', 'pro', 'settings']);
-const TOP_UP_PRESETS = [5, 10, 25, 50] as const;
+const TOP_UP_PRESETS = [1, 5, 10, 20] as const;
 const PAYMENT_METHOD_CARDS: ReadonlyArray<{
   id: PaymentMethod;
   label: string;
@@ -452,9 +451,6 @@ export default function DashboardPage() {
     setPaymentMethod('KHQR');
   }, [activeTab, checkoutIntent]);
 
-  // Pro tool usage loading
-  const [busyToolSlug, setBusyToolSlug] = useState<string | null>(null);
-
   // Settings form state
   const [nameInput, setNameInput] = useState(derivedAccountName);
   const [savingName, setSavingName] = useState(false);
@@ -509,6 +505,22 @@ export default function DashboardPage() {
     if (!session?.access_token) return;
     loadWallet(txPage);
   }, [session?.access_token, txPage, loadWallet]);
+
+  useEffect(() => {
+    if (!session?.access_token) return;
+    const handleWalletUpdated = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ credit?: number; balance?: number } | undefined>).detail;
+      if (detail && typeof detail.credit === 'number') {
+        setCredit(detail.credit);
+      }
+      if (detail && typeof detail.balance === 'number') {
+        setBalanceUsd(detail.balance);
+      }
+      void loadWallet(1);
+    };
+    window.addEventListener('edu-wallet-updated', handleWalletUpdated);
+    return () => window.removeEventListener('edu-wallet-updated', handleWalletUpdated);
+  }, [session?.access_token, loadWallet]);
 
   useEffect(() => {
     let active = true;
@@ -857,50 +869,10 @@ export default function DashboardPage() {
     }
   }
 
-  async function handleUseProTool(tool: ServerToolItem) {
-    setBusyToolSlug(tool.slug);
-    try {
-      const res = await consumeProToolApi(authHeaders, tool.slug);
-      if (!res.ok) {
-        if (res.code === 'INSUFFICIENT_CREDIT') {
-          if (typeof res.balance === 'number') setBalanceUsd(res.balance);
-          if (typeof res.credit === 'number') setCredit(res.credit);
-          showToast({
-            title: dict.proTools.insufficientTitle,
-            description: formatTemplate(dict.proTools.insufficientDesc, {
-              required: res.required ?? tool.cost,
-              tool: getToolDisplayName(tool),
-              credit: res.credit ?? credit,
-            }),
-            variant: 'warning',
-            durationMs: 6500,
-            action: {
-              label: dict.proTools.insufficientAction,
-              onClick: () => setActiveTab('topup'),
-            },
-          });
-          return;
-        }
-        showToast({ title: res.error || dict.proTools.errorGeneric, variant: 'error' });
-        return;
-      }
-
-      setBalanceUsd(res.balance);
-      setCredit(res.credit);
-      showToast({
-        title: formatTemplate(dict.proTools.usedSuccess, {
-          cost: res.charged,
-          tool: getToolDisplayName(tool),
-        }),
-        variant: 'success',
-      });
-      await loadWallet(1);
-      navigate(tool.route || `/tools/${tool.slug}`);
-    } catch {
-      showToast({ title: dict.proTools.errorGeneric, variant: 'error' });
-    } finally {
-      setBusyToolSlug(null);
-    }
+  function handleUseProTool(tool: ServerToolItem) {
+    // Navigating to or previewing a Pro tool never deducts credits;
+    // credits are deducted on the server only after AI generates an output.
+    navigate(tool.route || `/tools/${tool.slug}`);
   }
 
   async function handleConfirmSignOut() {
@@ -2064,7 +2036,7 @@ export default function DashboardPage() {
                   {proAiTools.map((tool) => {
                     const matched = catalogBySlug.get(tool.slug);
                     const Icon = getToolIcon(matched?.icon || tool.slug);
-                    const isBusy = busyToolSlug === tool.slug;
+                    const usdCost = tool.cost / Math.max(1, creditPerUsd);
                     return (
                       <div
                         key={tool.slug}
@@ -2076,7 +2048,7 @@ export default function DashboardPage() {
                           </div>
                           <span className="inline-flex items-center gap-0.5 rounded-md bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-600 dark:text-amber-300 tabular-nums">
                             <Star className="h-2.5 w-2.5 fill-amber-400 text-amber-400" />
-                            {formatTemplate(dict.proTools.creditCost, { cost: tool.cost })}
+                            {formatTemplate(dict.proTools.creditCost, { cost: tool.cost })} · ${usdCost.toFixed(2)}
                           </span>
                         </div>
                         <div className="mt-2.5 flex-1">
@@ -2090,19 +2062,12 @@ export default function DashboardPage() {
                         <div className="mt-3 pt-2 border-t border-slate-100 dark:border-white/[0.06]">
                           <button
                             type="button"
-                            disabled={isBusy}
                             onClick={() => handleUseProTool(tool)}
-                            className="inline-flex w-full items-center justify-between gap-1.5 rounded-lg bg-slate-900 px-2.5 py-1.5 text-[11px] sm:text-xs font-semibold text-white transition hover:bg-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-500/50 disabled:opacity-60 dark:bg-white dark:text-zinc-950 dark:hover:bg-brand-500 dark:hover:text-white"
+                            className="inline-flex w-full items-center justify-between gap-1.5 rounded-lg bg-slate-900 px-2.5 py-1.5 text-[11px] sm:text-xs font-semibold text-white transition hover:bg-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-500/50 dark:bg-white dark:text-zinc-950 dark:hover:bg-brand-500 dark:hover:text-white"
                           >
                             <span className="inline-flex items-center gap-1 truncate">
-                              {isBusy ? (
-                                <Loader2 className="h-3 w-3 animate-spin shrink-0" />
-                              ) : (
-                                <Lock className="h-3 w-3 shrink-0" />
-                              )}
-                              <span className="truncate">
-                                {isBusy ? dict.proTools.deducting : dict.proTools.useNow}
-                              </span>
+                              <Lock className="h-3 w-3 shrink-0" />
+                              <span className="truncate">{dict.proTools.useNow}</span>
                             </span>
                             <ArrowRight className="h-3 w-3 shrink-0 transition-transform duration-200 group-hover:translate-x-0.5" />
                           </button>

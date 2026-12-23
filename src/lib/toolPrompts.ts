@@ -1,3 +1,5 @@
+import { formatDailyLimitMessage, getToolStatusBundle } from './toolStatusMessages.ts';
+
 export function getToolStarterPrompts(slug: string, isKm: boolean): string[] {
   if (isKm) {
     switch (slug) {
@@ -200,14 +202,24 @@ export function formatFriendlyAiError(
           ? 'Gemini'
           : '';
 
+  const statusCopy = getToolStatusBundle(isKm ? 'km' : 'en');
+
   if (
     metaCode === 'TOOL_DISABLED' ||
     upper.includes('TOOL_DISABLED') ||
     upper.includes('CURRENTLY DISABLED BY THE ADMINISTRATOR')
   ) {
+    return statusCopy.disabled.message;
+  }
+
+  if (metaCode === 'INSUFFICIENT_CREDIT' || upper.includes('INSUFFICIENT_CREDIT')) {
+    return statusCopy.outOfCredits.message;
+  }
+
+  if (metaCode === 'AUTH_REQUIRED' || upper.includes('AUTH_REQUIRED')) {
     return isKm
-      ? 'ឧបករណ៍ AI នេះត្រូវបានបិទជាបណ្តោះអាសន្នដោយអ្នកគ្រប់គ្រងប្រព័ន្ធ (Admin)។'
-      : 'This AI tool is currently disabled by the administrator.';
+      ? 'សូមចូលគណនីជាមុនសិន ទើបអាចប្រើឧបករណ៍ Pro និងគិត Credit បាន។'
+      : 'Please sign in to use Pro AI tools and credits.';
   }
 
   if (
@@ -215,9 +227,20 @@ export function formatFriendlyAiError(
     upper.includes('DAILY_LIMIT_REACHED') ||
     upper.includes('DAILY USAGE LIMIT')
   ) {
+    const used =
+      meta && typeof meta === 'object' && 'used' in meta && typeof (meta as { used?: unknown }).used === 'number'
+        ? (meta as { used: number }).used
+        : 0;
+    const limit =
+      meta && typeof meta === 'object' && 'limit' in meta && typeof (meta as { limit?: unknown }).limit === 'number'
+        ? (meta as { limit: number }).limit
+        : 0;
+    if (limit > 0) {
+      return formatDailyLimitMessage(isKm ? 'km' : 'en', used, limit);
+    }
     return isKm
-      ? 'អ្នកបានប្រើប្រាស់ដល់កម្រិតកំណត់ប្រចាំថ្ងៃហើយ។ សូមព្យាយាមម្តងទៀតនៅថ្ងៃស្អែក ឬទាក់ទងអ្នកគ្រប់គ្រង។'
-      : 'You have reached your configured daily usage limit for today.';
+      ? 'អ្នកបានប្រើ Tool នេះគ្រប់កំណត់សម្រាប់ថ្ងៃនេះហើយ។ សូមរង់ចាំថ្ងៃស្អែក។'
+      : 'You have reached your daily limit for this tool today. Please try again tomorrow.';
   }
 
   if (

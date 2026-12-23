@@ -5,6 +5,7 @@ import {
   isToolVisibleInCatalog,
   normalizeAdminToolSettings,
   parseAdminSettingsFromJson,
+  resolveEffectiveToolPlan,
   resolveToolSlugForAiRoute,
   sanitizePublicToolSettings,
 } from './toolPermissions';
@@ -118,4 +119,35 @@ test('normalizeAdminToolSettings keeps at least one AI engine enabled and saniti
   assert.equal(normalized.defaultAiEngine, 'auto');
   assert.deepEqual(normalized.toolAiEngines, { 'ai-chat': 'anthropic' });
 });
+
+test('resolveEffectiveToolPlan respects Admin toolPlanOverrides for Free->Pro and Pro->Free toggles', () => {
+  const settings = normalizeAdminToolSettings({
+    toolPlanOverrides: {
+      'ai-writing': { is_pro: true, price: 0.05 },
+      'photo-studio': { is_pro: false, price: 0 },
+    },
+  });
+
+  const writingPlan = resolveEffectiveToolPlan(
+    { slug: 'ai-writing', is_pro: false, price: 0 },
+    settings,
+    20
+  );
+  assert.deepEqual(writingPlan, { is_pro: true, price: 0.05, creditCost: 1 });
+
+  const studioPlan = resolveEffectiveToolPlan(
+    { slug: 'photo-studio', is_pro: true, price: 0.05, cost: 1 },
+    settings,
+    20
+  );
+  assert.deepEqual(studioPlan, { is_pro: false, price: 0, creditCost: 0 });
+
+  const defaultPro = resolveEffectiveToolPlan(
+    { slug: 'ai-image-generator', is_pro: true, price: 0.05, cost: 1 },
+    settings,
+    20
+  );
+  assert.deepEqual(defaultPro, { is_pro: true, price: 0.05, creditCost: 1 });
+});
+
 

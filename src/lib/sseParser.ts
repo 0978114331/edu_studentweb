@@ -7,6 +7,18 @@ export interface SseEventPayload {
   model?: string;
   fallbackFrom?: string;
   enginesUsed?: string[];
+  wallet?: {
+    charged: number;
+    credit: number;
+    balance: number;
+    creditPerUsd?: number;
+    toolSlug?: string;
+  };
+  required?: number;
+  credit?: number;
+  balance?: number;
+  toolName?: string;
+  toolSlug?: string;
 }
 
 export function parseSseBuffer(buffer: string): {

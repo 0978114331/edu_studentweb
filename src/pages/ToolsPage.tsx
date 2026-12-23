@@ -22,7 +22,7 @@ export default function ToolsPage() {
   const [loading, setLoading] = useState(true);
   const [sort, setSort] = useState<SortKey>('rating');
   const [filterPro, setFilterPro] = useState<'all' | 'free' | 'pro'>('all');
-  const { isVisibleInCatalog } = useToolPermissions();
+  const { isVisibleInCatalog, resolveToolPlan } = useToolPermissions();
   const canUsePhotoStudio = isVisibleInCatalog('photo-studio');
 
   const q = searchParams.get('q') ?? '';
@@ -34,8 +34,6 @@ export default function ToolsPage() {
       setLoading(true);
       let query = supabase.from('ai_tools').select('*');
       if (category) query = query.eq('category', category);
-      if (filterPro === 'free') query = query.eq('is_pro', false);
-      if (filterPro === 'pro') query = query.eq('is_pro', true);
       query
         .order(sort === 'rating' ? 'rating' : sort === 'newest' ? 'created_at' : 'name', {
           ascending: sort === 'name',
@@ -44,7 +42,7 @@ export default function ToolsPage() {
           if (!active) return;
           const merged = mergeToolsWithCatalog((data as AITool[]) ?? [], {
             category,
-            filterPro,
+            filterPro: 'all',
             sort,
           });
           setTools(merged);
@@ -61,7 +59,7 @@ export default function ToolsPage() {
       window.removeEventListener('edu-tool-settings-updated', handleSync);
       window.removeEventListener('edu-site-content-updated', handleSync);
     };
-  }, [category, filterPro, sort]);
+  }, [category, sort]);
 
   useEffect(() => {
     if (!session?.user) return;
@@ -74,10 +72,23 @@ export default function ToolsPage() {
       });
   }, [session]);
 
-  const accessibleTools = useMemo(
-    () => tools.filter((item) => isVisibleInCatalog(item.slug)),
-    [tools, isVisibleInCatalog]
-  );
+  const accessibleTools = useMemo(() => {
+    return tools
+      .filter((item) => isVisibleInCatalog(item.slug))
+      .map((item) => {
+        const plan = resolveToolPlan(item);
+        return {
+          ...item,
+          is_pro: plan.is_pro,
+          price: plan.price,
+        };
+      })
+      .filter((item) => {
+        if (filterPro === 'free') return !item.is_pro;
+        if (filterPro === 'pro') return item.is_pro;
+        return true;
+      });
+  }, [tools, isVisibleInCatalog, resolveToolPlan, filterPro]);
 
   const filtered = useMemo(() => {
     if (!q) return accessibleTools;

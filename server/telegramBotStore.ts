@@ -334,14 +334,31 @@ function incrementDailyChatUsage(chatKey: string, dateKey: string): void {
   });
 }
 
+function inferFallbackCallbackForPath(internalPath?: string): string {
+  if (!internalPath) return 'menu_home';
+  if (internalPath.includes('courses')) return 'menu_courses';
+  if (internalPath.includes('tool')) return 'menu_toolai';
+  if (internalPath.includes('pricing')) return 'menu_pricing';
+  if (internalPath.includes('analytics')) return 'menu_analysis';
+  if (internalPath.includes('assistant')) return 'menu_tutor';
+  if (internalPath.includes('contact')) return 'menu_support';
+  return 'menu_home';
+}
+
 function toTelegramApiKeyboard(rows: TelegramInlineButton[][]): {
   inline_keyboard: Array<Array<{ text: string; callback_data?: string; url?: string }>>;
 } {
   return {
     inline_keyboard: rows.map((row) =>
       row.map((btn) => {
-        if (btn.url) return { text: btn.text, url: btn.url };
-        return { text: btn.text, callback_data: btn.callback_data || 'menu_home' };
+        // Telegram Bot API strictly requires https:// for inline keyboard url buttons
+        if (btn.url && btn.url.startsWith('https://')) {
+          return { text: btn.text, url: btn.url };
+        }
+        return {
+          text: btn.text,
+          callback_data: btn.callback_data || inferFallbackCallbackForPath(btn.internalPath),
+        };
       })
     ),
   };
@@ -550,6 +567,12 @@ export async function syncTelegramCommandsAndWebhook(options: {
   const commands = [
     { command: 'start', description: isKm ? 'បើកម៉ឺនុយដើម EDU' : 'Open EDU Main Menu' },
     { command: 'menu', description: isKm ? 'បង្ហាញប៊ូតុងម៉ឺនុយ' : 'Show Interactive Menu' },
+    { command: 'courses', description: isKm ? 'មេរៀនសិក្សា EDU' : 'Browse Courses' },
+    { command: 'toolai', description: isKm ? 'ឧបករណ៍ AI ១៦+' : 'Launch AI Tools' },
+    { command: 'pricing', description: isKm ? 'គម្រោង & បញ្ចូល Credit' : 'Plans & Credit Top-Up' },
+    { command: 'analytics', description: isKm ? 'វិភាគការប្រើប្រាស់' : 'Usage Analytics' },
+    { command: 'tutor', description: isKm ? 'សួរ AI Tutor' : 'Ask AI Tutor' },
+    { command: 'contact', description: isKm ? 'ទំនាក់ទំនង Admin' : 'Contact Support' },
     { command: 'help', description: isKm ? 'ជំនួយ និងបញ្ជីមុខងារ' : 'Help & Bot Commands' },
   ];
 
@@ -698,10 +721,20 @@ export async function processTelegramWebhookUpdate(
   const callbackData = typeof callbackQuery?.data === 'string' ? callbackQuery.data : '';
   const callbackQueryId = typeof callbackQuery?.id === 'string' ? callbackQuery.id : '';
 
+  const resolvedEnvBaseUrl =
+    (options.baseUrl || '').trim() ||
+    (process.env.APP_URL || '').trim() ||
+    (process.env.PUBLIC_APP_URL || '').trim() ||
+    (process.env.VERCEL_PROJECT_PRODUCTION_URL
+      ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL.trim()}`
+      : process.env.VERCEL_URL
+        ? `https://${process.env.VERCEL_URL.trim()}`
+        : undefined);
+
   const built = buildTelegramReplyPayload(snapshot.config, {
     text: incomingText,
     callbackData,
-    baseUrl: options.baseUrl,
+    baseUrl: resolvedEnvBaseUrl,
   });
 
   const dateKey = new Date().toISOString().slice(0, 10);

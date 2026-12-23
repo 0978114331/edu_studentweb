@@ -3,6 +3,12 @@ export type GlobalAiEngineSetting = 'auto' | AiEngineId;
 export type ToolAiEngineSetting = 'default' | AiEngineId;
 export type EnabledAiEnginesMap = Record<AiEngineId, boolean>;
 
+export interface ToolPlanOverride {
+  is_pro: boolean;
+  price?: number;
+  cost?: number;
+}
+
 export interface AdminPlatformSettings {
   disabledTools: string[];
   deletedTools?: string[];
@@ -10,6 +16,7 @@ export interface AdminPlatformSettings {
   defaultDailyLimit: number | null;
   toolDailyLimits: Record<string, number | null>;
   userDailyLimits: Record<string, number | null>;
+  toolPlanOverrides?: Record<string, ToolPlanOverride>;
   enabledEngines: EnabledAiEnginesMap;
   defaultAiEngine: GlobalAiEngineSetting;
   autoFailover: boolean;
@@ -30,11 +37,22 @@ export const DEFAULT_ADMIN_PLATFORM_SETTINGS: AdminPlatformSettings = {
   defaultDailyLimit: null,
   toolDailyLimits: {},
   userDailyLimits: {},
+  toolPlanOverrides: {},
   enabledEngines: { ...DEFAULT_ENABLED_AI_ENGINES },
   defaultAiEngine: 'auto',
   autoFailover: true,
   toolAiEngines: {},
   updatedAt: '',
+};
+
+const DEFAULT_PRO_TOOL_COSTS: Record<string, number> = {
+  'ai-pdf-reader': 2,
+  'ai-doc-summarizer': 2,
+  'ai-image-generator': 1,
+  'ai-logo-generator': 1,
+  'ai-presentation': 3,
+  'ai-research': 2,
+  'photo-studio': 1,
 };
 
 function isValidAiEngineId(value: unknown): value is AiEngineId {
@@ -71,6 +89,35 @@ function normalizeToolAiEngines(raw: unknown): Record<string, ToolAiEngineSettin
     if (isValidAiEngineId(value)) {
       result[cleanKey] = value;
     }
+  }
+  return result;
+}
+
+function normalizeToolPlanOverrides(raw: unknown): Record<string, ToolPlanOverride> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const result: Record<string, ToolPlanOverride> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    const cleanKey = key.trim();
+    if (!cleanKey || !value || typeof value !== 'object' || Array.isArray(value)) continue;
+    const obj = value as Record<string, unknown>;
+    if (typeof obj.is_pro !== 'boolean') continue;
+    const rawPrice = typeof obj.price === 'number' ? obj.price : Number(obj.price);
+    const rawCost = typeof obj.cost === 'number' ? obj.cost : Number(obj.cost);
+    const next: ToolPlanOverride = {
+      is_pro: obj.is_pro,
+    };
+    if (obj.is_pro) {
+      if (Number.isFinite(rawPrice) && rawPrice >= 0) {
+        next.price = Math.round(rawPrice * 100) / 100;
+      }
+      if (Number.isFinite(rawCost) && rawCost >= 0) {
+        next.cost = Math.round(rawCost);
+      }
+    } else {
+      next.price = 0;
+      next.cost = 0;
+    }
+    result[cleanKey] = next;
   }
   return result;
 }
@@ -117,6 +164,7 @@ export function normalizeAdminToolSettings(raw: unknown): AdminPlatformSettings 
       enabledEngines: { ...DEFAULT_ENABLED_AI_ENGINES },
       toolDailyLimits: {},
       userDailyLimits: {},
+      toolPlanOverrides: {},
       toolAiEngines: {},
     };
   }
@@ -129,6 +177,7 @@ export function normalizeAdminToolSettings(raw: unknown): AdminPlatformSettings 
     defaultDailyLimit: normalizeNonNegativeLimit(obj.defaultDailyLimit),
     toolDailyLimits: normalizeLimitRecord(obj.toolDailyLimits),
     userDailyLimits: normalizeLimitRecord(obj.userDailyLimits),
+    toolPlanOverrides: normalizeToolPlanOverrides(obj.toolPlanOverrides),
     enabledEngines: normalizeEnabledEngines(obj.enabledEngines),
     defaultAiEngine: normalizeDefaultAiEngine(obj.defaultAiEngine),
     autoFailover: typeof obj.autoFailover === 'boolean' ? obj.autoFailover : true,
@@ -146,6 +195,68 @@ export function parseAdminSettingsFromJson(rawJson: string | null | undefined): 
   } catch {
     return normalizeAdminToolSettings(null);
   }
+}
+
+export function resolveEffectiveToolPlan(
+  tool: {
+    slug: string;
+    is_pro?: boolean;
+    price?: number;
+    cost?: number;
+  },
+  settings?: Pick<AdminPlatformSettings, 'toolPlanOverrides'> | null,
+  creditPerUsd = 20
+): { is_pro: boolean; price: number; creditCost: number } {
+  const cleanSlug = String(tool.slug || '').trim();
+  const rate = Math.max(1, Math.round(creditPerUsd || 20));
+  const override = cleanSlug ? settings?.toolPlanOverrides?.[cleanSlug] : undefined;
+
+  if (override) {
+    if (!override.is_pro) {
+      return { is_pro: false, price: 0, creditCost: 0 };
+    }
+    const baseCost =
+      typeof override.cost === 'number' && override.cost > 0
+        ? Math.round(override.cost)
+        : typeof override.price === 'number' && override.price > 0
+          ? Math.max(1, Math.round(override.price * rate))
+          : typeof tool.cost === 'number' && tool.cost > 0
+            ? Math.round(tool.cost)
+            : typeof tool.price === 'number' && tool.price > 0
+              ? Math.max(1, Math.round(tool.price * rate))
+              : DEFAULT_PRO_TOOL_COSTS[cleanSlug] ?? 1;
+    const resolvedPrice =
+      typeof override.price === 'number' && override.price > 0
+        ? Math.round(override.price * 100) / 100
+        : Math.round((baseCost / rate) * 100) / 100;
+    return {
+      is_pro: true,
+      price: resolvedPrice,
+      creditCost: baseCost,
+    };
+  }
+
+  const isPro = Boolean(tool.is_pro);
+  if (!isPro) {
+    return { is_pro: false, price: 0, creditCost: 0 };
+  }
+  const creditCost =
+    typeof tool.cost === 'number' && tool.cost > 0
+      ? Math.round(tool.cost)
+      : DEFAULT_PRO_TOOL_COSTS[cleanSlug] ??
+        (typeof tool.price === 'number' && tool.price > 0
+          ? Math.max(1, Math.round(tool.price * rate))
+          : 1);
+  const price =
+    typeof tool.price === 'number' && tool.price > 0
+      ? Number(tool.price)
+      : Math.round((creditCost / rate) * 100) / 100;
+
+  return {
+    is_pro: true,
+    price,
+    creditCost,
+  };
 }
 
 export function isToolVisibleInCatalog(
@@ -179,6 +290,7 @@ export interface PublicToolSettings {
   defaultDailyLimit: number | null;
   toolDailyLimits: Record<string, number | null>;
   userDailyLimit: number | null;
+  toolPlanOverrides?: Record<string, ToolPlanOverride>;
 }
 
 export function sanitizePublicToolSettings(
@@ -193,6 +305,7 @@ export function sanitizePublicToolSettings(
     defaultDailyLimit: settings.defaultDailyLimit,
     toolDailyLimits: { ...settings.toolDailyLimits },
     userDailyLimit: key ? (settings.userDailyLimits[key] ?? null) : null,
+    toolPlanOverrides: { ...(settings.toolPlanOverrides ?? {}) },
   };
 }
 

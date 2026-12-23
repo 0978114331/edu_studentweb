@@ -219,11 +219,14 @@ export default function CourseDetailPage() {
         },
       });
     } catch (err) {
-      const msg = formatFriendlyAiError(
-        err instanceof Error ? err.message : 'Unable to reach AI Helper right now.',
-        isKm,
-        err
-      );
+      const errCode =
+        err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+          ? (err as { code: string }).code
+          : '';
+      const msg =
+        errCode === 'TOOL_DISABLED' || errCode === 'INSUFFICIENT_CREDIT' || errCode === 'DAILY_LIMIT_REACHED'
+          ? formatFriendlyAiError(err instanceof Error ? err.message : '', isKm, err)
+          : `${t('toolStatus.aiError.title')}: ${t('toolStatus.aiError.message')}`;
       setInlineAiMessages((prev) =>
         prev.map((m) => (m.id === botId ? { ...m, content: msg } : m))
       );

@@ -16,7 +16,7 @@
         "labelKm": "មេរៀនសិក្សា",
         "labelEn": "Courses",
         "callbackData": "menu_courses",
-        "actionType": "reply",
+        "actionType": "link",
         "replyTextKm": "📚 មេរៀនសិក្សារបស់ EDU គ្របដណ្តប់ គណិតវិទ្យា អង់គ្លេស កូដ និងជំនាញឌីជីថល។\nចូលទៅកាន់ទំព័រមេរៀនដើម្បីចាប់ផ្តើមរៀនឥឡូវនេះ!",
         "replyTextEn": "📚 Explore EDU interactive courses across Math, English, Coding, and Digital Skills.",
         "linkPath": "/courses"
@@ -27,7 +27,7 @@
         "labelKm": "ឧបករណ៍ AI",
         "labelEn": "AI Tools",
         "callbackData": "menu_toolai",
-        "actionType": "reply",
+        "actionType": "link",
         "replyTextKm": "🤖 ប្រព័ន្ធ EDU មានឧបករណ៍ AI ជំនួយការសិក្សា ១៦+ ប្រភេទ (សរសេរអត្ថបទ បកប្រែខ្មែរ-អង់គ្លេស ដោះស្រាយលំហាត់ និងថតរូប AI)។",
         "replyTextEn": "🤖 Access 16+ EDU AI tools for essays, Khmer-English translation, step-by-step math solving, and Photo Studio.",
         "linkPath": "/toolai"
@@ -38,9 +38,9 @@
         "labelKm": "គម្រោង & Credit",
         "labelEn": "Plans & Credit",
         "callbackData": "menu_pricing",
-        "actionType": "reply",
-        "replyTextKm": "💳 គម្រោង Pro និងការបញ្ចូល Credit អាចទូទាត់រហ័សតាម ABA Pay, KHQR, Wing ឬ Visa ($1.00 = 100 Credit)។",
-        "replyTextEn": "💳 Upgrade to Pro or top up Credits quickly via ABA Pay, KHQR, Wing, or Visa ($1.00 = 100 Credits).",
+        "actionType": "link",
+        "replyTextKm": "💳 គម្រោង Pro និងការបញ្ចូល Credit អាចទូទាត់រហ័សតាម ABA Pay, KHQR, Wing ឬ Visa ($1.00 = 20 Credit · 1 Credit = $0.05)។",
+        "replyTextEn": "💳 Upgrade to Pro or top up Credits quickly via ABA Pay, KHQR, Wing, or Visa ($1.00 = 20 Credits · 1 Credit = $0.05).",
         "linkPath": "/pricing"
       },
       {
@@ -49,7 +49,7 @@
         "labelKm": "វិភាគការប្រើប្រាស់",
         "labelEn": "Analytics",
         "callbackData": "menu_analysis",
-        "actionType": "reply",
+        "actionType": "link",
         "replyTextKm": "📊 ពិនិត្យមើលរបាយការណ៍ប្រើប្រាស់ Credit សរុប និងឧបករណ៍ AI របស់អ្នកក្នុងទំព័រ Analysis។",
         "replyTextEn": "📊 Track your real-time credit usage, spend telemetry, and AI tool activity in EDU Analytics.",
         "linkPath": "/analytics"
@@ -60,7 +60,7 @@
         "labelKm": "សួរ AI Tutor",
         "labelEn": "Ask AI Tutor",
         "callbackData": "menu_tutor",
-        "actionType": "ai_prompt",
+        "actionType": "link",
         "replyTextKm": "✨ សូមផ្ញើសំណួរមេរៀន ឬលំហាត់របស់អ្នកមកឥឡូវនេះ — ប្រព័ន្ធ AI Tutor នឹងជួយឆ្លើយតបភ្លាមៗ!",
         "replyTextEn": "✨ Send your study question or homework prompt now — AI Tutor is ready to help!",
         "linkPath": "/assistant"
@@ -71,9 +71,10 @@
         "labelKm": "ទំនាក់ទំនង Admin",
         "labelEn": "Contact Support",
         "callbackData": "menu_support",
-        "actionType": "reply",
+        "actionType": "link",
         "replyTextKm": "📞 ត្រូវការជំនួយបញ្ចូល Credit ឬប្រើប្រាស់គណនី? សូមផ្ញើសារ ឬអ៊ីមែលមកក្រុមការងារ EDU ផ្ទាល់។",
-        "replyTextEn": "📞 Need help with Credits or your account? Send a message here or reach out to the EDU team."
+        "replyTextEn": "📞 Need help with Credits or your account? Send a message here or reach out to the EDU team.",
+        "linkPath": "/#contact"
       }
     ],
     "autoReplies": [
@@ -81,8 +82,8 @@
         "id": "rule_price",
         "keyword": "តម្លៃ",
         "matchMode": "contains",
-        "replyKm": "💎 អត្រាបញ្ចូល Credit គឺ $1.00 = 100 Credit។ អ្នកអាចពិនិត្យកញ្ចប់គម្រោង Pro នៅទំព័រ Pricing បាន។",
-        "replyEn": "💎 Standard rate is $1.00 = 100 Credits. Check the Pricing page for Pro plans.",
+        "replyKm": "💎 អត្រាបញ្ចូល Credit គឺ $1.00 = 20 Credit (1 Credit = $0.05)។ អ្នកអាចពិនិត្យកញ្ចប់គម្រោង Pro នៅទំព័រ Pricing បាន។",
+        "replyEn": "💎 Standard rate is $1.00 = 20 Credits (1 Credit = $0.05). Check the Pricing page for Pro plans.",
         "attachMainMenu": true
       },
       {
@@ -110,7 +111,7 @@
       "notifyOnSystemError": true,
       "notifyOnUserActivity": true
     },
-    "updatedAt": "2026-12-22T10:28:44.561Z"
+    "updatedAt": "2026-12-23T09:36:53.971Z"
   },
   "recentLogs": [],
   "recentChats": [],

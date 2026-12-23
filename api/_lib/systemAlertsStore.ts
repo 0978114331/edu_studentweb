@@ -11,6 +11,7 @@ import {
 
 export type SystemAlertCategory =
   | 'system_error'
+  | 'security_alert'
   | 'new_user'
   | 'user_feedback'
   | 'user_activity'
@@ -81,6 +82,7 @@ function cleanText(val: unknown, maxLen: number): string {
 function formatTelegramAlertText(entry: SystemAlertEntry): string {
   const iconMap: Record<SystemAlertCategory, string> = {
     system_error: '🚨 បញ្ហា System / System Alert',
+    security_alert: '🛡️ ការព្រមានសុវត្ថិភាព / Security & Hack Alert',
     new_user: '👤 អ្នកប្រើប្រាស់ថ្មី / New User',
     user_feedback: '💬 មតិ & ទំនាក់ទំនង User',
     user_activity: '📊 សកម្មភាព User / Activity',
@@ -117,6 +119,8 @@ function shouldSendCategoryToTelegram(category: SystemAlertCategory): boolean {
       return adminAlerts.notifyOnFeedback;
     case 'system_error':
       return adminAlerts.notifyOnSystemError;
+    case 'security_alert':
+      return true;
     case 'user_activity':
     case 'payment':
       return adminAlerts.notifyOnUserActivity;
@@ -190,7 +194,11 @@ export async function pushSystemAndTelegramAlert(input: {
     category: input.category,
     severity:
       input.severity ??
-      (input.category === 'system_error' ? 'critical' : input.category === 'payment' ? 'warning' : 'info'),
+      (input.category === 'system_error' || input.category === 'security_alert'
+        ? 'critical'
+        : input.category === 'payment'
+          ? 'warning'
+          : 'info'),
     title: cleanText(input.title, 140) || 'System Event',
     message: cleanText(input.message, 800) || '',
     userEmail: cleanText(input.userEmail, 140) || undefined,

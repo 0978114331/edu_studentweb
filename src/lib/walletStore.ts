@@ -17,9 +17,9 @@ export interface UserWallet {
   transactions: WalletTransaction[];
 }
 
-export const CREDITS_PER_USD = 100;
+export const CREDITS_PER_USD = 20;
 
-export const TOP_UP_PRESETS = [5, 10, 25, 50] as const;
+export const TOP_UP_PRESETS = [1, 5, 10, 20] as const;
 
 export const WALLET_PAYMENT_METHODS: WalletPaymentMethod[] = [
   'ABA Pay',
@@ -32,12 +32,13 @@ const WALLET_KEY_PREFIX = 'edu_user_wallet_v1:';
 const NOTIF_PREF_PREFIX = 'edu_user_notif_pref_v1:';
 
 const PRO_TOOL_CREDIT_COSTS: Record<string, number> = {
-  'ai-pdf-reader': 10,
-  'ai-doc-summarizer': 10,
-  'ai-image-generator': 20,
-  'ai-logo-generator': 20,
-  'ai-presentation': 15,
-  'ai-research': 10,
+  'ai-pdf-reader': 2,
+  'ai-doc-summarizer': 2,
+  'ai-image-generator': 1,
+  'ai-logo-generator': 1,
+  'ai-presentation': 3,
+  'ai-research': 2,
+  'photo-studio': 1,
 };
 
 function makeId(): string {
@@ -55,9 +56,9 @@ export function getProToolCreditCost(slug: string, price?: number): number {
   const mapped = PRO_TOOL_CREDIT_COSTS[slug];
   if (typeof mapped === 'number') return mapped;
   if (typeof price === 'number' && price > 0) {
-    return Math.max(5, Math.round(price * 2));
+    return Math.max(1, Math.round(price * CREDITS_PER_USD));
   }
-  return 10;
+  return 1;
 }
 
 export function creditsToUsd(credits: number): number {

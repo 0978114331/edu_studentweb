@@ -16,10 +16,16 @@ import {
   runAnthropicPrompt,
   streamAnthropicConversation,
 } from '../_lib/anthropic';
+import { verifyCallerIdentity } from '../_lib/adminSettingsStore';
 import { isGeminiConfigured, runToolPrompt, streamChatReply } from '../_lib/gemini';
 import { collaborateMeetingReportSynthesis, type CollabEngine } from '../_lib/multiAiCollab';
 import { isOpenAiConfigured, runOpenAiPrompt, streamOpenAiChat } from '../_lib/openai';
 import { assertToolEnabledForRequest, resolveToolSlugForAiRoute } from '../_lib/toolPermissions';
+import {
+  checkUserProCreditsForTool,
+  consumeProToolAtomically,
+  getServerToolBySlug,
+} from '../_lib/walletStore';
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.statusCode = status;
@@ -147,6 +153,32 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       hasPdf,
       isCoding,
     });
+
+    const proDef = getServerToolBySlug(activeSlug, perm.settings);
+    const caller =
+      proDef?.is_pro && proDef.cost > 0
+        ? await verifyCallerIdentity(req.headers as Record<string, string | string[] | undefined>)
+        : null;
+    const creditCheck = await checkUserProCreditsForTool({
+      userId: caller?.userId,
+      toolSlug: activeSlug,
+      accountName: caller?.accountName,
+      email: caller?.email,
+      settings: perm.settings,
+    });
+    if (!creditCheck.ok) {
+      sendJson(res, creditCheck.status, {
+        error: creditCheck.error,
+        code: creditCheck.code,
+        required: creditCheck.required,
+        credit: creditCheck.credit,
+        balance: creditCheck.balance,
+        toolName: creditCheck.toolName,
+        toolSlug: creditCheck.toolSlug,
+      });
+      return;
+    }
+
     const systemInstruction = safeToolContext?.slug
       ? getToolSystemInstruction(
           safeToolContext.slug,
@@ -156,11 +188,56 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         )
       : getAssistantSystemInstruction(lang);
 
+    let clientDisconnected = false;
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        clientDisconnected = true;
+      }
+    });
+
     res.statusCode = 200;
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
+
+    const settleProChatCredits = async () => {
+      if (!creditCheck.requiresCredits || !caller?.userId || !activeSlug) {
+        return { ok: true as const, wallet: undefined };
+      }
+      if (clientDisconnected || req.aborted || req.destroyed) {
+        return { ok: false as const, aborted: true };
+      }
+      const consumed = await consumeProToolAtomically({
+        userId: caller.userId,
+        toolSlug: activeSlug,
+        accountName: caller.accountName,
+        email: caller.email,
+        settings: perm.settings,
+      });
+      if (!consumed.ok) {
+        return {
+          ok: false as const,
+          aborted: false,
+          error: consumed.error,
+          code: consumed.code,
+          required: consumed.required,
+          credit: consumed.credit,
+          balance: consumed.balance,
+          toolName: consumed.toolName,
+        };
+      }
+      return {
+        ok: true as const,
+        wallet: {
+          charged: consumed.charged,
+          credit: consumed.credit,
+          balance: consumed.balance,
+          creditPerUsd: consumed.creditPerUsd,
+          toolSlug: consumed.tool.slug,
+        },
+      };
+    };
 
     const enabledEngines = perm.settings.enabledEngines;
     const collabStatus = {
@@ -219,6 +296,14 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           });
 
           if (collab.text?.trim()) {
+            const settled = await settleProChatCredits();
+            if (!settled.ok) {
+              if (!settled.aborted && !res.writableEnded) {
+                res.write(`data: ${JSON.stringify(settled)}\n\n`);
+              }
+              if (!res.writableEnded) res.end();
+              return;
+            }
             res.write(
               `data: ${JSON.stringify({
                 engine: collab.primaryEngine,
@@ -228,7 +313,12 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
               })}\n\n`
             );
             res.write(`data: ${JSON.stringify({ text: collab.text })}\n\n`);
-            res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+            res.write(
+              `data: ${JSON.stringify({
+                done: true,
+                ...(settled.wallet ? { wallet: settled.wallet } : {}),
+              })}\n\n`
+            );
             res.end();
             return;
           }
@@ -243,6 +333,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     let firstAttempted: CollabEngine | undefined;
 
     for (const provider of providerOrder) {
+      if (clientDisconnected || req.aborted) break;
       if (!firstAttempted) firstAttempted = provider;
       let yieldedForProvider = false;
       let pendingWhitespace = '';
@@ -253,6 +344,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
             systemInstruction,
             model: 'gpt-4o',
           })) {
+            if (clientDisconnected || req.aborted) break;
             if (!yieldedForProvider) {
               if (!chunk.trim()) {
                 pendingWhitespace += chunk;
@@ -275,6 +367,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           }
         } else if (provider === 'gemini') {
           for await (const chunk of streamChatReply(messages, lang, safeToolContext)) {
+            if (clientDisconnected || req.aborted) break;
             if (!yieldedForProvider) {
               if (!chunk.trim()) {
                 pendingWhitespace += chunk;
@@ -300,6 +393,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
             messages,
             systemInstruction,
           })) {
+            if (clientDisconnected || req.aborted) break;
             if (!yieldedForProvider) {
               if (!chunk.trim()) {
                 pendingWhitespace += chunk;
@@ -322,8 +416,26 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           }
         }
 
+        if (clientDisconnected || req.aborted) {
+          if (!res.writableEnded) res.end();
+          return;
+        }
+
         if (yieldedForProvider) {
-          res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+          const settled = await settleProChatCredits();
+          if (!settled.ok) {
+            if (!settled.aborted && !res.writableEnded) {
+              res.write(`data: ${JSON.stringify(settled)}\n\n`);
+            }
+            if (!res.writableEnded) res.end();
+            return;
+          }
+          res.write(
+            `data: ${JSON.stringify({
+              done: true,
+              ...(settled.wallet ? { wallet: settled.wallet } : {}),
+            })}\n\n`
+          );
           res.end();
           return;
         }
@@ -343,6 +455,11 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           throw err;
         }
       }
+    }
+
+    if (clientDisconnected || req.aborted) {
+      if (!res.writableEnded) res.end();
+      return;
     }
 
     throw (

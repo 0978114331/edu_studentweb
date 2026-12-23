@@ -69,6 +69,11 @@ import {
   pushSystemAndTelegramAlert,
   type SystemAlertCategory,
 } from './_lib/systemAlertsStore';
+import {
+  inspectRequestForThreat,
+  reportSecurityAlert,
+  trackAuthOrAbuseStatus,
+} from './_lib/securityMonitor';
 
 const app = express();
 
@@ -107,6 +112,65 @@ app.use(
     verify: captureWebhookRawBody,
   })
 );
+
+// Real-time security probe, injection, and brute-force abuse monitor -> Dashboard & Telegram Bot
+app.use((req, res, next) => {
+  const ip = extractClientIp(req.headers, req.socket.remoteAddress);
+  const rawUrl = req.originalUrl || req.url || '/';
+  const queryIdx = rawUrl.indexOf('?');
+  const queryString = queryIdx >= 0 ? rawUrl.slice(queryIdx + 1) : '';
+  const bodyText =
+    req.body && typeof req.body === 'object' ? JSON.stringify(req.body).slice(0, 4000) : '';
+
+  const verdict = inspectRequestForThreat({
+    method: req.method,
+    path: req.path || '/',
+    rawUrl,
+    queryString,
+    bodyText,
+    userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : '',
+    ip,
+  });
+
+  if (verdict.detected) {
+    void reportSecurityAlert({
+      title: `ការព្រមានសុវត្ថិភាព: ${verdict.threatType}`,
+      message: `${verdict.reason} · IP: ${ip} · Method: ${req.method}`,
+      source: 'Security WAF Monitor',
+      dedupeKey: verdict.dedupeKey,
+      dedupeWindowMs: 30_000,
+    });
+    res.status(403).json({
+      ok: false,
+      code: 'SECURITY_BLOCKED',
+      error: 'Blocked by security monitor.',
+    });
+    return;
+  }
+
+  if ((req.path || '').startsWith('/api/')) {
+    const hasAdminHeader = Boolean(req.headers['x-admin-code']);
+    res.on('finish', () => {
+      if (hasAdminHeader && (res.statusCode === 401 || res.statusCode === 403)) {
+        trackAuthOrAbuseStatus({
+          ip,
+          path: req.path || '/api',
+          status: res.statusCode,
+          detail: 'Unauthorized admin access code or privilege attempt',
+          immediate: true,
+        });
+      } else if (res.statusCode === 401 || res.statusCode === 403 || res.statusCode === 429) {
+        trackAuthOrAbuseStatus({
+          ip,
+          path: req.path || '/api',
+          status: res.statusCode,
+        });
+      }
+    });
+  }
+
+  next();
+});
 
 const walletRateLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 60 });
 app.use(['/api/payments', '/api/bakong', '/api/wallet', '/api/tools/use'], (req, res, next) => {
@@ -221,7 +285,8 @@ app.post('/api/admin/tool-settings', async (req, res) => {
 
 app.get('/api/wallet/tools', async (_req, res) => {
   await hydrateCreditRateFromSupabase();
-  res.json(getPublicToolCatalog());
+  const settings = await getAuthoritativeAdminSettings();
+  res.json(getPublicToolCatalog(settings));
 });
 
 app.get('/api/wallet/me', async (req, res) => {
@@ -520,6 +585,16 @@ app.post(
       query: (req.query && typeof req.query === 'object' ? req.query : {}) as Record<string, unknown>,
       rawBody: (req as express.Request & { rawBody?: Buffer }).rawBody,
     });
+    if (result.status === 401 || result.status === 403) {
+      const ip = extractClientIp(req.headers, req.socket.remoteAddress);
+      trackAuthOrAbuseStatus({
+        ip,
+        path: req.path,
+        status: result.status,
+        detail: 'Invalid payment webhook signature attempt',
+        immediate: true,
+      });
+    }
     res.status(result.status).json(result.body);
   }
 );
@@ -647,6 +722,16 @@ app.post(
       query: (req.query && typeof req.query === 'object' ? req.query : {}) as Record<string, unknown>,
       rawBody: (req as express.Request & { rawBody?: Buffer }).rawBody,
     });
+    if (result.status === 401 || result.status === 403) {
+      const ip = extractClientIp(req.headers, req.socket.remoteAddress);
+      trackAuthOrAbuseStatus({
+        ip,
+        path: req.path,
+        status: result.status,
+        detail: 'Invalid PayWay webhook signature attempt',
+        immediate: true,
+      });
+    }
     res.status(result.status).json(result.body);
   }
 );
@@ -666,6 +751,16 @@ app.post(
       query: (req.query && typeof req.query === 'object' ? req.query : {}) as Record<string, unknown>,
       rawBody: (req as express.Request & { rawBody?: Buffer }).rawBody,
     });
+    if (result.status === 401 || result.status === 403) {
+      const ip = extractClientIp(req.headers, req.socket.remoteAddress);
+      trackAuthOrAbuseStatus({
+        ip,
+        path: req.path,
+        status: result.status,
+        detail: 'Invalid Bakong webhook signature attempt',
+        immediate: true,
+      });
+    }
     res.status(result.status).json(result.body);
   }
 );
@@ -697,11 +792,13 @@ app.post('/api/tools/use', async (req, res) => {
   }
   const accountNameHeader = req.headers['x-user-name'];
   const emailHeader = req.headers['x-user-email'];
+  const settings = await getAuthoritativeAdminSettings();
   const result = await consumeProToolAtomically({
     userId: caller.userId,
     toolSlug,
     accountName: Array.isArray(accountNameHeader) ? accountNameHeader[0] : accountNameHeader,
     email: Array.isArray(emailHeader) ? emailHeader[0] : emailHeader,
+    settings,
   });
   if (!result.ok) {
     res.status(result.status).json(result);
@@ -1103,7 +1200,13 @@ app.post('/api/alerts/event', async (req, res) => {
   const eventType = typeof body.eventType === 'string' ? body.eventType.trim() : '';
   const caller = await verifyCallerIdentity(req.headers);
 
-  if (eventType === 'signup' || eventType === 'signin') {
+  if (eventType === 'signin') {
+    // Quietly acknowledge repeat logins without spamming Admin Dashboard or Telegram Bot
+    res.json({ ok: true, recorded: false, telegramDelivered: false });
+    return;
+  }
+
+  if (eventType === 'signup') {
     const rawEmail = typeof body.email === 'string' ? body.email.trim().slice(0, 140) : '';
     const rawName = typeof body.fullName === 'string' ? body.fullName.trim().slice(0, 100) : '';
     const provider = typeof body.provider === 'string' ? body.provider.trim().slice(0, 40) : 'Email';
@@ -1111,23 +1214,16 @@ app.post('/api/alerts/event', async (req, res) => {
       res.status(400).json({ ok: false, error: 'Valid email is required.' });
       return;
     }
-    if (eventType === 'signin' && !caller.authenticated) {
-      res.status(401).json({ ok: false, error: 'Authentication required.' });
-      return;
-    }
-    const isNew = eventType === 'signup';
     const pushed = await pushSystemAndTelegramAlert({
-      category: isNew ? 'new_user' : 'user_activity',
+      category: 'new_user',
       severity: 'info',
-      title: isNew ? 'មានអ្នកចុះឈ្មោះថ្មី (New Signup)' : 'អ្នកប្រើប្រាស់ចូលប្រើប្រព័ន្ធ (User Login)',
-      message: isNew
-        ? `សមាជិកថ្មីទើបចុះឈ្មោះតាម ${provider}`
-        : `បានចូលប្រើប្រាស់វេទិកា EDU (${provider})`,
+      title: 'មានអ្នកចុះឈ្មោះថ្មី (New Signup)',
+      message: `សមាជិកថ្មីទើបចុះឈ្មោះតាម ${provider}`,
       userEmail: rawEmail,
       userName: rawName || undefined,
-      source: isNew ? 'Auth Signup' : 'Auth Session',
-      dedupeKey: `${eventType}:${rawEmail.toLowerCase()}`,
-      dedupeWindowMs: isNew ? 24 * 60 * 60_000 : 30 * 60_000,
+      source: 'Auth Signup',
+      dedupeKey: `signup:${rawEmail.toLowerCase()}`,
+      dedupeWindowMs: 24 * 60 * 60_000,
     });
     res.json({ ok: true, recorded: pushed.recorded, telegramDelivered: pushed.telegramDelivered });
     return;
@@ -1146,7 +1242,8 @@ app.post('/api/alerts/event', async (req, res) => {
       severity: 'critical',
       title,
       message,
-      userEmail: typeof body.email === 'string' ? body.email.trim().slice(0, 140) : undefined,
+      userEmail:
+        caller.email || (typeof body.email === 'string' ? body.email.trim().slice(0, 140) : undefined),
       source,
       dedupeKey: `client-err:${title}:${source}`,
       dedupeWindowMs: 60_000,
@@ -1165,7 +1262,15 @@ app.get('/api/admin/system-alerts', async (req, res) => {
     return;
   }
   const rawCat = typeof req.query.category === 'string' ? req.query.category : 'all';
-  const validCategories = new Set(['all', 'system_error', 'new_user', 'user_feedback', 'user_activity', 'payment']);
+  const validCategories = new Set([
+    'all',
+    'system_error',
+    'security_alert',
+    'new_user',
+    'user_feedback',
+    'user_activity',
+    'payment',
+  ]);
   const category = (validCategories.has(rawCat) ? rawCat : 'all') as SystemAlertCategory | 'all';
   res.json({ ok: true, ...getSystemAlertsSnapshot({ category }) });
 });
@@ -1204,7 +1309,17 @@ app.post('/api/telegram/test', async (req, res) => {
   const text = typeof body.text === 'string' ? body.text : undefined;
   const callbackData = typeof body.callbackData === 'string' ? body.callbackData : undefined;
   const lang = body.lang === 'en' ? 'en' : body.lang === 'km' ? 'km' : effectiveConfig.defaultLang;
-  const baseUrl = (process.env.APP_URL || '').trim() || undefined;
+  const fwdProto =
+    typeof req.headers['x-forwarded-proto'] === 'string'
+      ? req.headers['x-forwarded-proto'].split(',')[0].trim()
+      : req.protocol || 'http';
+  const fwdHost = (
+    typeof req.headers['x-forwarded-host'] === 'string'
+      ? req.headers['x-forwarded-host'].split(',')[0].trim()
+      : req.headers.host || ''
+  ).trim();
+  const reqOrigin = fwdHost ? `${fwdProto}://${fwdHost}` : undefined;
+  const baseUrl = (process.env.APP_URL || '').trim() || reqOrigin || undefined;
   const reply = buildTelegramReplyPayload(effectiveConfig, {
     text,
     callbackData,
@@ -1216,6 +1331,14 @@ app.post('/api/telegram/test', async (req, res) => {
 
 app.post('/api/telegram/webhook', async (req, res) => {
   if (!verifyTelegramWebhookSecretHeader(req.headers['x-telegram-bot-api-secret-token'])) {
+    const ip = extractClientIp(req.headers, req.socket.remoteAddress);
+    trackAuthOrAbuseStatus({
+      ip,
+      path: '/api/telegram/webhook',
+      status: 401,
+      detail: 'Invalid Telegram webhook secret token attempt',
+      immediate: true,
+    });
     res.status(401).json({ ok: false, code: 'INVALID_TELEGRAM_SECRET', error: 'Invalid webhook secret.' });
     return;
   }

@@ -55,6 +55,7 @@ export default function TelegramBotPage() {
   const [messages, setMessages] = useState<SimChatMessage[]>(() => {
     const initial = buildTelegramReplyPayload(DEFAULT_TELEGRAM_BOT_CONFIG, {
       text: '/start',
+      baseUrl: typeof window !== 'undefined' ? window.location.origin : undefined,
       lang: isKm ? 'km' : 'en',
     });
     return [
@@ -85,6 +86,7 @@ export default function TelegramBotPage() {
         setConfig(normalized);
         const welcome = buildTelegramReplyPayload(normalized, {
           text: '/start',
+          baseUrl: typeof window !== 'undefined' ? window.location.origin : undefined,
           lang: isKm ? 'km' : 'en',
         });
         setMessages([
@@ -275,24 +277,46 @@ export default function TelegramBotPage() {
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2">
                   {config.menuButtons.map((btn) => (
-                    <button
-                      key={btn.id}
-                      type="button"
-                      data-testid={`user-bot-btn-${btn.callbackData}`}
-                      onClick={() =>
-                        sendToBot({
-                          callbackData: btn.callbackData,
-                          userEcho: `${btn.emoji} ${isKm ? btn.labelKm : btn.labelEn}`,
-                        })
-                      }
-                      className="flex items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/80 px-3.5 py-2.5 text-left text-xs font-semibold text-slate-800 transition hover:border-[#229ED9]/60 hover:bg-[#229ED9]/5 active:scale-[0.99] dark:border-white/[0.08] dark:bg-[#171717] dark:text-zinc-100 dark:hover:border-[#229ED9]/50"
-                    >
-                      <span className="flex items-center gap-2 truncate">
-                        <span className="text-base leading-none">{btn.emoji}</span>
-                        <span className="truncate">{isKm ? btn.labelKm : btn.labelEn}</span>
-                      </span>
-                      <span className="text-[11px] text-[#229ED9] shrink-0">→</span>
-                    </button>
+                    <div key={btn.id} className="flex items-stretch gap-1.5">
+                      <button
+                        type="button"
+                        data-testid={`user-bot-btn-${btn.callbackData}`}
+                        onClick={() =>
+                          sendToBot({
+                            callbackData: btn.callbackData,
+                            userEcho: `${btn.emoji} ${isKm ? btn.labelKm : btn.labelEn}`,
+                          })
+                        }
+                        className="flex flex-1 min-w-0 items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/80 px-3.5 py-2.5 text-left text-xs font-semibold text-slate-800 transition hover:border-[#229ED9]/60 hover:bg-[#229ED9]/5 active:scale-[0.99] dark:border-white/[0.08] dark:bg-[#171717] dark:text-zinc-100 dark:hover:border-[#229ED9]/50"
+                      >
+                        <span className="flex items-center gap-2 truncate">
+                          <span className="text-base leading-none">{btn.emoji}</span>
+                          <span className="truncate">{isKm ? btn.labelKm : btn.labelEn}</span>
+                        </span>
+                        <span className="text-[11px] text-[#229ED9] shrink-0">→</span>
+                      </button>
+                      {btn.linkPath && btn.linkPath.startsWith('/') ? (
+                        <Link
+                          to={btn.linkPath}
+                          title={isKm ? 'បើកទំព័រនេះផ្ទាល់' : 'Open page'}
+                          aria-label={isKm ? `បើក ${btn.labelKm}` : `Open ${btn.labelEn}`}
+                          className="inline-flex shrink-0 items-center justify-center rounded-xl border border-[#229ED9]/30 bg-[#229ED9]/10 px-2.5 text-[11px] font-semibold text-[#229ED9] transition hover:bg-[#229ED9] hover:text-white"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                        </Link>
+                      ) : btn.linkPath ? (
+                        <a
+                          href={btn.linkPath}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title={isKm ? 'បើកតំណភ្ជាប់' : 'Open link'}
+                          aria-label={isKm ? `បើក ${btn.labelKm}` : `Open ${btn.labelEn}`}
+                          className="inline-flex shrink-0 items-center justify-center rounded-xl border border-[#229ED9]/30 bg-[#229ED9]/10 px-2.5 text-[11px] font-semibold text-[#229ED9] transition hover:bg-[#229ED9] hover:text-white"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                        </a>
+                      ) : null}
+                    </div>
                   ))}
                 </div>
               )}
@@ -363,30 +387,48 @@ export default function TelegramBotPage() {
                               key={rIdx}
                               className={`grid gap-1.5 ${row.length === 1 ? 'grid-cols-1' : 'grid-cols-2'}`}
                             >
-                              {row.map((btn, bIdx) =>
-                                (!btn.callback_data || btn.callback_data === 'menu_home') &&
-                                btn.internalPath &&
-                                btn.internalPath.startsWith('/') ? (
-                                  <Link
-                                    key={bIdx}
-                                    to={btn.internalPath}
-                                    className="flex items-center justify-center gap-1 rounded-xl bg-white/95 px-2.5 py-2 text-[11px] font-semibold text-[#229ED9] shadow-sm transition hover:bg-white dark:bg-[#233242] dark:text-sky-300 dark:hover:bg-[#2B3E52]"
-                                  >
-                                    <span className="truncate">{btn.text}</span>
-                                    <ExternalLink className="h-3 w-3 shrink-0" />
-                                  </Link>
-                                ) : btn.url && !btn.callback_data ? (
-                                  <a
-                                    key={bIdx}
-                                    href={btn.url}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="flex items-center justify-center gap-1 rounded-xl bg-white/95 px-2.5 py-2 text-[11px] font-semibold text-[#229ED9] shadow-sm transition hover:bg-white dark:bg-[#233242] dark:text-sky-300 dark:hover:bg-[#2B3E52]"
-                                  >
-                                    <span className="truncate">{btn.text}</span>
-                                    <ExternalLink className="h-3 w-3 shrink-0" />
-                                  </a>
-                                ) : (
+                              {row.map((btn, bIdx) => {
+                                const appOrigin =
+                                  typeof window !== 'undefined' ? window.location.origin : '';
+                                const internalTarget =
+                                  btn.internalPath && btn.internalPath.startsWith('/')
+                                    ? btn.internalPath
+                                    : btn.url && appOrigin && btn.url.startsWith(appOrigin)
+                                      ? btn.url.slice(appOrigin.length) || '/'
+                                      : undefined;
+
+                                if (
+                                  internalTarget &&
+                                  (!btn.callback_data || btn.callback_data === 'menu_home')
+                                ) {
+                                  return (
+                                    <Link
+                                      key={bIdx}
+                                      to={internalTarget}
+                                      className="flex items-center justify-center gap-1 rounded-xl bg-white/95 px-2.5 py-2 text-[11px] font-semibold text-[#229ED9] shadow-sm transition hover:bg-white dark:bg-[#233242] dark:text-sky-300 dark:hover:bg-[#2B3E52]"
+                                    >
+                                      <span className="truncate">{btn.text}</span>
+                                      <ExternalLink className="h-3 w-3 shrink-0" />
+                                    </Link>
+                                  );
+                                }
+
+                                if (btn.url && !btn.callback_data) {
+                                  return (
+                                    <a
+                                      key={bIdx}
+                                      href={btn.url}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="flex items-center justify-center gap-1 rounded-xl bg-white/95 px-2.5 py-2 text-[11px] font-semibold text-[#229ED9] shadow-sm transition hover:bg-white dark:bg-[#233242] dark:text-sky-300 dark:hover:bg-[#2B3E52]"
+                                    >
+                                      <span className="truncate">{btn.text}</span>
+                                      <ExternalLink className="h-3 w-3 shrink-0" />
+                                    </a>
+                                  );
+                                }
+
+                                return (
                                   <button
                                     key={bIdx}
                                     type="button"
@@ -400,8 +442,8 @@ export default function TelegramBotPage() {
                                   >
                                     <span className="truncate">{btn.text}</span>
                                   </button>
-                                )
-                              )}
+                                );
+                              })}
                             </div>
                           ))}
                         </div>

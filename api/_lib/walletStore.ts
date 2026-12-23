@@ -245,8 +245,8 @@ export const SERVER_TOOLS: readonly ServerToolDefinition[] = [
     slug: 'photo-studio',
     name: '4x6 AI Photo Studio',
     description: 'Create 4x6 ID photos with AI background removal and outfits.',
-    is_pro: false,
-    cost: 0,
+    is_pro: true,
+    cost: 1,
     active: true,
     route: '/photo-studio',
   },
@@ -1622,11 +1622,25 @@ async function mirrorAlertToSupabase(alert: AdminAlertRecord): Promise<void> {
   }
 }
 
-export function getPublicToolCatalog() {
+export interface ServerToolPlanOverride {
+  is_pro: boolean;
+  price?: number;
+  cost?: number;
+}
+
+export interface ServerToolSettingsLike {
+  toolPlanOverrides?: Record<string, ServerToolPlanOverride>;
+  disabledTools?: string[];
+  deletedTools?: string[];
+}
+
+export function getPublicToolCatalog(settings?: ServerToolSettingsLike | null) {
   return {
     creditPerUsd: getCreditPerUsd(),
     defaultCreditPerUsd: getDefaultCreditPerUsd(),
-    tools: SERVER_TOOLS.filter((tool) => tool.active),
+    tools: SERVER_TOOLS.filter((tool) => tool.active).map(
+      (tool) => getServerToolBySlug(tool.slug, settings) ?? tool
+    ),
   };
 }
 
@@ -2937,11 +2951,158 @@ export async function verifySandboxPaymentForOwner(params: {
   return processVerifiedPaymentWebhook(payload);
 }
 
+export function getServerToolBySlug(
+  slug?: string | null,
+  settings?: ServerToolSettingsLike | null
+): ServerToolDefinition | null {
+  const clean = String(slug || '').trim();
+  if (!clean) return null;
+  const base = SERVER_TOOL_MAP.get(clean) ?? null;
+  const override = settings?.toolPlanOverrides?.[clean];
+  if (!base && !override) return null;
+
+  const fallback: ServerToolDefinition = base ?? {
+    slug: clean,
+    name: clean,
+    description: '',
+    is_pro: false,
+    cost: 0,
+    active: true,
+    route: `/tools/${clean}`,
+  };
+
+  if (!override) {
+    return fallback;
+  }
+
+  if (!override.is_pro) {
+    return {
+      ...fallback,
+      is_pro: false,
+      cost: 0,
+    };
+  }
+
+  const rate = Math.max(1, getCreditPerUsd());
+  const resolvedCost =
+    typeof override.cost === 'number' && override.cost > 0
+      ? Math.round(override.cost)
+      : typeof override.price === 'number' && override.price > 0
+        ? Math.max(1, Math.round(override.price * rate))
+        : fallback.cost > 0
+          ? fallback.cost
+          : 1;
+
+  return {
+    ...fallback,
+    is_pro: true,
+    cost: resolvedCost,
+  };
+}
+
+export async function checkUserProCreditsForTool(params: {
+  userId?: string | null;
+  toolSlug?: string | null;
+  accountName?: string | null;
+  email?: string | null;
+  settings?: ServerToolSettingsLike | null;
+}): Promise<
+  | {
+      ok: true;
+      requiresCredits: boolean;
+      tool: ServerToolDefinition | null;
+      required: number;
+      credit: number;
+      balance: number;
+      creditPerUsd: number;
+    }
+  | {
+      ok: false;
+      status: number;
+      code: 'AUTH_REQUIRED' | 'INSUFFICIENT_CREDIT';
+      error: string;
+      required: number;
+      credit: number;
+      balance: number;
+      toolName: string;
+      toolSlug: string;
+    }
+> {
+  const slug = String(params.toolSlug || '').trim();
+  const tool = slug ? getServerToolBySlug(slug, params.settings) : null;
+  const rate = getCreditPerUsd();
+
+  if (!tool || !tool.active || !tool.is_pro || tool.cost <= 0) {
+    return {
+      ok: true,
+      requiresCredits: false,
+      tool,
+      required: 0,
+      credit: 0,
+      balance: 0,
+      creditPerUsd: rate,
+    };
+  }
+
+  const cleanUserId = typeof params.userId === 'string' ? params.userId.trim() : '';
+  if (!cleanUserId) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'AUTH_REQUIRED',
+      error: `Please sign in to use ${tool.name} (${tool.cost} Credit = $${(tool.cost / rate).toFixed(2)} per generated output).`,
+      required: tool.cost,
+      credit: 0,
+      balance: 0,
+      toolName: tool.name,
+      toolSlug: tool.slug,
+    };
+  }
+
+  if (!loadLedger().users[cleanUserId]) {
+    await hydrateUserWalletFromSupabase(cleanUserId, {
+      accountName: params.accountName,
+      email: params.email,
+    });
+  }
+
+  const store = loadLedger();
+  const user = ensureUserRecord(store, cleanUserId, {
+    accountName: params.accountName,
+    email: params.email,
+  });
+
+  if (user.credit < tool.cost) {
+    return {
+      ok: false,
+      status: 409,
+      code: 'INSUFFICIENT_CREDIT',
+      error: `Not enough credit for ${tool.name}. ${tool.cost} Credit ($${(tool.cost / rate).toFixed(2)}) required, ${user.credit} available.`,
+      required: tool.cost,
+      balance: user.balance,
+      credit: user.credit,
+      toolName: tool.name,
+      toolSlug: tool.slug,
+    };
+  }
+
+  return {
+    ok: true,
+    requiresCredits: true,
+    tool,
+    required: tool.cost,
+    credit: user.credit,
+    balance: user.balance,
+    creditPerUsd: rate,
+  };
+}
+
 export async function consumeProToolAtomically(params: {
   userId: string;
   toolSlug: string;
   accountName?: string | null;
   email?: string | null;
+  settings?: ServerToolSettingsLike | null;
 }): Promise<
   | {
       ok: true;
@@ -2949,6 +3110,7 @@ export async function consumeProToolAtomically(params: {
       charged: number;
       balance: number;
       credit: number;
+      creditPerUsd: number;
       transaction: WalletTransactionRecord | null;
     }
   | {
@@ -2963,7 +3125,7 @@ export async function consumeProToolAtomically(params: {
     }
 > {
   const slug = String(params.toolSlug || '').trim();
-  const tool = SERVER_TOOL_MAP.get(slug);
+  const tool = getServerToolBySlug(slug, params.settings);
   if (!tool || !tool.active) {
     return {
       ok: false,
@@ -2973,12 +3135,20 @@ export async function consumeProToolAtomically(params: {
     };
   }
 
+  if (tool.is_pro && tool.cost > 0 && params.userId && !loadLedger().users[params.userId]) {
+    await hydrateUserWalletFromSupabase(params.userId, {
+      accountName: params.accountName,
+      email: params.email,
+    });
+  }
+
   return withTxLock(async () => {
     const store = loadLedger();
     const user = ensureUserRecord(store, params.userId, {
       accountName: params.accountName,
       email: params.email,
     });
+    const rate = getCreditPerUsd();
 
     if (!tool.is_pro || tool.cost <= 0) {
       return {
@@ -2987,6 +3157,7 @@ export async function consumeProToolAtomically(params: {
         charged: 0,
         balance: user.balance,
         credit: user.credit,
+        creditPerUsd: rate,
         transaction: null,
       };
     }
@@ -3005,7 +3176,6 @@ export async function consumeProToolAtomically(params: {
       };
     }
 
-    const rate = getCreditPerUsd();
     const now = new Date().toISOString();
     const beforeBalance = Math.max(0, Number(user.balance) || 0);
     user.credit -= tool.cost;
@@ -3038,6 +3208,7 @@ export async function consumeProToolAtomically(params: {
       charged: tool.cost,
       balance: user.balance,
       credit: user.credit,
+      creditPerUsd: rate,
       transaction: tx,
     };
   });

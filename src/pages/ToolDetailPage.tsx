@@ -11,7 +11,6 @@ import {
   History,
   Image as ImageIcon,
   Info,
-  Lock,
   Pencil,
   Presentation,
   RotateCcw,
@@ -29,11 +28,14 @@ import { getToolIcon } from '@/data/catalog';
 import { useAuth } from '@/context/AuthContext';
 import { useLang } from '@/context/LanguageContext';
 import {
+  AiClientError,
   generateAiImage,
   streamAssistantChat,
   transcribeVoiceAudio,
   type AiChatMessage,
+  type WalletUpdateDetail,
 } from '@/lib/aiClient';
+import { fetchWalletMe } from '@/lib/walletApi';
 import {
   blobToBase64,
   chunkAudioBlobForTranscription,
@@ -115,6 +117,8 @@ import ImageSaveModal from '@/components/ImageSaveModal';
 import VoiceInputButton from '@/components/VoiceInputButton';
 import VoiceReportWorkspace, { VoiceDeleteConfirmModal } from '@/components/VoiceReportWorkspace';
 import PaymentModal from '@/components/PaymentModal';
+import ToolSystemStatusModal from '@/components/ToolSystemStatusModal';
+import InsufficientCreditModal from '@/components/InsufficientCreditModal';
 
 interface ToolChatMessage {
   role: 'user' | 'assistant';
@@ -151,7 +155,7 @@ export default function ToolDetailPage() {
   const { session, profile } = useAuth();
   const { t, lang } = useLang();
   const isKm = lang === 'km';
-  const { canAccessTool, getQuotaParamsForTool } = useToolPermissions();
+  const { canAccessTool, getQuotaParamsForTool, resolveToolPlan } = useToolPermissions();
 
   const [tool, setTool] = useState<AITool | null>(null);
   const [loading, setLoading] = useState(true);
@@ -160,6 +164,8 @@ export default function ToolDetailPage() {
   const [hasPurchased, setHasPurchased] = useState(false);
   const [showPayment, setShowPayment] = useState(false);
   const [showInfo, setShowInfo] = useState(false);
+  const [systemStatusOpen, setSystemStatusOpen] = useState(false);
+  const [insufficientCreditOpen, setInsufficientCreditOpen] = useState(false);
 
   const [messages, setMessages] = useState<ToolChatMessage[]>([]);
   const [input, setInput] = useState('');
@@ -167,6 +173,13 @@ export default function ToolDetailPage() {
   const [isDragging, setIsDragging] = useState(false);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
+  const [errorKind, setErrorKind] = useState<
+    'none' | 'dailyLimit' | 'outOfCredits' | 'aiError' | 'custom'
+  >('none');
+  const [limitBannerDismissed, setLimitBannerDismissed] = useState(false);
+  const [walletCredit, setWalletCredit] = useState<number | null>(null);
+  const [walletCreditPerUsd, setWalletCreditPerUsd] = useState<number>(20);
   const [lastFailedTurn, setLastFailedTurn] = useState<{
     prompt: string;
     attachments: ChatAttachment[];
@@ -288,6 +301,47 @@ export default function ToolDetailPage() {
       window.removeEventListener('edu-site-content-updated', fetchToolRecord);
     };
   }, [slug, navigate]);
+
+  useEffect(() => {
+    const token = session?.access_token;
+    if (!token) {
+      setWalletCredit(null);
+      return;
+    }
+    let active = true;
+    const syncWallet = () => {
+      fetchWalletMe({
+        accessToken: token,
+        userEmail: session?.user?.email,
+        userName: profile?.full_name,
+      })
+        .then((res) => {
+          if (!active) return;
+          setWalletCredit(Number(res.credit ?? res.user?.credit ?? 0) || 0);
+          if (res.creditPerUsd) setWalletCreditPerUsd(res.creditPerUsd);
+        })
+        .catch(() => {
+          // Leave existing balance readout intact
+        });
+    };
+    syncWallet();
+    const onWalletUpdated = (evt: Event) => {
+      const detail = (evt as CustomEvent<WalletUpdateDetail | undefined>).detail;
+      if (detail && typeof detail.credit === 'number') {
+        setWalletCredit(detail.credit);
+        if (typeof detail.creditPerUsd === 'number') setWalletCreditPerUsd(detail.creditPerUsd);
+      } else {
+        syncWallet();
+      }
+    };
+    window.addEventListener('edu-wallet-updated', onWalletUpdated);
+    window.addEventListener('edu-tool-settings-updated', syncWallet);
+    return () => {
+      active = false;
+      window.removeEventListener('edu-wallet-updated', onWalletUpdated);
+      window.removeEventListener('edu-tool-settings-updated', syncWallet);
+    };
+  }, [session?.access_token, session?.user?.email, profile?.full_name]);
 
   // Restore persistent per-account, per-tool memory across devices & logins
   useEffect(() => {
@@ -626,6 +680,17 @@ export default function ToolDetailPage() {
     }
   }
 
+  function isAdminBlockedOrZeroCapped(targetSlug: string): boolean {
+    if (!canAccessTool(targetSlug)) return true;
+    const quota = getEffectiveDailyQuota({
+      profile,
+      ...getQuotaParamsForTool(targetSlug),
+      toolLimitFree: null,
+      usedToday: usageToday,
+    });
+    return Boolean(quota.hasConfiguredLimit && quota.limit === 0);
+  }
+
   async function sendPrompt(
     promptText: string,
     overrideAttachments?: ChatAttachment[],
@@ -636,8 +701,29 @@ export default function ToolDetailPage() {
     const attached = overrideAttachments ?? attachments;
     if (!content && attached.length === 0) return null;
 
+    if (isAdminBlockedOrZeroCapped(tool.slug)) {
+      setError(null);
+      setErrorCode(null);
+      setSystemStatusOpen(true);
+      return null;
+    }
+
     if (!session?.user) {
       navigate('/login', { state: { from: `/tools/${tool.slug}` } });
+      return null;
+    }
+
+    const activePlan = resolveToolPlan(tool, walletCreditPerUsd);
+    if (
+      activePlan.is_pro &&
+      activePlan.creditCost > 0 &&
+      walletCredit !== null &&
+      walletCredit < activePlan.creditCost
+    ) {
+      setError(null);
+      setErrorCode('INSUFFICIENT_CREDIT');
+      setErrorKind('outOfCredits');
+      setInsufficientCreditOpen(true);
       return null;
     }
 
@@ -649,18 +735,13 @@ export default function ToolDetailPage() {
       usedToday: usageToday,
     });
     if (quota.reachedLimit) {
+      setErrorCode('DAILY_LIMIT_REACHED');
+      setErrorKind('dailyLimit');
       setError(
-        quota.limit === 0
-          ? isKm
-            ? 'មុខងារ ឬគណនីនេះត្រូវបានកំណត់ 0 ដង (បិទការប្រើប្រាស់) ដោយ Admin។'
-            : 'Access to this tool has been set to 0 runs (blocked) by the administrator.'
-          : quota.isAdminCappedPro
-            ? isKm
-              ? `គណនី Pro របស់អ្នកបានដល់កម្រិតប្រើប្រាស់ប្រចាំថ្ងៃ (${quota.limit} ដង) ដែល Admin បានកំណត់។`
-              : `Your Pro account reached its daily admin cap (${quota.limit} runs).`
-            : isKm
-              ? 'អ្នកបានប្រើប្រាស់អស់ដែនកំណត់ប្រចាំថ្ងៃហើយ។ សូមអាប់គ្រេតទៅ Pro ដើម្បីប្រើមិនកំណត់។'
-              : 'You have reached your daily free limit for this tool. Upgrade to Pro for unlimited usage.'
+        t('toolStatus.dailyLimit.message', {
+          used: usageToday,
+          limit: quota.limit ?? effectiveLimit,
+        })
       );
       return null;
     }
@@ -674,6 +755,8 @@ export default function ToolDetailPage() {
     const nextHistory: ToolChatMessage[] = [...prior, userMessage];
 
     setError(null);
+    setErrorCode(null);
+    setErrorKind('none');
     setLastFailedTurn(null);
     setMessages([...nextHistory, { role: 'assistant', content: '' }]);
     if (!baseMessages) {
@@ -704,6 +787,7 @@ export default function ToolDetailPage() {
         const generated = await generateAiImage({
           prompt: content || 'Educational creative artwork',
           size: imageSize,
+          slug: tool.slug,
           styleHint:
             tool.slug === 'ai-logo-generator' && imageStyle === 'photorealistic'
               ? 'clean flat vector brand mark on neutral background'
@@ -738,7 +822,6 @@ export default function ToolDetailPage() {
         if (tool.slug === 'ai-voice-report') {
           setVoiceDraft((prev) => ({ ...prev, reportMarkdown: '' }));
         }
-        let streamMetaEngine: string | undefined;
         await streamAssistantChat({
           messages: apiPayload,
           lang,
@@ -749,7 +832,6 @@ export default function ToolDetailPage() {
           },
           signal: controller.signal,
           onMeta: (meta) => {
-            streamMetaEngine = meta.engine;
             setMessages((prev) => {
               const updated = [...prev];
               const lastIdx = updated.length - 1;
@@ -789,12 +871,9 @@ export default function ToolDetailPage() {
 
         if (!receivedAnyText) {
           setMessages(nextHistory);
-          setError(
-            formatFriendlyAiError('EMPTY_RESPONSE', isKm, {
-              code: 'EMPTY_RESPONSE',
-              engine: streamMetaEngine,
-            })
-          );
+          setErrorCode('EMPTY_RESPONSE');
+          setErrorKind('aiError');
+          setError(t('toolStatus.aiError.message'));
           setLastFailedTurn({ prompt: content, attachments: attached });
           return null;
         } else {
@@ -813,13 +892,49 @@ export default function ToolDetailPage() {
         if (!receivedAnyText) {
           setMessages(nextHistory);
         }
+        setErrorCode(null);
       } else {
         if (!receivedAnyText) {
           setMessages(nextHistory);
         }
-        const raw = err instanceof Error ? err.message : 'Unable to reach AI service.';
-        setError(formatFriendlyAiError(raw, isKm, err));
-        setLastFailedTurn({ prompt: content, attachments: attached });
+        const errCode = err instanceof AiClientError ? err.code ?? null : null;
+        if (err instanceof AiClientError && typeof err.credit === 'number') {
+          setWalletCredit(err.credit);
+        }
+        if (errCode === 'TOOL_DISABLED') {
+          setErrorCode(null);
+          setErrorKind('none');
+          setError(null);
+          setLastFailedTurn(null);
+          setSystemStatusOpen(true);
+        } else if (errCode === 'INSUFFICIENT_CREDIT') {
+          setErrorCode('INSUFFICIENT_CREDIT');
+          setErrorKind('outOfCredits');
+          setError(null);
+          setLastFailedTurn(null);
+          setInsufficientCreditOpen(true);
+        } else if (errCode === 'DAILY_LIMIT_REACHED') {
+          setErrorCode('DAILY_LIMIT_REACHED');
+          setErrorKind('dailyLimit');
+          setError(
+            t('toolStatus.dailyLimit.message', {
+              used: usageToday,
+              limit: effectiveLimit,
+            })
+          );
+          setLastFailedTurn(null);
+        } else if (errCode === 'AUTH_REQUIRED') {
+          setErrorCode('AUTH_REQUIRED');
+          setErrorKind('custom');
+          const raw = err instanceof Error ? err.message : 'Unable to reach AI service.';
+          setError(formatFriendlyAiError(raw, isKm, err));
+          setLastFailedTurn({ prompt: content, attachments: attached });
+        } else {
+          setErrorCode(errCode);
+          setErrorKind('aiError');
+          setError(t('toolStatus.aiError.message'));
+          setLastFailedTurn({ prompt: content, attachments: attached });
+        }
       }
       return null;
     } finally {
@@ -1177,8 +1292,39 @@ export default function ToolDetailPage() {
       await persistCurrentSessionToHistory({ draft: updatedDraft });
       return cleanTranscript;
     } catch (err) {
-      const raw = err instanceof Error ? err.message : 'Unable to transcribe audio.';
-      setError(formatFriendlyAiError(raw, isKm, err));
+      const errCode = err instanceof AiClientError ? err.code ?? null : null;
+      if (err instanceof AiClientError && typeof err.credit === 'number') {
+        setWalletCredit(err.credit);
+      }
+      if (errCode === 'TOOL_DISABLED') {
+        setErrorCode(null);
+        setErrorKind('none');
+        setError(null);
+        setSystemStatusOpen(true);
+      } else if (errCode === 'INSUFFICIENT_CREDIT') {
+        setErrorCode('INSUFFICIENT_CREDIT');
+        setErrorKind('outOfCredits');
+        setError(null);
+        setInsufficientCreditOpen(true);
+      } else if (errCode === 'DAILY_LIMIT_REACHED') {
+        setErrorCode('DAILY_LIMIT_REACHED');
+        setErrorKind('dailyLimit');
+        setError(
+          t('toolStatus.dailyLimit.message', {
+            used: usageToday,
+            limit: effectiveLimit,
+          })
+        );
+      } else if (errCode === 'AUTH_REQUIRED') {
+        setErrorCode('AUTH_REQUIRED');
+        setErrorKind('custom');
+        const raw = err instanceof Error ? err.message : 'Unable to transcribe audio.';
+        setError(formatFriendlyAiError(raw, isKm, err));
+      } else {
+        setErrorCode(errCode);
+        setErrorKind('aiError');
+        setError(t('toolStatus.aiError.message'));
+      }
       return '';
     } finally {
       setVoiceProcessing(false);
@@ -1186,8 +1332,29 @@ export default function ToolDetailPage() {
     }
   }
 
-  function ensureVoiceToolQuotaAllowed(): boolean {
+  function ensureVoiceToolQuotaAllowed(options?: { checkCredit?: boolean }): boolean {
     if (!tool) return false;
+    if (isAdminBlockedOrZeroCapped(tool.slug)) {
+      setError(null);
+      setErrorCode(null);
+      setSystemStatusOpen(true);
+      return false;
+    }
+    if (options?.checkCredit !== false) {
+      const activePlan = resolveToolPlan(tool, walletCreditPerUsd);
+      if (
+        activePlan.is_pro &&
+        activePlan.creditCost > 0 &&
+        walletCredit !== null &&
+        walletCredit < activePlan.creditCost
+      ) {
+        setError(null);
+        setErrorCode('INSUFFICIENT_CREDIT');
+        setErrorKind('outOfCredits');
+        setInsufficientCreditOpen(true);
+        return false;
+      }
+    }
     const quota = getEffectiveDailyQuota({
       profile,
       ...getQuotaParamsForTool(tool.slug),
@@ -1195,39 +1362,42 @@ export default function ToolDetailPage() {
       usedToday: usageToday,
     });
     if (!quota.reachedLimit) return true;
+    setErrorCode('DAILY_LIMIT_REACHED');
+    setErrorKind('dailyLimit');
     setError(
-      quota.limit === 0
-        ? isKm
-          ? 'មុខងារ ឬគណនីនេះត្រូវបានកំណត់ 0 ដង (បិទការប្រើប្រាស់) ដោយ Admin។'
-          : 'Access to this tool has been set to 0 runs (blocked) by the administrator.'
-        : quota.isAdminCappedPro
-          ? isKm
-            ? `គណនី Pro របស់អ្នកបានដល់កម្រិតប្រើប្រាស់ប្រចាំថ្ងៃ (${quota.limit} ដង) ដែល Admin បានកំណត់។`
-            : `Your Pro account reached its daily admin cap (${quota.limit} runs).`
-          : isKm
-            ? 'អ្នកបានប្រើប្រាស់អស់ដែនកំណត់ប្រចាំថ្ងៃហើយ។ សូមអាប់គ្រេតទៅ Pro ដើម្បីប្រើមិនកំណត់។'
-            : 'You have reached your daily free limit for this tool. Upgrade to Pro for unlimited usage.'
+      t('toolStatus.dailyLimit.message', {
+        used: usageToday,
+        limit: quota.limit ?? effectiveLimit,
+      })
     );
     return false;
   }
 
   async function handleTranscribeAudioOnlyClick() {
+    if (tool && isAdminBlockedOrZeroCapped(tool.slug)) {
+      setSystemStatusOpen(true);
+      return;
+    }
     if (!session?.user) {
       navigate('/login', { state: { from: '/tools/ai-voice-report' } });
       return;
     }
-    if (!ensureVoiceToolQuotaAllowed()) return;
+    if (!ensureVoiceToolQuotaAllowed({ checkCredit: true })) return;
     const blob = savedAudioBlobRef.current;
     if (!blob) return;
     await transcribeBlobOnly(blob, voiceDraftRef.current.audioMimeType || blob.type || 'audio/wav');
   }
 
   async function handleGenerateVoiceSummary() {
+    if (tool && isAdminBlockedOrZeroCapped(tool.slug)) {
+      setSystemStatusOpen(true);
+      return;
+    }
     if (!session?.user) {
       navigate('/login', { state: { from: '/tools/ai-voice-report' } });
       return;
     }
-    if (!ensureVoiceToolQuotaAllowed()) return;
+    if (!ensureVoiceToolQuotaAllowed({ checkCredit: true })) return;
     let transcriptText = voiceDraftRef.current.transcript.trim();
     if (!transcriptText && savedAudioBlobRef.current) {
       transcriptText = await transcribeBlobOnly(
@@ -1293,8 +1463,9 @@ export default function ToolDetailPage() {
           }
           livePcmErrorCountRef.current += 1;
           if (livePcmErrorCountRef.current >= 2) {
-            const raw = err instanceof Error ? err.message : 'Unable to transcribe live audio.';
-            setError(formatFriendlyAiError(raw, isKm, err));
+            setErrorCode(err instanceof AiClientError ? err.code ?? null : null);
+            setErrorKind('aiError');
+            setError(t('toolStatus.aiError.message'));
           }
         }
       }
@@ -1507,11 +1678,15 @@ export default function ToolDetailPage() {
   }
 
   async function startVoiceCapture(options: { continueExisting: boolean }) {
+    if (tool && isAdminBlockedOrZeroCapped(tool.slug)) {
+      setSystemStatusOpen(true);
+      return;
+    }
     if (!session?.user) {
       navigate('/login', { state: { from: '/tools/ai-voice-report' } });
       return;
     }
-    if (!ensureVoiceToolQuotaAllowed()) return;
+    if (!ensureVoiceToolQuotaAllowed({ checkCredit: false })) return;
     if (voiceRecording || voiceProcessing || running) return;
     if (
       typeof navigator === 'undefined' ||
@@ -2037,34 +2212,9 @@ export default function ToolDetailPage() {
     );
   }
 
-  if (!canAccessTool(tool.slug)) {
-    return (
-      <div className="pt-24 pb-20 max-w-xl mx-auto px-4">
-        <div
-          data-testid="tool-disabled-guard"
-          className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center shadow-soft"
-        >
-          <div className="w-14 h-14 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-500 grid place-items-center mx-auto mb-4">
-            <Lock className="w-7 h-7" />
-          </div>
-          <h1 className="text-xl font-extrabold text-slate-900 dark:text-slate-100">
-            {isKm ? 'ឧបករណ៍នេះត្រូវបានបិទជាបណ្តោះអាសន្ន' : 'AI Tool Currently Unavailable'}
-          </h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-2">
-            {isKm
-              ? 'អ្នកគ្រប់គ្រងប្រព័ន្ធបានផ្អាកដំណើរការឧបករណ៍នេះជាបណ្តោះអាសន្ន។ សូមជ្រើសរើសឧបករណ៍ AI ផ្សេងទៀត។'
-              : 'This AI tool has been temporarily disabled by the administrator.'}
-          </p>
-          <Link to="/tools" className="btn-primary mt-6 inline-flex text-sm">
-            {t('tool.backToTools')}
-          </Link>
-        </div>
-      </div>
-    );
-  }
-
   const Icon = getToolIcon(tool.icon);
   const tr = translateTool(tool, lang);
+  const effectivePlan = resolveToolPlan(tool, walletCreditPerUsd);
   const toolPermParams = getQuotaParamsForTool(tool.slug);
   const quotaState = getEffectiveDailyQuota({
     profile,
@@ -2075,9 +2225,18 @@ export default function ToolDetailPage() {
   const isPro = quotaState.effectivePlan === 'pro';
   const effectiveLimit = quotaState.limit ?? 0;
   const remaining = quotaState.remaining ?? 0;
-  const showQuotaBadge = Boolean(session && (quotaState.isUnlimited || quotaState.hasConfiguredLimit));
+  const isToolBlockedByAdmin =
+    !canAccessTool(tool.slug) ||
+    (quotaState.hasConfiguredLimit && effectiveLimit === 0);
+  const showQuotaBadge = Boolean(
+    session &&
+      !isToolBlockedByAdmin &&
+      (quotaState.isUnlimited || (quotaState.hasConfiguredLimit && effectiveLimit > 0))
+  );
   const starterPrompts = getToolStarterPrompts(tool.slug, isKm);
-  const limitReached = Boolean(session && quotaState.reachedLimit);
+  const limitReached = Boolean(
+    session && !isToolBlockedByAdmin && quotaState.reachedLimit && effectiveLimit > 0
+  );
   const isImageTool = tool.slug === 'ai-image-generator' || tool.slug === 'ai-logo-generator';
   const isPresentationTool = tool.slug === 'ai-presentation';
   const isMathTool = tool.slug === 'ai-math-solver';
@@ -2103,6 +2262,32 @@ export default function ToolDetailPage() {
         backAriaLabel={t('tool.backToTools')}
         rightActions={
           <>
+            {effectivePlan.is_pro ? (
+              <Link
+                to="/dashboard?tab=topup"
+                data-testid="tool-pro-credit-badge"
+                className="hidden sm:inline-flex items-center gap-1.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200/80 dark:border-amber-800/60 px-2.5 py-0.5 rounded-full tabular-nums hover:bg-amber-100/80 dark:hover:bg-amber-900/50 transition-colors"
+                title={
+                  isKm
+                    ? 'កាត់ Credit តែពេលបង្កើតចេញលទ្ធផល (1 Credit = $0.05)'
+                    : 'Deducted only when output completes ($0.05/Credit)'
+                }
+              >
+                <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                <span>
+                  {effectivePlan.creditCost} Credit ($
+                  {(effectivePlan.creditCost / Math.max(1, walletCreditPerUsd)).toFixed(2)})
+                </span>
+              </Link>
+            ) : (
+              <span
+                data-testid="tool-free-badge"
+                className="hidden sm:inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200/80 dark:border-emerald-800/60 px-2.5 py-0.5 rounded-full"
+              >
+                {isKm ? 'ឥតគិតថ្លៃ' : 'Free'}
+              </span>
+            )}
+
             {showQuotaBadge && (
               <span
                 data-testid="tool-quota-badge"
@@ -2254,25 +2439,37 @@ export default function ToolDetailPage() {
                       </Link>
                     </div>
                   )}
-                  {limitReached && (
+                  {limitReached && !limitBannerDismissed && (
                     <div
                       data-testid="voice-report-limit-banner"
-                      className="mb-3 flex items-center justify-between gap-3 rounded-2xl border border-rose-200 dark:border-rose-800/60 bg-rose-50/90 dark:bg-rose-950/40 px-4 py-2.5 text-xs sm:text-sm"
+                      className="mb-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border border-rose-200 dark:border-rose-800/60 bg-rose-50/90 dark:bg-rose-950/40 px-4 py-2.5 text-xs sm:text-sm"
                     >
-                      <span className="text-rose-700 dark:text-rose-200 font-medium">
-                        {effectiveLimit === 0
-                          ? isKm
-                            ? 'មុខងារ ឬគណនីនេះត្រូវបានកំណត់ 0 ដង (បិទការប្រើប្រាស់) ដោយ Admin។'
-                            : 'Access to this tool has been set to 0 runs (blocked) by the administrator.'
-                          : isKm
-                            ? 'អ្នកបានប្រើអស់ដែនកំណត់ថ្ងៃនេះហើយ។ អាប់គ្រេតទៅ Pro ដើម្បីប្រើមិនកំណត់!'
-                            : 'Daily free limit reached. Upgrade to Pro for unlimited runs.'}
-                      </span>
-                      {effectiveLimit > 0 && (
-                        <Link to="/pricing" className="btn-primary !py-1.5 !px-3.5 text-xs whitespace-nowrap shrink-0">
-                          <Lock className="w-3.5 h-3.5" /> {t('tool.upgradeToPro')}
+                      <div className="space-y-0.5">
+                        <p className="font-bold text-rose-800 dark:text-rose-100">
+                          {t('toolStatus.dailyLimit.title')}
+                        </p>
+                        <p className="text-rose-700 dark:text-rose-200 font-medium">
+                          {t('toolStatus.dailyLimit.message', {
+                            used: usageToday,
+                            limit: effectiveLimit,
+                          })}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                        <button
+                          type="button"
+                          onClick={() => setLimitBannerDismissed(true)}
+                          className="btn-outline !py-1.5 !px-3 text-xs whitespace-nowrap shrink-0"
+                        >
+                          {t('toolStatus.dailyLimit.ok')}
+                        </button>
+                        <Link
+                          to="/dashboard"
+                          className="btn-primary !py-1.5 !px-3.5 text-xs whitespace-nowrap shrink-0"
+                        >
+                          {t('toolStatus.dailyLimit.viewLimits')}
                         </Link>
-                      )}
+                      </div>
                     </div>
                   )}
                   <VoiceReportWorkspace
@@ -2666,18 +2863,105 @@ export default function ToolDetailPage() {
             >
               <div className="flex items-start gap-2.5">
                 <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
-                <span className="leading-relaxed">{error}</span>
+                <div className="space-y-0.5 leading-relaxed">
+                  {(errorKind === 'dailyLimit' || errorCode === 'DAILY_LIMIT_REACHED') ? (
+                    <>
+                      <p className="font-bold text-rose-800 dark:text-rose-100">
+                        {t('toolStatus.dailyLimit.title')}
+                      </p>
+                      <p>
+                        {t('toolStatus.dailyLimit.message', {
+                          used: usageToday,
+                          limit: effectiveLimit,
+                        })}
+                      </p>
+                    </>
+                  ) : (errorKind === 'outOfCredits' || errorCode === 'INSUFFICIENT_CREDIT') ? (
+                    <>
+                      <p className="font-bold text-rose-800 dark:text-rose-100">
+                        {t('toolStatus.outOfCredits.title')}
+                      </p>
+                      <p>{t('toolStatus.outOfCredits.message')}</p>
+                    </>
+                  ) : errorKind === 'aiError' ? (
+                    <>
+                      <p className="font-bold text-rose-800 dark:text-rose-100">
+                        {t('toolStatus.aiError.title')}
+                      </p>
+                      <p>{t('toolStatus.aiError.message')}</p>
+                    </>
+                  ) : (
+                    <span>{error}</span>
+                  )}
+                </div>
               </div>
-              {lastFailedTurn && !running && (
-                <button
-                  type="button"
-                  onClick={retryLast}
-                  className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold bg-rose-600 text-white hover:bg-rose-700 shrink-0 whitespace-nowrap self-end sm:self-center"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  {isKm ? 'ព្យាយាមម្តងទៀត' : 'Retry'}
-                </button>
-              )}
+              <div className="flex items-center gap-2 self-end sm:self-center shrink-0">
+                {(errorKind === 'dailyLimit' || errorCode === 'DAILY_LIMIT_REACHED') ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setError(null);
+                        setErrorCode(null);
+                        setErrorKind('none');
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold border border-rose-300 dark:border-rose-700 text-rose-700 dark:text-rose-200 hover:bg-rose-100/70 dark:hover:bg-rose-900/40 shrink-0 whitespace-nowrap"
+                    >
+                      {t('toolStatus.dailyLimit.ok')}
+                    </button>
+                    <Link
+                      to="/dashboard"
+                      className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold bg-rose-600 text-white hover:bg-rose-700 shrink-0 whitespace-nowrap"
+                    >
+                      {t('toolStatus.dailyLimit.viewLimits')}
+                    </Link>
+                  </>
+                ) : (errorKind === 'outOfCredits' || errorCode === 'INSUFFICIENT_CREDIT') ? (
+                  <>
+                    <Link
+                      to="/dashboard?tab=topup"
+                      className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold bg-amber-500 text-white hover:bg-amber-600 shrink-0 whitespace-nowrap"
+                    >
+                      {t('toolStatus.outOfCredits.topUp')}
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setError(null);
+                        setErrorCode(null);
+                        setErrorKind('none');
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold border border-rose-300 dark:border-rose-700 text-rose-700 dark:text-rose-200 hover:bg-rose-100/70 dark:hover:bg-rose-900/40 shrink-0 whitespace-nowrap"
+                    >
+                      {t('toolStatus.outOfCredits.close')}
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    {lastFailedTurn && !running && (
+                      <button
+                        type="button"
+                        onClick={retryLast}
+                        className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold bg-rose-600 text-white hover:bg-rose-700 shrink-0 whitespace-nowrap"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        {t('toolStatus.aiError.retry')}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setError(null);
+                        setErrorCode(null);
+                        setErrorKind('none');
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold border border-rose-300 dark:border-rose-700 text-rose-700 dark:text-rose-200 hover:bg-rose-100/70 dark:hover:bg-rose-900/40 shrink-0 whitespace-nowrap"
+                    >
+                      {t('toolStatus.aiError.close')}
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
           )}
         </div>
@@ -2714,32 +2998,34 @@ export default function ToolDetailPage() {
               </div>
             )}
 
-            {limitReached && (
-              <div className="mb-2.5 flex items-center justify-between gap-3 rounded-2xl border border-brand-200 dark:border-brand-800/60 bg-brand-50/90 dark:bg-brand-950/40 px-4 py-2.5 text-xs sm:text-sm">
-                <span className="text-brand-800 dark:text-brand-200">
-                  {effectiveLimit === 0
-                    ? isKm
-                      ? 'មុខងារ ឬគណនីនេះត្រូវបានកំណត់ 0 ដង (បិទការប្រើប្រាស់) ដោយ Admin។'
-                      : 'Access to this tool has been set to 0 runs (blocked) by the administrator.'
-                    : isKm
-                      ? 'អ្នកបានប្រើអស់ដែនកំណត់ថ្ងៃនេះហើយ។ អាប់គ្រេតទៅ Pro ដើម្បីប្រើមិនកំណត់!'
-                      : 'Daily free limit reached. Upgrade to Pro for unlimited runs.'}
-                </span>
-                {effectiveLimit > 0 && (
-                  tool.is_pro && Number(tool.price) > 0 && !hasPurchased ? (
-                    <button
-                      type="button"
-                      onClick={() => setShowPayment(true)}
-                      className="btn-accent !py-1.5 !px-3.5 text-xs whitespace-nowrap shrink-0"
-                    >
-                      <ShoppingCart className="w-3.5 h-3.5" /> ${Number(tool.price).toFixed(2)}
-                    </button>
-                  ) : (
-                    <Link to="/pricing" className="btn-primary !py-1.5 !px-3.5 text-xs whitespace-nowrap shrink-0">
-                      <Lock className="w-3.5 h-3.5" /> {t('tool.upgradeToPro')}
-                    </Link>
-                  )
-                )}
+            {limitReached && !limitBannerDismissed && (
+              <div className="mb-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border border-brand-200 dark:border-brand-800/60 bg-brand-50/90 dark:bg-brand-950/40 px-4 py-2.5 text-xs sm:text-sm">
+                <div className="space-y-0.5">
+                  <p className="font-bold text-brand-900 dark:text-brand-100">
+                    {t('toolStatus.dailyLimit.title')}
+                  </p>
+                  <p className="text-brand-800 dark:text-brand-200">
+                    {t('toolStatus.dailyLimit.message', {
+                      used: usageToday,
+                      limit: effectiveLimit,
+                    })}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                  <button
+                    type="button"
+                    onClick={() => setLimitBannerDismissed(true)}
+                    className="btn-outline !py-1.5 !px-3 text-xs whitespace-nowrap shrink-0"
+                  >
+                    {t('toolStatus.dailyLimit.ok')}
+                  </button>
+                  <Link
+                    to="/dashboard"
+                    className="btn-primary !py-1.5 !px-3.5 text-xs whitespace-nowrap shrink-0"
+                  >
+                    {t('toolStatus.dailyLimit.viewLimits')}
+                  </Link>
+                </div>
               </div>
             )}
 
@@ -2907,7 +3193,7 @@ export default function ToolDetailPage() {
               </div>
 
               <div className="flex items-center gap-2">
-                {session && quotaState.hasConfiguredLimit && !quotaState.isUnlimited && (
+                {showQuotaBadge && !quotaState.isUnlimited && (
                   <span className="text-xs text-slate-400 sm:hidden tabular-nums">
                     {remaining}/{effectiveLimit}
                   </span>
@@ -2963,7 +3249,7 @@ export default function ToolDetailPage() {
                     <span>·</span>
                     <span>{tr.category}</span>
                     <span>·</span>
-                    <span>{tool.is_pro ? t('common.pro') : t('common.free')}</span>
+                    <span>{effectivePlan.is_pro ? t('common.pro') : t('common.free')}</span>
                   </div>
                 </div>
               </div>
@@ -2987,7 +3273,7 @@ export default function ToolDetailPage() {
                 <div className="font-semibold mt-0.5 tabular-nums">
                   {quotaState.isUnlimited
                     ? t('tool.unlimited')
-                    : quotaState.hasConfiguredLimit
+                    : quotaState.hasConfiguredLimit && !isToolBlockedByAdmin
                       ? isKm
                         ? `${effectiveLimit}/ថ្ងៃ`
                         : `${effectiveLimit}/day`
@@ -3001,7 +3287,7 @@ export default function ToolDetailPage() {
                 <div className="font-semibold mt-0.5 tabular-nums">
                   {quotaState.isUnlimited
                     ? t('tool.unlimited')
-                    : quotaState.hasConfiguredLimit
+                    : quotaState.hasConfiguredLimit && !isToolBlockedByAdmin
                       ? remaining
                       : isKm
                         ? 'គ្មានកម្រិត'
@@ -3010,7 +3296,7 @@ export default function ToolDetailPage() {
               </div>
             </div>
 
-            {session && !isPro && tool.is_pro && !hasPurchased && Number(tool.price) > 0 && (
+            {session && !isPro && effectivePlan.is_pro && !hasPurchased && effectivePlan.price > 0 && (
               <button
                 type="button"
                 onClick={() => {
@@ -3019,7 +3305,7 @@ export default function ToolDetailPage() {
                 }}
                 className="btn-accent w-full mt-4"
               >
-                <ShoppingCart className="w-4 h-4" /> {t('tool.buyNow')} ${Number(tool.price).toFixed(2)}
+                <ShoppingCart className="w-4 h-4" /> {t('tool.buyNow')} ${effectivePlan.price.toFixed(2)}
               </button>
             )}
 
@@ -3070,7 +3356,7 @@ export default function ToolDetailPage() {
           itemType="tool"
           itemId={tool.id}
           itemName={tr.name}
-          amount={Number(tool.price)}
+          amount={effectivePlan.price}
           onSuccess={() => setHasPurchased(true)}
         />
       )}
@@ -3295,6 +3581,26 @@ export default function ToolDetailPage() {
           </div>
         </div>
       )}
+      <ToolSystemStatusModal
+        open={systemStatusOpen}
+        toolName={tr.name}
+        isKm={isKm}
+        onClose={() => setSystemStatusOpen(false)}
+      />
+
+      <InsufficientCreditModal
+        open={insufficientCreditOpen}
+        toolName={tr.name}
+        requiredCredits={effectivePlan.creditCost}
+        currentCredits={walletCredit ?? 0}
+        creditPerUsd={walletCreditPerUsd}
+        isKm={isKm}
+        onClose={() => setInsufficientCreditOpen(false)}
+        onTopUp={() => {
+          setInsufficientCreditOpen(false);
+          navigate('/dashboard?tab=topup');
+        }}
+      />
     </div>
   );
 }

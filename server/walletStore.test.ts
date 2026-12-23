@@ -1218,4 +1218,134 @@ describe('walletStore', () => {
     assert.equal(resetRes.creditPerUsd, 20);
     assert.equal(resetRes.isCustomRate, false);
   });
+
+  it('keeps photo-studio as 1 credit ($0.05) Pro tool and pre-checks read-only before output deduction', async () => {
+    const {
+      checkUserProCreditsForTool,
+      getServerToolBySlug,
+    } = await import('./walletStore.ts');
+
+    const studioTool = getServerToolBySlug('photo-studio');
+    assert.ok(studioTool);
+    assert.equal(studioTool.is_pro, true);
+    assert.equal(studioTool.cost, 1);
+
+    await adminManageUserProAndCredits({
+      userId: 'user-studio-precheck',
+      email: 'studio@example.com',
+      creditMode: 'set',
+      creditAmount: 20,
+    });
+
+    // Read-only pre-check passes without deducting credits or USD
+    const precheck = await checkUserProCreditsForTool({
+      userId: 'user-studio-precheck',
+      toolSlug: 'photo-studio',
+    });
+    assert.equal(precheck.ok, true);
+    if (!precheck.ok) return;
+    assert.equal(precheck.credit, 20);
+    assert.equal(precheck.balance, 1);
+
+    const beforeUse = getWalletSummary({ userId: 'user-studio-precheck' });
+    assert.equal(beforeUse.credit, 20);
+    assert.equal(beforeUse.balance, 1);
+    assert.equal(beforeUse.totalTransactions, 1);
+
+    // Deduct strictly once upon completed generated output (20 -> 19 credits, $1.00 -> $0.95)
+    const deducted = await consumeProToolAtomically({
+      userId: 'user-studio-precheck',
+      toolSlug: 'photo-studio',
+      email: 'studio@example.com',
+    });
+    assert.equal(deducted.ok, true);
+    if (!deducted.ok) return;
+    assert.equal(deducted.credit, 19);
+    assert.equal(deducted.balance, 0.95);
+    assert.equal(deducted.charged, 1);
+    assert.equal(deducted.creditPerUsd, 20);
+  });
+
+  it('dynamically enforces Admin toolPlanOverrides in getServerToolBySlug, checkUserProCreditsForTool, and consumeProToolAtomically', async () => {
+    const {
+      checkUserProCreditsForTool,
+      getPublicToolCatalog,
+      getServerToolBySlug,
+    } = await import('./walletStore.ts');
+
+    const overrides = {
+      toolPlanOverrides: {
+        'ai-writing': { is_pro: true, price: 0.05 },
+        'photo-studio': { is_pro: false, price: 0 },
+      },
+    };
+
+    const writingTool = getServerToolBySlug('ai-writing', overrides);
+    assert.ok(writingTool);
+    assert.equal(writingTool.is_pro, true);
+    assert.equal(writingTool.cost, 1);
+
+    const studioFree = getServerToolBySlug('photo-studio', overrides);
+    assert.ok(studioFree);
+    assert.equal(studioFree.is_pro, false);
+    assert.equal(studioFree.cost, 0);
+
+    const catalog = getPublicToolCatalog(overrides);
+    const catalogWriting = catalog.tools.find((t) => t.slug === 'ai-writing');
+    const catalogStudio = catalog.tools.find((t) => t.slug === 'photo-studio');
+    assert.equal(catalogWriting?.is_pro, true);
+    assert.equal(catalogWriting?.cost, 1);
+    assert.equal(catalogStudio?.is_pro, false);
+    assert.equal(catalogStudio?.cost, 0);
+
+    // Zero-credit user cannot run Free tool toggled to Pro
+    const blocked = await checkUserProCreditsForTool({
+      userId: 'user-override-0',
+      toolSlug: 'ai-writing',
+      settings: overrides,
+    });
+    assert.equal(blocked.ok, false);
+    if (!blocked.ok) {
+      assert.equal(blocked.status, 409);
+      assert.equal(blocked.code, 'INSUFFICIENT_CREDIT');
+    }
+
+    // Zero-credit user CAN run photo-studio when Admin toggles it to Free (0 credits deducted)
+    const allowedFree = await checkUserProCreditsForTool({
+      userId: 'user-override-0',
+      toolSlug: 'photo-studio',
+      settings: overrides,
+    });
+    assert.equal(allowedFree.ok, true);
+
+    const consumedFree = await consumeProToolAtomically({
+      userId: 'user-override-0',
+      toolSlug: 'photo-studio',
+      settings: overrides,
+    });
+    assert.equal(consumedFree.ok, true);
+    if (consumedFree.ok) {
+      assert.equal(consumedFree.charged, 0);
+      assert.equal(consumedFree.credit, 0);
+    }
+
+    // Funded user deducts 1 credit for ai-writing toggled to Pro
+    await adminManageUserProAndCredits({
+      userId: 'user-override-funded',
+      email: 'override-funded@example.com',
+      creditMode: 'set',
+      creditAmount: 5,
+    });
+    const consumedPro = await consumeProToolAtomically({
+      userId: 'user-override-funded',
+      toolSlug: 'ai-writing',
+      settings: overrides,
+    });
+    assert.equal(consumedPro.ok, true);
+    if (consumedPro.ok) {
+      assert.equal(consumedPro.charged, 1);
+      assert.equal(consumedPro.credit, 4);
+    }
+  });
 });
+

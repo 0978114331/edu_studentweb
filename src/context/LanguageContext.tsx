@@ -5,6 +5,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { toToolStatusDict } from '@/lib/toolStatusMessages';
 
 export type Language = 'en' | 'km';
 
@@ -437,6 +438,7 @@ const en: Dict = {
   'chat.deleteHistory': 'Delete conversation',
   'code.preview': 'Preview',
   'code.code': 'Code',
+  ...toToolStatusDict('en'),
 };
 
 const km: Dict = {
@@ -866,6 +868,7 @@ const km: Dict = {
   'chat.deleteHistory': 'លុបប្រវត្តិសន្ទនានេះ',
   'code.preview': 'មើលលទ្ធផល',
   'code.code': 'កូដ',
+  ...toToolStatusDict('km'),
 };
 
 const dictionaries: Record<Language, Dict> = { en, km };
@@ -896,10 +899,10 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
   const toggleLang = () => setLangState((l) => (l === 'en' ? 'km' : 'en'));
 
   function t(key: string, vars?: Record<string, string | number>): string {
-    let str = dictionaries[lang][key] ?? dictionaries.en[key] ?? key;
+    let str = dictionaries[lang]?.[key] ?? dictionaries.km[key] ?? dictionaries.en[key] ?? key;
     if (vars) {
       for (const [k, v] of Object.entries(vars)) {
-        str = str.replace(`{${k}}`, String(v));
+        str = str.split(`{${k}}`).join(String(v));
       }
     }
     return str;

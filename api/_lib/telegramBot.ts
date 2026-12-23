@@ -85,7 +85,7 @@ export const DEFAULT_TELEGRAM_BOT_CONFIG: TelegramBotConfig = {
       labelKm: 'មេរៀនសិក្សា',
       labelEn: 'Courses',
       callbackData: 'menu_courses',
-      actionType: 'reply',
+      actionType: 'link',
       replyTextKm:
         '📚 មេរៀនសិក្សារបស់ EDU គ្របដណ្តប់ គណិតវិទ្យា អង់គ្លេស កូដ និងជំនាញឌីជីថល។\nចូលទៅកាន់ទំព័រមេរៀនដើម្បីចាប់ផ្តើមរៀនឥឡូវនេះ!',
       replyTextEn:
@@ -98,7 +98,7 @@ export const DEFAULT_TELEGRAM_BOT_CONFIG: TelegramBotConfig = {
       labelKm: 'ឧបករណ៍ AI',
       labelEn: 'AI Tools',
       callbackData: 'menu_toolai',
-      actionType: 'reply',
+      actionType: 'link',
       replyTextKm:
         '🤖 ប្រព័ន្ធ EDU មានឧបករណ៍ AI ជំនួយការសិក្សា ១៦+ ប្រភេទ (សរសេរអត្ថបទ បកប្រែខ្មែរ-អង់គ្លេស ដោះស្រាយលំហាត់ និងថតរូប AI)។',
       replyTextEn:
@@ -111,11 +111,11 @@ export const DEFAULT_TELEGRAM_BOT_CONFIG: TelegramBotConfig = {
       labelKm: 'គម្រោង & Credit',
       labelEn: 'Plans & Credit',
       callbackData: 'menu_pricing',
-      actionType: 'reply',
+      actionType: 'link',
       replyTextKm:
-        '💳 គម្រោង Pro និងការបញ្ចូល Credit អាចទូទាត់រហ័សតាម ABA Pay, KHQR, Wing ឬ Visa ($1.00 = 20 Credit)។',
+        '💳 គម្រោង Pro និងការបញ្ចូល Credit អាចទូទាត់រហ័សតាម ABA Pay, KHQR, Wing ឬ Visa ($1.00 = 20 Credit · 1 Credit = $0.05)។',
       replyTextEn:
-        '💳 Upgrade to Pro or top up Credits quickly via ABA Pay, KHQR, Wing, or Visa ($1.00 = 20 Credits).',
+        '💳 Upgrade to Pro or top up Credits quickly via ABA Pay, KHQR, Wing, or Visa ($1.00 = 20 Credits · 1 Credit = $0.05).',
       linkPath: '/pricing',
     },
     {
@@ -124,7 +124,7 @@ export const DEFAULT_TELEGRAM_BOT_CONFIG: TelegramBotConfig = {
       labelKm: 'វិភាគការប្រើប្រាស់',
       labelEn: 'Analytics',
       callbackData: 'menu_analysis',
-      actionType: 'reply',
+      actionType: 'link',
       replyTextKm:
         '📊 ពិនិត្យមើលរបាយការណ៍ប្រើប្រាស់ Credit សរុប និងឧបករណ៍ AI របស់អ្នកក្នុងទំព័រ Analysis។',
       replyTextEn:
@@ -137,7 +137,7 @@ export const DEFAULT_TELEGRAM_BOT_CONFIG: TelegramBotConfig = {
       labelKm: 'សួរ AI Tutor',
       labelEn: 'Ask AI Tutor',
       callbackData: 'menu_tutor',
-      actionType: 'ai_prompt',
+      actionType: 'link',
       replyTextKm:
         '✨ សូមផ្ញើសំណួរមេរៀន ឬលំហាត់របស់អ្នកមកឥឡូវនេះ — ប្រព័ន្ធ AI Tutor នឹងជួយឆ្លើយតបភ្លាមៗ!',
       replyTextEn:
@@ -150,11 +150,12 @@ export const DEFAULT_TELEGRAM_BOT_CONFIG: TelegramBotConfig = {
       labelKm: 'ទំនាក់ទំនង Admin',
       labelEn: 'Contact Support',
       callbackData: 'menu_support',
-      actionType: 'reply',
+      actionType: 'link',
       replyTextKm:
         '📞 ត្រូវការជំនួយបញ្ចូល Credit ឬប្រើប្រាស់គណនី? សូមផ្ញើសារ ឬអ៊ីមែលមកក្រុមការងារ EDU ផ្ទាល់។',
       replyTextEn:
         '📞 Need help with Credits or your account? Send a message here or reach out to the EDU team.',
+      linkPath: '/#contact',
     },
   ],
   autoReplies: [
@@ -268,6 +269,19 @@ function sanitizeCallbackData(value: unknown, fallbackIndex: number): string {
   return cleaned || `menu_item_${fallbackIndex + 1}`;
 }
 
+const DEFAULT_LINK_PATHS_BY_ID: Record<string, string> = {
+  btn_courses: '/courses',
+  btn_toolai: '/toolai',
+  btn_pricing: '/pricing',
+  btn_analysis: '/analytics',
+  btn_tutor: '/assistant',
+  btn_support: '/#contact',
+};
+
+function migrateLegacyCreditCopy(text: string): string {
+  return text.replace(/\$1\.00\s*=\s*100\s*(Credit|Credits)/gi, (_match, unit: string) => `$1.00 = 20 ${unit}`);
+}
+
 export function normalizeTelegramBotConfig(input: unknown): TelegramBotConfig {
   const raw = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
   const defaults = DEFAULT_TELEGRAM_BOT_CONFIG;
@@ -283,19 +297,28 @@ export function normalizeTelegramBotConfig(input: unknown): TelegramBotConfig {
         callbackData = `${callbackData.slice(0, 40)}_${idx}`;
       }
       seenCallbacks.add(callbackData);
+      const id = sanitizeString(row.id, `btn_${idx + 1}`, 48);
+      const explicitLink = sanitizeBotLinkPath(row.linkPath);
+      const hasExplicitLinkKey = Object.prototype.hasOwnProperty.call(row, 'linkPath');
+      const resolvedLink =
+        explicitLink ?? (!hasExplicitLinkKey ? DEFAULT_LINK_PATHS_BY_ID[id] : undefined);
       const actionType: TelegramMenuActionType =
         row.actionType === 'link' || row.actionType === 'ai_prompt' ? row.actionType : 'reply';
 
       return {
-        id: sanitizeString(row.id, `btn_${idx + 1}`, 48),
+        id,
         emoji: sanitizeString(row.emoji, '📌', 8),
         labelKm: sanitizeString(row.labelKm, `ម៉ឺនុយ ${idx + 1}`, 40),
         labelEn: sanitizeString(row.labelEn, `Menu ${idx + 1}`, 40),
         callbackData,
         actionType,
-        replyTextKm: sanitizeString(row.replyTextKm, 'សូមអរគុណសម្រាប់ការជ្រើសរើសម៉ឺនុយនេះ។', 600),
-        replyTextEn: sanitizeString(row.replyTextEn, 'Thank you for choosing this menu option.', 600),
-        linkPath: sanitizeBotLinkPath(row.linkPath),
+        replyTextKm: migrateLegacyCreditCopy(
+          sanitizeString(row.replyTextKm, 'សូមអរគុណសម្រាប់ការជ្រើសរើសម៉ឺនុយនេះ។', 600)
+        ),
+        replyTextEn: migrateLegacyCreditCopy(
+          sanitizeString(row.replyTextEn, 'Thank you for choosing this menu option.', 600)
+        ),
+        linkPath: resolvedLink,
       };
     });
 
@@ -308,8 +331,12 @@ export function normalizeTelegramBotConfig(input: unknown): TelegramBotConfig {
         id: sanitizeString(row.id, `rule_${idx + 1}`, 48),
         keyword: sanitizeString(row.keyword, `keyword_${idx + 1}`, 60),
         matchMode: row.matchMode === 'exact' ? 'exact' : 'contains',
-        replyKm: sanitizeString(row.replyKm, 'សូមអរគុណសម្រាប់សាររបស់អ្នក។', 600),
-        replyEn: sanitizeString(row.replyEn, 'Thank you for your message.', 600),
+        replyKm: migrateLegacyCreditCopy(
+          sanitizeString(row.replyKm, 'សូមអរគុណសម្រាប់សាររបស់អ្នក។', 600)
+        ),
+        replyEn: migrateLegacyCreditCopy(
+          sanitizeString(row.replyEn, 'Thank you for your message.', 600)
+        ),
         attachMainMenu: row.attachMainMenu !== false,
       };
     });
@@ -485,7 +512,7 @@ export function buildTelegramReplyPayload(
         inlineKeyboard: urlBtn.length > 0 ? [urlBtn, homeRow] : [homeRow],
         matchedType: 'menu',
         matchedLabel: lang === 'km' ? btn.labelKm : btn.labelEn,
-        shouldCallAi: btn.actionType === 'ai_prompt',
+        shouldCallAi: btn.actionType === 'ai_prompt' || btn.callbackData === 'menu_tutor',
       };
     }
   }
@@ -521,11 +548,37 @@ export function buildTelegramReplyPayload(
     };
   }
 
-  // 4. Handle menu button label clicked or typed directly
+  // 4. Handle menu button label, slash command, or common aliases clicked/typed directly
+  const SLASH_ALIASES: Record<string, string> = {
+    '/courses': 'menu_courses',
+    '/course': 'menu_courses',
+    '/toolai': 'menu_toolai',
+    '/tools': 'menu_toolai',
+    '/tool': 'menu_toolai',
+    '/pricing': 'menu_pricing',
+    '/price': 'menu_pricing',
+    '/plans': 'menu_pricing',
+    '/analytics': 'menu_analysis',
+    '/analysis': 'menu_analysis',
+    '/tutor': 'menu_tutor',
+    '/assistant': 'menu_tutor',
+    '/ask': 'menu_tutor',
+    '/ai': 'menu_tutor',
+    '/support': 'menu_support',
+    '/contact': 'menu_support',
+  };
+  const aliasTargetCallback = SLASH_ALIASES[lowerText];
   const labelMatchedBtn = config.menuButtons.find((btn) => {
+    if (aliasTargetCallback && btn.callbackData === aliasTargetCallback) return true;
     const lKm = btn.labelKm.toLowerCase();
     const lEn = btn.labelEn.toLowerCase();
-    return lowerText === lKm || lowerText === lEn || lowerText === `/${btn.callbackData.replace(/^menu_/, '')}`;
+    const cleanPathCmd = btn.linkPath?.startsWith('/') ? `/${btn.linkPath.slice(1).split('#')[0]}` : '';
+    return (
+      lowerText === lKm ||
+      lowerText === lEn ||
+      lowerText === `/${btn.callbackData.replace(/^menu_/, '')}` ||
+      (cleanPathCmd.length > 1 && lowerText === cleanPathCmd)
+    );
   });
   if (labelMatchedBtn) {
     return buildTelegramReplyPayload(config, {

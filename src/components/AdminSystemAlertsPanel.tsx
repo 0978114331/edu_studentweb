@@ -9,6 +9,7 @@ import {
   MessageSquare,
   RefreshCw,
   Send,
+  ShieldAlert,
   Trash2,
   UserPlus,
 } from 'lucide-react';
@@ -17,6 +18,7 @@ import { useLang } from '@/context/LanguageContext';
 
 export type SystemAlertCategory =
   | 'system_error'
+  | 'security_alert'
   | 'new_user'
   | 'user_feedback'
   | 'user_activity'
@@ -128,13 +130,21 @@ export default function AdminSystemAlertsPanel({
 
   const filterTabs: Array<{ key: 'all' | SystemAlertCategory; label: string }> = [
     { key: 'all', label: isKm ? 'ទាំងអស់' : 'All' },
+    { key: 'security_alert', label: isKm ? 'សុវត្ថិភាព / Hack' : 'Security / Hack' },
     { key: 'system_error', label: isKm ? 'បញ្ហា System' : 'System Issues' },
     { key: 'new_user', label: isKm ? 'សមាជិកថ្មី / Email' : 'New Users / Email' },
     { key: 'user_feedback', label: isKm ? 'មតិ User' : 'User Feedback' },
-    { key: 'user_activity', label: isKm ? 'សកម្មភាព Login' : 'User Activity' },
+    { key: 'payment', label: isKm ? 'ការទូទាត់' : 'Payments' },
   ];
 
   function renderCategoryIcon(cat: SystemAlertCategory) {
+    if (cat === 'security_alert') {
+      return (
+        <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-rose-600/15 text-rose-600 dark:text-rose-400">
+          <ShieldAlert className="h-4 w-4" />
+        </span>
+      );
+    }
     if (cat === 'system_error') {
       return (
         <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-rose-500/15 text-rose-500">
@@ -192,8 +202,8 @@ export default function AdminSystemAlertsPanel({
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               {isKm
-                ? 'ចាប់យក Email សមាជិកថ្មី មតិពីអ្នកប្រើ និងបញ្ហា System ដើម្បីផ្ញើទៅ Dashboard & Telegram Bot ភ្លាមៗ។'
-                : 'Captures new user emails, contact feedback, and runtime system errors to Dashboard & Telegram.'}
+                ? 'ចាប់យកតែសមាជិកចុះឈ្មោះថ្មី មតិពីអ្នកប្រើ បញ្ហា System និងការសាកល្បង Hack ដើម្បីផ្ញើទៅ Dashboard & Telegram Bot ភ្លាមៗ។'
+                : 'Captures new user signups, contact feedback, system errors, and security/hack probes to Dashboard & Telegram.'}
             </p>
           </div>
         </div>

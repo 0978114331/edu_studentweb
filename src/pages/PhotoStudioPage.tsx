@@ -34,6 +34,8 @@ import FloatingWorkspaceBar from '@/components/FloatingWorkspaceBar';
 import ImageSaveModal from '@/components/ImageSaveModal';
 import GenerateConfirmModal from '@/components/photo-studio/GenerateConfirmModal';
 import NodeStylePopover, { type NodePopoverKind } from '@/components/photo-studio/NodeStylePopover';
+import ToolSystemStatusModal from '@/components/ToolSystemStatusModal';
+import InsufficientCreditModal from '@/components/InsufficientCreditModal';
 import {
   BACKGROUND_PRESETS,
   DEFAULT_SAMPLE_PORTRAIT_URL,
@@ -79,8 +81,8 @@ import {
   buildCutoutCanvas,
   segmentPortraitForeground,
 } from '@/lib/bgRemoval';
-import { runVirtualTryOn } from '@/lib/aiClient';
-import { formatFriendlyAiError } from '@/lib/toolPrompts';
+import { AiClientError, runVirtualTryOn, type WalletUpdateDetail } from '@/lib/aiClient';
+import { fetchWalletMe } from '@/lib/walletApi';
 import { getEffectiveDailyQuota } from '@/lib/subscriptionEngine';
 import { useToolPermissions } from '@/lib/useToolPermissions';
 import {
@@ -323,10 +325,12 @@ export default function PhotoStudioPage() {
   const [quotaError, setQuotaError] = useState<string | null>(null);
   const [hasUploadedPhoto, setHasUploadedPhoto] = useState<boolean>(false);
   const [uploadPopupOpen, setUploadPopupOpen] = useState<boolean>(false);
+  const [systemStatusOpen, setSystemStatusOpen] = useState<boolean>(false);
+  const [insufficientCreditOpen, setInsufficientCreditOpen] = useState<boolean>(false);
   const [historyDeleteTarget, setHistoryDeleteTarget] = useState<StudioHistoryItem | null>(null);
   const navigate = useNavigate();
   const floatingBarVisible = useWindowFloatingBar(true);
-  const { canAccessTool, getQuotaParamsForTool } = useToolPermissions();
+  const { canAccessTool, getQuotaParamsForTool, resolveToolPlan } = useToolPermissions();
   const isPhotoStudioAllowed = canAccessTool('photo-studio');
 
   const [sourceImg, setSourceImg] = useState<HTMLImageElement | null>(null);
@@ -373,6 +377,13 @@ export default function PhotoStudioPage() {
   const [isAiBlendingOutfit, setIsAiBlendingOutfit] = useState(false);
   const [isAiRetouching, setIsAiRetouching] = useState(false);
   const [tryOnError, setTryOnError] = useState<string | null>(null);
+  const [tryOnErrorCode, setTryOnErrorCode] = useState<string | null>(null);
+  const [studioErrorKind, setStudioErrorKind] = useState<
+    'none' | 'outOfCredits' | 'aiError' | 'fileError'
+  >('none');
+  const [lastStudioAiAction, setLastStudioAiAction] = useState<'tryon' | 'retouch' | null>(null);
+  const [walletCredit, setWalletCredit] = useState<number | null>(null);
+  const [walletCreditPerUsd, setWalletCreditPerUsd] = useState<number>(20);
   const [preTryOnImg, setPreTryOnImg] = useState<HTMLImageElement | null>(null);
   const [aiPipelineProgress, setAiPipelineProgress] = useState<number>(0);
   const [aiResultReady, setAiResultReady] = useState<boolean>(false);
@@ -464,6 +475,16 @@ export default function PhotoStudioPage() {
   const isProUser = quotaState.effectivePlan === 'pro';
   const remainingQuota = quotaState.remaining ?? 0;
   const effectiveLimit = quotaState.limit ?? 0;
+  const isStudioBlockedByAdmin =
+    !isPhotoStudioAllowed || (quotaState.hasConfiguredLimit && effectiveLimit === 0);
+  const effectiveStudioPlan = useMemo(
+    () =>
+      resolveToolPlan(
+        studioTool ?? { slug: 'photo-studio', is_pro: true, price: 0.05 },
+        walletCreditPerUsd
+      ),
+    [resolveToolPlan, studioTool, walletCreditPerUsd]
+  );
 
   useEffect(() => {
     let active = true;
@@ -510,17 +531,21 @@ export default function PhotoStudioPage() {
 
   const canStartStudioAction = useCallback((): boolean => {
     setQuotaError(null);
+    if (isStudioBlockedByAdmin) {
+      setSystemStatusOpen(true);
+      return false;
+    }
     if (!session?.user) {
       navigate('/login', { state: { from: '/photo-studio' } });
       return false;
     }
 
-    if (quotaState.hasConfiguredLimit && effectiveLimit === 0) {
-      setQuotaError(
-        isKm
-          ? 'មុខងារ 4×6 Photo Studio ឬគណនីរបស់អ្នកត្រូវបានកំណត់ 0 ដង (បិទការប្រើប្រាស់) ដោយ Admin។'
-          : 'Access to 4×6 Photo Studio has been set to 0 runs (blocked) by the administrator.'
-      );
+    if (
+      effectiveStudioPlan.is_pro &&
+      walletCredit !== null &&
+      walletCredit < effectiveStudioPlan.creditCost
+    ) {
+      setInsufficientCreditOpen(true);
       return false;
     }
 
@@ -530,27 +555,67 @@ export default function PhotoStudioPage() {
 
     if (quotaState.hasConfiguredLimit && quotaState.reachedLimit) {
       setQuotaError(
-        quotaState.isAdminCappedPro
-          ? isKm
-            ? `គណនី Pro របស់អ្នកបានដល់កម្រិតប្រើប្រាស់ប្រចាំថ្ងៃ (${effectiveLimit} ដង) ដែល Admin បានកំណត់។`
-            : `Your Pro account reached its daily admin limit (${effectiveLimit} runs).`
-          : isKm
-          ? `អ្នកបានប្រើប្រាស់កូតា 4×6 Photo Studio ប្រចាំថ្ងៃ (${effectiveLimit} ដង) អស់ហើយ។`
-          : `You reached your daily 4×6 Photo Studio free limit (${effectiveLimit} runs).`
+        t('toolStatus.dailyLimit.message', {
+          used: usageToday,
+          limit: effectiveLimit,
+        })
       );
       return false;
     }
     return true;
   }, [
     effectiveLimit,
-    isKm,
+    effectiveStudioPlan.creditCost,
+    effectiveStudioPlan.is_pro,
+    isStudioBlockedByAdmin,
     navigate,
     quotaState.hasConfiguredLimit,
-    quotaState.isAdminCappedPro,
     quotaState.isUnlimited,
     quotaState.reachedLimit,
     session?.user,
+    t,
+    usageToday,
+    walletCredit,
   ]);
+
+  useEffect(() => {
+    const token = session?.access_token;
+    if (!token) {
+      setWalletCredit(null);
+      return;
+    }
+    let active = true;
+    const syncWallet = () => {
+      fetchWalletMe({
+        accessToken: token,
+        userEmail: session?.user?.email,
+        userName: profile?.full_name,
+      })
+        .then((res) => {
+          if (!active) return;
+          setWalletCredit(Number(res.credit ?? res.user?.credit ?? 0) || 0);
+          if (res.creditPerUsd) setWalletCreditPerUsd(res.creditPerUsd);
+        })
+        .catch(() => {
+          // Preserve current balance display
+        });
+    };
+    syncWallet();
+    const onWalletUpdated = (evt: Event) => {
+      const detail = (evt as CustomEvent<WalletUpdateDetail | undefined>).detail;
+      if (detail && typeof detail.credit === 'number') {
+        setWalletCredit(detail.credit);
+        if (typeof detail.creditPerUsd === 'number') setWalletCreditPerUsd(detail.creditPerUsd);
+      } else {
+        syncWallet();
+      }
+    };
+    window.addEventListener('edu-wallet-updated', onWalletUpdated);
+    return () => {
+      active = false;
+      window.removeEventListener('edu-wallet-updated', onWalletUpdated);
+    };
+  }, [session?.access_token, session?.user?.email, profile?.full_name]);
 
   const recordStudioUsageSuccess = useCallback(async (): Promise<void> => {
     if (!session?.user) return;
@@ -567,11 +632,18 @@ export default function PhotoStudioPage() {
     setUsageToday((prev) => prev + 1);
   }, [quotaState.isUnlimited, session?.user, studioTool]);
 
-  const checkAndRecordStudioUsage = useCallback(async (): Promise<boolean> => {
-    if (!canStartStudioAction()) return false;
-    await recordStudioUsageSuccess();
+  const canExportStudioOutput = useCallback((): boolean => {
+    setQuotaError(null);
+    if (isStudioBlockedByAdmin) {
+      setSystemStatusOpen(true);
+      return false;
+    }
+    if (!session?.user) {
+      navigate('/login', { state: { from: '/photo-studio' } });
+      return false;
+    }
     return true;
-  }, [canStartStudioAction, recordStudioUsageSuccess]);
+  }, [isStudioBlockedByAdmin, navigate, session?.user]);
 
   // Free automatic segmentation helper (NEVER charges usage or blocks behind login)
   const runFreeBgCutout = useCallback(
@@ -922,8 +994,11 @@ export default function PhotoStudioPage() {
 
     const controller = new AbortController();
     abortControllerRef.current = controller;
+    setLastStudioAiAction('tryon');
     setIsAiBlendingOutfit(true);
     setTryOnError(null);
+    setTryOnErrorCode(null);
+    setStudioErrorKind('none');
     setCancelledNotice(null);
 
     try {
@@ -1004,8 +1079,32 @@ export default function PhotoStudioPage() {
         );
         return;
       }
-      const msg = err instanceof Error ? err.message : 'Studio synthesis failed.';
-      setTryOnError(formatFriendlyAiError(msg, isKm, err));
+      const errCode = err instanceof AiClientError ? err.code ?? null : null;
+      setTryOnErrorCode(errCode);
+      if (err instanceof AiClientError && typeof err.credit === 'number') {
+        setWalletCredit(err.credit);
+      }
+      if (errCode === 'TOOL_DISABLED') {
+        setSystemStatusOpen(true);
+        return;
+      }
+      if (errCode === 'INSUFFICIENT_CREDIT') {
+        setStudioErrorKind('outOfCredits');
+        setTryOnError(t('toolStatus.outOfCredits.message'));
+        setInsufficientCreditOpen(true);
+        return;
+      }
+      if (errCode === 'DAILY_LIMIT_REACHED') {
+        setQuotaError(
+          t('toolStatus.dailyLimit.message', {
+            used: usageToday,
+            limit: effectiveLimit,
+          })
+        );
+        return;
+      }
+      setStudioErrorKind('aiError');
+      setTryOnError(t('toolStatus.aiError.message'));
     } finally {
       if (abortControllerRef.current === controller) {
         abortControllerRef.current = null;
@@ -1020,9 +1119,12 @@ export default function PhotoStudioPage() {
 
     const controller = new AbortController();
     abortControllerRef.current = controller;
+    setLastStudioAiAction('retouch');
     setIsAiRetouching(true);
     setTryOnError(null);
+    setTryOnErrorCode(null);
     setBgError(null);
+    setStudioErrorKind('none');
     setCancelledNotice(null);
 
     try {
@@ -1067,8 +1169,32 @@ export default function PhotoStudioPage() {
         );
         return;
       }
-      const msg = err instanceof Error ? err.message : 'Studio photo retouch failed.';
-      setBgError(formatFriendlyAiError(msg, isKm, err));
+      const errCode = err instanceof AiClientError ? err.code ?? null : null;
+      setTryOnErrorCode(errCode);
+      if (err instanceof AiClientError && typeof err.credit === 'number') {
+        setWalletCredit(err.credit);
+      }
+      if (errCode === 'TOOL_DISABLED') {
+        setSystemStatusOpen(true);
+        return;
+      }
+      if (errCode === 'INSUFFICIENT_CREDIT') {
+        setStudioErrorKind('outOfCredits');
+        setBgError(t('toolStatus.outOfCredits.message'));
+        setInsufficientCreditOpen(true);
+        return;
+      }
+      if (errCode === 'DAILY_LIMIT_REACHED') {
+        setQuotaError(
+          t('toolStatus.dailyLimit.message', {
+            used: usageToday,
+            limit: effectiveLimit,
+          })
+        );
+        return;
+      }
+      setStudioErrorKind('aiError');
+      setBgError(t('toolStatus.aiError.message'));
     } finally {
       if (abortControllerRef.current === controller) {
         abortControllerRef.current = null;
@@ -1085,8 +1211,20 @@ export default function PhotoStudioPage() {
 
   // Opens confirmation prompt first ONLY when user has uploaded a real photo
   const handleOneClickStudioEnhance = () => {
+    if (isStudioBlockedByAdmin) {
+      setSystemStatusOpen(true);
+      return;
+    }
     if (!requireUploadedPhotoGuard()) return;
     if (!sourceImg || isProcessingAi) return;
+    if (
+      effectiveStudioPlan.is_pro &&
+      walletCredit !== null &&
+      walletCredit < effectiveStudioPlan.creditCost
+    ) {
+      setInsufficientCreditOpen(true);
+      return;
+    }
     setCancelledNotice(null);
     setActiveNodePopover(null);
     setConfirmGenerateOpen(true);
@@ -1094,6 +1232,10 @@ export default function PhotoStudioPage() {
 
   const executeConfirmedStudioGenerate = async () => {
     setConfirmGenerateOpen(false);
+    if (isStudioBlockedByAdmin) {
+      setSystemStatusOpen(true);
+      return;
+    }
     if (!requireUploadedPhotoGuard()) return;
     if (!sourceImg || isProcessingAi) return;
     if (selectedTemplateId !== null || hairstyleId !== 'none' || glassesId !== 'none') {
@@ -1480,7 +1622,7 @@ export default function PhotoStudioPage() {
   };
 
   const exportSingle = async (format: 'png' | 'jpeg') => {
-    if (!(await checkAndRecordStudioUsage())) return;
+    if (!canExportStudioOutput()) return;
     const dataUrl = buildSingleExportDataUrl(format);
     if (!dataUrl) return;
     if (hasUploadedPhoto || aiResultReady) {
@@ -1498,7 +1640,7 @@ export default function PhotoStudioPage() {
   };
 
   const exportPrintSheet = async () => {
-    if (!(await checkAndRecordStudioUsage())) return;
+    if (!canExportStudioOutput()) return;
     const single = document.createElement('canvas');
     single.width = activePreset.widthPx;
     single.height = activePreset.heightPx;
@@ -1556,7 +1698,7 @@ export default function PhotoStudioPage() {
   };
 
   const exportPrintSheet8 = async () => {
-    if (!(await checkAndRecordStudioUsage())) return;
+    if (!canExportStudioOutput()) return;
     const single = document.createElement('canvas');
     single.width = activePreset.widthPx;
     single.height = activePreset.heightPx;
@@ -1665,37 +1807,6 @@ export default function PhotoStudioPage() {
   const ringCircumference = 2 * Math.PI * ringRadius;
   const ringOffset = ringCircumference * (1 - aiPipelineProgress / 100);
 
-  if (!isPhotoStudioAllowed) {
-    return (
-      <div className="min-h-screen bg-white dark:bg-slate-950 pb-24 md:pb-14">
-        <FloatingWorkspaceBar
-          visible={floatingBarVisible}
-          onBack={() => navigate('/tools')}
-          backLabel={isKm ? 'ត្រឡប់' : 'Back'}
-          backAriaLabel={isKm ? 'ត្រឡប់ទៅឧបករណ៍ AI' : 'Back to AI Tools'}
-        />
-        <div className="section pt-24 pb-16">
-          <div className="max-w-xl mx-auto rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center shadow-soft">
-            <div className="w-14 h-14 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-500 grid place-items-center mx-auto mb-4">
-              <Lock className="w-7 h-7" />
-            </div>
-            <h1 className="text-xl font-extrabold text-slate-900 dark:text-slate-100">
-              {isKm ? 'ឧបករណ៍នេះត្រូវបានបិទជាបណ្តោះអាសន្ន' : 'Photo Studio Currently Unavailable'}
-            </h1>
-            <p className="text-sm text-slate-500 dark:text-slate-400 mt-2">
-              {isKm
-                ? 'អ្នកគ្រប់គ្រងប្រព័ន្ធបានបិទមុខងារ 4×6 Photo Studio ជាបណ្តោះអាសន្ន។ សូមជ្រើសរើសឧបករណ៍ AI ផ្សេងទៀត។'
-                : 'This AI tool has been temporarily disabled by the administrator. Please explore other active AI tools.'}
-            </p>
-            <Link to="/tools" className="btn-primary mt-6 inline-flex text-sm">
-              {isKm ? 'ត្រឡប់ទៅឧបករណ៍ AI' : 'Back to AI Tools'}
-            </Link>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div className="min-h-screen bg-white dark:bg-slate-950 pb-24 md:pb-14">
       <FloatingWorkspaceBar
@@ -1721,31 +1832,54 @@ export default function PhotoStudioPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            {session?.user && (quotaState.isUnlimited || quotaState.hasConfiguredLimit) && (
-              <div
-                data-testid="photo-studio-quota"
-                className={`px-3 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 tabular-nums ${
-                  quotaState.isUnlimited
-                    ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300'
-                    : remainingQuota > 0
-                    ? 'bg-brand-50 dark:bg-brand-950/40 border-brand-200 dark:border-brand-800 text-brand-700 dark:text-brand-300'
-                    : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
-                }`}
+            {effectiveStudioPlan.is_pro ? (
+              <Link
+                to="/dashboard?tab=topup"
+                data-testid="photo-studio-credit-pill"
+                className="px-3 py-2 rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/90 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 tabular-nums hover:bg-amber-100/80 dark:hover:bg-amber-900/50 transition-colors"
               >
                 <Crown className="w-3.5 h-3.5" />
-                {quotaState.isUnlimited
-                  ? isKm
-                    ? 'Pro ឥតដែនកំណត់'
-                    : 'Pro Unlimited'
-                  : isProUser
-                  ? isKm
-                    ? `Pro ${remainingQuota}/${effectiveLimit} ថ្ងៃនេះ`
-                    : `Pro ${remainingQuota}/${effectiveLimit} today`
-                  : isKm
-                  ? `នៅសល់ ${remainingQuota}/${effectiveLimit} ថ្ងៃនេះ`
-                  : `${remainingQuota}/${effectiveLimit} left today`}
-              </div>
+                <span>
+                  {effectiveStudioPlan.creditCost} Credit ($
+                  {(effectiveStudioPlan.creditCost / Math.max(1, walletCreditPerUsd)).toFixed(2)}) / 4×6
+                </span>
+              </Link>
+            ) : (
+              <span
+                data-testid="photo-studio-credit-pill"
+                className="px-3 py-2 rounded-xl border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/90 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                {isKm ? 'ឥតគិតថ្លៃ · Free' : 'Free · 4×6'}
+              </span>
             )}
+
+            {session?.user &&
+              !isStudioBlockedByAdmin &&
+              (quotaState.isUnlimited || (quotaState.hasConfiguredLimit && effectiveLimit > 0)) && (
+                <div
+                  data-testid="photo-studio-quota"
+                  className={`px-3 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 tabular-nums ${
+                    quotaState.isUnlimited
+                      ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300'
+                      : remainingQuota > 0
+                      ? 'bg-brand-50 dark:bg-brand-950/40 border-brand-200 dark:border-brand-800 text-brand-700 dark:text-brand-300'
+                      : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                  }`}
+                >
+                  <Crown className="w-3.5 h-3.5" />
+                  {quotaState.isUnlimited
+                    ? isKm
+                      ? 'Pro ឥតដែនកំណត់'
+                      : 'Pro Unlimited'
+                    : isProUser
+                    ? isKm
+                      ? `Pro ${remainingQuota}/${effectiveLimit} ថ្ងៃនេះ`
+                      : `Pro ${remainingQuota}/${effectiveLimit} today`
+                    : isKm
+                    ? `នៅសល់ ${remainingQuota}/${effectiveLimit} ថ្ងៃនេះ`
+                    : `${remainingQuota}/${effectiveLimit} left today`}
+                </div>
+              )}
 
             <input
               ref={fileInputRef}
@@ -1812,30 +1946,30 @@ export default function PhotoStudioPage() {
           </div>
         </div>
 
-        {(quotaError || (session?.user && quotaState.hasConfiguredLimit && effectiveLimit === 0)) && (
+        {quotaError && !isStudioBlockedByAdmin && (
           <div className="mb-5 rounded-2xl border border-rose-200 dark:border-rose-800 bg-rose-50/90 dark:bg-rose-950/40 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-            <p className="text-xs sm:text-sm font-medium text-rose-700 dark:text-rose-300">
-              {quotaError ||
-                (isKm
-                  ? 'មុខងារ 4×6 Photo Studio ឬគណនីរបស់អ្នកត្រូវបានកំណត់ 0 ដង (បិទការប្រើប្រាស់) ដោយ Admin។'
-                  : 'Access to 4×6 Photo Studio has been set to 0 runs (blocked) by the administrator.')}
-            </p>
-            <div className="flex items-center gap-2">
-              {effectiveLimit > 0 && (
-                <Link to="/pricing" className="btn-primary text-xs !py-1.5 !px-3">
-                  <Crown className="w-3.5 h-3.5" />
-                  {isKm ? 'អាប់ដេត Pro' : 'Upgrade Pro'}
-                </Link>
-              )}
-              {quotaError && (
-                <button
-                  type="button"
-                  onClick={() => setQuotaError(null)}
-                  className="text-xs font-semibold text-rose-500 hover:text-rose-700 px-2"
-                >
-                  ×
-                </button>
-              )}
+            <div className="space-y-0.5 text-xs sm:text-sm">
+              <p className="font-bold text-rose-800 dark:text-rose-100">
+                {t('toolStatus.dailyLimit.title')}
+              </p>
+              <p className="font-medium text-rose-700 dark:text-rose-300">
+                {t('toolStatus.dailyLimit.message', {
+                  used: usageToday,
+                  limit: effectiveLimit,
+                })}
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setQuotaError(null)}
+                className="btn-outline text-xs !py-1.5 !px-3"
+              >
+                {t('toolStatus.dailyLimit.ok')}
+              </button>
+              <Link to="/dashboard" className="btn-primary text-xs !py-1.5 !px-3">
+                {t('toolStatus.dailyLimit.viewLimits')}
+              </Link>
             </div>
           </div>
         )}
@@ -2545,20 +2679,93 @@ export default function PhotoStudioPage() {
             )}
 
             {(bgError || tryOnError) && (
-              <div className="mt-3 rounded-xl border border-rose-200 dark:border-rose-800/70 bg-rose-50/95 dark:bg-rose-950/50 px-3.5 py-2.5 flex items-start justify-between gap-3">
-                <p className="text-xs text-rose-700 dark:text-rose-300 leading-relaxed">
-                  {bgError || tryOnError}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setBgError(null);
-                    setTryOnError(null);
-                  }}
-                  className="text-xs font-semibold text-rose-500 hover:text-rose-700 shrink-0"
-                >
-                  ×
-                </button>
+              <div className="mt-3 rounded-xl border border-rose-200 dark:border-rose-800/70 bg-rose-50/95 dark:bg-rose-950/50 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="text-xs text-rose-700 dark:text-rose-300 leading-relaxed flex-1 space-y-0.5">
+                  {tryOnErrorCode === 'INSUFFICIENT_CREDIT' || studioErrorKind === 'outOfCredits' ? (
+                    <>
+                      <p className="font-bold text-rose-800 dark:text-rose-100">
+                        {t('toolStatus.outOfCredits.title')}
+                      </p>
+                      <p>{t('toolStatus.outOfCredits.message')}</p>
+                    </>
+                  ) : studioErrorKind === 'aiError' ? (
+                    <>
+                      <p className="font-bold text-rose-800 dark:text-rose-100">
+                        {t('toolStatus.aiError.title')}
+                      </p>
+                      <p>{t('toolStatus.aiError.message')}</p>
+                    </>
+                  ) : (
+                    <p>{bgError || tryOnError}</p>
+                  )}
+                </div>
+                <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                  {tryOnErrorCode === 'INSUFFICIENT_CREDIT' || studioErrorKind === 'outOfCredits' ? (
+                    <>
+                      <Link
+                        to="/dashboard?tab=topup"
+                        className="rounded-lg bg-amber-500 hover:bg-amber-600 text-white px-2.5 py-1 text-[11px] font-bold whitespace-nowrap"
+                      >
+                        {t('toolStatus.outOfCredits.topUp')}
+                      </Link>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBgError(null);
+                          setTryOnError(null);
+                          setTryOnErrorCode(null);
+                          setStudioErrorKind('none');
+                        }}
+                        className="rounded-lg border border-rose-300 dark:border-rose-700 px-2.5 py-1 text-[11px] font-semibold text-rose-600 dark:text-rose-200 hover:bg-rose-100/70 dark:hover:bg-rose-900/40 shrink-0 whitespace-nowrap"
+                      >
+                        {t('toolStatus.outOfCredits.close')}
+                      </button>
+                    </>
+                  ) : studioErrorKind === 'aiError' ? (
+                    <>
+                      {lastStudioAiAction && !isProcessingAi && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (lastStudioAiAction === 'tryon') {
+                              void handleAiVirtualTryOn();
+                            } else {
+                              void handleAiRetouchPortrait();
+                            }
+                          }}
+                          className="rounded-lg bg-rose-600 hover:bg-rose-700 text-white px-2.5 py-1 text-[11px] font-bold whitespace-nowrap"
+                        >
+                          {t('toolStatus.aiError.retry')}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBgError(null);
+                          setTryOnError(null);
+                          setTryOnErrorCode(null);
+                          setStudioErrorKind('none');
+                        }}
+                        className="rounded-lg border border-rose-300 dark:border-rose-700 px-2.5 py-1 text-[11px] font-semibold text-rose-600 dark:text-rose-200 hover:bg-rose-100/70 dark:hover:bg-rose-900/40 shrink-0 whitespace-nowrap"
+                      >
+                        {t('toolStatus.aiError.close')}
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBgError(null);
+                        setTryOnError(null);
+                        setTryOnErrorCode(null);
+                        setStudioErrorKind('none');
+                      }}
+                      className="text-xs font-semibold text-rose-500 hover:text-rose-700 shrink-0"
+                    >
+                      {t('toolStatus.aiError.close')}
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </div>
@@ -3092,6 +3299,9 @@ export default function PhotoStudioPage() {
       <GenerateConfirmModal
         open={confirmGenerateOpen}
         isKm={isKm}
+        isProTool={effectiveStudioPlan.is_pro}
+        creditCost={effectiveStudioPlan.creditCost}
+        usdCost={effectiveStudioPlan.creditCost / Math.max(1, walletCreditPerUsd)}
         portraitUrl={cutoutPreviewUrl || sourcePreviewUrl}
         sizeLabel={activePreset.dimensionsCm}
         bgColor={bgColor}
@@ -3275,6 +3485,22 @@ export default function PhotoStudioPage() {
           </div>
         </div>
       )}
+      <ToolSystemStatusModal
+        open={systemStatusOpen}
+        isKm={isKm}
+        toolName={t('photo.title')}
+        onClose={() => setSystemStatusOpen(false)}
+      />
+
+      <InsufficientCreditModal
+        open={insufficientCreditOpen}
+        isKm={isKm}
+        toolName={t('photo.title')}
+        requiredCredits={effectiveStudioPlan.creditCost}
+        currentCredits={walletCredit}
+        creditPerUsd={walletCreditPerUsd}
+        onClose={() => setInsufficientCreditOpen(false)}
+      />
     </div>
   );
 }

@@ -37,11 +37,20 @@ function ScrollToTop() {
 
   useEffect(() => {
     if (hash) {
-      const target = document.getElementById(hash.slice(1));
-      if (target) {
-        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        return;
-      }
+      const targetId = hash.slice(1);
+      const scrollIfReady = () => {
+        const target = document.getElementById(targetId);
+        if (target) {
+          target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          return true;
+        }
+        return false;
+      };
+      if (scrollIfReady()) return;
+      const rafId = window.requestAnimationFrame(() => {
+        scrollIfReady();
+      });
+      return () => window.cancelAnimationFrame(rafId);
     }
     window.scrollTo({ top: 0, behavior: 'auto' });
   }, [pathname, search, hash]);

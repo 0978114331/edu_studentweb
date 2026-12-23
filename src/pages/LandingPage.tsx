@@ -98,7 +98,7 @@ export default function LandingPage() {
   const { get: c, content } = useSiteContent();
   const { session, profile } = useAuth();
   const { courses } = useEducation();
-  const { settings, isVisibleInCatalog } = useToolPermissions();
+  const { settings, isVisibleInCatalog, resolveToolPlan } = useToolPermissions();
   const [query, setQuery] = useState('');
   const [contactForm, setContactForm] = useState({ name: '', email: '', message: '' });
   const [sent, setSent] = useState(false);
@@ -435,7 +435,7 @@ export default function LandingPage() {
     .map((slug) => {
       const dbTool = allCatalogToolsMap.get(slug);
       const rating = dbTool ? Number(dbTool.rating ?? 4.8) : 4.8;
-      const isPro = dbTool ? Boolean(dbTool.is_pro) : false;
+      const isPro = resolveToolPlan(dbTool ?? { slug, is_pro: false, price: 0 }).is_pro;
       const curated = curatedToolMap.get(slug);
       if (curated) {
         return {
