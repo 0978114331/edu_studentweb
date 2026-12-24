@@ -1808,7 +1808,7 @@ export default function PhotoStudioPage() {
   const ringOffset = ringCircumference * (1 - aiPipelineProgress / 100);
 
   return (
-    <div className="min-h-screen bg-white dark:bg-slate-950 pb-24 md:pb-14">
+    <div className="min-h-screen bg-transparent pb-24 md:pb-14">
       <FloatingWorkspaceBar
         visible={floatingBarVisible}
         onBack={() => navigate('/tools')}

@@ -95,7 +95,7 @@ export default function AnalyticsPage() {
 
   if (loading) {
     return (
-      <div className="grid min-h-screen place-items-center bg-[#F8FAFC] dark:bg-[#171717]">
+      <div className="grid min-h-screen place-items-center bg-transparent">
         <Loader2 className="h-8 w-8 animate-spin text-[#0088FF]" />
       </div>
     );
@@ -108,10 +108,10 @@ export default function AnalyticsPage() {
   return (
     <div
       data-testid="standalone-analytics-page"
-      className="min-h-screen bg-[#F8FAFC] font-sans text-slate-900 dark:bg-[#171717] dark:text-zinc-100"
+      className="min-h-screen bg-transparent font-sans text-slate-900 dark:text-zinc-100"
     >
       {/* Dedicated Minimal Standalone Analytics Header (separate from Dashboard tab buttons) */}
-      <header className="sticky top-0 z-40 pwa-safe-top border-b border-slate-200/80 bg-white/95 backdrop-blur-md dark:border-white/[0.08] dark:bg-[#171717]/95">
+      <header className="sticky top-0 z-40 pwa-safe-top border-b border-slate-200/80 bg-white/80 backdrop-blur-xl dark:border-white/[0.08] dark:bg-[#040711]/75">
         <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-3 px-4 sm:px-6">
           <div className="flex items-center gap-3 min-w-0">
             <Link

@@ -13,6 +13,7 @@ import FloatingAiTutor from '@/components/FloatingAiTutor';
 import PullToRefresh from '@/components/PullToRefresh';
 import { PWAConnectivityAndUpdate } from '@/components/PWAControls';
 import { UserPaymentAlertWatcher } from '@/components/PaymentAlertCenter';
+import SpaceBackground from '@/components/SpaceBackground';
 import { sanitizeInternalRedirect } from '@/lib/pricingConfig';
 import LandingPage from '@/pages/LandingPage';
 import CoursesPage from '@/pages/CoursesPage';
@@ -84,10 +85,12 @@ function AppShell() {
   }, [session, pathname, navigate]);
 
   return (
-    <div className="min-h-screen flex flex-col">
-      <ScrollToTop />
-      {!hideGlobalNavbar && !isAdminRoute && <PullToRefresh />}
-      {!hideGlobalNavbar && <Navbar />}
+    <div className="relative min-h-screen flex flex-col">
+      <SpaceBackground />
+      <div className="relative z-10 min-h-screen flex flex-col flex-1">
+        <ScrollToTop />
+        {!hideGlobalNavbar && !isAdminRoute && <PullToRefresh />}
+        {!hideGlobalNavbar && <Navbar />}
       <main
         className={`flex-1 flex flex-col ${
           !hideGlobalNavbar && !isWorkspaceRoute ? 'pt-[env(safe-area-inset-top,0px)]' : ''
@@ -119,9 +122,10 @@ function AppShell() {
       </main>
       {!isWorkspaceRoute && !hideGlobalNavbar && !isAdminRoute && !isTelegramRoute && <Footer />}
       {!hideGlobalNavbar && !isTelegramRoute && <FloatingAiTutor />}
-      <BottomNav />
-      <PWAConnectivityAndUpdate />
-      <UserPaymentAlertWatcher />
+        <BottomNav />
+        <PWAConnectivityAndUpdate />
+        <UserPaymentAlertWatcher />
+      </div>
     </div>
   );
 }

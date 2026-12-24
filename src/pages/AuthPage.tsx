@@ -235,11 +235,11 @@ export default function AuthPage({ mode }: AuthShellProps) {
   }
 
   return (
-    <div className="pt-20 pb-24 lg:pb-12 min-h-screen flex items-center justify-center bg-[#F4F6FA] dark:bg-slate-950">
+    <div className="pt-20 pb-24 lg:pb-12 min-h-screen flex items-center justify-center bg-transparent">
       <div className="w-full max-w-5xl mx-auto px-4 sm:px-6 py-4 sm:py-6">
-        <div className="grid grid-cols-1 lg:grid-cols-12 rounded-3xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-[0_8px_30px_rgba(15,23,42,0.06)] dark:shadow-black/30 overflow-hidden">
+        <div className="grid grid-cols-1 lg:grid-cols-12 rounded-3xl border border-slate-200/80 dark:border-slate-700/60 bg-white/90 dark:bg-slate-900/75 backdrop-blur-md shadow-[0_8px_30px_rgba(15,23,42,0.06)] dark:shadow-black/40 overflow-hidden">
           {/* Left: Crisp White Auth Form Surface */}
-          <div className="lg:col-span-6 p-6 sm:p-8 lg:p-10 bg-white dark:bg-slate-900 flex flex-col justify-center">
+          <div className="lg:col-span-6 p-6 sm:p-8 lg:p-10 bg-white/70 dark:bg-slate-900/55 flex flex-col justify-center">
             <div className="w-full max-w-[400px] mx-auto">
               {/* Brand Header */}
               <div className="flex items-center justify-between pb-5 mb-5 border-b border-slate-100 dark:border-slate-800 lg:border-0 lg:pb-2 lg:mb-4">

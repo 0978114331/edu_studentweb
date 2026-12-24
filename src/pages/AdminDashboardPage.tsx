@@ -1365,11 +1365,11 @@ export default function AdminDashboardPage() {
   );
 
   return (
-    <div className="pt-14 md:pt-16 min-h-screen bg-slate-50/70 dark:bg-slate-950 overflow-x-hidden">
+    <div className="pt-14 md:pt-16 min-h-screen bg-transparent overflow-x-hidden">
       {/* Left-Edge Pinned Admin Sidebar (Desktop, iPad, Large Phones >=600px, Zoom-In & Zoom-Out Proof) */}
       <aside
         data-testid="admin-desktop-sidebar"
-        className="hidden min-[600px]:block fixed left-0 top-14 md:top-16 bottom-0 z-30 w-52 lg:w-64 overflow-y-auto border-r border-slate-200/90 bg-slate-50/95 backdrop-blur-md dark:border-slate-800/85 dark:bg-[#0B1120]"
+        className="hidden min-[600px]:block fixed left-0 top-14 md:top-16 bottom-0 z-30 w-52 lg:w-64 overflow-y-auto border-r border-slate-200/80 bg-white/80 backdrop-blur-xl dark:border-slate-800/75 dark:bg-[#060b18]/80"
       >
         {renderSidebarNavigation()}
       </aside>

@@ -11,11 +11,11 @@
     --edu-safe-bottom: env(safe-area-inset-bottom, 0px);
   }
   html {
-    background-color: #ffffff;
+    background-color: #eef3fa;
   }
   html.dark {
     color-scheme: dark;
-    background-color: #020617;
+    background-color: #040711;
   }
   html,
   body {
@@ -28,7 +28,7 @@
     touch-action: pan-x pan-y;
   }
   body {
-    @apply antialiased bg-white text-slate-900 dark:bg-slate-950 dark:text-slate-100;
+    @apply antialiased bg-[#eef3fa] text-slate-900 dark:bg-[#040711] dark:text-slate-100;
   }
   .pwa-safe-top {
     padding-top: var(--edu-safe-top);
@@ -40,12 +40,12 @@
     left: 0;
     right: 0;
     height: calc(120px + var(--edu-safe-top));
-    background-color: #ffffff;
+    background-color: #eef3fa;
     pointer-events: none;
     z-index: -1;
   }
   html.dark .pwa-safe-top::before {
-    background-color: #020617;
+    background-color: #040711;
   }
   ::selection {
     @apply bg-brand-500/25;
@@ -70,13 +70,13 @@
 
 @layer components {
   .glass {
-    @apply bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800;
+    @apply bg-white/85 dark:bg-slate-900/75 backdrop-blur-md border border-slate-200/80 dark:border-slate-700/50;
   }
   .glass-strong {
-    @apply bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-slate-200/80 dark:border-slate-800;
+    @apply bg-white/90 dark:bg-[#070c1a]/90 backdrop-blur-xl border border-slate-200/80 dark:border-slate-700/60;
   }
   .card {
-    @apply bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl shadow-soft transition-all duration-300 hover:shadow-glass;
+    @apply bg-white/85 dark:bg-slate-900/75 backdrop-blur-md border border-slate-200/80 dark:border-slate-700/50 rounded-2xl shadow-soft transition-all duration-300 hover:shadow-glass;
   }
   .edu-desktop-lift {
     @apply sm:transition-all sm:duration-300 sm:ease-out sm:hover:-translate-y-1 sm:hover:shadow-glass;
@@ -165,6 +165,20 @@ html {
 
 .animate-edu-wave {
   animation: eduWaveUpDown 2.8s ease-in-out infinite;
+  will-change: transform;
+}
+
+@keyframes eduMoonFloat {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -8px, 0);
+  }
+}
+
+.edu-space-moon-wrap {
+  animation: eduMoonFloat 11s ease-in-out infinite;
   will-change: transform;
 }
 

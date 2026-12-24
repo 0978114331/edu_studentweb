@@ -69,7 +69,7 @@ export default function PricingPage() {
   }
 
   return (
-    <div className="pt-16 min-h-screen pb-24 md:pb-16 bg-slate-50/40 dark:bg-slate-950">
+    <div className="pt-16 min-h-screen pb-24 md:pb-16 bg-transparent">
       <div className="section py-12">
         <div className="text-center max-w-2xl mx-auto">
           <div className="inline-flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 mb-4 shadow-xs">

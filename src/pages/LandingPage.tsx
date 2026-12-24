@@ -627,7 +627,7 @@ export default function LandingPage() {
       <section className="hidden md:block relative overflow-hidden pt-8 pb-8">
         <div className="section relative z-10">
           <div className="grid grid-cols-12 gap-6 lg:gap-8 items-stretch">
-            <div className="col-span-12 lg:col-span-6 flex flex-col justify-center animate-edu-reveal bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 p-8 lg:p-10 shadow-[0_1px_3px_rgba(15,23,42,0.04)]">
+            <div className="col-span-12 lg:col-span-6 flex flex-col justify-center animate-edu-reveal bg-white/90 dark:bg-slate-900/75 backdrop-blur-md rounded-3xl border border-slate-200/80 dark:border-slate-700/50 p-8 lg:p-10 shadow-[0_1px_3px_rgba(15,23,42,0.04)]">
               <h1
                 className={`text-3xl lg:text-4xl xl:text-[2.65rem] font-extrabold text-slate-900 dark:text-white text-balance ${
                   isKm ? 'leading-[1.6] tracking-normal' : 'leading-[1.12] tracking-tight'
@@ -1020,7 +1020,7 @@ function ProofBannerStrip({
       </div>
 
       {/* Neutral white KPI cards matching reference contrast */}
-      <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 sm:p-6 shadow-[0_1px_3px_rgba(15,23,42,0.04)] flex flex-col justify-between min-h-[108px] sm:min-h-[124px]">
+      <div className="rounded-3xl bg-white/90 dark:bg-slate-900/75 backdrop-blur-md border border-slate-200/80 dark:border-slate-700/50 p-4 sm:p-6 shadow-[0_1px_3px_rgba(15,23,42,0.04)] flex flex-col justify-between min-h-[108px] sm:min-h-[124px]">
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs sm:text-sm font-semibold text-slate-500 dark:text-slate-400 truncate">
             {isKm ? 'មេរៀន & ឧបករណ៍' : 'Resources'}
@@ -1034,7 +1034,7 @@ function ProofBannerStrip({
         </div>
       </div>
 
-      <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 sm:p-6 shadow-[0_1px_3px_rgba(15,23,42,0.04)] flex flex-col justify-between min-h-[108px] sm:min-h-[124px]">
+      <div className="rounded-3xl bg-white/90 dark:bg-slate-900/75 backdrop-blur-md border border-slate-200/80 dark:border-slate-700/50 p-4 sm:p-6 shadow-[0_1px_3px_rgba(15,23,42,0.04)] flex flex-col justify-between min-h-[108px] sm:min-h-[124px]">
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs sm:text-sm font-semibold text-slate-500 dark:text-slate-400 truncate">
             {isKm ? 'ជំនួយ AI' : 'AI Support'}

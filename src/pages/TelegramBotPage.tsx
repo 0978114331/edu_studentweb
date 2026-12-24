@@ -194,7 +194,7 @@ export default function TelegramBotPage() {
   return (
     <div
       data-testid="telegram-bot-page"
-      className="min-h-screen pt-16 pb-24 md:pb-12 bg-slate-50 dark:bg-[#171717] text-slate-900 dark:text-zinc-100"
+      className="min-h-screen pt-16 pb-24 md:pb-12 bg-transparent text-slate-900 dark:text-zinc-100"
     >
       <div className="section py-6 space-y-6 max-w-5xl mx-auto">
         {/* Clean User-Focused Header */}
