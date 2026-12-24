@@ -1,5 +1,62 @@
 [
   {
+    "id": "sys_1798115532007_wnxec",
+    "category": "new_user",
+    "severity": "info",
+    "title": "មានអ្នកចុះឈ្មោះថ្មី (New Signup)",
+    "message": "សមាជិកថ្មីទើបចុះឈ្មោះតាម Email",
+    "userEmail": "teststudent1798115531076@example.com",
+    "userName": "Test Student",
+    "source": "Auth Signup",
+    "createdAt": "2026-12-24T12:32:12.007Z",
+    "read": false,
+    "telegramDelivered": false
+  },
+  {
+    "id": "sys_1798115111327_bxlpy",
+    "category": "security_alert",
+    "severity": "critical",
+    "title": "ការសាកល្បងវាយប្រហារផ្ទួនៗ (5x HTTP 403)",
+    "message": "HTTP 403 burst · IP: 198.51.100.2 · Path: /api/admin/stats",
+    "source": "Security Auth Guard",
+    "createdAt": "2026-12-24T12:25:11.327Z",
+    "read": false,
+    "telegramDelivered": false
+  },
+  {
+    "id": "sys_1798115111325_dj9l3",
+    "category": "security_alert",
+    "severity": "critical",
+    "title": "សង្ស័យការលួចចូល / Invalid Secret (/api/telegram/webhook)",
+    "message": "Invalid Telegram secret · IP: 198.51.100.1 · Path: /api/telegram/webhook",
+    "source": "Security Auth Guard",
+    "createdAt": "2026-12-24T12:25:11.325Z",
+    "read": false,
+    "telegramDelivered": false
+  },
+  {
+    "id": "sys_1798114743211_qi0jt",
+    "category": "security_alert",
+    "severity": "critical",
+    "title": "ការសាកល្បងវាយប្រហារផ្ទួនៗ (5x HTTP 403)",
+    "message": "HTTP 403 burst · IP: 198.51.100.2 · Path: /api/admin/stats",
+    "source": "Security Auth Guard",
+    "createdAt": "2026-12-24T12:19:03.211Z",
+    "read": false,
+    "telegramDelivered": false
+  },
+  {
+    "id": "sys_1798114743209_c6a9e",
+    "category": "security_alert",
+    "severity": "critical",
+    "title": "សង្ស័យការលួចចូល / Invalid Secret (/api/telegram/webhook)",
+    "message": "Invalid Telegram secret · IP: 198.51.100.1 · Path: /api/telegram/webhook",
+    "source": "Security Auth Guard",
+    "createdAt": "2026-12-24T12:19:03.209Z",
+    "read": false,
+    "telegramDelivered": false
+  },
+  {
     "id": "sys_1798061969781_yxizi",
     "category": "security_alert",
     "severity": "critical",

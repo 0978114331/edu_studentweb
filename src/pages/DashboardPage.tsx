@@ -1144,10 +1144,10 @@ export default function DashboardPage() {
       {/* Minimal Clean Top Header: Logo + Brand, Plain Flag Toggle, Own Account */}
       <header
         data-testid="dashboard-top-header"
-        className="sticky top-0 z-40 pwa-safe-top border-b border-slate-200/80 bg-white/80 backdrop-blur-xl dark:border-white/[0.08] dark:bg-[#040711]/75"
+        className="sticky top-0 z-40 pwa-safe-top border-b border-slate-200/80 bg-white dark:bg-[#040711] md:bg-white/85 md:dark:bg-[#040711]/80 md:backdrop-blur-xl dark:border-white/[0.08]"
       >
-        <div className="flex h-14 w-full items-center justify-between gap-3 px-4 sm:px-6">
-          <div className="flex min-w-0 shrink-0 items-center gap-2.5">
+        <div className="flex h-14 md:h-16 w-full items-center justify-between gap-2 sm:gap-4 px-3 sm:px-6">
+          <div className="flex min-w-0 shrink-0 items-center gap-2">
             <button
               type="button"
               onClick={() => setMobileDrawerOpen(true)}
@@ -1156,19 +1156,19 @@ export default function DashboardPage() {
             >
               <Menu className="h-5 w-5" />
             </button>
-            <Link to="/" className="flex shrink-0 items-center gap-2">
+            <Link to="/" className="flex items-center gap-2 sm:gap-2.5 font-extrabold whitespace-nowrap shrink-0 min-w-0">
               <img
                 src="/assets/aistudio/c27be6ea-8cd8-4d42-82c5-7d46549d0957_0d84879e.png"
-                alt={dict.brand}
-                className="h-11 w-11 sm:h-10 sm:w-10 shrink-0 object-contain"
+                alt={lang === 'km' ? 'និមិត្តសញ្ញា EDU' : 'EDU Logo'}
+                className="w-10 h-10 md:w-11 md:h-11 shrink-0 object-contain"
               />
-              <span className="text-sm sm:text-base font-extrabold tracking-tight text-slate-900 dark:text-white">
-                {dict.brand}
+              <span className="text-brand-600 dark:text-brand-400 tracking-tight text-base sm:text-lg">
+                EDU
               </span>
             </Link>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
             {/* Plain Waving Flag Language Toggle (no box/panel border) */}
             <button
               type="button"
@@ -1186,7 +1186,7 @@ export default function DashboardPage() {
               type="button"
               data-testid="dashboard-header-account-btn"
               onClick={() => setActiveTab('account')}
-              className="inline-flex items-center gap-2 rounded-lg px-2 py-1 text-xs font-semibold text-slate-700 transition hover:bg-slate-100/80 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0088FF]/40 dark:text-zinc-200 dark:hover:bg-white/[0.06]"
+              className="inline-flex items-center gap-1.5 sm:gap-2 rounded-lg px-1.5 sm:px-2 py-1 text-xs font-semibold text-slate-700 transition hover:bg-slate-100/80 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0088FF]/40 dark:text-zinc-200 dark:hover:bg-white/[0.06]"
             >
               <UserAvatar
                 email={userEmail || null}
@@ -1195,14 +1195,14 @@ export default function DashboardPage() {
                 userMetadata={userMetadata}
                 size="xs"
               />
-              <span className="max-w-[120px] truncate">{displayedName}</span>
+              <span className="max-w-[92px] sm:max-w-[120px] truncate">{displayedName}</span>
             </button>
           </div>
         </div>
       </header>
 
       {/* Main Layout: Independent Left Sidebar (flush left edge) & Right Content Viewport on Desktop/iPad */}
-      <div className="flex w-full min-h-[calc(100vh-3.5rem)] min-[760px]:h-[calc(100vh-3.5rem)] min-[760px]:overflow-hidden">
+      <div className="flex w-full min-h-[calc(100vh-3.5rem)] min-[760px]:h-[calc(100vh-4rem)] min-[760px]:overflow-hidden">
         {/* Desktop Sidebar (>= 760px) — Calm Slate Surface distinct from main canvas */}
         <aside
           data-testid="dashboard-desktop-sidebar"
@@ -1218,16 +1218,22 @@ export default function DashboardPage() {
               className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm"
               onClick={() => setMobileDrawerOpen(false)}
             />
-            <aside className="fixed inset-y-0 left-0 flex w-72 max-w-[82vw] flex-col border-r border-slate-200 bg-slate-100 shadow-2xl dark:border-slate-800 dark:bg-[#1B2230]">
-              <div className="flex h-14 items-center justify-between border-b border-slate-200 px-4 dark:border-white/[0.08]">
-                <div className="flex items-center gap-2">
+            <aside className="fixed inset-y-0 left-0 flex w-72 max-w-[82vw] flex-col pwa-safe-top border-r border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-[#040711]">
+              <div className="flex h-14 items-center justify-between border-b border-slate-200 px-3 dark:border-white/[0.08]">
+                <Link
+                  to="/"
+                  onClick={() => setMobileDrawerOpen(false)}
+                  className="flex items-center gap-2 font-extrabold"
+                >
                   <img
                     src="/assets/aistudio/c27be6ea-8cd8-4d42-82c5-7d46549d0957_0d84879e.png"
-                    alt={dict.brand}
+                    alt={lang === 'km' ? 'និមិត្តសញ្ញា EDU' : 'EDU Logo'}
                     className="h-10 w-10 shrink-0 object-contain"
                   />
-                  <span className="font-extrabold text-slate-900 dark:text-white">{dict.brand}</span>
-                </div>
+                  <span className="text-brand-600 dark:text-brand-400 tracking-tight text-base">
+                    EDU
+                  </span>
+                </Link>
                 <button
                   type="button"
                   onClick={() => setMobileDrawerOpen(false)}
@@ -1237,7 +1243,7 @@ export default function DashboardPage() {
                   <X className="h-5 w-5" />
                 </button>
               </div>
-              <div className="flex-1 overflow-y-auto">{renderSidebarLinks()}</div>
+              <div className="flex-1 overflow-y-auto bg-slate-50/70 dark:bg-[#1B2230]">{renderSidebarLinks()}</div>
             </aside>
           </div>
         )}

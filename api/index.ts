@@ -100,7 +100,7 @@ import {
   saveHeroSlidesOnServer,
   validateAndStoreHeroMedia,
 } from './_lib/mediaUpload';
-import type { HeroSlideItem } from '../src/lib/heroSlides';
+import type { HeroSlideItem } from './_lib/heroSlidesServer';
 
 const app = express();
 

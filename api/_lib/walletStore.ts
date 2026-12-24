@@ -1129,7 +1129,7 @@ async function trySettlePaymentViaSupabaseRpc(params: {
       body: JSON.stringify(creditOncePayload),
       signal: AbortSignal.timeout(5000),
     });
-    let preParsedData: {
+    type CreditOnceRpcPayload = {
       ok?: boolean;
       code?: string;
       error?: string;
@@ -1139,12 +1139,13 @@ async function trySettlePaymentViaSupabaseRpc(params: {
       credit?: number;
       balance?: number;
       creditsAdded?: number;
-    } | null = null;
+    };
+    let preParsedData: CreditOnceRpcPayload | null = null;
 
     if (res.status === 404) {
       res = await callLegacySettle();
     } else if (res.ok) {
-      preParsedData = (await res.json().catch(() => null)) as typeof preParsedData;
+      preParsedData = (await res.json().catch(() => null)) as CreditOnceRpcPayload | null;
       if (
         !preParsedData ||
         (preParsedData.code === undefined &&
@@ -2494,7 +2495,7 @@ export async function createPendingPayment(params: {
       tran_id: tranId,
       qr_string: gatewayInit.qrString,
       checkout_url: gatewayInit.checkoutUrl,
-      qr_md5: payment.qrMd5,
+      qr_md5: payment.qrMd5 ?? null,
       amount: roundedAmount,
       currency,
       provider: gatewayInit.provider,
@@ -2511,7 +2512,7 @@ export async function createPendingPayment(params: {
         provider: gatewayInit.provider,
         qr_string: gatewayInit.qrString,
         checkout_url: gatewayInit.checkoutUrl,
-        qr_md5: payment.qrMd5,
+        qr_md5: payment.qrMd5 ?? null,
         expires_at: expiresAt,
         gatewayConfigured: gatewayInit.configured,
         missingEnvVars: gatewayInit.missingEnvVars,

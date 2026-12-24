@@ -10,7 +10,7 @@ import {
   validateHeroMediaMagicBytes,
   type HeroSlideItem,
   type HeroSlideMediaType,
-} from '../../src/lib/heroSlides';
+} from './heroSlidesServer';
 
 export const HERO_MEDIA_BUCKET = 'hero-slides';
 export const SERVER_HERO_IMAGE_MAX_BYTES = HERO_SLIDE_IMAGE_MAX_BYTES; // 2 MB

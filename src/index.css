@@ -87,6 +87,9 @@
   .btn-primary {
     @apply btn bg-brand-600 text-white hover:bg-brand-700 sm:hover:-translate-y-0.5 shadow-sm shadow-brand-600/20 hover:shadow-md hover:shadow-brand-600/25;
   }
+  .btn-dark {
+    @apply btn bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white sm:hover:-translate-y-0.5 shadow-sm shadow-slate-900/15 hover:shadow-md;
+  }
   .btn-accent {
     @apply btn bg-accent-600 text-white hover:bg-accent-700 sm:hover:-translate-y-0.5 shadow-sm shadow-accent-600/20;
   }

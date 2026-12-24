@@ -41,7 +41,7 @@ export default function Navbar() {
   const [profileOpen, setProfileOpen] = useState(false);
   const [dropdownNotifOpen, setDropdownNotifOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
-  const { scrolled, headerVisible: mobileHeaderVisible } = useMobileScrollChrome(profileOpen);
+  const { scrolled, headerVisible: mobileHeaderVisible } = useMobileScrollChrome(profileOpen, pathname);
 
   const isKm = lang === 'km';
   const isAdmin = isAdminRole(profile?.role);

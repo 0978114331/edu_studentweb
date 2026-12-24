@@ -49,7 +49,10 @@ export function computeNextScrollChrome(
   };
 }
 
-export function useMobileScrollChrome(lockVisible = false): {
+export function useMobileScrollChrome(
+  lockVisible = false,
+  resetKey?: string
+): {
   scrolled: boolean;
   headerVisible: boolean;
   footerVisible: boolean;
@@ -66,6 +69,16 @@ export function useMobileScrollChrome(lockVisible = false): {
     footerVisible: true,
   });
   const rafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    stateRef.current = {
+      lastScrollY: 0,
+      headerVisible: true,
+      footerVisible: true,
+    };
+    setVisibility({ headerVisible: true, footerVisible: true });
+    setScrolled(false);
+  }, [resetKey]);
 
   useEffect(() => {
     if (lockVisible) {
