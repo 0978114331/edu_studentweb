@@ -240,12 +240,12 @@ export default function SpaceBackground() {
       data-testid="space-background"
       className="fixed inset-0 z-0 overflow-hidden pointer-events-none select-none print:hidden"
     >
-      {/* Base deep-space sky gradient */}
+      {/* Base deep-space sky gradient (dark) / subtle cool-gray canvas (light) */}
       <div
         className={
           isDark
             ? 'absolute inset-0 bg-[radial-gradient(ellipse_115%_80%_at_78%_12%,#142347_0%,#080f24_42%,#040711_82%,#02040a_100%)]'
-            : 'absolute inset-0 bg-[radial-gradient(ellipse_110%_75%_at_78%_12%,#d7e4f8_0%,#e8effa_46%,#f4f7fc_100%)]'
+            : 'absolute inset-0 bg-[radial-gradient(ellipse_110%_75%_at_78%_12%,#d8dfe9_0%,#e3e8f0_46%,#eaedf3_100%)]'
         }
       />
 
@@ -254,14 +254,14 @@ export default function SpaceBackground() {
         className={
           isDark
             ? 'absolute -left-[15%] top-[18%] h-[58vh] w-[58vw] rounded-full bg-[radial-gradient(circle,rgba(56,92,168,0.16)_0%,rgba(30,52,112,0.06)_45%,transparent_72%)] blur-2xl'
-            : 'absolute -left-[12%] top-[22%] h-[52vh] w-[52vw] rounded-full bg-[radial-gradient(circle,rgba(147,183,238,0.28)_0%,rgba(199,218,248,0.1)_48%,transparent_75%)] blur-2xl'
+            : 'absolute -left-[12%] top-[22%] h-[52vh] w-[52vw] rounded-full bg-[radial-gradient(circle,rgba(148,163,184,0.22)_0%,rgba(203,213,225,0.12)_48%,transparent_75%)] blur-2xl'
         }
       />
       <div
         className={
           isDark
             ? 'absolute -bottom-[18%] right-[8%] h-[52vh] w-[60vw] rounded-full bg-[radial-gradient(circle,rgba(49,46,129,0.14)_0%,rgba(15,23,42,0.04)_50%,transparent_75%)] blur-3xl'
-            : 'absolute -bottom-[15%] right-[6%] h-[48vh] w-[55vw] rounded-full bg-[radial-gradient(circle,rgba(165,180,252,0.22)_0%,transparent_72%)] blur-3xl'
+            : 'absolute -bottom-[15%] right-[6%] h-[48vh] w-[55vw] rounded-full bg-[radial-gradient(circle,rgba(148,163,184,0.18)_0%,transparent_72%)] blur-3xl'
         }
       />
 

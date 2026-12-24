@@ -27,7 +27,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const root = document.documentElement;
     const isDark = theme === 'dark';
-    const headerHex = isDark ? '#040711' : '#eef3fa';
+    const headerHex = isDark ? '#040711' : '#ffffff';
     root.classList.toggle('dark', isDark);
     root.style.colorScheme = isDark ? 'dark' : 'light';
     root.style.backgroundColor = headerHex;

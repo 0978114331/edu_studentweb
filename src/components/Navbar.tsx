@@ -203,8 +203,8 @@ export default function Navbar() {
           : '-translate-y-full opacity-0 pointer-events-none md:translate-y-0 md:opacity-100 md:pointer-events-auto'
       } ${
         scrolled
-          ? 'bg-white/90 dark:bg-[#040711]/80 backdrop-blur-xl border-b border-slate-200/80 dark:border-slate-800/75 shadow-soft'
-          : 'bg-white/75 dark:bg-[#040711]/55 backdrop-blur-md border-b border-slate-200/50 dark:border-white/[0.06]'
+          ? 'bg-white dark:bg-[#040711] md:bg-white/90 md:dark:bg-[#040711]/80 md:backdrop-blur-xl border-b border-slate-200/80 dark:border-slate-800/75 shadow-soft'
+          : 'bg-white dark:bg-[#040711] md:bg-white/75 md:dark:bg-[#040711]/55 md:backdrop-blur-md border-b border-slate-200/50 dark:border-white/[0.06]'
       }`}
     >
       <nav className="w-full px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-1.5 sm:gap-4 h-14 md:h-16">

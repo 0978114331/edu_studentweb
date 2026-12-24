@@ -34,6 +34,7 @@ import {
 } from 'lucide-react';
 import mascotAiTutorImg from '@/assets/images/mascot_ai_tutor_1796999803142.jpg';
 import HeroAiTutorCard from '@/components/HeroAiTutorCard';
+import HeroMediaSlideshow from '@/components/HeroMediaSlideshow';
 import CountUpNumber from '@/components/CountUpNumber';
 import SubjectMarqueeStrip, { type MarqueeExtraItem } from '@/components/SubjectMarqueeStrip';
 import UserAvatar from '@/components/UserAvatar';
@@ -92,6 +93,25 @@ const SUBJECT_ICON_MAP = {
   history: Landmark,
   khmer: BookOpen,
 } as const;
+
+function DesktopHeroSlideshowSlot() {
+  const [isDesktop, setIsDesktop] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return true;
+    return window.matchMedia('(min-width: 768px)').matches;
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(min-width: 768px)');
+    const sync = () => setIsDesktop(mq.matches);
+    sync();
+    mq.addEventListener?.('change', sync);
+    return () => mq.removeEventListener?.('change', sync);
+  }, []);
+
+  if (!isDesktop) return null;
+  return <HeroMediaSlideshow className="h-full" />;
+}
 
 export default function LandingPage() {
   const { lang, t } = useLang();
@@ -671,13 +691,9 @@ export default function LandingPage() {
             </div>
 
             <div className="col-span-12 lg:col-span-6 animate-edu-reveal [animation-delay:90ms]">
-              <div className="h-full relative rounded-3xl overflow-hidden border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_3px_rgba(15,23,42,0.04)] bg-brand-600 flex flex-col group">
-                <div className="flex-1 bg-gradient-to-br from-brand-50 via-white to-sky-50 dark:from-slate-900 dark:to-slate-900 overflow-hidden">
-                  <img
-                    src="/assets/aistudio/image_f1d7f28c.png"
-                    alt={isKm ? 'បច្ចេកវិទ្យាអប់រំ EDU Technology' : 'EDU Technology Innovation'}
-                    className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-500"
-                  />
+              <div className="h-full relative rounded-3xl overflow-hidden border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_3px_rgba(15,23,42,0.04)] bg-brand-600 flex flex-col">
+                <div className="flex-1 bg-slate-900 overflow-hidden flex items-center">
+                  <DesktopHeroSlideshowSlot />
                 </div>
                 <div className="px-5 py-3.5 bg-brand-600 text-white flex items-center justify-between gap-4">
                   <div className="flex items-center gap-3 min-w-0">

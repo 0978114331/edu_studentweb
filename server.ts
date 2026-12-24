@@ -155,6 +155,13 @@ import {
   reportSecurityAlert,
   trackAuthOrAbuseStatus,
 } from './server/securityMonitor.ts';
+import {
+  loadHeroSlidesOnServer,
+  resolveSafeHeroMediaFilePath,
+  saveHeroSlidesOnServer,
+  validateAndStoreHeroMedia,
+} from './server/mediaUpload.ts';
+import type { HeroSlideItem } from './src/lib/heroSlides.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -179,7 +186,7 @@ async function startServer() {
 
   app.use(
     express.json({
-      limit: '16mb',
+      limit: '25mb',
       verify: captureWebhookRawBody,
     })
   );
@@ -191,7 +198,9 @@ async function startServer() {
     const queryIdx = rawUrl.indexOf('?');
     const queryString = queryIdx >= 0 ? rawUrl.slice(queryIdx + 1) : '';
     const bodyText =
-      req.body && typeof req.body === 'object' ? JSON.stringify(req.body).slice(0, 4000) : '';
+      req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)
+        ? JSON.stringify(req.body).slice(0, 4000)
+        : '';
 
     const verdict = inspectRequestForThreat({
       method: req.method,
@@ -3552,6 +3561,96 @@ async function startServer() {
   });
 
   // ---------------------------------------------------------------------------
+  // Hero Slideshow Media Upload (Images <= 2 MB, MP4 Videos <= 20 MB) & Persistence
+  // ---------------------------------------------------------------------------
+  app.get('/api/hero-slides', async (_req, res) => {
+    try {
+      const slides = await loadHeroSlidesOnServer();
+      res.json({ ok: true, slides });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Failed to load hero slides.' });
+    }
+  });
+
+  app.post('/api/admin/hero-slides', async (req, res) => {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(auth.status).json({ ok: false, error: auth.error });
+      return;
+    }
+    const rawSlides = Array.isArray(req.body?.slides) ? (req.body.slides as HeroSlideItem[]) : null;
+    if (!rawSlides) {
+      res.status(400).json({ ok: false, error: 'Missing slides array.' });
+      return;
+    }
+    const saved = await saveHeroSlidesOnServer(rawSlides);
+    res.json(saved);
+  });
+
+  app.post(
+    '/api/admin/hero-slides/upload',
+    express.raw({
+      type: ['image/jpeg', 'image/png', 'image/webp', 'video/mp4', 'application/octet-stream'],
+      limit: '25mb',
+    }),
+    async (req, res) => {
+      const auth = await isCallerAuthorizedAdmin(req.headers);
+      if (!auth.ok) {
+        res.status(auth.status).json({ ok: false, error: auth.error });
+        return;
+      }
+
+      if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+        res.status(400).json({
+          ok: false,
+          error: 'សូមផ្ទុកឯកសាររូបភាព (JPG/PNG/WebP ≤ 2 MB) ឬវីដេអូ MP4 H.264 (≤ 20 MB)។',
+        });
+        return;
+      }
+
+      const rawName = typeof req.headers['x-file-name'] === 'string' ? req.headers['x-file-name'] : 'upload.bin';
+      let fileName = rawName;
+      try {
+        fileName = decodeURIComponent(rawName);
+      } catch {
+        fileName = rawName;
+      }
+      const mimeType = typeof req.headers['content-type'] === 'string' ? req.headers['content-type'] : '';
+      const rawKind = typeof req.headers['x-media-kind'] === 'string' ? req.headers['x-media-kind'] : 'any';
+      const expectedKind = rawKind === 'image' || rawKind === 'video' ? rawKind : 'any';
+
+      const outcome = await validateAndStoreHeroMedia({
+        buffer: req.body,
+        fileName,
+        mimeType,
+        expectedKind,
+      });
+
+      if (!outcome.ok) {
+        res.status(outcome.status).json({
+          ok: false,
+          error: outcome.errorKm || outcome.errorEn || 'File rejected.',
+          errorKm: outcome.errorKm,
+          errorEn: outcome.errorEn,
+        });
+        return;
+      }
+
+      res.json(outcome);
+    }
+  );
+
+  app.get('/api/hero-media/:filename', (req, res) => {
+    const filePath = resolveSafeHeroMediaFilePath(req.params.filename || '');
+    if (!filePath) {
+      res.status(404).json({ ok: false, error: 'Media file not found.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.sendFile(filePath, { dotfiles: 'allow' });
+  });
+
+  // ---------------------------------------------------------------------------
   // Scoped JSON-only 404 handler for unknown /api/* routes (never returns HTML)
   // ---------------------------------------------------------------------------
   app.use('/api', (req, res) => {
@@ -3610,7 +3709,7 @@ async function startServer() {
           error: isJsonSyntaxError
             ? 'Malformed JSON request body.'
             : status === 413
-              ? 'Request payload exceeds size limit.'
+              ? 'ទំហំឯកសារធំពេក។ អតិបរមា 2 MB សម្រាប់រូបភាព និង 20 MB សម្រាប់វីដេអូ MP4។'
               : status >= 500
                 ? 'Internal server error.'
                 : err.message || 'Request failed.',
