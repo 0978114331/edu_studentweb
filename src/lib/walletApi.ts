@@ -111,6 +111,9 @@ export interface RecentPaymentUpdateItem {
   verifiedBy?: string | null;
   rejectedReason?: string | null;
   manualCaseId?: string | null;
+  updatedAt?: string | null;
+  newBalance?: number;
+  newCredit?: number;
 }
 
 export interface WalletSummaryResponse {
@@ -651,6 +654,8 @@ export async function approveAdminManualCaseApi(
   tranId: string;
   creditsAdded: number;
   alreadyProcessed: boolean;
+  credit?: number;
+  balance?: number;
 }> {
   const { res, data, parseError } = await safeFetchJson<{
     ok: true;
@@ -658,6 +663,8 @@ export async function approveAdminManualCaseApi(
     tranId: string;
     creditsAdded: number;
     alreadyProcessed: boolean;
+    credit?: number;
+    balance?: number;
   }>(`/api/admin/manual-cases/${encodeURIComponent(caseId)}/approve`, {
     method: 'POST',
     headers: buildHeaders(auth),

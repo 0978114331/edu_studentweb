@@ -59,6 +59,7 @@ import {
 import {
   adminManageUserProAndCredits,
   approveManualVerificationCase,
+  attachTelegramMessageMetaToCase,
   changeUserPasswordInStore,
   checkBakongStatusForOwner,
   checkUserProCreditsForTool,
@@ -96,6 +97,7 @@ import {
   verifyPaymentActiveForOwner,
   verifySandboxPaymentForOwner,
 } from './server/walletStore.ts';
+import { subscribePaymentEvents } from './server/paymentEvents.ts';
 import {
   getBakongDiagnostics,
   getGatewayReadiness,
@@ -138,6 +140,7 @@ import {
   sendAdminTelegramPhoto,
   syncTelegramCommandsAndWebhook,
   syncTelegramConfigToSupabase,
+  updateTelegramPaymentReviewMessage,
   verifyTelegramWebhookSecretHeader,
 } from './server/telegramBotStore.ts';
 import {
@@ -2386,18 +2389,24 @@ async function startServer() {
           if (record.notes) lines.push(`Note: ${record.notes}`);
           const caption = lines.join('\n');
           const kb = buildPaymentReviewKeyboard(record.caseId, 'km');
-          if (receiptImage?.buffer) {
-            await sendAdminTelegramPhoto({
-              buffer: receiptImage.buffer,
-              mime: receiptImage.mime,
-              fileName: receiptImage.fileName,
+          const tgRes = receiptImage?.buffer
+            ? await sendAdminTelegramPhoto({
+                buffer: receiptImage.buffer,
+                mime: receiptImage.mime,
+                fileName: receiptImage.fileName,
+                caption,
+                replyMarkup: kb,
+              })
+            : await sendAdminTelegramAlertWithMarkup({
+                text: caption,
+                replyMarkup: kb,
+              });
+          if (tgRes.ok && (tgRes.chatId || tgRes.messageId)) {
+            await attachTelegramMessageMetaToCase(record.caseId, {
+              chatId: tgRes.chatId ?? null,
+              messageId: tgRes.messageId ?? null,
+              hasPhoto: Boolean(tgRes.hasPhoto),
               caption,
-              replyMarkup: kb,
-            });
-          } else {
-            await sendAdminTelegramAlertWithMarkup({
-              text: caption,
-              replyMarkup: kb,
             });
           }
         },
@@ -2433,6 +2442,54 @@ async function startServer() {
         error: err instanceof Error ? err.message : 'Unable to submit manual verification.',
       });
     }
+  });
+
+  app.get('/api/payments/events', async (req, res) => {
+    setNoCacheHeaders(res);
+    const caller = await verifyCallerIdentity(req.headers);
+    if (!caller.authenticated || !caller.userId) {
+      res.status(401).json({ ok: false, code: 'UNAUTHORIZED', error: 'Authentication required.' });
+      return;
+    }
+    const adminCheck = await isCallerAuthorizedAdmin(req.headers);
+    const isAdmin = adminCheck.ok;
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const writeEvent = (payload: Record<string, unknown>) => {
+      try {
+        res.write(`data: ${JSON.stringify(payload)}\n\n`);
+      } catch {
+        // Ignore write failures on closed sockets
+      }
+    };
+
+    writeEvent({ type: 'connected', isAdmin, ts: Date.now() });
+
+    const unsubscribe = subscribePaymentEvents({
+      userId: caller.userId,
+      isAdmin,
+      send: (event) => {
+        writeEvent(event as unknown as Record<string, unknown>);
+      },
+    });
+
+    const keepAlive = setInterval(() => {
+      try {
+        res.write(': ping\n\n');
+      } catch {
+        clearInterval(keepAlive);
+        unsubscribe();
+      }
+    }, 20_000);
+
+    req.on('close', () => {
+      clearInterval(keepAlive);
+      unsubscribe();
+    });
   });
 
   app.post('/api/payments/:uniquePaymentId/verify-sandbox', async (req, res) => {
@@ -2536,11 +2593,26 @@ async function startServer() {
       return;
     }
     const caseId = String(req.params.caseId || '').trim();
+    const actor = auth.caller.email || 'admin';
     const result = await approveManualVerificationCase({
       caseId,
-      actor: auth.email || 'admin',
+      actor,
       channel: 'admin_dashboard',
     });
+    if (result.ok && result.telegramMeta?.chatId && result.telegramMeta?.messageId) {
+      void updateTelegramPaymentReviewMessage({
+        chatId: result.telegramMeta.chatId,
+        messageId: result.telegramMeta.messageId,
+        hasPhoto: result.telegramMeta.hasPhoto,
+        originalCaption: result.telegramMeta.caption,
+        status: 'approved',
+        caseId: result.caseId,
+        tranId: result.tranId,
+        actor,
+        channel: 'admin_dashboard',
+        creditsAdded: result.creditsAdded,
+      }).catch(() => undefined);
+    }
     res.status(result.status).json(result);
   });
 
@@ -2553,12 +2625,27 @@ async function startServer() {
     const caseId = String(req.params.caseId || '').trim();
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
     const reason = typeof body.reason === 'string' ? body.reason : '';
+    const actor = auth.caller.email || 'admin';
     const result = await rejectManualVerificationCase({
       caseId,
-      actor: auth.email || 'admin',
+      actor,
       channel: 'admin_dashboard',
       reason,
     });
+    if (result.ok && result.telegramMeta?.chatId && result.telegramMeta?.messageId) {
+      void updateTelegramPaymentReviewMessage({
+        chatId: result.telegramMeta.chatId,
+        messageId: result.telegramMeta.messageId,
+        hasPhoto: result.telegramMeta.hasPhoto,
+        originalCaption: result.telegramMeta.caption,
+        status: 'rejected',
+        caseId: result.caseId,
+        tranId: result.tranId,
+        actor,
+        channel: 'admin_dashboard',
+        reason: result.reason,
+      }).catch(() => undefined);
+    }
     res.status(result.status).json(result);
   });
 

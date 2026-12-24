@@ -374,7 +374,8 @@ export async function callTelegramBotApi(
     | 'getMe'
     | 'getUpdates'
     | 'editMessageReplyMarkup'
-    | 'editMessageCaption',
+    | 'editMessageCaption'
+    | 'editMessageText',
   payload: Record<string, unknown>
 ): Promise<{ ok: boolean; result?: unknown; description?: string }> {
   const cleanToken = token.trim();
@@ -550,7 +551,14 @@ export async function sendAdminTelegramPhoto(options: {
   chatId?: string;
   botToken?: string;
   lang?: 'km' | 'en';
-}): Promise<{ ok: boolean; delivered: boolean; error?: string }> {
+}): Promise<{
+  ok: boolean;
+  delivered: boolean;
+  error?: string;
+  chatId?: string;
+  messageId?: number;
+  hasPhoto?: boolean;
+}> {
   const isKm = options.lang !== 'en';
   const token = normalizeTelegramBotTokenInput(options.botToken) || resolveActiveTelegramToken();
   if (!token) {
@@ -600,6 +608,7 @@ export async function sendAdminTelegramPhoto(options: {
     const data = (await resp.json().catch(() => ({}))) as {
       ok?: boolean;
       description?: string;
+      result?: { message_id?: number; chat?: { id?: number | string } };
     };
     if (!resp.ok || !data.ok) {
       return {
@@ -608,7 +617,11 @@ export async function sendAdminTelegramPhoto(options: {
         error: formatTelegramApiFailureMessage(data.description || `HTTP ${resp.status}`, isKm),
       };
     }
-    return { ok: true, delivered: true };
+    const messageId =
+      typeof data.result?.message_id === 'number' ? data.result.message_id : undefined;
+    const resolvedChatId =
+      data.result?.chat?.id !== undefined ? String(data.result.chat.id) : targetChatId;
+    return { ok: true, delivered: true, chatId: resolvedChatId, messageId, hasPhoto: true };
   } catch (err: unknown) {
     return {
       ok: false,
@@ -624,7 +637,14 @@ export async function sendAdminTelegramAlertWithMarkup(options: {
   chatId?: string;
   botToken?: string;
   lang?: 'km' | 'en';
-}): Promise<{ ok: boolean; delivered: boolean; error?: string }> {
+}): Promise<{
+  ok: boolean;
+  delivered: boolean;
+  error?: string;
+  chatId?: string;
+  messageId?: number;
+  hasPhoto?: boolean;
+}> {
   const isKm = options.lang !== 'en';
   const token = normalizeTelegramBotTokenInput(options.botToken) || resolveActiveTelegramToken();
   if (!token) {
@@ -650,7 +670,89 @@ export async function sendAdminTelegramAlertWithMarkup(options: {
   if (!res.ok) {
     return { ok: false, delivered: false, error: formatTelegramApiFailureMessage(res.description, isKm) };
   }
-  return { ok: true, delivered: true };
+  const rawResult = (res as { result?: { message_id?: number; chat?: { id?: number | string } } }).result;
+  const messageId = typeof rawResult?.message_id === 'number' ? rawResult.message_id : undefined;
+  const resolvedChatId =
+    rawResult?.chat?.id !== undefined ? String(rawResult.chat.id) : targetChatId;
+  return { ok: true, delivered: true, chatId: resolvedChatId, messageId, hasPhoto: false };
+}
+
+export async function updateTelegramPaymentReviewMessage(options: {
+  chatId?: string | null;
+  messageId?: number | null;
+  hasPhoto?: boolean;
+  originalCaption?: string | null;
+  status: 'approved' | 'rejected';
+  caseId: string;
+  tranId: string;
+  actor: string;
+  channel: string;
+  creditsAdded?: number;
+  reason?: string | null;
+  botToken?: string;
+}): Promise<{ ok: boolean; updated: boolean; error?: string }> {
+  const token = normalizeTelegramBotTokenInput(options.botToken) || resolveActiveTelegramToken();
+  const targetChatId = normalizeTelegramAdminChatId(options.chatId || '');
+  const messageId =
+    typeof options.messageId === 'number' && Number.isFinite(options.messageId) && options.messageId > 0
+      ? options.messageId
+      : 0;
+  if (!token || !targetChatId || !messageId) {
+    return { ok: false, updated: false, error: 'Missing Telegram message metadata or bot token.' };
+  }
+
+  const sourceLabel = options.channel === 'telegram_bot' ? 'Telegram Bot' : 'Admin Website';
+  const statusLine =
+    options.status === 'approved'
+      ? `✅ APPROVED via ${sourceLabel} by ${options.actor}${
+          typeof options.creditsAdded === 'number' && options.creditsAdded > 0
+            ? ` (+${options.creditsAdded.toLocaleString()} Credits)`
+            : ''
+        }`
+      : `❌ REJECTED via ${sourceLabel} by ${options.actor}${
+          options.reason ? `\nReason: ${options.reason}` : ''
+        }`;
+
+  const base = (options.originalCaption || `Case: ${options.caseId}\nOrder: ${options.tranId}`).trim();
+  const maxLen = options.hasPhoto ? 1020 : 4000;
+  const combined = `${base}\n\n${statusLine}`.slice(0, maxLen);
+
+  const editMethod = options.hasPhoto ? 'editMessageCaption' : 'editMessageText';
+  const editPayload = options.hasPhoto
+    ? {
+        chat_id: targetChatId,
+        message_id: messageId,
+        caption: combined,
+        reply_markup: { inline_keyboard: [] },
+      }
+    : {
+        chat_id: targetChatId,
+        message_id: messageId,
+        text: combined,
+        disable_web_page_preview: true,
+        reply_markup: { inline_keyboard: [] },
+      };
+
+  const editRes = await callTelegramBotApi(token, editMethod, editPayload).catch((err: unknown) => ({
+    ok: false,
+    description: err instanceof Error ? err.message : 'Failed to edit Telegram message',
+  }));
+  if (editRes.ok) {
+    return { ok: true, updated: true };
+  }
+
+  // Fallback: always try to clear the inline buttons even if caption/text edit fails
+  const markupRes = await callTelegramBotApi(token, 'editMessageReplyMarkup', {
+    chat_id: targetChatId,
+    message_id: messageId,
+    reply_markup: { inline_keyboard: [] },
+  }).catch(() => ({ ok: false, description: editRes.description }));
+
+  return {
+    ok: Boolean(markupRes.ok),
+    updated: Boolean(markupRes.ok),
+    error: markupRes.ok ? undefined : editRes.description,
+  };
 }
 
 export async function detectRecentTelegramChats(options?: {
@@ -1039,11 +1141,36 @@ export async function processTelegramWebhookUpdate(
         }).catch(() => null);
       }
       if (actionResult.ok && callbackMessageId) {
-        await callTelegramBotApi(token, 'editMessageReplyMarkup', {
-          chat_id: chatId,
-          message_id: callbackMessageId,
-          reply_markup: { inline_keyboard: [] },
-        }).catch(() => null);
+        const msgObj = (callbackQuery as { message?: { caption?: string; text?: string; photo?: unknown[] } }).message;
+        const hasPhoto = Boolean(msgObj && (Array.isArray(msgObj.photo) || typeof msgObj.caption === 'string'));
+        const baseText = (msgObj?.caption || msgObj?.text || `Case: ${caseId}`).trim();
+        const badgeLine = isApprove ? `✅ ${actionResult.message}` : `❌ ${actionResult.message}`;
+        const updatedBody = `${baseText}\n\n${badgeLine}`.slice(0, hasPhoto ? 1020 : 4000);
+        const editRes = await callTelegramBotApi(
+          token,
+          hasPhoto ? 'editMessageCaption' : 'editMessageText',
+          hasPhoto
+            ? {
+                chat_id: chatId,
+                message_id: callbackMessageId,
+                caption: updatedBody,
+                reply_markup: { inline_keyboard: [] },
+              }
+            : {
+                chat_id: chatId,
+                message_id: callbackMessageId,
+                text: updatedBody,
+                disable_web_page_preview: true,
+                reply_markup: { inline_keyboard: [] },
+              }
+        ).catch(() => ({ ok: false }));
+        if (!editRes.ok) {
+          await callTelegramBotApi(token, 'editMessageReplyMarkup', {
+            chat_id: chatId,
+            message_id: callbackMessageId,
+            reply_markup: { inline_keyboard: [] },
+          }).catch(() => null);
+        }
       }
       const badge = actionResult.ok ? (isApprove ? '✅' : '❌') : '⚠️';
       const sendRes = await callTelegramBotApi(token, 'sendMessage', {

@@ -48,6 +48,10 @@ import { useToolPermissions } from '@/lib/useToolPermissions';
 import { parseTopUpCheckoutParams } from '@/lib/pricingConfig';
 import { getEmailDisplayName } from '@/lib/userAvatar';
 import { formatTemplate, getDashboardDict } from '@/lib/dashboardI18n';
+import {
+  dispatchUserPaymentSubmitted,
+  forceUnlockPaymentAlertAudio,
+} from '@/lib/paymentSoundAlerts';
 import { computeWalletAnalytics } from '@/lib/walletAnalytics';
 import {
   computeInteractiveChartLayout,
@@ -814,6 +818,7 @@ export default function DashboardPage() {
 
   async function handleCreatePayment(e: React.FormEvent) {
     e.preventDefault();
+    void forceUnlockPaymentAlertAudio();
     if (!Number.isFinite(effectiveTopUpAmount) || effectiveTopUpAmount < 0.01 || effectiveTopUpAmount > 10_000) {
       showToast({ title: dict.topup.invalidAmount, variant: 'error' });
       return;
@@ -837,6 +842,7 @@ export default function DashboardPage() {
       setBalanceUsd(res.balance);
       setCredit(res.credit);
       setPendingPayments((prev) => [res.payment, ...prev].slice(0, 5));
+      dispatchUserPaymentSubmitted(res.payment.tran_id || res.payment.uniquePaymentId);
       showToast({
         title: dict.topup.pendingTitle,
         description: formatTemplate(dict.topup.pendingDesc, {

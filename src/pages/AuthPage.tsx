@@ -18,6 +18,7 @@ import { useLang } from '@/context/LanguageContext';
 import { sanitizeInternalRedirect } from '@/lib/pricingConfig';
 import { isSupabaseConfigured } from '@/lib/supabase';
 import { parseOAuthCallbackError } from '@/lib/authRedirect';
+import { forceUnlockPaymentAlertAudio } from '@/lib/paymentSoundAlerts';
 
 const POST_LOGIN_REDIRECT_KEY = 'edu_post_login_redirect';
 
@@ -118,6 +119,7 @@ export default function AuthPage({ mode }: AuthShellProps) {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    void forceUnlockPaymentAlertAudio();
     setError(null);
     setInfo(null);
     if (isSignup && !fullName.trim()) {

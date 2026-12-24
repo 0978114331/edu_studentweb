@@ -21,6 +21,7 @@ import {
   normalizeBakongCurrency,
   type PaymentGatewayProvider,
 } from './paymentGateway';
+import { publishPaymentEvent } from './paymentEvents';
 
 export type WalletLanguage = 'km' | 'en';
 export type WalletTheme = 'dark' | 'light';
@@ -125,6 +126,10 @@ export interface ManualVerificationCaseRecord {
   rejectedReason: string | null;
   createdAt: string;
   updatedAt: string;
+  telegramChatId?: string | null;
+  telegramMessageId?: number | null;
+  telegramHasPhoto?: boolean;
+  telegramCaption?: string | null;
 }
 
 export interface AdminActionLogRecord {
@@ -2117,6 +2122,8 @@ export function getWalletSummary(params: {
       createdAt: p.createdAt,
     }));
 
+  const eff = resolveEffectiveCreditState(user);
+
   const recentPaymentUpdates = store.payments
     .filter((p) => p.userId === params.userId)
     .sort((a, b) => (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt))
@@ -2130,9 +2137,10 @@ export function getWalletSummary(params: {
       verifiedBy: p.verifiedBy ?? null,
       rejectedReason: p.rejectedReason ?? null,
       manualCaseId: p.manualCaseId ?? null,
+      updatedAt: p.updatedAt || p.createdAt,
+      newBalance: eff.balance,
+      newCredit: eff.credit,
     }));
-
-  const eff = resolveEffectiveCreditState(user);
 
   return {
     user: safePublicUser(user),
@@ -3340,6 +3348,23 @@ export async function verifyAndSettlePayment(params: {
 
         saveLedger(store);
 
+        if (!isDup) {
+          publishPaymentEvent({
+            type: 'payment_approved',
+            userId: payment.userId,
+            tranId: canonicalTranId,
+            caseId: payment.manualCaseId ?? null,
+            amountUsd: payment.amountUsd,
+            currency: payment.currency === 'KHR' ? 'KHR' : 'USD',
+            credits: payment.credits,
+            creditsAdded: rpc.creditsAdded ?? payment.credits,
+            newBalance: user.balance,
+            newCredit: user.credit,
+            verifiedBy: payment.verifiedBy ?? verifiedByLabel,
+            updatedAt: now,
+          });
+        }
+
         return {
           ok: true,
           status: 200,
@@ -3460,6 +3485,21 @@ export async function verifyAndSettlePayment(params: {
         ? [activateProSubscriptionOnSupabase(user.userId, billingCycleForUpgrade)]
         : []),
     ]);
+
+    publishPaymentEvent({
+      type: 'payment_approved',
+      userId: user.userId,
+      tranId: canonicalTranId,
+      caseId: payment.manualCaseId ?? null,
+      amountUsd: payment.amountUsd,
+      currency: payment.currency === 'KHR' ? 'KHR' : 'USD',
+      credits: payment.credits,
+      creditsAdded: payment.credits,
+      newBalance: user.balance,
+      newCredit: user.credit,
+      verifiedBy: payment.verifiedBy ?? verifiedByLabel,
+      updatedAt: now,
+    });
 
     return {
       ok: true,
@@ -4187,6 +4227,22 @@ export async function submitManualVerificationForOwner(params: {
     return lockOutcome.result;
   }
 
+  publishPaymentEvent({
+    type: 'manual_case_created',
+    caseId: lockOutcome.record.caseId,
+    tranId: lockOutcome.record.tranId,
+    userId: lockOutcome.record.userId,
+    userName: lockOutcome.record.userName,
+    userEmail: lockOutcome.record.userEmail,
+    amountUsd: lockOutcome.record.amountUsd,
+    currency: lockOutcome.record.currency === 'KHR' ? 'KHR' : 'USD',
+    credits: lockOutcome.record.credits,
+    hasReceiptImage: lockOutcome.record.hasReceiptImage,
+    referenceCode: lockOutcome.record.referenceCode,
+    notes: lockOutcome.record.notes,
+    createdAt: lockOutcome.record.createdAt,
+  });
+
   if (params.onCaseCreated) {
     try {
       await params.onCaseCreated(lockOutcome.record, lockOutcome.payment, validated.receiptImage);
@@ -4227,6 +4283,32 @@ export function listManualVerificationCases(): ManualVerificationCaseRecord[] {
   return [...(store.manualCases ?? [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
+export async function attachTelegramMessageMetaToCase(
+  caseId: string,
+  meta: {
+    chatId?: string | null;
+    messageId?: number | null;
+    hasPhoto?: boolean;
+    caption?: string | null;
+  }
+): Promise<void> {
+  const cleanId = String(caseId || '').trim();
+  if (!cleanId || (!meta.chatId && !meta.messageId)) return;
+  await withTxLock(async () => {
+    const store = loadLedger();
+    const target = (store.manualCases ?? []).find((c) => c.caseId === cleanId);
+    if (!target) return;
+    if (meta.chatId) target.telegramChatId = String(meta.chatId);
+    if (typeof meta.messageId === 'number' && Number.isFinite(meta.messageId)) {
+      target.telegramMessageId = meta.messageId;
+    }
+    if (typeof meta.hasPhoto === 'boolean') target.telegramHasPhoto = meta.hasPhoto;
+    if (typeof meta.caption === 'string') target.telegramCaption = meta.caption.slice(0, 1020);
+    target.updatedAt = new Date().toISOString();
+    saveLedger(store);
+  });
+}
+
 export function getManualCaseReceiptImage(caseId: string): {
   buffer: Buffer;
   mime: string;
@@ -4265,6 +4347,12 @@ export async function approveManualVerificationCase(params: {
       alreadyProcessed: boolean;
       credit?: number;
       balance?: number;
+      telegramMeta?: {
+        chatId: string | null;
+        messageId: number | null;
+        hasPhoto: boolean;
+        caption: string | null;
+      };
     }
   | { ok: false; status: number; code: string; error: string }
 > {
@@ -4282,7 +4370,14 @@ export async function approveManualVerificationCase(params: {
       error: 'Manual verification case not found.',
     };
   }
+  const existingMeta = {
+    chatId: existingCase.telegramChatId ?? null,
+    messageId: existingCase.telegramMessageId ?? null,
+    hasPhoto: Boolean(existingCase.telegramHasPhoto ?? existingCase.hasReceiptImage),
+    caption: existingCase.telegramCaption ?? null,
+  };
   if (existingCase.status === 'approved') {
+    const existingUser = preStore.users[existingCase.userId];
     return {
       ok: true,
       status: 200,
@@ -4290,6 +4385,9 @@ export async function approveManualVerificationCase(params: {
       tranId: existingCase.tranId,
       creditsAdded: 0,
       alreadyProcessed: true,
+      credit: existingUser?.credit,
+      balance: existingUser?.balance,
+      telegramMeta: existingMeta,
     };
   }
   if (existingCase.status === 'rejected') {
@@ -4335,18 +4433,20 @@ export async function approveManualVerificationCase(params: {
     };
   }
 
-  return withTxLock(async () => {
+  const lockedResult = await withTxLock(async () => {
     const store = loadLedger();
     if (!Array.isArray(store.manualCases)) store.manualCases = [];
     if (!Array.isArray(store.adminActionLogs)) store.adminActionLogs = [];
     const targetCase = store.manualCases.find((c) => c.caseId === cleanCaseId);
     const now = new Date().toISOString();
-    if (targetCase && targetCase.status !== 'approved') {
+    const wasAlreadyApproved = targetCase?.status === 'approved';
+    if (targetCase && !wasAlreadyApproved) {
       targetCase.status = 'approved';
       targetCase.reviewedBy = cleanActor;
       targetCase.reviewedAt = now;
       targetCase.updatedAt = now;
     }
+    const alreadyProcessed = Boolean(settleRes.alreadyProcessed);
     store.adminActionLogs.unshift({
       id: crypto.randomUUID(),
       action: 'approve_manual_case',
@@ -4361,17 +4461,48 @@ export async function approveManualVerificationCase(params: {
     if (store.adminActionLogs.length > 300) store.adminActionLogs.length = 300;
     saveLedger(store);
 
+    const telegramMeta = targetCase
+      ? {
+          chatId: targetCase.telegramChatId ?? null,
+          messageId: targetCase.telegramMessageId ?? null,
+          hasPhoto: Boolean(targetCase.telegramHasPhoto ?? targetCase.hasReceiptImage),
+          caption: targetCase.telegramCaption ?? null,
+        }
+      : existingMeta;
+
     return {
-      ok: true,
-      status: 200,
-      caseId: cleanCaseId,
-      tranId: existingCase.tranId,
-      creditsAdded: settleRes.creditsAdded ?? 0,
-      alreadyProcessed: Boolean(settleRes.alreadyProcessed),
-      credit: settleRes.credit,
-      balance: settleRes.balance,
+      now,
+      alreadyProcessed,
+      telegramMeta,
+      shouldBroadcastResolved: !alreadyProcessed || !wasAlreadyApproved,
     };
   });
+
+  if (lockedResult.shouldBroadcastResolved) {
+    publishPaymentEvent({
+      type: 'manual_case_resolved',
+      caseId: cleanCaseId,
+      tranId: existingCase.tranId,
+      status: 'approved',
+      actor: cleanActor,
+      channel,
+      creditsAdded: settleRes.creditsAdded ?? 0,
+      reason: null,
+      resolvedAt: lockedResult.now,
+    });
+  }
+
+  return {
+    ok: true,
+    status: 200,
+    caseId: cleanCaseId,
+    tranId: existingCase.tranId,
+    creditsAdded: settleRes.creditsAdded ?? 0,
+    alreadyProcessed: lockedResult.alreadyProcessed,
+    credit: settleRes.credit,
+    balance: settleRes.balance,
+    telegramMeta: lockedResult.telegramMeta,
+  };
 }
 
 export async function rejectManualVerificationCase(params: {
@@ -4380,7 +4511,20 @@ export async function rejectManualVerificationCase(params: {
   channel?: 'admin_dashboard' | 'telegram_bot' | string;
   reason: string;
 }): Promise<
-  | { ok: true; status: 200; caseId: string; tranId: string; reason: string }
+  | {
+      ok: true;
+      status: 200;
+      caseId: string;
+      tranId: string;
+      reason: string;
+      alreadyRejected?: boolean;
+      telegramMeta?: {
+        chatId: string | null;
+        messageId: number | null;
+        hasPhoto: boolean;
+        caption: string | null;
+      };
+    }
   | { ok: false; status: number; code: string; error: string }
 > {
   const cleanCaseId = String(params.caseId || '').trim();
@@ -4412,6 +4556,13 @@ export async function rejectManualVerificationCase(params: {
       };
     }
 
+    const telegramMeta = {
+      chatId: targetCase.telegramChatId ?? null,
+      messageId: targetCase.telegramMessageId ?? null,
+      hasPhoto: Boolean(targetCase.telegramHasPhoto ?? targetCase.hasReceiptImage),
+      caption: targetCase.telegramCaption ?? null,
+    };
+
     const payment = findPaymentById(store, targetCase.tranId);
     if (targetCase.status === 'approved' || (payment && isPaymentSettledPaid(payment.status))) {
       return {
@@ -4419,6 +4570,18 @@ export async function rejectManualVerificationCase(params: {
         status: 409,
         code: 'ALREADY_APPROVED',
         error: 'Cannot reject a payment that has already been approved and credited.',
+      };
+    }
+
+    if (targetCase.status === 'rejected') {
+      return {
+        ok: true,
+        status: 200,
+        caseId: cleanCaseId,
+        tranId: targetCase.tranId,
+        reason: targetCase.rejectedReason || cleanReason,
+        alreadyRejected: true,
+        telegramMeta,
       };
     }
 
@@ -4469,12 +4632,39 @@ export async function rejectManualVerificationCase(params: {
     }
     await mirrorAlertToSupabase(rejectAlert);
 
+    publishPaymentEvent({
+      type: 'manual_case_resolved',
+      caseId: cleanCaseId,
+      tranId: targetCase.tranId,
+      status: 'rejected',
+      actor: cleanActor,
+      channel,
+      creditsAdded: 0,
+      reason: cleanReason,
+      resolvedAt: now,
+    });
+
+    publishPaymentEvent({
+      type: 'payment_rejected',
+      userId: targetCase.userId,
+      tranId: targetCase.tranId,
+      caseId: cleanCaseId,
+      amountUsd: targetCase.amountUsd,
+      currency: targetCase.currency === 'KHR' ? 'KHR' : 'USD',
+      credits: targetCase.credits,
+      rejectedReason: cleanReason,
+      verifiedBy: channel === 'telegram_bot' ? 'TELEGRAM_ADMIN' : 'ADMIN_REJECT',
+      updatedAt: now,
+    });
+
     return {
       ok: true,
       status: 200,
       caseId: cleanCaseId,
       tranId: targetCase.tranId,
       reason: cleanReason,
+      alreadyRejected: false,
+      telegramMeta,
     };
   });
 }

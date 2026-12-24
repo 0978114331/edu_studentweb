@@ -35,15 +35,18 @@ import {
   type PendingPayment,
 } from '@/lib/walletApi';
 import {
+  PAYMENT_RESOLVED_EVENT,
   USER_SOUND_STORAGE_KEY,
   dispatchUserPaymentSubmitted,
   dispatchWalletUpdated,
+  forceUnlockPaymentAlertAudio,
   isSoundAlertEnabled,
   playUserConfirmedSound,
   playUserRejectedSound,
   setSoundAlertEnabled,
   shouldNotifyPaymentEvent,
   unlockPaymentAlertAudio,
+  type PaymentResolvedEventDetail,
 } from '@/lib/paymentSoundAlerts';
 
 interface KhqrPaymentModalProps {
@@ -198,6 +201,29 @@ export default function KhqrPaymentModal({
   const qrMd5 = payment?.qr_md5 ? payment.qr_md5.trim().toLowerCase() : null;
   const qrString = payment?.qr_string || '';
   const expiresAtIso = payment?.expires_at || '';
+
+  // Automatically close the open QR / waiting modal immediately when payment is approved or rejected
+  // so the floating "Top-up successful" / "Payment not approved" card displays cleanly first.
+  useEffect(() => {
+    if (!payment || !tranId) return;
+    const handleResolved = (evt: Event) => {
+      const detail = (evt as CustomEvent<PaymentResolvedEventDetail | undefined>).detail;
+      if (!detail || detail.tranId !== tranId) return;
+      if (detail.status === 'approved') {
+        paidNotifiedRef.current = tranId;
+        onPaid({
+          balance: detail.newBalance,
+          balanceUsd: detail.newBalance,
+          credit: detail.newCredit,
+          credits: detail.newCredit,
+          creditsAdded: detail.creditsAdded,
+        });
+      }
+      onClose();
+    };
+    window.addEventListener(PAYMENT_RESOLVED_EVENT, handleResolved);
+    return () => window.removeEventListener(PAYMENT_RESOLVED_EVENT, handleResolved);
+  }, [payment, tranId, onPaid, onClose]);
   const isGatewayUnconfigured = payment?.gatewayConfigured === false || Boolean(configNotice);
   const isSubDollarUsd = Boolean(payment && payment.currency !== 'KHR' && payment.amountUsd < 1);
 
@@ -314,7 +340,7 @@ export default function KhqrPaymentModal({
           if (shouldNotifyPaymentEvent(`user-confirmed:${tranId}`)) {
             playUserConfirmedSound();
           }
-          dispatchWalletUpdated();
+          dispatchWalletUpdated({ balance: nextBalance, credit: nextCredits });
           onPaid({
             balance: nextBalance,
             balanceUsd: nextBalance,
@@ -322,6 +348,7 @@ export default function KhqrPaymentModal({
             credits: nextCredits,
             creditsAdded: res.creditsAdded,
           });
+          window.setTimeout(() => onClose(), 120);
         }
         return;
       }
@@ -357,6 +384,9 @@ export default function KhqrPaymentModal({
           playUserRejectedSound();
         }
         setStatus('FAILED');
+        if (res.rejectedReason) {
+          window.setTimeout(() => onClose(), 120);
+        }
         return;
       }
 
@@ -385,7 +415,7 @@ export default function KhqrPaymentModal({
         setDiagnosticMessage(null);
       }
     },
-    [tranId, onPaid]
+    [tranId, onPaid, onClose]
   );
 
   const runPassiveStatusCheck = useCallback(
@@ -539,6 +569,7 @@ export default function KhqrPaymentModal({
       }
     }
 
+    void forceUnlockPaymentAlertAudio();
     setManualError(null);
     setSubmittingManual(true);
     try {

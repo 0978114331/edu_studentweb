@@ -1,17 +1,35 @@
 /**
- * Loud Web Audio payment alert synthesizer + pure event-transition detectors.
- * - Admin alert: urgent ascending 4-note brass/bell chime (repeated twice) when a user submits
- *   a payment/receipt ready for Admin confirmation.
- * - User alert: bright celebratory major-chord chime when Admin confirms (or auto-settlement
- *   credits) a payment, plus a clear descending 2-note tone if a receipt is rejected.
+ * Loud Web Audio payment alert synthesizer + pure event-transition detectors + audio unlock state.
+ * - Admin alert: urgent ascending brass/bell double chime at full volume (repeats every 5s while pending).
+ * - User success alert: bright celebratory major-chord chime at full volume.
+ * - User reject alert: distinct louder descending warning tone.
  */
 
 export const ADMIN_SOUND_STORAGE_KEY = 'edu-admin-payment-chime';
 export const USER_SOUND_STORAGE_KEY = 'edu-user-payment-sound';
 export const USER_PAYMENT_SUBMITTED_EVENT = 'edu-payment-submitted';
+export const PAYMENT_RESOLVED_EVENT = 'edu-payment-resolved';
 export const WALLET_UPDATED_EVENT = 'edu-wallet-updated';
 
 export type PaymentAlertKind = 'admin_review' | 'admin_new_payment' | 'user_confirmed' | 'user_rejected';
+export type PaymentAudioState = 'running' | 'suspended' | 'unavailable';
+
+export interface PaymentResolvedEventDetail {
+  tranId: string;
+  caseId?: string | null;
+  status: 'approved' | 'rejected';
+  amountUsd?: number;
+  currency?: 'USD' | 'KHR';
+  creditsAdded?: number;
+  newBalance?: number;
+  newCredit?: number;
+  rejectedReason?: string | null;
+}
+
+export interface WalletUpdatedEventDetail {
+  balance?: number;
+  credit?: number;
+}
 
 export interface AdminSnapshotLike {
   payments: Array<{
@@ -34,6 +52,9 @@ export interface AdminSnapshotLike {
     credits?: number;
     receiptImageData?: string | null;
     hasReceiptImage?: boolean;
+    referenceCode?: string | null;
+    notes?: string | null;
+    createdAt?: string;
   }>;
 }
 
@@ -48,6 +69,9 @@ export interface AdminIncomingAlertEvent {
   credits: number;
   hasReceiptImage: boolean;
   receiptImageData: string | null;
+  referenceCode?: string | null;
+  notes?: string | null;
+  createdAt?: string | null;
 }
 
 export interface UserPaymentSnapshotItem {
@@ -59,6 +83,9 @@ export interface UserPaymentSnapshotItem {
   verifiedBy?: string | null;
   rejectedReason?: string | null;
   manualCaseId?: string | null;
+  updatedAt?: string | null;
+  newBalance?: number;
+  newCredit?: number;
 }
 
 export interface UserPaymentTransitionEvent {
@@ -70,6 +97,9 @@ export interface UserPaymentTransitionEvent {
   credits: number;
   verifiedBy: string | null;
   rejectedReason: string | null;
+  newBalance?: number;
+  newCredit?: number;
+  updatedAt?: string | null;
 }
 
 export interface AdminSnapshotState {
@@ -130,6 +160,9 @@ export function detectAdminIncomingEvents(
         credits: Number(c.credits ?? 0),
         hasReceiptImage: Boolean(c.hasReceiptImage || c.receiptImageData),
         receiptImageData: c.receiptImageData ?? null,
+        referenceCode: c.referenceCode ?? null,
+        notes: c.notes ?? null,
+        createdAt: c.createdAt ?? null,
       });
     }
   }
@@ -182,6 +215,7 @@ export function detectAdminIncomingEvents(
 /**
  * Pure detector for User payment status transitions (confirmed / rejected).
  * Only fires when a payment moves FROM `pending`/`verifying_manual` TO `paid`/`credited` or `failed`.
+ * Also handles offline return when `prevStatuses` was loaded from localStorage before closing the tab.
  */
 export function detectUserPaymentTransitions(
   prevStatuses: Record<string, string> | null,
@@ -213,6 +247,9 @@ export function detectUserPaymentTransitions(
         credits: Number(item.credits ?? 0),
         verifiedBy: item.verifiedBy ?? null,
         rejectedReason: null,
+        newBalance: typeof item.newBalance === 'number' ? item.newBalance : undefined,
+        newCredit: typeof item.newCredit === 'number' ? item.newCredit : undefined,
+        updatedAt: item.updatedAt ?? null,
       });
     } else if (curr === 'failed' && item.rejectedReason) {
       events.push({
@@ -224,6 +261,7 @@ export function detectUserPaymentTransitions(
         credits: Number(item.credits ?? 0),
         verifiedBy: item.verifiedBy ?? null,
         rejectedReason: item.rejectedReason,
+        updatedAt: item.updatedAt ?? null,
       });
     }
   }
@@ -233,6 +271,7 @@ export function detectUserPaymentTransitions(
 
 const notifiedEventKeys = new Set<string>();
 const MAX_NOTIFIED_KEYS = 250;
+const NOTIFIED_STORAGE_PREFIX = 'edu-notified-payment-events:';
 
 export function shouldNotifyPaymentEvent(eventKey: string): boolean {
   if (!eventKey) return false;
@@ -243,6 +282,27 @@ export function shouldNotifyPaymentEvent(eventKey: string): boolean {
     if (first) notifiedEventKeys.delete(first);
   }
   return true;
+}
+
+/**
+ * Persistent (localStorage) event deduplication per user so offline users
+ * see their confirmation/rejection card exactly ONCE when they next open the site.
+ */
+export function claimPersistedUserPaymentEvent(userId: string, eventKey: string): boolean {
+  if (!userId || !eventKey) return false;
+  if (typeof window === 'undefined') return shouldNotifyPaymentEvent(eventKey);
+  const storageKey = `${NOTIFIED_STORAGE_PREFIX}${userId}`;
+  try {
+    const raw = window.localStorage.getItem(storageKey);
+    const list: string[] = raw ? (JSON.parse(raw) as string[]) : [];
+    const safeList = Array.isArray(list) ? list : [];
+    if (safeList.includes(eventKey)) return false;
+    const next = [...safeList, eventKey].slice(-MAX_NOTIFIED_KEYS);
+    window.localStorage.setItem(storageKey, JSON.stringify(next));
+  } catch {
+    // Fallback to in-memory dedupe
+  }
+  return shouldNotifyPaymentEvent(`${userId}:${eventKey}`);
 }
 
 export function resetNotifiedPaymentEventsForTests(): void {
@@ -282,17 +342,57 @@ export function dispatchUserPaymentSubmitted(tranId?: string): void {
   window.dispatchEvent(new CustomEvent(USER_PAYMENT_SUBMITTED_EVENT, { detail: { tranId } }));
 }
 
-export function dispatchWalletUpdated(): void {
+export function dispatchPaymentResolved(detail: PaymentResolvedEventDetail): void {
   if (typeof window === 'undefined') return;
-  window.dispatchEvent(new Event(WALLET_UPDATED_EVENT));
+  window.dispatchEvent(new CustomEvent<PaymentResolvedEventDetail>(PAYMENT_RESOLVED_EVENT, { detail }));
+}
+
+export function dispatchWalletUpdated(detail?: WalletUpdatedEventDetail): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent<WalletUpdatedEventDetail>(WALLET_UPDATED_EVENT, { detail }));
 }
 
 // ---------------------------------------------------------------------------
-// Shared loud Web Audio synthesizer with DynamicsCompressor mastering
+// Shared loud Web Audio synthesizer with full-volume DynamicsCompressor
 // ---------------------------------------------------------------------------
 
 let sharedAudioCtx: AudioContext | null = null;
 let audioUnlockInstalled = false;
+const audioStateListeners = new Set<(state: PaymentAudioState) => void>();
+
+function resolveAudioState(): PaymentAudioState {
+  if (typeof window === 'undefined') return 'unavailable';
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtx) return 'unavailable';
+  if (!sharedAudioCtx) return 'suspended';
+  if (sharedAudioCtx.state === 'running') return 'running';
+  return 'suspended';
+}
+
+function notifyAudioStateListeners(): void {
+  const state = resolveAudioState();
+  for (const listener of audioStateListeners) {
+    try {
+      listener(state);
+    } catch {
+      // Ignore listener errors
+    }
+  }
+}
+
+export function getPaymentAudioState(): PaymentAudioState {
+  return resolveAudioState();
+}
+
+export function subscribePaymentAudioState(listener: (state: PaymentAudioState) => void): () => void {
+  audioStateListeners.add(listener);
+  listener(resolveAudioState());
+  return () => {
+    audioStateListeners.delete(listener);
+  };
+}
 
 function getOrCreateAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
@@ -302,11 +402,43 @@ function getOrCreateAudioContext(): AudioContext | null {
   if (!AudioCtx) return null;
   if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
     sharedAudioCtx = new AudioCtx();
+    sharedAudioCtx.addEventListener?.('statechange', notifyAudioStateListeners);
   }
   if (sharedAudioCtx.state === 'suspended') {
-    void sharedAudioCtx.resume().catch(() => undefined);
+    void sharedAudioCtx
+      .resume()
+      .then(() => notifyAudioStateListeners())
+      .catch(() => notifyAudioStateListeners());
   }
   return sharedAudioCtx;
+}
+
+/**
+ * Explicitly unlock audio during a direct user gesture (login, Top up, Enable sound).
+ * Returns true if the AudioContext is actively running.
+ */
+export async function forceUnlockPaymentAlertAudio(): Promise<boolean> {
+  const ctx = getOrCreateAudioContext();
+  if (!ctx) {
+    notifyAudioStateListeners();
+    return false;
+  }
+  try {
+    if (ctx.state === 'suspended') {
+      await ctx.resume();
+    }
+    if (ctx.state === 'running') {
+      const buf = ctx.createBuffer(1, 1, 22050);
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.connect(ctx.destination);
+      src.start(0);
+    }
+  } catch {
+    // Ignore autoplay errors
+  }
+  notifyAudioStateListeners();
+  return ctx.state === 'running';
 }
 
 export function unlockPaymentAlertAudio(): void {
@@ -315,7 +447,6 @@ export function unlockPaymentAlertAudio(): void {
   const unlock = () => {
     const ctx = getOrCreateAudioContext();
     if (ctx && ctx.state === 'running') {
-      // Play a tiny silent tick to lock audio output open on iOS Safari
       try {
         const buf = ctx.createBuffer(1, 1, 22050);
         const src = ctx.createBufferSource();
@@ -325,9 +456,12 @@ export function unlockPaymentAlertAudio(): void {
       } catch {
         // Ignore unlock quirks
       }
+      notifyAudioStateListeners();
       window.removeEventListener('pointerdown', unlock, true);
       window.removeEventListener('keydown', unlock, true);
       window.removeEventListener('touchstart', unlock, true);
+    } else {
+      notifyAudioStateListeners();
     }
   };
   window.addEventListener('pointerdown', unlock, { passive: true, capture: true });
@@ -344,17 +478,18 @@ interface ToneSpec {
   harmonicFreq?: number;
 }
 
-function playCompressedTones(tones: ToneSpec[], masterGain = 0.85): void {
+function playCompressedTones(tones: ToneSpec[], masterGain = 1.0): void {
   try {
     const ctx = getOrCreateAudioContext();
     if (!ctx) return;
+    notifyAudioStateListeners();
 
     const compressor = ctx.createDynamicsCompressor();
-    compressor.threshold.setValueAtTime(-16, ctx.currentTime);
-    compressor.knee.setValueAtTime(12, ctx.currentTime);
-    compressor.ratio.setValueAtTime(8, ctx.currentTime);
-    compressor.attack.setValueAtTime(0.003, ctx.currentTime);
-    compressor.release.setValueAtTime(0.15, ctx.currentTime);
+    compressor.threshold.setValueAtTime(-18, ctx.currentTime);
+    compressor.knee.setValueAtTime(10, ctx.currentTime);
+    compressor.ratio.setValueAtTime(10, ctx.currentTime);
+    compressor.attack.setValueAtTime(0.002, ctx.currentTime);
+    compressor.release.setValueAtTime(0.14, ctx.currentTime);
 
     const output = ctx.createGain();
     output.gain.setValueAtTime(masterGain, ctx.currentTime);
@@ -369,7 +504,7 @@ function playCompressedTones(tones: ToneSpec[], masterGain = 0.85): void {
       osc.frequency.setValueAtTime(tone.freq, now + tone.start);
 
       env.gain.setValueAtTime(0.0001, now + tone.start);
-      env.gain.linearRampToValueAtTime(tone.gain, now + tone.start + 0.012);
+      env.gain.linearRampToValueAtTime(tone.gain, now + tone.start + 0.01);
       env.gain.exponentialRampToValueAtTime(0.0001, now + tone.start + tone.duration);
 
       osc.connect(env);
@@ -383,8 +518,8 @@ function playCompressedTones(tones: ToneSpec[], masterGain = 0.85): void {
         over.type = 'sine';
         over.frequency.setValueAtTime(tone.harmonicFreq, now + tone.start);
         overEnv.gain.setValueAtTime(0.0001, now + tone.start);
-        overEnv.gain.linearRampToValueAtTime(tone.gain * 0.45, now + tone.start + 0.01);
-        overEnv.gain.exponentialRampToValueAtTime(0.0001, now + tone.start + tone.duration * 0.75);
+        overEnv.gain.linearRampToValueAtTime(tone.gain * 0.5, now + tone.start + 0.01);
+        overEnv.gain.exponentialRampToValueAtTime(0.0001, now + tone.start + tone.duration * 0.78);
         over.connect(overEnv);
         overEnv.connect(compressor);
         over.start(now + tone.start);
@@ -397,22 +532,22 @@ function playCompressedTones(tones: ToneSpec[], masterGain = 0.85): void {
 }
 
 /**
- * Loud, attention-grabbing double doorbell chime for Admin when a user submits
- * a payment or receipt photo ready for confirmation.
+ * LOUD, urgent double doorbell chime for Admin at full volume (1.0).
+ * Repeats every 5 seconds while any pending proof case remains unhandled.
  */
 export function playAdminReviewAlertSound(options?: { force?: boolean }): void {
   if (!options?.force && !isSoundAlertEnabled(ADMIN_SOUND_STORAGE_KEY)) return;
   const burst: ToneSpec[] = [
-    { freq: 1046.5, harmonicFreq: 2093.0, start: 0.0, duration: 0.18, gain: 0.65, type: 'triangle' },
-    { freq: 1318.5, harmonicFreq: 2637.0, start: 0.11, duration: 0.22, gain: 0.7, type: 'triangle' },
-    { freq: 1568.0, harmonicFreq: 3136.0, start: 0.22, duration: 0.34, gain: 0.75, type: 'triangle' },
+    { freq: 1046.5, harmonicFreq: 2093.0, start: 0.0, duration: 0.18, gain: 0.75, type: 'triangle' },
+    { freq: 1318.5, harmonicFreq: 2637.0, start: 0.11, duration: 0.22, gain: 0.82, type: 'triangle' },
+    { freq: 1568.0, harmonicFreq: 3136.0, start: 0.22, duration: 0.34, gain: 0.88, type: 'triangle' },
   ];
-  const repeatOffset = 0.56;
+  const repeatOffset = 0.54;
   const secondBurst = burst.map((t) => ({ ...t, start: t.start + repeatOffset }));
-  playCompressedTones([...burst, ...secondBurst], 0.9);
+  playCompressedTones([...burst, ...secondBurst], 1.0);
   if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
     try {
-      navigator.vibrate([160, 80, 220]);
+      navigator.vibrate([180, 80, 240]);
     } catch {
       // Ignore vibration blocks
     }
@@ -420,23 +555,22 @@ export function playAdminReviewAlertSound(options?: { force?: boolean }): void {
 }
 
 /**
- * Loud, joyful celebratory chime for Users when Admin confirms their payment
- * or automatic gateway settlement credits their wallet.
+ * LOUD celebratory chime for Users at full volume (1.0) on top-up approval.
  */
 export function playUserConfirmedSound(options?: { force?: boolean }): void {
   if (!options?.force && !isSoundAlertEnabled(USER_SOUND_STORAGE_KEY)) return;
   playCompressedTones(
     [
-      { freq: 659.25, harmonicFreq: 1318.5, start: 0.0, duration: 0.22, gain: 0.6, type: 'triangle' },
-      { freq: 830.61, harmonicFreq: 1661.2, start: 0.11, duration: 0.24, gain: 0.65, type: 'triangle' },
-      { freq: 987.77, harmonicFreq: 1975.5, start: 0.22, duration: 0.28, gain: 0.7, type: 'triangle' },
-      { freq: 1318.5, harmonicFreq: 2637.0, start: 0.34, duration: 0.62, gain: 0.8, type: 'triangle' },
+      { freq: 659.25, harmonicFreq: 1318.5, start: 0.0, duration: 0.22, gain: 0.72, type: 'triangle' },
+      { freq: 830.61, harmonicFreq: 1661.2, start: 0.11, duration: 0.24, gain: 0.78, type: 'triangle' },
+      { freq: 987.77, harmonicFreq: 1975.5, start: 0.22, duration: 0.28, gain: 0.84, type: 'triangle' },
+      { freq: 1318.5, harmonicFreq: 2637.0, start: 0.34, duration: 0.65, gain: 0.92, type: 'triangle' },
     ],
-    0.9
+    1.0
   );
   if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
     try {
-      navigator.vibrate([120, 60, 180]);
+      navigator.vibrate([140, 60, 220]);
     } catch {
       // Ignore vibration blocks
     }
@@ -444,17 +578,25 @@ export function playUserConfirmedSound(options?: { force?: boolean }): void {
 }
 
 /**
- * Clear 2-note descending alert tone for Users if Admin rejects a receipt.
+ * DISTINCT LOUD descending warning alert tone for Users at full volume (1.0) when rejected.
  */
 export function playUserRejectedSound(options?: { force?: boolean }): void {
   if (!options?.force && !isSoundAlertEnabled(USER_SOUND_STORAGE_KEY)) return;
   playCompressedTones(
     [
-      { freq: 523.25, start: 0.0, duration: 0.22, gain: 0.55, type: 'triangle' },
-      { freq: 392.0, start: 0.18, duration: 0.36, gain: 0.55, type: 'triangle' },
+      { freq: 587.33, harmonicFreq: 293.66, start: 0.0, duration: 0.22, gain: 0.8, type: 'sawtooth' },
+      { freq: 440.0, harmonicFreq: 220.0, start: 0.2, duration: 0.24, gain: 0.82, type: 'sawtooth' },
+      { freq: 329.63, harmonicFreq: 164.81, start: 0.42, duration: 0.44, gain: 0.85, type: 'sawtooth' },
     ],
-    0.78
+    1.0
   );
+  if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+    try {
+      navigator.vibrate([260, 100, 260]);
+    } catch {
+      // Ignore vibration blocks
+    }
+  }
 }
 
 export function showBrowserNotificationIfAllowed(title: string, body: string): void {

@@ -12,8 +12,9 @@ import BottomNav from '@/components/BottomNav';
 import FloatingAiTutor from '@/components/FloatingAiTutor';
 import PullToRefresh from '@/components/PullToRefresh';
 import { PWAConnectivityAndUpdate } from '@/components/PWAControls';
-import { UserPaymentAlertWatcher } from '@/components/PaymentAlertCenter';
+import { AdminReviewAlertWatcher, UserPaymentAlertWatcher } from '@/components/PaymentAlertCenter';
 import SpaceBackground from '@/components/SpaceBackground';
+import { isAdminRole } from '@/lib/rbac';
 import { sanitizeInternalRedirect } from '@/lib/pricingConfig';
 import LandingPage from '@/pages/LandingPage';
 import CoursesPage from '@/pages/CoursesPage';
@@ -63,7 +64,8 @@ function ScrollToTop() {
 function AppShell() {
   const { pathname } = useLocation();
   const navigate = useNavigate();
-  const { session } = useAuth();
+  const { session, profile } = useAuth();
+  const isAdminUser = Boolean(session && isAdminRole(profile?.role));
   const isWorkspaceRoute = pathname === '/assistant' || pathname.startsWith('/tools/');
   const isDashboardRoute = pathname === '/dashboard' || pathname.startsWith('/dashboard/');
   const isAnalyticsRoute = pathname === '/analytics' || pathname.startsWith('/analytics/');
@@ -125,6 +127,11 @@ function AppShell() {
         <BottomNav />
         <PWAConnectivityAndUpdate />
         <UserPaymentAlertWatcher />
+        {isAdminUser && (
+          <AdminReviewAlertWatcher
+            onOpenQueue={() => navigate('/admin?tab=payments')}
+          />
+        )}
       </div>
     </div>
   );
