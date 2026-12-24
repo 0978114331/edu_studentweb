@@ -10,12 +10,14 @@ export interface PaymentSseMessage {
     | 'manual_case_created'
     | 'manual_case_resolved'
     | 'payment_approved'
-    | 'payment_rejected';
+    | 'payment_rejected'
+    | 'user_notification';
   [key: string]: unknown;
 }
 
 export function subscribePaymentEventsStream(params: {
   accessToken: string;
+  userEmail?: string | null;
   onMessage: (event: PaymentSseMessage) => void;
   onConnectionChange?: (connected: boolean) => void;
 }): () => void {
@@ -41,14 +43,18 @@ export function subscribePaymentEventsStream(params: {
     abortController = controller;
 
     try {
+      const headers: Record<string, string> = {
+        Accept: 'text/event-stream',
+        'Cache-Control': 'no-cache',
+        Authorization: `Bearer ${params.accessToken}`,
+      };
+      if (params.userEmail && params.userEmail.trim()) {
+        headers['x-user-email'] = params.userEmail.trim();
+      }
       const resp = await fetch(`/api/payments/events?_=${Date.now()}`, {
         method: 'GET',
         cache: 'no-store',
-        headers: {
-          Accept: 'text/event-stream',
-          'Cache-Control': 'no-cache',
-          Authorization: `Bearer ${params.accessToken}`,
-        },
+        headers,
         signal: controller.signal,
       });
 

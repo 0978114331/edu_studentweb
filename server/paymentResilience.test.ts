@@ -2,16 +2,22 @@ import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import {
   approveManualVerificationCase,
+  confirmPendingPaymentByAdmin,
   createPendingPayment,
   creditOnce,
+  deleteAdminPayments,
   getAdminPaymentsAndAlerts,
   getManualCaseReceiptImage,
+  getUserNotificationsForCaller,
   getWalletSummary,
   listManualVerificationCases,
+  markUserNotificationsRead,
   processVerifiedPaymentWebhook,
   reconcilePendingBakongPayments,
   rejectManualVerificationCase,
+  rejectPendingPaymentByAdmin,
   resetWalletStoreForTests,
+  sendAdminUserNotification,
   submitManualVerificationForOwner,
   validateManualReceiptInput,
   verifyPaymentActiveForOwner,
@@ -537,5 +543,111 @@ describe('payment resilience & fallback flow', () => {
     assert.equal(rejPayment?.status, 'failed');
     assert.equal(rejPayment?.rejectedReason, 'Receipt image is unclear');
     assert.ok((audit.adminActionLogs ?? []).length >= 2);
+  });
+
+  it('confirms and rejects pending payments directly as Admin with USD validation, calm alerts, and email-matched user notifications', async () => {
+    const pConfirm = await createPendingPayment({
+      userId: 'res-admin-confirm-u',
+      amountUsd: 5,
+      method: 'KHQR',
+      accountName: 'Bora',
+      email: 'Bora@Example.COM',
+    });
+    const pReject = await createPendingPayment({
+      userId: 'res-admin-reject-u',
+      amountUsd: 10,
+      method: 'ABA Pay',
+      accountName: 'Nary',
+      email: 'nary@example.com',
+    });
+    assert.equal(pConfirm.ok && pReject.ok, true);
+    if (!pConfirm.ok || !pReject.ok) return;
+
+    const confirmTranId = pConfirm.payment.tranId || pConfirm.payment.uniquePaymentId;
+    const rejectTranId = pReject.payment.tranId || pReject.payment.uniquePaymentId;
+
+    // USD mismatch must fail cleanly without crediting
+    const mismatch = await confirmPendingPaymentByAdmin({
+      tranId: confirmTranId,
+      actor: 'admin@edukh.app',
+      expectedAmountUsd: 2,
+    });
+    assert.equal(mismatch.ok, false);
+    assert.equal(mismatch.status, 400);
+    assert.equal(getWalletSummary({ userId: 'res-admin-confirm-u' }).credit, 0);
+
+    // Valid USD confirm credits account, calms alerts, and sends Telegram Bot inbox message
+    const confirmed = await confirmPendingPaymentByAdmin({
+      tranId: confirmTranId,
+      actor: 'admin@edukh.app',
+      expectedAmountUsd: 5,
+      adminMessage: 'បានបញ្ជាក់ការទូទាត់ $5.00 រួចរាល់!',
+      sendMessageToUser: true,
+    });
+    assert.equal(confirmed.ok, true);
+    if (!confirmed.ok) return;
+    assert.equal(confirmed.creditsAdded, pConfirm.payment.credits);
+    assert.equal(confirmed.notification?.status, 'success');
+    assert.equal(getWalletSummary({ userId: 'res-admin-confirm-u' }).credit, pConfirm.payment.credits);
+
+    // Duplicate webhook replay without explicit logDuplicateAlert stays calm (does not add unread flood)
+    const auditBeforeReplay = getAdminPaymentsAndAlerts();
+    const unreadBeforeReplay = auditBeforeReplay.summary.unreadAlertsCount;
+    await processVerifiedPaymentWebhook({
+      uniquePaymentId: confirmTranId,
+      status: 'paid',
+      paidAmountUsd: 5,
+      paidCurrency: 'USD',
+      eventId: 'evt_quiet_dup_1',
+      verifiedBy: 'WEBHOOK',
+      trustedSignature: true,
+    });
+    assert.equal(getAdminPaymentsAndAlerts().summary.unreadAlertsCount, unreadBeforeReplay);
+
+    // Email-based lookup (different userId in mock/oauth preview, same lowercase email) matches notification
+    const inboxByEmail = getUserNotificationsForCaller({
+      userId: 'different-session-id',
+      email: 'bora@example.com',
+    });
+    assert.equal(inboxByEmail.unreadCount, 1);
+    assert.equal(inboxByEmail.notifications[0]?.amountUsd, 5);
+    assert.equal(inboxByEmail.notifications[0]?.message, 'បានបញ្ជាក់ការទូទាត់ $5.00 រួចរាល់!');
+
+    const readRes = await markUserNotificationsRead({
+      userId: 'different-session-id',
+      email: 'bora@example.com',
+    });
+    assert.equal(readRes.unreadCount, 0);
+
+    // Reject pending payment + direct Admin message
+    const rejected = await rejectPendingPaymentByAdmin({
+      tranId: rejectTranId,
+      actor: 'admin@edukh.app',
+      reason: 'មិនឃើញទឹកប្រាក់ចូលធនាគារ',
+      sendMessageToUser: true,
+    });
+    assert.equal(rejected.ok, true);
+    const directMsg = await sendAdminUserNotification({
+      userEmail: 'NARY@example.com',
+      tranId: rejectTranId,
+      status: 'info',
+      amountUsd: 10,
+      message: 'សូមផ្ញើវិក្កយបត្រម្តងទៀត',
+      actor: 'admin@edukh.app',
+    });
+    assert.equal(directMsg.ok, true);
+    if (directMsg.ok) {
+      assert.equal(directMsg.notification.status, 'info');
+    }
+
+    const naryInbox = getUserNotificationsForCaller({
+      userId: 'res-admin-reject-u',
+      email: 'nary@example.com',
+    });
+    assert.equal(naryInbox.unreadCount, 2);
+
+    // Delete single record cleanly
+    const delRes = await deleteAdminPayments([rejectTranId]);
+    assert.equal(delRes.deletedCount, 1);
   });
 });

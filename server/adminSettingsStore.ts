@@ -12,6 +12,7 @@ import {
 } from '../src/lib/toolPermissions.ts';
 import { getEffectiveDailyQuota, type EffectiveQuotaResult } from '../src/lib/subscriptionEngine.ts';
 import type { Profile } from '../src/lib/supabase.ts';
+import { checkUserProToolEntitlement, getServerToolBySlug } from './walletStore.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), '.data');
 const SETTINGS_FILE_PATH = path.resolve(DATA_DIR, 'admin-tool-settings.json');
@@ -310,6 +311,33 @@ export async function checkToolPermissionOnServer(
       code: 'TOOL_DISABLED',
       error: 'This AI tool is currently disabled by the administrator.',
     };
+  }
+  if (slug) {
+    const serverTool = getServerToolBySlug(slug, settings);
+    if (serverTool?.is_pro) {
+      const entitlement = checkUserProToolEntitlement({
+        userId: caller.userId,
+        role: caller.role,
+        profile: caller.profile,
+        toolSlug: slug,
+      });
+      if (!entitlement.entitled) {
+        if (entitlement.reason === 'UNAUTHENTICATED') {
+          return {
+            allowed: false,
+            status: 401,
+            code: 'UNAUTHENTICATED',
+            error: 'Authentication is required to use paid Pro tools.',
+          };
+        }
+        return {
+          allowed: false,
+          status: 403,
+          code: 'PRO_ENTITLEMENT_REQUIRED',
+          error: 'An active Pro plan, tool unlock, or sufficient credits is required to use this tool.',
+        };
+      }
+    }
   }
   return { allowed: true, caller, settings };
 }

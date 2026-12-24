@@ -49,8 +49,8 @@ import {
 
 const USER_POLL_FAST_MS = 6_000;
 const USER_POLL_IDLE_MS = 30_000;
-const ADMIN_WATCH_POLL_MS = 6_000;
-const ADMIN_REPEAT_SOUND_MS = 5_000;
+const ADMIN_WATCH_POLL_MS = 8_000;
+const ADMIN_REMINDER_DELAY_MS = 20_000;
 const USER_ALERT_DURATION_MS = 10_000;
 const USER_STORAGE_PREFIX = 'edu-user-payment-statuses:';
 
@@ -288,7 +288,7 @@ export function UserPaymentAlertWatcher() {
       if (top.kind === 'confirmed') {
         showBrowserNotificationIfAllowed(
           isKm ? 'បញ្ចូល Credit ជោគជ័យ!' : 'Top-up successful!',
-          `${formatAlertAmount(top.amountUsd, top.currency)} · +${top.credits.toLocaleString()} Credits`
+          `${formatAlertAmount(top.amountUsd, top.currency)} · +${Number(top.credits ?? 0).toLocaleString()} Credits`
         );
       } else {
         showBrowserNotificationIfAllowed(
@@ -379,7 +379,13 @@ export function UserPaymentAlertWatcher() {
 
     const stopSse = subscribePaymentEventsStream({
       accessToken: session.access_token,
+      userEmail: session.user?.email ?? null,
       onMessage: (msg) => {
+        if (msg.type === 'user_notification') {
+          window.dispatchEvent(new CustomEvent('edu:user-notifications-updated', { detail: msg }));
+          void checkUpdates();
+          return;
+        }
         if (msg.type === 'payment_approved') {
           const tranId = String(msg.tranId || '');
           if (!tranId) return;
@@ -387,6 +393,7 @@ export function UserPaymentAlertWatcher() {
           prev[tranId] = 'paid';
           statusMapRef.current = prev;
           writeStoredUserStatuses(activeUserId, prev);
+          window.dispatchEvent(new CustomEvent('edu:user-notifications-updated', { detail: msg }));
           presentUserEvents([
             {
               eventKey: `user-confirmed:${tranId}`,
@@ -410,6 +417,7 @@ export function UserPaymentAlertWatcher() {
           prev[tranId] = 'failed';
           statusMapRef.current = prev;
           writeStoredUserStatuses(activeUserId, prev);
+          window.dispatchEvent(new CustomEvent('edu:user-notifications-updated', { detail: msg }));
           presentUserEvents([
             {
               eventKey: `user-rejected:${tranId}:${reason.slice(0, 24)}`,
@@ -439,7 +447,7 @@ export function UserPaymentAlertWatcher() {
       if (pollTimerRef.current !== null) window.clearTimeout(pollTimerRef.current);
       window.removeEventListener(USER_PAYMENT_SUBMITTED_EVENT, onSubmitted);
     };
-  }, [activeUserId, checkUpdates, presentUserEvents, session?.access_token]);
+  }, [activeUserId, checkUpdates, presentUserEvents, session?.access_token, session?.user?.email]);
 
   if (alerts.length === 0) return null;
 
@@ -485,7 +493,7 @@ export function UserPaymentAlertWatcher() {
                 {isConfirmed ? (
                   <div className="mt-1 space-y-0.5 text-xs">
                     <p className="font-mono font-bold tabular-nums text-emerald-600 dark:text-emerald-300">
-                      {formatAlertAmount(alert.amountUsd, alert.currency)} · +{alert.credits.toLocaleString()} Credits
+                      {formatAlertAmount(alert.amountUsd, alert.currency)} · +{Number(alert.credits ?? 0).toLocaleString()} Credits
                     </p>
                     {(typeof alert.newCredit === 'number' || typeof alert.newBalance === 'number') && (
                       <p className="font-medium text-slate-600 dark:text-slate-300">
@@ -587,6 +595,7 @@ export function AdminReviewAlertWatcher({
   const audioState = usePaymentAudioState();
 
   const [openCases, setOpenCases] = useState<AdminManualCaseRow[]>([]);
+  const [popupDismissed, setPopupDismissed] = useState(false);
   const [soundOn, setSoundOn] = useState<boolean>(() => isSoundAlertEnabled(ADMIN_SOUND_STORAGE_KEY));
   const [busyCaseId, setBusyCaseId] = useState<string | null>(null);
   const [rejectingCaseId, setRejectingCaseId] = useState<string | null>(null);
@@ -597,6 +606,7 @@ export function AdminReviewAlertWatcher({
   const onPendingCasesCountRef = useRef(onPendingCasesCount);
   onPendingCasesCountRef.current = onPendingCasesCount;
   const knownCaseIdsRef = useRef<Set<string>>(new Set());
+  const chimedBatchKeyRef = useRef<string>('');
 
   const syncOpenCases = useCallback(async () => {
     if (!session?.access_token) return;
@@ -613,10 +623,11 @@ export function AdminReviewAlertWatcher({
       setOpenCases(nextOpen);
 
       if (newCases.length > 0) {
+        setPopupDismissed(false);
         const top = newCases[0];
         showBrowserNotificationIfAllowed(
           isKm ? 'មានវិក្កយបត្រថ្មីរង់ចាំបញ្ជាក់!' : 'New Payment Proof Pending!',
-          `${top.userName} · ${formatAlertAmount(top.amountUsd, top.currency)} (+${top.credits.toLocaleString()} Credits)`
+          `${top.userName || top.userEmail || 'Student'} · ${formatAlertAmount(top.amountUsd, top.currency)} (+${Number(top.credits ?? 0).toLocaleString()} Credits)`
         );
       }
     } catch {
@@ -674,11 +685,11 @@ export function AdminReviewAlertWatcher({
             onPendingCasesCountRef.current?.(next.length);
             return next;
           });
+          setPopupDismissed(false);
           knownCaseIdsRef.current.add(caseId);
-          playAdminReviewAlertSound();
           showBrowserNotificationIfAllowed(
             isKm ? 'មានវិក្កយបត្រថ្មីរង់ចាំបញ្ជាក់!' : 'New Payment Proof Pending!',
-            `${incomingCase.userName} · ${formatAlertAmount(incomingCase.amountUsd, incomingCase.currency)} (+${incomingCase.credits.toLocaleString()} Credits)`
+            `${incomingCase.userName || incomingCase.userEmail || 'Student'} · ${formatAlertAmount(incomingCase.amountUsd, incomingCase.currency)} (+${Number(incomingCase.credits ?? 0).toLocaleString()} Credits)`
           );
           void syncOpenCases();
         } else if (msg.type === 'manual_case_resolved') {
@@ -701,17 +712,20 @@ export function AdminReviewAlertWatcher({
     };
   }, [isKm, session?.access_token, syncOpenCases]);
 
-  // Repeat LOUD alert sound every 5 seconds until ALL pending proof cards are handled
+  // Bounded calm chime: play once per new batch, plus at most 1 gentle follow-up reminder after 20s
   useEffect(() => {
-    if (openCases.length === 0 || !soundOn) return;
+    if (openCases.length === 0 || !soundOn || popupDismissed) return;
+    const batchKey = openCases.map((c) => c.caseId).sort().join(',');
+    if (chimedBatchKeyRef.current === batchKey) return;
+    chimedBatchKeyRef.current = batchKey;
     playAdminReviewAlertSound();
-    const repeatId = window.setInterval(() => {
+    const reminderId = window.setTimeout(() => {
       playAdminReviewAlertSound();
-    }, ADMIN_REPEAT_SOUND_MS);
+    }, ADMIN_REMINDER_DELAY_MS);
     return () => {
-      window.clearInterval(repeatId);
+      window.clearTimeout(reminderId);
     };
-  }, [openCases.length, soundOn]);
+  }, [openCases, soundOn, popupDismissed]);
 
   const toggleSound = () => {
     setSoundOn((prev) => {
@@ -782,7 +796,7 @@ export function AdminReviewAlertWatcher({
     }
   };
 
-  if (openCases.length === 0) return null;
+  if (openCases.length === 0 || popupDismissed) return null;
 
   const showEnableSound = audioState === 'suspended' && soundOn;
 
@@ -830,6 +844,16 @@ export function AdminReviewAlertWatcher({
             >
               <ExternalLink className="h-3.5 w-3.5" />
             </button>
+            <button
+              type="button"
+              data-testid="admin-review-dismiss-btn"
+              onClick={() => setPopupDismissed(true)}
+              title={isKm ? 'បិទសិន' : 'Dismiss popup'}
+              aria-label={isKm ? 'បិទសិន' : 'Dismiss popup'}
+              className="grid h-7 w-7 place-items-center rounded-lg bg-white/20 text-white transition hover:bg-white/30 active:scale-95"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
           </div>
         </div>
 
@@ -863,7 +887,7 @@ export function AdminReviewAlertWatcher({
                   </div>
 
                   <p className="mt-0.5 text-xs font-bold text-emerald-600 dark:text-emerald-300">
-                    +{caseItem.credits.toLocaleString()} Credits
+                    +{Number(caseItem.credits ?? Math.round((Number(caseItem.amountUsd) || 0) * 20)).toLocaleString()} Credits
                   </p>
 
                   <p className="mt-0.5 flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">

@@ -249,49 +249,81 @@ export function evaluatePaidAmountAndCurrency(params: {
   expectedCurrency: string;
   paidAmount: number | undefined;
   paidCurrency: string | undefined;
-}): { ok: true } | { ok: false; reason: 'amount_mismatch' | 'currency_mismatch' } {
+}):
+  | { ok: true }
+  | {
+      ok: false;
+      reason: 'amount_mismatch' | 'currency_mismatch';
+      mismatchKind: 'underpayment' | 'overpayment' | 'currency_mismatch';
+    } {
   const expectedCurr = normalizeBakongCurrency(params.expectedCurrency || 'USD') || 'USD';
   const actualCurr = normalizeBakongCurrency(params.paidCurrency || expectedCurr) || expectedCurr;
   const paid = params.paidAmount;
 
   if (paid === undefined) {
-    return actualCurr === expectedCurr ? { ok: true } : { ok: false, reason: 'currency_mismatch' };
+    return actualCurr === expectedCurr
+      ? { ok: true }
+      : { ok: false, reason: 'currency_mismatch', mismatchKind: 'currency_mismatch' };
   }
   if (!Number.isFinite(paid) || paid <= 0) {
-    return { ok: false, reason: 'amount_mismatch' };
+    return { ok: false, reason: 'amount_mismatch', mismatchKind: 'underpayment' };
   }
 
   if (actualCurr === expectedCurr) {
     if (expectedCurr === 'USD') {
-      return Math.abs(Math.round(paid * 100) / 100 - Math.round(params.expectedAmount * 100) / 100) <= 0.001
-        ? { ok: true }
-        : { ok: false, reason: 'amount_mismatch' };
+      const paidCents = Math.round(paid * 100) / 100;
+      const expectedCents = Math.round(params.expectedAmount * 100) / 100;
+      if (Math.abs(paidCents - expectedCents) <= 0.001) {
+        return { ok: true };
+      }
+      return {
+        ok: false,
+        reason: 'amount_mismatch',
+        mismatchKind: paidCents < expectedCents ? 'underpayment' : 'overpayment',
+      };
     }
     if (expectedCurr === 'KHR') {
-      return Math.abs(Math.round(paid) - Math.round(params.expectedAmount)) <= 100
-        ? { ok: true }
-        : { ok: false, reason: 'amount_mismatch' };
+      const paidKhr = Math.round(paid);
+      const expectedKhr = Math.round(params.expectedAmount);
+      if (Math.abs(paidKhr - expectedKhr) <= 100) {
+        return { ok: true };
+      }
+      return {
+        ok: false,
+        reason: 'amount_mismatch',
+        mismatchKind: paidKhr < expectedKhr ? 'underpayment' : 'overpayment',
+      };
     }
-    return { ok: false, reason: 'currency_mismatch' };
+    return { ok: false, reason: 'currency_mismatch', mismatchKind: 'currency_mismatch' };
   }
 
   // Safe FX conversion tolerance only between USD (840) and KHR (116)
   if (expectedCurr === 'USD' && actualCurr === 'KHR') {
     const minKhr = params.expectedAmount * 3900;
     const maxKhr = params.expectedAmount * 4350;
-    return paid >= minKhr && paid <= maxKhr
-      ? { ok: true }
-      : { ok: false, reason: 'amount_mismatch' };
+    if (paid >= minKhr && paid <= maxKhr) {
+      return { ok: true };
+    }
+    return {
+      ok: false,
+      reason: 'amount_mismatch',
+      mismatchKind: paid < minKhr ? 'underpayment' : 'overpayment',
+    };
   }
   if (expectedCurr === 'KHR' && actualCurr === 'USD') {
     const minUsd = params.expectedAmount / 4350;
     const maxUsd = params.expectedAmount / 3900;
-    return paid >= minUsd - 0.01 && paid <= maxUsd + 0.01
-      ? { ok: true }
-      : { ok: false, reason: 'amount_mismatch' };
+    if (paid >= minUsd - 0.01 && paid <= maxUsd + 0.01) {
+      return { ok: true };
+    }
+    return {
+      ok: false,
+      reason: 'amount_mismatch',
+      mismatchKind: paid < minUsd - 0.01 ? 'underpayment' : 'overpayment',
+    };
   }
 
-  return { ok: false, reason: 'currency_mismatch' };
+  return { ok: false, reason: 'currency_mismatch', mismatchKind: 'currency_mismatch' };
 }
 
 const DEFAULT_PAYWAY_SANDBOX_URL = 'https://checkout-sandbox.payway.com.kh';

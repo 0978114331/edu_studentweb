@@ -116,6 +116,24 @@ export interface RecentPaymentUpdateItem {
   newCredit?: number;
 }
 
+export interface UserNotificationItem {
+  id: string;
+  userId: string;
+  userEmail: string | null;
+  userName: string | null;
+  tranId: string | null;
+  status: 'success' | 'failed' | 'info';
+  amountUsd: number | null;
+  currency: 'USD' | 'KHR';
+  credits: number | null;
+  title: string;
+  message: string;
+  verifiedBy: string | null;
+  senderEmail: string | null;
+  isRead: boolean;
+  createdAt: string;
+}
+
 export interface WalletSummaryResponse {
   user: WalletUser;
   balance: number;
@@ -136,6 +154,8 @@ export interface WalletSummaryResponse {
   transactions: WalletTransaction[];
   pendingPayments: PendingPayment[];
   recentPaymentUpdates?: RecentPaymentUpdateItem[];
+  unreadNotificationsCount?: number;
+  recentNotifications?: UserNotificationItem[];
 }
 
 export interface AdminPaymentRow {
@@ -211,6 +231,8 @@ export interface AdminPaymentsResponse {
     totalCreditsIssued: number;
     pendingCount: number;
     verifyingManualCount?: number;
+    openManualCasesCount?: number;
+    actionableCount?: number;
     expiredCount?: number;
     paidCount: number;
     failedCount: number;
@@ -710,6 +732,142 @@ export async function markAdminAlertsReadApi(
   );
   if (!res.ok || !data) {
     throw new Error(extractApiError(data, parseError, 'Failed to mark alerts read'));
+  }
+  return data;
+}
+
+export async function confirmAdminPaymentApi(
+  auth: AuthHeadersInput,
+  payload: {
+    tranId: string;
+    expectedAmountUsd?: number;
+    adminMessage?: string;
+    sendMessageToUser?: boolean;
+  }
+): Promise<{
+  ok: true;
+  tranId: string;
+  alreadyProcessed: boolean;
+  creditsAdded: number;
+  balance: number;
+  credit: number;
+  notification?: UserNotificationItem | null;
+}> {
+  const { res, data, parseError } = await safeFetchJson<{
+    ok: true;
+    tranId: string;
+    alreadyProcessed: boolean;
+    creditsAdded: number;
+    balance: number;
+    credit: number;
+    notification?: UserNotificationItem | null;
+  }>('/api/admin/payments/confirm', {
+    method: 'POST',
+    headers: buildHeaders(auth),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok || !data) {
+    throw new Error(extractApiError(data, parseError, 'Failed to confirm payment'));
+  }
+  return data;
+}
+
+export async function rejectAdminPaymentApi(
+  auth: AuthHeadersInput,
+  payload: {
+    tranId: string;
+    reason: string;
+    adminMessage?: string;
+    sendMessageToUser?: boolean;
+  }
+): Promise<{
+  ok: true;
+  tranId: string;
+  reason: string;
+  notification?: UserNotificationItem | null;
+}> {
+  const { res, data, parseError } = await safeFetchJson<{
+    ok: true;
+    tranId: string;
+    reason: string;
+    notification?: UserNotificationItem | null;
+  }>('/api/admin/payments/reject', {
+    method: 'POST',
+    headers: buildHeaders(auth),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok || !data) {
+    throw new Error(extractApiError(data, parseError, 'Failed to reject payment'));
+  }
+  return data;
+}
+
+export async function notifyAdminPaymentUserApi(
+  auth: AuthHeadersInput,
+  payload: {
+    userId?: string;
+    userEmail?: string;
+    tranId?: string;
+    status?: 'success' | 'failed' | 'info';
+    amountUsd?: number;
+    currency?: 'USD' | 'KHR';
+    credits?: number;
+    title?: string;
+    message: string;
+  }
+): Promise<{
+  ok: true;
+  notification: UserNotificationItem;
+}> {
+  const { res, data, parseError } = await safeFetchJson<{
+    ok: true;
+    notification: UserNotificationItem;
+  }>('/api/admin/payments/notify-user', {
+    method: 'POST',
+    headers: buildHeaders(auth),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok || !data) {
+    throw new Error(extractApiError(data, parseError, 'Failed to send message to user'));
+  }
+  return data;
+}
+
+export async function fetchUserTelegramNotifications(
+  auth: AuthHeadersInput
+): Promise<{
+  ok: true;
+  notifications: UserNotificationItem[];
+  unreadCount: number;
+}> {
+  const { res, data, parseError } = await safeFetchJson<{
+    ok: true;
+    notifications: UserNotificationItem[];
+    unreadCount: number;
+  }>('/api/telegram/user-notifications', {
+    cache: 'no-store',
+    headers: buildHeaders(auth),
+  });
+  if (!res.ok || !data) {
+    throw new Error(extractApiError(data, parseError, 'Failed to load Telegram bot notifications'));
+  }
+  return data;
+}
+
+export async function markUserTelegramNotificationsRead(
+  auth: AuthHeadersInput,
+  notificationIds?: string[]
+): Promise<{ ok: true; unreadCount: number }> {
+  const { res, data, parseError } = await safeFetchJson<{ ok: true; unreadCount: number }>(
+    '/api/telegram/user-notifications/read',
+    {
+      method: 'POST',
+      headers: buildHeaders(auth),
+      body: JSON.stringify({ notificationIds }),
+    }
+  );
+  if (!res.ok || !data) {
+    throw new Error(extractApiError(data, parseError, 'Failed to mark notifications read'));
   }
   return data;
 }

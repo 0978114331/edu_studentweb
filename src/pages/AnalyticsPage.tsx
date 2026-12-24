@@ -19,9 +19,9 @@ import {
 
 export default function AnalyticsPage() {
   const { session, profile, loading } = useAuth();
-  const navigate = useNavigate();
   const { lang, toggleLang } = useLang();
   const { theme, toggleTheme } = useTheme();
+  const navigate = useNavigate();
   const { notifications, unreadNotificationsCount, markNotificationsRead } = useEducation();
   const [accountOpen, setAccountOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);

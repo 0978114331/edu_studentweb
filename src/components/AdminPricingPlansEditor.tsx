@@ -350,7 +350,7 @@ export default function AdminPricingPlansEditor({
                 key={preset.val}
                 type="button"
                 disabled={rateSaving}
-                onClick={() => handleSaveRate(preset.val === 20 ? null : preset.val)}
+                onClick={() => handleSaveRate(preset.val)}
                 className={`px-2.5 py-1 rounded-lg text-xs font-semibold tabular-nums transition-all duration-150 active:scale-[0.97] ${
                   creditPerUsd === preset.val
                     ? 'bg-brand-600 text-white shadow-xs'

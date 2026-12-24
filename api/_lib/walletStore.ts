@@ -21,14 +21,19 @@ import {
   normalizeBakongCurrency,
   type PaymentGatewayProvider,
 } from './paymentGateway';
-import { publishPaymentEvent } from './paymentEvents';
+import { pushSystemAndTelegramAlert } from './systemAlertsStore';
+import { computeProExpiryIso, isProActive, type BillingCycle } from './subscriptionEngine';
+import { DEFAULT_PRICING_VALUES } from './pricingConfig';
 
 export type WalletLanguage = 'km' | 'en';
 export type WalletTheme = 'dark' | 'light';
 export type PaymentMethod = 'ABA Pay' | 'KHQR' | 'Wing' | 'Visa';
 export type PaymentStatus = 'pending' | 'verifying_manual' | 'paid' | 'credited' | 'failed' | 'expired';
-export type CanonicalPaymentStatus = 'PENDING' | 'VERIFYING_MANUAL' | 'CREDITED' | 'FAILED' | 'EXPIRED';
-export type AdminAlertType = 'payment_success' | 'payment_failed' | 'webhook_duplicate' | 'manual_verification';
+export type AdminAlertType =
+  | 'payment_success'
+  | 'payment_failed'
+  | 'webhook_duplicate'
+  | 'manual_verification';
 
 export interface ServerToolDefinition {
   slug: string;
@@ -36,6 +41,7 @@ export interface ServerToolDefinition {
   description: string;
   is_pro: boolean;
   cost: number;
+  priceUsd?: number;
   active: boolean;
   route: string;
 }
@@ -46,12 +52,12 @@ export interface WalletUserRecord {
   email: string;
   credit: number;
   balance: number;
-  plan?: 'free' | 'pro';
-  proExpiresAt?: string | null;
-  creditExpiresAt?: string | null;
   language: WalletLanguage;
   theme: WalletTheme;
   notificationsEnabled: boolean;
+  plan?: 'free' | 'pro';
+  proExpiresAt?: string | null;
+  unlockedTools?: string[];
   passwordHash?: string;
   passwordSalt?: string;
   createdAt: string;
@@ -89,66 +95,19 @@ export interface PaymentRecord {
   credits: number;
   method: PaymentMethod;
   status: PaymentStatus;
-  billingCycle?: '1m' | '1y' | null;
-  webhookStatus: string;
-  webhookPayload: Record<string, unknown> | null;
-  webhookVerifiedAt: string | null;
   verifiedBy?: string | null;
   eventId?: string | null;
   referenceCode?: string | null;
   manualCaseId?: string | null;
   rejectedReason?: string | null;
+  planId?: 'pro' | null;
+  billingCycle?: BillingCycle | null;
+  toolSlug?: string | null;
+  webhookStatus: string;
+  webhookPayload: Record<string, unknown> | null;
+  webhookVerifiedAt: string | null;
+  createdAt: string;
   updatedAt?: string | null;
-  createdAt: string;
-}
-
-export interface ManualVerificationCaseRecord {
-  caseId: string;
-  tranId: string;
-  userId: string;
-  userName: string;
-  userEmail: string;
-  amountUsd: number;
-  currency: 'USD' | 'KHR';
-  credits: number;
-  provider: PaymentGatewayProvider;
-  referenceCode: string | null;
-  receiptUrl: string | null;
-  receiptImageData: string | null;
-  receiptFileName: string | null;
-  receiptMime: string | null;
-  receiptSize: number | null;
-  hasReceiptImage: boolean;
-  notes: string | null;
-  status: 'open' | 'approved' | 'rejected';
-  reviewedBy: string | null;
-  reviewedAt: string | null;
-  rejectedReason: string | null;
-  createdAt: string;
-  updatedAt: string;
-  telegramChatId?: string | null;
-  telegramMessageId?: number | null;
-  telegramHasPhoto?: boolean;
-  telegramCaption?: string | null;
-}
-
-export interface AdminActionLogRecord {
-  id: string;
-  action: 'approve_manual_case' | 'reject_manual_case' | 'auto_reconcile';
-  caseId: string;
-  tranId: string;
-  actor: string;
-  channel: 'admin_dashboard' | 'telegram_bot' | 'cron_reconcile' | string;
-  reason: string | null;
-  creditsAdded: number;
-  createdAt: string;
-}
-
-export interface ProcessedWebhookEventRecord {
-  provider: string;
-  eventId: string;
-  tranId: string;
-  createdAt: string;
 }
 
 export interface AdminAlertRecord {
@@ -180,17 +139,84 @@ export const DEFAULT_BANK_RECEIVING_INFO: BankReceivingInfo = {
   updatedAt: '',
 };
 
+export interface ManualGrantRecord {
+  id: string;
+  adminId: string;
+  userId: string;
+  plan: 'free' | 'pro';
+  proExpiresAt: string | null;
+  toolSlug: string | null;
+  note: string;
+  createdAt: string;
+}
+
+export interface ManualVerificationCaseRecord {
+  caseId: string;
+  tranId: string;
+  userId: string;
+  userName: string;
+  userEmail: string;
+  amountUsd: number;
+  currency: 'USD' | 'KHR';
+  credits: number;
+  provider: PaymentGatewayProvider;
+  referenceCode: string | null;
+  receiptUrl: string | null;
+  receiptImageData: string | null;
+  receiptFileName: string | null;
+  receiptMime: string | null;
+  receiptSize: number | null;
+  hasReceiptImage: boolean;
+  notes: string | null;
+  status: 'open' | 'approved' | 'rejected';
+  reviewedBy: string | null;
+  reviewedAt: string | null;
+  rejectedReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdminActionLogRecord {
+  id: string;
+  caseId?: string;
+  tranId: string;
+  action: 'approve' | 'reject';
+  actor: string;
+  channel: 'admin_dashboard' | 'telegram_bot' | string;
+  reason?: string | null;
+  createdAt: string;
+}
+
+export interface UserNotificationRecord {
+  id: string;
+  userId: string;
+  userEmail: string;
+  userName: string;
+  tranId: string | null;
+  status: 'success' | 'failed' | 'info';
+  amountUsd: number | null;
+  currency: 'USD' | 'KHR';
+  credits: number;
+  title: string;
+  message: string;
+  verifiedBy: string | null;
+  senderEmail: string | null;
+  isRead: boolean;
+  createdAt: string;
+}
+
 interface WalletLedgerStore {
   users: Record<string, WalletUserRecord>;
   transactions: WalletTransactionRecord[];
   payments: PaymentRecord[];
   alerts: AdminAlertRecord[];
+  bankInfo?: BankReceivingInfo;
+  manualGrants?: ManualGrantRecord[];
   manualCases?: ManualVerificationCaseRecord[];
   adminActionLogs?: AdminActionLogRecord[];
-  processedEventIds?: ProcessedWebhookEventRecord[];
-  bankInfo?: BankReceivingInfo;
-  creditPerUsd?: number;
-  defaultCreditExpiryDays?: number;
+  userNotifications?: UserNotificationRecord[];
+  processedEventIds?: Record<string, { tranId: string; provider: string; createdAt: string }>;
+  creditPerUsdOverride?: number | null;
 }
 
 const DATA_DIR = process.env.VERCEL ? path.resolve(os.tmpdir(), 'edu-data') : path.resolve(process.cwd(), '.data');
@@ -307,8 +333,8 @@ export const SERVER_TOOLS: readonly ServerToolDefinition[] = [
     slug: 'photo-studio',
     name: '4x6 AI Photo Studio',
     description: 'Create 4x6 ID photos with AI background removal and outfits.',
-    is_pro: true,
-    cost: 1,
+    is_pro: false,
+    cost: 0,
     active: true,
     route: '/photo-studio',
   },
@@ -317,7 +343,8 @@ export const SERVER_TOOLS: readonly ServerToolDefinition[] = [
     name: 'AI PDF Reader',
     description: 'Extract and understand content from PDF documents.',
     is_pro: true,
-    cost: 2,
+    cost: 10,
+    priceUsd: 4.99,
     active: true,
     route: '/tools/ai-pdf-reader',
   },
@@ -326,7 +353,8 @@ export const SERVER_TOOLS: readonly ServerToolDefinition[] = [
     name: 'AI Document Summarizer',
     description: 'Summarize long documents into key points.',
     is_pro: true,
-    cost: 2,
+    cost: 10,
+    priceUsd: 4.99,
     active: true,
     route: '/tools/ai-doc-summarizer',
   },
@@ -335,7 +363,8 @@ export const SERVER_TOOLS: readonly ServerToolDefinition[] = [
     name: 'AI Image Generator',
     description: 'Create stunning images from text prompts.',
     is_pro: true,
-    cost: 1,
+    cost: 20,
+    priceUsd: 5.99,
     active: true,
     route: '/tools/ai-image-generator',
   },
@@ -344,7 +373,8 @@ export const SERVER_TOOLS: readonly ServerToolDefinition[] = [
     name: 'AI Logo Generator',
     description: 'Design professional logos in seconds.',
     is_pro: true,
-    cost: 1,
+    cost: 20,
+    priceUsd: 5.99,
     active: true,
     route: '/tools/ai-logo-generator',
   },
@@ -353,7 +383,8 @@ export const SERVER_TOOLS: readonly ServerToolDefinition[] = [
     name: 'AI Presentation Generator',
     description: 'Build slide decks from a topic outline.',
     is_pro: true,
-    cost: 3,
+    cost: 15,
+    priceUsd: 5.99,
     active: true,
     route: '/tools/ai-presentation',
   },
@@ -362,7 +393,8 @@ export const SERVER_TOOLS: readonly ServerToolDefinition[] = [
     name: 'AI Research Assistant',
     description: 'Find and organize research sources.',
     is_pro: true,
-    cost: 2,
+    cost: 10,
+    priceUsd: 4.99,
     active: true,
     route: '/tools/ai-research',
   },
@@ -386,321 +418,58 @@ function withTxLock<T>(fn: () => Promise<T>): Promise<T> {
   return next;
 }
 
-export const SYSTEM_DEFAULT_CREDIT_PER_USD = 20;
-
 export function getDefaultCreditPerUsd(): number {
   const raw = Number(process.env.CREDIT_PER_USD);
   if (Number.isFinite(raw) && raw >= 1 && raw <= 10_000) {
     return Math.round(raw);
   }
-  return SYSTEM_DEFAULT_CREDIT_PER_USD;
+  return 100;
 }
 
 export function getCreditPerUsd(): number {
-  const store = loadLedger();
-  if (
-    typeof store.creditPerUsd === 'number' &&
-    Number.isFinite(store.creditPerUsd) &&
-    store.creditPerUsd >= 1 &&
-    store.creditPerUsd <= 10_000
-  ) {
-    return Math.round(store.creditPerUsd);
+  try {
+    const store = cachedLedger ?? loadLedger();
+    if (
+      typeof store.creditPerUsdOverride === 'number' &&
+      Number.isFinite(store.creditPerUsdOverride) &&
+      store.creditPerUsdOverride >= 1 &&
+      store.creditPerUsdOverride <= 10_000
+    ) {
+      return Math.round(store.creditPerUsdOverride);
+    }
+  } catch {
+    // Fallback cleanly to env/default if ledger is unreadable
   }
   return getDefaultCreditPerUsd();
 }
 
-export async function hydrateCreditRateFromSupabase(): Promise<number> {
-  const supa = getSupabaseServiceEnv();
-  if (!supa) return getCreditPerUsd();
-  try {
-    const res = await fetch(
-      `${supa.url}/rest/v1/site_content?id=eq.wallet.credit_per_usd&select=value_en&limit=1`,
-      {
-        headers: {
-          apikey: supa.serviceKey,
-          Authorization: `Bearer ${supa.serviceKey}`,
-        },
-        signal: AbortSignal.timeout(3000),
-      }
-    );
-    if (res.ok) {
-      const rows = (await res.json()) as Array<{ value_en?: string | null }>;
-      const raw = Number(rows?.[0]?.value_en);
-      if (Number.isFinite(raw) && raw >= 1 && raw <= 10_000) {
-        const store = loadLedger();
-        const rounded = Math.round(raw);
-        if (store.creditPerUsd !== rounded) {
-          store.creditPerUsd = rounded;
-          saveLedger(store);
-        }
-        return rounded;
-      }
-    }
-  } catch {
-    // Non-blocking remote read fallback
-  }
-  return getCreditPerUsd();
-}
-
 export async function setAdminCreditPerUsd(
-  rateInput: unknown
+  nextRate: number | null
 ): Promise<
-  | {
-      ok: true;
-      status: number;
-      creditPerUsd: number;
-      defaultCreditPerUsd: number;
-      isCustomRate: boolean;
-    }
-  | { ok: false; status: number; code: string; error: string }
+  | { ok: true; creditPerUsd: number; defaultCreditPerUsd: number }
+  | { ok: false; status: number; error: string }
 > {
-  const defaultRate = getDefaultCreditPerUsd();
-  const isReset =
-    rateInput === null ||
-    rateInput === undefined ||
-    String(rateInput).trim() === '' ||
-    String(rateInput).trim().toLowerCase() === 'default';
-
-  let nextCustomRate: number | undefined;
-  if (!isReset) {
-    const parsed = Number(rateInput);
-    if (!Number.isFinite(parsed) || parsed < 1 || parsed > 10_000) {
-      return {
-        ok: false,
-        status: 400,
-        code: 'INVALID_RATE',
-        error: 'Credit per $1.00 must be a number between 1 and 10,000.',
-      };
-    }
-    const rounded = Math.round(parsed);
-    if (rounded !== defaultRate) {
-      nextCustomRate = rounded;
-    }
+  if (nextRate !== null && (!Number.isFinite(nextRate) || nextRate < 1 || nextRate > 10_000)) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Credit per USD rate must be between 1 and 10,000.',
+    };
   }
-
   return withTxLock(async () => {
     const store = loadLedger();
-    if (nextCustomRate !== undefined) {
-      store.creditPerUsd = nextCustomRate;
-    } else {
-      delete store.creditPerUsd;
-    }
+    store.creditPerUsdOverride = nextRate === null ? null : Math.round(nextRate);
     saveLedger(store);
-
-    const effectiveRate = nextCustomRate ?? defaultRate;
-    const supa = getSupabaseServiceEnv();
-    if (supa) {
-      try {
-        await fetch(`${supa.url}/rest/v1/site_content?on_conflict=id`, {
-          method: 'POST',
-          headers: {
-            apikey: supa.serviceKey,
-            Authorization: `Bearer ${supa.serviceKey}`,
-            'Content-Type': 'application/json',
-            Prefer: 'resolution=merge-duplicates,return=minimal',
-          },
-          body: JSON.stringify([
-            {
-              id: 'wallet.credit_per_usd',
-              section: 'wallet',
-              value_en: String(effectiveRate),
-              value_km: String(effectiveRate),
-              updated_at: new Date().toISOString(),
-            },
-          ]),
-          signal: AbortSignal.timeout(3500),
-        });
-      } catch {
-        // Non-blocking remote sync
-      }
-    }
-
     return {
       ok: true,
-      status: 200,
-      creditPerUsd: effectiveRate,
-      defaultCreditPerUsd: defaultRate,
-      isCustomRate: effectiveRate !== defaultRate,
+      creditPerUsd: getCreditPerUsd(),
+      defaultCreditPerUsd: getDefaultCreditPerUsd(),
     };
   });
 }
 
 export function creditsToUsd(credits: number, rate = getCreditPerUsd()): number {
   return Math.round((credits / Math.max(rate, 1)) * 100) / 100;
-}
-
-export const SYSTEM_DEFAULT_CREDIT_EXPIRY_DAYS = 30;
-
-export function getCreditExpiryDays(): number {
-  const store = loadLedger();
-  if (
-    typeof store.defaultCreditExpiryDays === 'number' &&
-    Number.isFinite(store.defaultCreditExpiryDays) &&
-    store.defaultCreditExpiryDays >= 0 &&
-    store.defaultCreditExpiryDays <= 3650
-  ) {
-    return Math.round(store.defaultCreditExpiryDays);
-  }
-  return SYSTEM_DEFAULT_CREDIT_EXPIRY_DAYS;
-}
-
-export async function hydrateCreditExpiryDaysFromSupabase(): Promise<number> {
-  const supa = getSupabaseServiceEnv();
-  if (!supa) return getCreditExpiryDays();
-  try {
-    const res = await fetch(
-      `${supa.url}/rest/v1/site_content?id=eq.wallet.default_credit_expiry_days&select=value_en&limit=1`,
-      {
-        headers: {
-          apikey: supa.serviceKey,
-          Authorization: `Bearer ${supa.serviceKey}`,
-        },
-        signal: AbortSignal.timeout(3000),
-      }
-    );
-    if (res.ok) {
-      const rows = (await res.json()) as Array<{ value_en?: string | null }>;
-      const raw = Number(rows?.[0]?.value_en);
-      if (Number.isFinite(raw) && raw >= 0 && raw <= 3650) {
-        const rounded = Math.round(raw);
-        const store = loadLedger();
-        if (store.defaultCreditExpiryDays !== rounded) {
-          store.defaultCreditExpiryDays = rounded;
-          saveLedger(store);
-        }
-        return rounded;
-      }
-    }
-  } catch {
-    // Non-blocking remote read fallback
-  }
-  return getCreditExpiryDays();
-}
-
-export async function setAdminCreditExpiryDays(
-  daysInput: unknown
-): Promise<
-  | {
-      ok: true;
-      status: number;
-      defaultCreditExpiryDays: number;
-      systemDefaultCreditExpiryDays: number;
-    }
-  | { ok: false; status: number; code: string; error: string }
-> {
-  const isReset =
-    daysInput === null ||
-    daysInput === undefined ||
-    String(daysInput).trim() === '' ||
-    String(daysInput).trim().toLowerCase() === 'default';
-
-  let nextDays = SYSTEM_DEFAULT_CREDIT_EXPIRY_DAYS;
-  if (!isReset) {
-    const parsed = Number(daysInput);
-    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 3650) {
-      return {
-        ok: false,
-        status: 400,
-        code: 'INVALID_EXPIRY_DAYS',
-        error: 'Credit validity days must be between 0 (never expires) and 3,650 days.',
-      };
-    }
-    nextDays = Math.round(parsed);
-  }
-
-  return withTxLock(async () => {
-    const store = loadLedger();
-    store.defaultCreditExpiryDays = nextDays;
-    saveLedger(store);
-
-    const supa = getSupabaseServiceEnv();
-    if (supa) {
-      try {
-        await fetch(`${supa.url}/rest/v1/site_content?on_conflict=id`, {
-          method: 'POST',
-          headers: {
-            apikey: supa.serviceKey,
-            Authorization: `Bearer ${supa.serviceKey}`,
-            'Content-Type': 'application/json',
-            Prefer: 'resolution=merge-duplicates,return=minimal',
-          },
-          body: JSON.stringify([
-            {
-              id: 'wallet.default_credit_expiry_days',
-              section: 'wallet',
-              value_en: String(nextDays),
-              value_km: String(nextDays),
-              updated_at: new Date().toISOString(),
-            },
-          ]),
-          signal: AbortSignal.timeout(3500),
-        });
-      } catch {
-        // Non-blocking remote sync
-      }
-    }
-
-    return {
-      ok: true,
-      status: 200,
-      defaultCreditExpiryDays: nextDays,
-      systemDefaultCreditExpiryDays: SYSTEM_DEFAULT_CREDIT_EXPIRY_DAYS,
-    };
-  });
-}
-
-export function resolveEffectiveCreditState(
-  user: Pick<WalletUserRecord, 'credit' | 'balance' | 'creditExpiresAt'>,
-  nowMs = Date.now()
-): {
-  credit: number;
-  balance: number;
-  creditsExpired: boolean;
-  expiredCreditAmount: number;
-  creditExpiresAt: string | null;
-} {
-  const rawCredit = Math.max(0, Number(user.credit) || 0);
-  const rawBalance = Math.max(0, Math.round((Number(user.balance) || 0) * 100) / 100);
-  const expiresAt = typeof user.creditExpiresAt === 'string' && user.creditExpiresAt.trim()
-    ? user.creditExpiresAt.trim()
-    : null;
-  if (expiresAt) {
-    const expMs = Date.parse(expiresAt);
-    if (Number.isFinite(expMs) && expMs <= nowMs) {
-      return {
-        credit: 0,
-        balance: 0,
-        creditsExpired: rawCredit > 0 || rawBalance > 0,
-        expiredCreditAmount: rawCredit,
-        creditExpiresAt: expiresAt,
-      };
-    }
-  }
-  return {
-    credit: rawCredit,
-    balance: rawBalance,
-    creditsExpired: false,
-    expiredCreditAmount: 0,
-    creditExpiresAt: expiresAt,
-  };
-}
-
-function computeGrantedCreditExpiryIso(
-  existingExpiry?: string | null,
-  hadActiveCredit = false,
-  nowMs = Date.now(),
-  daysOverride?: number
-): string | null {
-  const days = typeof daysOverride === 'number' ? Math.round(daysOverride) : getCreditExpiryDays();
-  if (days <= 0) return null;
-  const candidateMs = nowMs + days * 24 * 60 * 60 * 1000;
-  if (hadActiveCredit && existingExpiry) {
-    const existingMs = Date.parse(existingExpiry);
-    if (Number.isFinite(existingMs) && existingMs > candidateMs) {
-      return new Date(existingMs).toISOString();
-    }
-  }
-  return new Date(candidateMs).toISOString();
 }
 
 export function hasConfiguredWebhookSecret(): boolean {
@@ -746,42 +515,32 @@ interface SupabasePaymentRow {
   status?: string | null;
   webhook_payload?: Record<string, unknown> | null;
   webhook_verified_at?: string | null;
-  verified_by?: string | null;
-  event_id?: string | null;
-  reference_code?: string | null;
-  manual_case_id?: string | null;
-  updated_at?: string | null;
   created_at?: string | null;
 }
 
-function isPaymentSettledPaid(status: PaymentStatus | string | null | undefined): boolean {
-  return status === 'paid' || status === 'credited';
-}
-
-function toCanonicalPaymentStatus(
-  status: PaymentStatus | string | null | undefined,
-  isExpired = false
-): CanonicalPaymentStatus {
-  const clean = String(status || '').trim().toLowerCase();
-  if (clean === 'paid' || clean === 'credited') return 'CREDITED';
-  if (clean === 'verifying_manual') return 'VERIFYING_MANUAL';
-  if (clean === 'failed') return 'FAILED';
-  if (clean === 'expired' || isExpired) return 'EXPIRED';
-  return 'PENDING';
+function extractCheckoutIntentFromPayload(payload: Record<string, unknown> | null | undefined): {
+  planId: 'pro' | null;
+  billingCycle: BillingCycle | null;
+  toolSlug: string | null;
+} {
+  if (!payload || typeof payload !== 'object') {
+    return { planId: null, billingCycle: null, toolSlug: null };
+  }
+  const intent =
+    payload.checkoutIntent && typeof payload.checkoutIntent === 'object' && !Array.isArray(payload.checkoutIntent)
+      ? (payload.checkoutIntent as Record<string, unknown>)
+      : payload;
+  const planId = intent.planId === 'pro' ? 'pro' : null;
+  const billingCycle: BillingCycle | null =
+    intent.billingCycle === '1y' || intent.billingCycle === '1m' ? intent.billingCycle : null;
+  const toolSlug =
+    typeof intent.toolSlug === 'string' && intent.toolSlug.trim() ? intent.toolSlug.trim() : null;
+  return { planId, billingCycle, toolSlug };
 }
 
 function mapSupabasePaymentRow(row: SupabasePaymentRow): PaymentRecord {
   const rawStatus = String(row.status || 'pending').toLowerCase();
-  const status: PaymentStatus =
-    rawStatus === 'paid' || rawStatus === 'credited'
-      ? 'paid'
-      : rawStatus === 'verifying_manual'
-        ? 'verifying_manual'
-        : rawStatus === 'failed'
-          ? 'failed'
-          : rawStatus === 'expired'
-            ? 'expired'
-            : 'pending';
+  const status: PaymentStatus = rawStatus === 'paid' ? 'paid' : rawStatus === 'failed' ? 'failed' : 'pending';
   const rawCurrency = String(row.currency || 'USD').toUpperCase();
   const currency: 'USD' | 'KHR' = rawCurrency === 'KHR' ? 'KHR' : 'USD';
   const rawProvider = String(row.provider || 'sandbox').toLowerCase();
@@ -790,18 +549,7 @@ function mapSupabasePaymentRow(row: SupabasePaymentRow): PaymentRecord {
   const rawMethod = String(row.method || 'KHQR') as PaymentMethod;
   const method: PaymentMethod = ALLOWED_PAYMENT_METHODS.has(rawMethod) ? rawMethod : 'KHQR';
   const tranId = String(row.tran_id || row.unique_payment_id).trim();
-  const payloadBillingCycle =
-    row.webhook_payload &&
-    typeof row.webhook_payload === 'object' &&
-    (row.webhook_payload.planBillingCycle === '1m' || row.webhook_payload.planBillingCycle === '1y')
-      ? (row.webhook_payload.planBillingCycle as '1m' | '1y')
-      : null;
-  const payloadRejectedReason =
-    row.webhook_payload &&
-    typeof row.webhook_payload === 'object' &&
-    typeof row.webhook_payload.rejectedReason === 'string'
-      ? row.webhook_payload.rejectedReason
-      : null;
+  const checkoutIntent = extractCheckoutIntentFromPayload(row.webhook_payload);
   return {
     id: row.id || crypto.randomUUID(),
     userId: row.user_id,
@@ -823,23 +571,12 @@ function mapSupabasePaymentRow(row: SupabasePaymentRow): PaymentRecord {
     credits: Number(row.credits) || 0,
     method,
     status,
-    billingCycle: payloadBillingCycle,
-    webhookStatus:
-      status === 'paid'
-        ? 'verified_paid'
-        : status === 'verifying_manual'
-          ? 'manual_review_pending'
-          : status === 'failed'
-            ? 'failed'
-            : 'awaiting_webhook',
+    planId: checkoutIntent.planId,
+    billingCycle: checkoutIntent.billingCycle,
+    toolSlug: checkoutIntent.toolSlug,
+    webhookStatus: status === 'paid' ? 'verified_paid' : status === 'failed' ? 'failed' : 'awaiting_webhook',
     webhookPayload: row.webhook_payload ?? null,
     webhookVerifiedAt: row.webhook_verified_at ?? null,
-    verifiedBy: row.verified_by ?? null,
-    eventId: row.event_id ?? null,
-    referenceCode: row.reference_code ?? null,
-    manualCaseId: row.manual_case_id ?? null,
-    rejectedReason: payloadRejectedReason,
-    updatedAt: row.updated_at ?? null,
     createdAt: row.created_at || new Date().toISOString(),
   };
 }
@@ -855,30 +592,22 @@ function upsertPaymentInStore(store: WalletLedgerStore, incoming: PaymentRecord)
     return incoming;
   }
   const existing = store.payments[idx];
-  const resolvedStatus: PaymentStatus =
-    isPaymentSettledPaid(existing.status) || isPaymentSettledPaid(incoming.status)
-      ? 'paid'
-      : existing.status === 'failed' || incoming.status === 'failed'
-        ? 'failed'
-        : existing.status === 'verifying_manual' || incoming.status === 'verifying_manual'
-          ? 'verifying_manual'
-          : existing.status === 'expired' || incoming.status === 'expired'
-            ? 'expired'
-            : 'pending';
   const merged: PaymentRecord = {
     ...existing,
     ...incoming,
     userName: existing.userName && existing.userName !== 'Student' ? existing.userName : incoming.userName,
     userEmail: existing.userEmail || incoming.userEmail,
-    status: resolvedStatus,
+    planId: existing.planId ?? incoming.planId ?? null,
+    billingCycle: existing.billingCycle ?? incoming.billingCycle ?? null,
+    toolSlug: existing.toolSlug ?? incoming.toolSlug ?? null,
+    status: existing.status === 'paid' || incoming.status === 'paid'
+      ? 'paid'
+      : existing.status === 'failed' || incoming.status === 'failed'
+        ? 'failed'
+        : 'pending',
     gatewayRef: incoming.gatewayRef ?? existing.gatewayRef ?? null,
     qrMd5: incoming.qrMd5 ?? existing.qrMd5 ?? null,
     qrString: incoming.qrString ?? existing.qrString ?? null,
-    verifiedBy: incoming.verifiedBy ?? existing.verifiedBy ?? null,
-    eventId: incoming.eventId ?? existing.eventId ?? null,
-    referenceCode: incoming.referenceCode ?? existing.referenceCode ?? null,
-    manualCaseId: incoming.manualCaseId ?? existing.manualCaseId ?? null,
-    rejectedReason: incoming.rejectedReason ?? existing.rejectedReason ?? null,
   };
   store.payments[idx] = merged;
   return merged;
@@ -1067,9 +796,6 @@ async function trySettlePaymentViaSupabaseRpc(params: {
   gatewayRef: string | null;
   webhookPayload: Record<string, unknown> | null;
   rate: number;
-  verifiedBy?: string | null;
-  eventId?: string | null;
-  referenceCode?: string | null;
 }): Promise<{
   handled: boolean;
   ok?: boolean;
@@ -1077,7 +803,6 @@ async function trySettlePaymentViaSupabaseRpc(params: {
   alreadyProcessed?: boolean;
   needsDuplicateAlert?: boolean;
   paymentStatus?: 'PAID' | 'FAILED';
-  verifiedBy?: string | null;
   credit?: number;
   balance?: number;
   creditsAdded?: number;
@@ -1085,78 +810,24 @@ async function trySettlePaymentViaSupabaseRpc(params: {
   const supa = getSupabaseServiceEnv();
   if (!supa) return { handled: false };
   try {
-    const creditOncePayload = {
-      p_tran_id: params.tranId,
-      p_verified_status: params.verifiedStatus,
-      p_paid_amount: params.paidAmount,
-      p_paid_currency: params.paidCurrency,
-      p_gateway_ref: params.gatewayRef,
-      p_webhook_payload: params.webhookPayload,
-      p_rate: params.rate,
-      p_verified_by: params.verifiedBy || 'WEBHOOK',
-      p_event_id: params.eventId || null,
-      p_reference_code: params.referenceCode || null,
-    };
-    const legacyPayload = {
-      p_tran_id: params.tranId,
-      p_verified_status: params.verifiedStatus,
-      p_paid_amount: params.paidAmount,
-      p_paid_currency: params.paidCurrency,
-      p_gateway_ref: params.gatewayRef,
-      p_webhook_payload: params.webhookPayload,
-      p_rate: params.rate,
-    };
-
-    const callLegacySettle = () =>
-      fetch(`${supa.url}/rest/v1/rpc/settle_payment_atomic`, {
-        method: 'POST',
-        headers: {
-          apikey: supa.serviceKey,
-          Authorization: `Bearer ${supa.serviceKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(legacyPayload),
-        signal: AbortSignal.timeout(5000),
-      });
-
-    let res = await fetch(`${supa.url}/rest/v1/rpc/credit_once`, {
+    const res = await fetch(`${supa.url}/rest/v1/rpc/settle_payment_atomic`, {
       method: 'POST',
       headers: {
         apikey: supa.serviceKey,
         Authorization: `Bearer ${supa.serviceKey}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify(creditOncePayload),
+      body: JSON.stringify({
+        p_tran_id: params.tranId,
+        p_verified_status: params.verifiedStatus,
+        p_paid_amount: params.paidAmount,
+        p_paid_currency: params.paidCurrency,
+        p_gateway_ref: params.gatewayRef,
+        p_webhook_payload: params.webhookPayload,
+        p_rate: params.rate,
+      }),
       signal: AbortSignal.timeout(5000),
     });
-    type CreditOnceRpcPayload = {
-      ok?: boolean;
-      code?: string;
-      error?: string;
-      message?: string;
-      alreadyProcessed?: boolean;
-      paymentStatus?: string;
-      credit?: number;
-      balance?: number;
-      creditsAdded?: number;
-    };
-    let preParsedData: CreditOnceRpcPayload | null = null;
-
-    if (res.status === 404) {
-      res = await callLegacySettle();
-    } else if (res.ok) {
-      preParsedData = (await res.json().catch(() => null)) as CreditOnceRpcPayload | null;
-      if (
-        !preParsedData ||
-        (preParsedData.code === undefined &&
-          preParsedData.ok === undefined &&
-          preParsedData.error === undefined)
-      ) {
-        preParsedData = null;
-        res = await callLegacySettle();
-      }
-    }
-
     if (!res.ok) {
       if (res.status === 409) {
         return {
@@ -1212,19 +883,17 @@ async function trySettlePaymentViaSupabaseRpc(params: {
       }
       return { handled: false };
     }
-    const data =
-      preParsedData ??
-      ((await res.json()) as {
-        ok?: boolean;
-        code?: string;
-        error?: string;
-        message?: string;
-        alreadyProcessed?: boolean;
-        paymentStatus?: string;
-        credit?: number;
-        balance?: number;
-        creditsAdded?: number;
-      });
+    const data = (await res.json()) as {
+      ok?: boolean;
+      code?: string;
+      error?: string;
+      message?: string;
+      alreadyProcessed?: boolean;
+      paymentStatus?: string;
+      credit?: number;
+      balance?: number;
+      creditsAdded?: number;
+    };
     if (!data) {
       return { handled: false };
     }
@@ -1290,7 +959,7 @@ async function hydrateUserWalletFromSupabase(
   try {
     const [profRes, txRes, payRes] = await Promise.all([
       fetch(
-        `${supa.url}/rest/v1/profiles?id=eq.${encUser}&select=id,full_name,credit,balance,plan,pro_expires_at,language,theme,notifications_enabled&limit=1`,
+        `${supa.url}/rest/v1/profiles?id=eq.${encUser}&select=id,full_name,credit,balance,language,theme,notifications_enabled&limit=1`,
         {
           headers: { apikey: supa.serviceKey, Authorization: `Bearer ${supa.serviceKey}` },
           signal: AbortSignal.timeout(3500),
@@ -1321,8 +990,6 @@ async function hydrateUserWalletFromSupabase(
         full_name?: string | null;
         credit?: number | string | null;
         balance?: number | string | null;
-        plan?: string | null;
-        pro_expires_at?: string | null;
         language?: string | null;
         theme?: string | null;
         notifications_enabled?: boolean | null;
@@ -1342,11 +1009,6 @@ async function hydrateUserWalletFromSupabase(
             user.balance = Math.round(remoteBalance * 100) / 100;
             dirty = true;
           }
-        }
-        if (prof.plan === 'pro' || prof.plan === 'free') {
-          user.plan = prof.plan;
-          user.proExpiresAt = prof.pro_expires_at ?? null;
-          dirty = true;
         }
         if (prof.full_name && (!user.accountName || user.accountName === 'Student')) {
           user.accountName = prof.full_name;
@@ -1505,9 +1167,7 @@ async function hydrateAllPaymentsAndAlertsFromSupabase(): Promise<void> {
         const existingIds = new Set(store.alerts.map((a) => a.id));
         for (const row of remoteAlerts) {
           const type: AdminAlertType =
-            row.type === 'payment_success' ||
-            row.type === 'webhook_duplicate' ||
-            row.type === 'manual_verification'
+            row.type === 'payment_success' || row.type === 'webhook_duplicate'
               ? row.type
               : 'payment_failed';
           const paymentId = String(row.payment_id || '').trim();
@@ -1545,17 +1205,28 @@ async function hydrateAllPaymentsAndAlertsFromSupabase(): Promise<void> {
   }
 }
 
+export type ReconcileProviderCheckResult = {
+  verified: boolean;
+  status: 'PAID' | 'PENDING' | 'FAILED';
+  amount?: number;
+  currency?: string;
+  gatewayRef?: string;
+  recipientAccountId?: string | null;
+  error?: string;
+  raw?: Record<string, unknown>;
+};
+
 export async function reconcilePendingBakongPayments(params?: {
   userId?: string;
   maxChecks?: number;
   windowHours?: number;
   skipExpired?: boolean;
   nowMs?: number;
-  providerChecker?: PaymentProviderChecker;
+  providerChecker?: (p: PaymentRecord) => Promise<ReconcileProviderCheckResult>;
   onSettled?: (result: WebhookProcessResult) => Promise<void> | void;
 }): Promise<{ checked: number; settled: number }> {
-  const hasInjectedChecker = typeof params?.providerChecker === 'function';
-  if (!hasInjectedChecker) {
+  const hasCustomChecker = typeof params?.providerChecker === 'function';
+  if (!hasCustomChecker) {
     if (!isLiveGatewayConfigured()) {
       return { checked: 0, settled: 0 };
     }
@@ -1580,11 +1251,11 @@ export async function reconcilePendingBakongPayments(params?: {
       if (params?.userId && p.userId !== params.userId) return false;
       const createdMs = Date.parse(p.createdAt || '');
       if (Number.isFinite(createdMs) && createdMs < cutoffMs) return false;
-      if (params?.skipExpired && p.status === 'pending' && p.expiresAt) {
+      if (params?.skipExpired && p.expiresAt) {
         const expMs = Date.parse(p.expiresAt);
-        if (Number.isFinite(expMs) && expMs < nowMs) return false;
+        if (Number.isFinite(expMs) && nowMs > expMs) return false;
       }
-      if (hasInjectedChecker) return true;
+      if (hasCustomChecker) return true;
       if (p.provider === 'bakong') return Boolean(p.qrMd5 && p.qrMd5.trim());
       if (p.provider === 'payway') return Boolean((p.tranId || p.uniquePaymentId || '').trim());
       return false;
@@ -1597,20 +1268,38 @@ export async function reconcilePendingBakongPayments(params?: {
   for (const p of candidates) {
     checked += 1;
     try {
-      const res = await verifyAndSettlePayment({
-        tranId: p.tranId || p.uniquePaymentId,
-        md5: p.qrMd5 || undefined,
-        allowGatewayQuery: true,
-        logDuplicateAlert: false,
-        verifiedBy: 'CRON_RECONCILE',
-        allowExpiredSettlement: true,
-        providerChecker: params?.providerChecker,
-      });
-      if (res.ok && res.code === 'CREDITED') {
-        settled += 1;
-        if (params?.onSettled) {
-          await params.onSettled(res);
+      let res: WebhookProcessResult;
+      if (hasCustomChecker) {
+        const check = await params!.providerChecker!(p);
+        if (check.verified && (check.status === 'PAID' || check.status === 'FAILED')) {
+          res = await verifyAndSettlePayment({
+            tranId: p.tranId || p.uniquePaymentId,
+            md5: p.qrMd5 || undefined,
+            trustedWebhookStatus: check.status === 'PAID' ? 'paid' : 'failed',
+            trustedWebhookAmount: check.amount,
+            trustedWebhookCurrency: check.currency,
+            trustedRecipientAccountId: check.recipientAccountId ?? null,
+            gatewayRef: check.gatewayRef,
+            verifiedBy: 'CRON_RECONCILE',
+            webhookPayload: check.raw,
+            allowGatewayQuery: false,
+            logDuplicateAlert: false,
+          });
+        } else {
+          continue;
         }
+      } else {
+        res = await verifyAndSettlePayment({
+          tranId: p.tranId || p.uniquePaymentId,
+          md5: p.qrMd5 || undefined,
+          verifiedBy: 'CRON_RECONCILE',
+          allowGatewayQuery: true,
+          logDuplicateAlert: false,
+        });
+      }
+      if (res.ok && res.code === 'CREDITED' && !res.alreadyProcessed) {
+        settled += 1;
+        await params?.onSettled?.(res);
       }
     } catch {
       // Reconciliation is best-effort and must never break wallet/admin loads
@@ -1635,9 +1324,18 @@ function loadLedger(): WalletLedgerStore {
         transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
         payments: Array.isArray(parsed.payments) ? parsed.payments : [],
         alerts: Array.isArray(parsed.alerts) ? parsed.alerts : [],
+        manualGrants: Array.isArray(parsed.manualGrants) ? parsed.manualGrants : [],
         manualCases: Array.isArray(parsed.manualCases) ? parsed.manualCases : [],
         adminActionLogs: Array.isArray(parsed.adminActionLogs) ? parsed.adminActionLogs : [],
-        processedEventIds: Array.isArray(parsed.processedEventIds) ? parsed.processedEventIds : [],
+        userNotifications: Array.isArray(parsed.userNotifications) ? parsed.userNotifications : [],
+        processedEventIds:
+          parsed.processedEventIds && typeof parsed.processedEventIds === 'object'
+            ? parsed.processedEventIds
+            : {},
+        creditPerUsdOverride:
+          typeof parsed.creditPerUsdOverride === 'number' && Number.isFinite(parsed.creditPerUsdOverride)
+            ? parsed.creditPerUsdOverride
+            : null,
         bankInfo:
           parsed.bankInfo && typeof parsed.bankInfo === 'object'
             ? {
@@ -1663,18 +1361,6 @@ function loadLedger(): WalletLedgerStore {
                   typeof parsed.bankInfo.updatedAt === 'string' ? parsed.bankInfo.updatedAt : '',
               }
             : { ...DEFAULT_BANK_RECEIVING_INFO },
-        ...(typeof parsed.creditPerUsd === 'number' &&
-        Number.isFinite(parsed.creditPerUsd) &&
-        parsed.creditPerUsd >= 1 &&
-        parsed.creditPerUsd <= 10_000
-          ? { creditPerUsd: Math.round(parsed.creditPerUsd) }
-          : {}),
-        ...(typeof parsed.defaultCreditExpiryDays === 'number' &&
-        Number.isFinite(parsed.defaultCreditExpiryDays) &&
-        parsed.defaultCreditExpiryDays >= 0 &&
-        parsed.defaultCreditExpiryDays <= 3650
-          ? { defaultCreditExpiryDays: Math.round(parsed.defaultCreditExpiryDays) }
-          : {}),
       };
       return cachedLedger;
     }
@@ -1686,9 +1372,12 @@ function loadLedger(): WalletLedgerStore {
     transactions: [],
     payments: [],
     alerts: [],
+    manualGrants: [],
     manualCases: [],
     adminActionLogs: [],
-    processedEventIds: [],
+    userNotifications: [],
+    processedEventIds: {},
+    creditPerUsdOverride: null,
     bankInfo: { ...DEFAULT_BANK_RECEIVING_INFO },
   };
   return cachedLedger;
@@ -1704,30 +1393,11 @@ function saveLedger(store: WalletLedgerStore): void {
   }
 }
 
-function resolveActiveWalletPlan(user: Pick<WalletUserRecord, 'plan' | 'proExpiresAt'>): 'free' | 'pro' | undefined {
-  if (!user.plan) return undefined;
-  if (user.plan === 'pro') {
-    if (user.proExpiresAt) {
-      const expiryMs = Date.parse(user.proExpiresAt);
-      if (Number.isFinite(expiryMs) && expiryMs <= Date.now()) {
-        return 'free';
-      }
-    }
-    return 'pro';
-  }
-  return 'free';
-}
-
 function ensureUserRecord(
   store: WalletLedgerStore,
   userId: string,
   defaults?: { accountName?: string | null; email?: string | null }
 ): WalletUserRecord {
-  const normalizedEmail = (defaults?.email || '').trim().toLowerCase().slice(0, 160);
-  const emailAliasKey = normalizedEmail ? `email:${normalizedEmail}` : '';
-  const pendingEmailRecord =
-    emailAliasKey && emailAliasKey !== userId ? store.users[emailAliasKey] : undefined;
-
   const existing = store.users[userId];
   if (existing) {
     let changed = false;
@@ -1739,27 +1409,6 @@ function ensureUserRecord(
       existing.email = defaults.email.trim().slice(0, 160);
       changed = true;
     }
-    if (pendingEmailRecord) {
-      existing.credit = Math.max(0, existing.credit + Math.max(0, pendingEmailRecord.credit || 0));
-      existing.balance =
-        Math.round(
-          (Math.max(0, Number(existing.balance) || 0) +
-            Math.max(0, Number(pendingEmailRecord.balance) || 0)) *
-            100
-        ) / 100;
-      if (pendingEmailRecord.plan) {
-        existing.plan = pendingEmailRecord.plan;
-        existing.proExpiresAt = pendingEmailRecord.proExpiresAt ?? null;
-      }
-      for (const tx of store.transactions) {
-        if (tx.userId === emailAliasKey) tx.userId = userId;
-      }
-      for (const p of store.payments) {
-        if (p.userId === emailAliasKey) p.userId = userId;
-      }
-      delete store.users[emailAliasKey];
-      changed = true;
-    }
     if (changed) {
       existing.updatedAt = new Date().toISOString();
       saveLedger(store);
@@ -1768,63 +1417,39 @@ function ensureUserRecord(
   }
 
   const now = new Date().toISOString();
-  const rate = getCreditPerUsd();
-  const initialCredit = pendingEmailRecord ? Math.max(0, pendingEmailRecord.credit || 0) : 0;
   const created: WalletUserRecord = {
     userId,
-    accountName:
-      (defaults?.accountName || '').trim().slice(0, 80) ||
-      (pendingEmailRecord?.accountName && pendingEmailRecord.accountName !== 'Student'
-        ? pendingEmailRecord.accountName
-        : 'Student'),
-    email: (defaults?.email || '').trim().slice(0, 160) || pendingEmailRecord?.email || '',
-    credit: initialCredit,
-    balance: pendingEmailRecord
-      ? Math.max(0, Math.round((Number(pendingEmailRecord.balance) || 0) * 100) / 100)
-      : creditsToUsd(initialCredit, rate),
-    ...(pendingEmailRecord?.plan
-      ? {
-          plan: pendingEmailRecord.plan,
-          proExpiresAt: pendingEmailRecord.proExpiresAt ?? null,
-        }
-      : {}),
-    language: pendingEmailRecord?.language ?? 'km',
-    theme: pendingEmailRecord?.theme ?? 'dark',
-    notificationsEnabled: pendingEmailRecord?.notificationsEnabled ?? true,
-    createdAt: pendingEmailRecord?.createdAt || now,
+    accountName: (defaults?.accountName || '').trim().slice(0, 80) || 'Student',
+    email: (defaults?.email || '').trim().slice(0, 160),
+    credit: 0,
+    balance: 0,
+    language: 'km',
+    theme: 'dark',
+    notificationsEnabled: true,
+    plan: 'free',
+    proExpiresAt: null,
+    unlockedTools: [],
+    createdAt: now,
     updatedAt: now,
   };
   store.users[userId] = created;
-  if (pendingEmailRecord) {
-    for (const tx of store.transactions) {
-      if (tx.userId === emailAliasKey) tx.userId = userId;
-    }
-    for (const p of store.payments) {
-      if (p.userId === emailAliasKey) p.userId = userId;
-    }
-    delete store.users[emailAliasKey];
-  }
   saveLedger(store);
   return created;
 }
 
 function safePublicUser(user: WalletUserRecord) {
-  const activePlan = resolveActiveWalletPlan(user);
-  const eff = resolveEffectiveCreditState(user);
   return {
     userId: user.userId,
     accountName: user.accountName,
     email: user.email,
-    credit: eff.credit,
-    balance: eff.balance,
-    creditExpiresAt: eff.creditExpiresAt,
-    creditsExpired: eff.creditsExpired,
-    ...(eff.expiredCreditAmount > 0 ? { expiredCreditAmount: eff.expiredCreditAmount } : {}),
-    ...(activePlan ? { plan: activePlan } : {}),
-    ...(user.proExpiresAt !== undefined ? { proExpiresAt: user.proExpiresAt } : {}),
+    credit: user.credit,
+    balance: user.balance,
     language: user.language,
     theme: user.theme,
     notificationsEnabled: user.notificationsEnabled,
+    plan: user.plan ?? 'free',
+    proExpiresAt: user.proExpiresAt ?? null,
+    unlockedTools: user.unlockedTools ?? [],
     updatedAt: user.updatedAt,
   };
 }
@@ -1874,17 +1499,8 @@ async function mirrorProfileToSupabase(user: WalletUserRecord): Promise<void> {
 async function mirrorTransactionToSupabase(tx: WalletTransactionRecord): Promise<void> {
   const supa = getSupabaseServiceEnv();
   if (!supa) return;
-  const payloadWithId = {
-    id: tx.id,
-    user_id: tx.userId,
-    type: tx.type,
-    description: tx.description,
-    credit_delta: tx.creditDelta,
-    amount_usd: tx.amountUsd,
-    created_at: tx.createdAt,
-  };
   try {
-    let res = await fetch(`${supa.url}/rest/v1/transactions`, {
+    const res = await fetch(`${supa.url}/rest/v1/transactions`, {
       method: 'POST',
       headers: {
         apikey: supa.serviceKey,
@@ -1892,30 +1508,16 @@ async function mirrorTransactionToSupabase(tx: WalletTransactionRecord): Promise
         'Content-Type': 'application/json',
         Prefer: 'return=minimal',
       },
-      body: JSON.stringify(payloadWithId),
+      body: JSON.stringify({
+        user_id: tx.userId,
+        type: tx.type,
+        description: tx.description,
+        credit_delta: tx.creditDelta,
+        amount_usd: tx.amountUsd,
+        created_at: tx.createdAt,
+      }),
       signal: AbortSignal.timeout(3500),
     });
-    if (!res.ok) {
-      const payloadWithoutId: Record<string, unknown> = {
-        user_id: payloadWithId.user_id,
-        type: payloadWithId.type,
-        description: payloadWithId.description,
-        credit_delta: payloadWithId.credit_delta,
-        amount_usd: payloadWithId.amount_usd,
-        created_at: payloadWithId.created_at,
-      };
-      res = await fetch(`${supa.url}/rest/v1/transactions`, {
-        method: 'POST',
-        headers: {
-          apikey: supa.serviceKey,
-          Authorization: `Bearer ${supa.serviceKey}`,
-          'Content-Type': 'application/json',
-          Prefer: 'return=minimal',
-        },
-        body: JSON.stringify(payloadWithoutId),
-        signal: AbortSignal.timeout(3500),
-      });
-    }
     if (!res.ok) {
       console.error(
         JSON.stringify({
@@ -2043,26 +1645,10 @@ async function mirrorAlertToSupabase(alert: AdminAlertRecord): Promise<void> {
   }
 }
 
-export interface ServerToolPlanOverride {
-  is_pro: boolean;
-  price?: number;
-  cost?: number;
-}
-
-export interface ServerToolSettingsLike {
-  toolPlanOverrides?: Record<string, ServerToolPlanOverride>;
-  disabledTools?: string[];
-  deletedTools?: string[];
-}
-
-export function getPublicToolCatalog(settings?: ServerToolSettingsLike | null) {
+export function getPublicToolCatalog() {
   return {
     creditPerUsd: getCreditPerUsd(),
-    defaultCreditPerUsd: getDefaultCreditPerUsd(),
-    defaultCreditExpiryDays: getCreditExpiryDays(),
-    tools: SERVER_TOOLS.filter((tool) => tool.active).map(
-      (tool) => getServerToolBySlug(tool.slug, settings) ?? tool
-    ),
+    tools: SERVER_TOOLS.filter((tool) => tool.active),
   };
 }
 
@@ -2123,36 +1709,36 @@ export function getWalletSummary(params: {
       createdAt: p.createdAt,
     }));
 
-  const eff = resolveEffectiveCreditState(user);
-
   const recentPaymentUpdates = store.payments
-    .filter((p) => p.userId === params.userId)
-    .sort((a, b) => (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt))
-    .slice(0, 12)
+    .filter((p) => p.userId === params.userId && (p.status === 'paid' || p.status === 'credited' || p.status === 'failed' || p.status === 'verifying_manual'))
+    .sort((a, b) => (b.updatedAt || b.webhookVerifiedAt || b.createdAt).localeCompare(a.updatedAt || a.webhookVerifiedAt || a.createdAt))
+    .slice(0, 10)
     .map((p) => ({
       tranId: p.tranId || p.uniquePaymentId,
-      status: p.status,
+      status: p.status === 'paid' ? 'credited' : p.status,
       amountUsd: p.amountUsd,
       currency: p.currency || 'USD',
       credits: p.credits,
       verifiedBy: p.verifiedBy ?? null,
       rejectedReason: p.rejectedReason ?? null,
       manualCaseId: p.manualCaseId ?? null,
-      updatedAt: p.updatedAt || p.createdAt,
-      newBalance: eff.balance,
-      newCredit: eff.credit,
     }));
+
+  const normalizedCallerEmail = (params.email || user.email || '').trim().toLowerCase();
+  const matchedNotifications = (store.userNotifications ?? [])
+    .filter(
+      (n) =>
+        (n.userId && n.userId === params.userId) ||
+        (normalizedCallerEmail && n.userEmail && n.userEmail.trim().toLowerCase() === normalizedCallerEmail)
+    )
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
   return {
     user: safePublicUser(user),
-    balance: eff.balance,
-    balanceUsd: eff.balance,
-    credit: eff.credit,
-    credits: eff.credit,
-    creditExpiresAt: eff.creditExpiresAt,
-    creditsExpired: eff.creditsExpired,
-    expiredCreditAmount: eff.expiredCreditAmount,
-    defaultCreditExpiryDays: getCreditExpiryDays(),
+    balance: user.balance,
+    balanceUsd: user.balance,
+    credit: user.credit,
+    credits: user.credit,
     creditPerUsd: getCreditPerUsd(),
     sandboxAvailable: isSandboxVerificationEnabled(),
     totalTransactions,
@@ -2165,6 +1751,8 @@ export function getWalletSummary(params: {
     transactions,
     pendingPayments,
     recentPaymentUpdates,
+    unreadNotificationsCount: matchedNotifications.filter((n) => !n.isRead).length,
+    recentNotifications: matchedNotifications.slice(0, 10),
   };
 }
 
@@ -2174,15 +1762,12 @@ export async function getWalletSummaryAsync(params: {
   pageSize?: number;
   accountName?: string | null;
   email?: string | null;
-  reconcile?: boolean;
 }) {
   await hydrateUserWalletFromSupabase(params.userId, {
     accountName: params.accountName,
     email: params.email,
   });
-  if (params.reconcile !== false) {
-    await reconcilePendingBakongPayments({ userId: params.userId, maxChecks: 3 });
-  }
+  await reconcilePendingBakongPayments({ userId: params.userId, maxChecks: 3 });
   return getWalletSummary(params);
 }
 
@@ -2303,12 +1888,136 @@ export async function changeUserPasswordInStore(params: {
   });
 }
 
+function resolveCheckoutCatalogUsd(params: {
+  planId?: unknown;
+  billingCycle?: unknown;
+  toolSlug?: unknown;
+  requestedAmountUsd: unknown;
+  currency: 'USD' | 'KHR';
+}):
+  | {
+      ok: true;
+      amount: number;
+      amountUsdEquivalent: number;
+      credits: number;
+      planId: 'pro' | null;
+      billingCycle: BillingCycle | null;
+      toolSlug: string | null;
+    }
+  | { ok: false; status: number; code: string; error: string } {
+  const rate = getCreditPerUsd();
+  const rawPlanId = typeof params.planId === 'string' ? params.planId.trim().toLowerCase() : '';
+  const rawCycle = typeof params.billingCycle === 'string' ? params.billingCycle.trim().toLowerCase() : '';
+  const rawToolSlug = typeof params.toolSlug === 'string' ? params.toolSlug.trim() : '';
+
+  if (rawPlanId === 'pro') {
+    if (params.currency !== 'USD') {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_CURRENCY',
+        error: 'Pro plan checkout requires USD currency.',
+      };
+    }
+    const billingCycle: BillingCycle = rawCycle === '1y' ? '1y' : '1m';
+    const authoritativeUsd =
+      billingCycle === '1y' ? DEFAULT_PRICING_VALUES.proPrice1y : DEFAULT_PRICING_VALUES.proPrice1m;
+    const credits = Math.max(1, Math.round(authoritativeUsd * rate));
+    return {
+      ok: true,
+      amount: authoritativeUsd,
+      amountUsdEquivalent: authoritativeUsd,
+      credits,
+      planId: 'pro',
+      billingCycle,
+      toolSlug: null,
+    };
+  }
+
+  if (rawToolSlug) {
+    const tool = SERVER_TOOL_MAP.get(rawToolSlug);
+    if (!tool || !tool.active || !tool.is_pro || tool.cost <= 0) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_TOOL',
+        error: 'Invalid or non-billable Pro tool.',
+      };
+    }
+    if (params.currency !== 'USD') {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_CURRENCY',
+        error: 'Tool checkout requires USD currency.',
+      };
+    }
+    const authoritativeUsd =
+      typeof tool.priceUsd === 'number' && tool.priceUsd > 0
+        ? Math.round(tool.priceUsd * 100) / 100
+        : Math.max(0.01, creditsToUsd(tool.cost, rate));
+    return {
+      ok: true,
+      amount: authoritativeUsd,
+      amountUsdEquivalent: authoritativeUsd,
+      credits: Math.max(1, Math.round(authoritativeUsd * rate)),
+      planId: null,
+      billingCycle: null,
+      toolSlug: tool.slug,
+    };
+  }
+
+  const numericAmount = Number(params.requestedAmountUsd);
+  if (params.currency === 'USD') {
+    if (!Number.isFinite(numericAmount) || numericAmount < 0.01 || numericAmount > 10_000) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_AMOUNT',
+        error: 'Amount must be between $0.01 and $10,000 USD.',
+      };
+    }
+    const roundedAmount = Math.round(numericAmount * 100) / 100;
+    return {
+      ok: true,
+      amount: roundedAmount,
+      amountUsdEquivalent: roundedAmount,
+      credits: Math.max(1, Math.round(roundedAmount * rate)),
+      planId: null,
+      billingCycle: null,
+      toolSlug: null,
+    };
+  }
+
+  if (!Number.isFinite(numericAmount) || numericAmount < 100 || numericAmount > 40_000_000) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_AMOUNT',
+      error: 'Amount must be between 100 and 40,000,000 KHR.',
+    };
+  }
+  const roundedAmount = Math.round(numericAmount);
+  const amountUsdEquivalent = Math.round((roundedAmount / 4000) * 100) / 100;
+  return {
+    ok: true,
+    amount: roundedAmount,
+    amountUsdEquivalent,
+    credits: Math.max(1, Math.round(amountUsdEquivalent * rate)),
+    planId: null,
+    billingCycle: null,
+    toolSlug: null,
+  };
+}
+
 export async function createPendingPayment(params: {
   userId: string;
   amountUsd: unknown;
   currency?: unknown;
   method: unknown;
+  planId?: unknown;
   billingCycle?: unknown;
+  toolSlug?: unknown;
   accountName?: string | null;
   email?: string | null;
 }): Promise<
@@ -2326,8 +2035,12 @@ export async function createPendingPayment(params: {
       gatewayMessage: string | null;
       status: 'PENDING';
       expires_at: string;
+      planId?: 'pro' | null;
+      billingCycle?: BillingCycle | null;
+      toolSlug?: string | null;
       payment: {
         tran_id: string;
+        tranId: string;
         uniquePaymentId: string;
         amountUsd: number;
         currency: 'USD' | 'KHR';
@@ -2342,6 +2055,9 @@ export async function createPendingPayment(params: {
         credits: number;
         method: PaymentMethod;
         status: PaymentStatus;
+        planId?: 'pro' | null;
+        billingCycle?: BillingCycle | null;
+        toolSlug?: string | null;
         createdAt: string;
       };
       creditPerUsd: number;
@@ -2351,7 +2067,6 @@ export async function createPendingPayment(params: {
     }
   | { ok: false; status: number; code: string; error: string }
 > {
-  const numericAmount = Number(params.amountUsd);
   const currencyCandidate = String(params.currency ?? 'USD').trim().toUpperCase();
   if (currencyCandidate !== 'USD' && currencyCandidate !== 'KHR') {
     return {
@@ -2363,31 +2078,18 @@ export async function createPendingPayment(params: {
   }
   const currency: 'USD' | 'KHR' = currencyCandidate === 'KHR' ? 'KHR' : 'USD';
 
-  if (currency === 'USD') {
-    if (!Number.isFinite(numericAmount) || numericAmount < 0.01 || numericAmount > 10_000) {
-      return {
-        ok: false,
-        status: 400,
-        code: 'INVALID_AMOUNT',
-        error: 'Amount must be between $0.01 and $10,000 USD.',
-      };
-    }
-  } else if (!Number.isFinite(numericAmount) || numericAmount < 100 || numericAmount > 40_000_000) {
-    return {
-      ok: false,
-      status: 400,
-      code: 'INVALID_AMOUNT',
-      error: 'Amount must be between 100 and 40,000,000 KHR.',
-    };
+  const resolvedCatalog = resolveCheckoutCatalogUsd({
+    planId: params.planId,
+    billingCycle: params.billingCycle,
+    toolSlug: params.toolSlug,
+    requestedAmountUsd: params.amountUsd,
+    currency,
+  });
+  if (!resolvedCatalog.ok) {
+    return resolvedCatalog;
   }
 
-  const roundedAmount =
-    currency === 'KHR'
-      ? Math.round(numericAmount)
-      : Math.round(numericAmount * 100) / 100;
-
-  const amountUsdEquivalent =
-    currency === 'KHR' ? Math.round((roundedAmount / 4000) * 100) / 100 : roundedAmount;
+  const roundedAmount = resolvedCatalog.amount;
 
   const rawMethod = String(params.method || 'KHQR').trim();
   const methodCandidate = (rawMethod === '' ? 'KHQR' : rawMethod) as PaymentMethod;
@@ -2432,8 +2134,16 @@ export async function createPendingPayment(params: {
       email: params.email,
     });
     const rate = getCreditPerUsd();
-    // Server computes credits strictly from authoritative rate — never trusts client credits/price.
-    const credits = Math.max(1, Math.round(amountUsdEquivalent * rate));
+    // Server resolves catalog USD price & credits — never trusts client pricing claims.
+    const credits = resolvedCatalog.credits;
+    const checkoutIntent =
+      resolvedCatalog.planId || resolvedCatalog.toolSlug
+        ? {
+            planId: resolvedCatalog.planId,
+            billingCycle: resolvedCatalog.billingCycle,
+            toolSlug: resolvedCatalog.toolSlug,
+          }
+        : null;
 
     const persistedProvider = resolvePersistedPaymentProvider({
       provider: gatewayInit.provider,
@@ -2445,9 +2155,6 @@ export async function createPendingPayment(params: {
         ? computeKhqrMd5(gatewayInit.qrString)
         : null);
     const resolvedQrMd5 = rawQrMd5 ? rawQrMd5.trim().toLowerCase() : null;
-
-    const billingCycle: '1m' | '1y' | null =
-      params.billingCycle === '1y' ? '1y' : params.billingCycle === '1m' ? '1m' : null;
 
     const payment: PaymentRecord = {
       id: crypto.randomUUID(),
@@ -2470,9 +2177,11 @@ export async function createPendingPayment(params: {
       credits,
       method: methodCandidate,
       status: 'pending',
-      ...(billingCycle ? { billingCycle } : {}),
+      planId: resolvedCatalog.planId,
+      billingCycle: resolvedCatalog.billingCycle,
+      toolSlug: resolvedCatalog.toolSlug,
       webhookStatus: gatewayInit.configured ? 'awaiting_webhook' : 'gateway_not_configured',
-      webhookPayload: billingCycle ? { planBillingCycle: billingCycle } : null,
+      webhookPayload: checkoutIntent ? { checkoutIntent } : null,
       webhookVerifiedAt: null,
       createdAt: now,
     };
@@ -2504,8 +2213,12 @@ export async function createPendingPayment(params: {
       gatewayMessage: gatewayInit.message,
       status: 'PENDING',
       expires_at: expiresAt,
+      planId: payment.planId ?? null,
+      billingCycle: payment.billingCycle ?? null,
+      toolSlug: payment.toolSlug ?? null,
       payment: {
         tran_id: tranId,
+        tranId,
         uniquePaymentId: payment.uniquePaymentId,
         amountUsd: payment.amountUsd,
         currency,
@@ -2520,6 +2233,9 @@ export async function createPendingPayment(params: {
         credits: payment.credits,
         method: payment.method,
         status: payment.status,
+        planId: payment.planId ?? null,
+        billingCycle: payment.billingCycle ?? null,
+        toolSlug: payment.toolSlug ?? null,
         createdAt: payment.createdAt,
       },
       creditPerUsd: rate,
@@ -2559,29 +2275,13 @@ export type PaymentDiagnosticCode =
   | 'AMOUNT_MISMATCH'
   | 'CURRENCY_MISMATCH'
   | 'RECIPIENT_MISMATCH'
+  | 'PARTIAL_PAYMENT'
+  | 'OVERPAYMENT_REVIEW'
   | 'ALREADY_CREDITED'
   | 'PAID'
   | 'FAILED'
   | 'EXPIRED'
   | 'GATEWAY_NOT_CONFIGURED';
-
-export type PaymentProviderCheckResult = {
-  verified: boolean;
-  status: 'PAID' | 'FAILED' | 'PENDING';
-  amount?: number | null;
-  currency?: string | null;
-  gatewayRef?: string | null;
-  recipientAccountId?: string | null;
-  notFound?: boolean;
-  gatewayMessage?: string | null;
-  errorCode?: number | string | null;
-  error?: string | null;
-  raw?: Record<string, unknown> | null;
-};
-
-export type PaymentProviderChecker = (
-  payment: PaymentRecord
-) => Promise<PaymentProviderCheckResult | null>;
 
 export interface WebhookProcessResult {
   ok: boolean;
@@ -2593,35 +2293,37 @@ export interface WebhookProcessResult {
     | 'EXPIRED'
     | 'FAILED_RECORDED'
     | 'DUPLICATE_BLOCKED'
+    | 'DUPLICATE_REFERENCE'
     | 'PAYMENT_NOT_FOUND'
     | 'GATEWAY_NOT_CONFIGURED'
     | 'INVALID_PAYLOAD'
-    | 'DUPLICATE_REFERENCE'
     | 'FORBIDDEN';
   diagnosticCode?: PaymentDiagnosticCode;
   paymentStatus?: 'PENDING' | 'PAID' | 'FAILED' | 'EXPIRED';
-  canonicalStatus?: CanonicalPaymentStatus;
+  canonicalStatus?: 'PENDING' | 'VERIFYING_MANUAL' | 'CREDITED' | 'FAILED' | 'EXPIRED';
   verifiedBy?: string | null;
-  alreadyProcessed?: boolean;
   retryOrManual?: boolean;
   guidance?: string | null;
   case_id?: string | null;
   has_receipt_image?: boolean;
   rejectedReason?: string | null;
-  eventId?: string | null;
   referenceCode?: string | null;
+  alreadyProcessed?: boolean;
   missingEnvVars?: string[];
   tran_id?: string;
   md5?: string | null;
   message: string;
   verificationError?: string | null;
-  mismatchReason?: 'amount_mismatch' | 'currency_mismatch' | 'recipient_mismatch' | null;
+  mismatchReason?: 'amount_mismatch' | 'currency_mismatch' | 'recipient_mismatch' | 'underpayment' | 'overpayment' | null;
   payment?: PaymentRecord;
   balance?: number;
   balanceUsd?: number;
   credit?: number;
   credits?: number;
   creditsAdded?: number;
+  unlockedPlan?: 'free' | 'pro';
+  proExpiresAt?: string | null;
+  unlockedToolSlug?: string | null;
   alert?: AdminAlertRecord;
 }
 
@@ -2658,9 +2360,8 @@ export async function verifyAndSettlePayment(params: {
   verifiedBy?: string;
   webhookPayload?: Record<string, unknown>;
   allowGatewayQuery?: boolean;
-  allowExpiredSettlement?: boolean;
   logDuplicateAlert?: boolean;
-  providerChecker?: PaymentProviderChecker;
+  suppressUserNotification?: boolean;
 }): Promise<WebhookProcessResult> {
   const tranId = String(params.tranId || '').trim();
   const explicitMd5 = String(params.md5 || '').trim().toLowerCase();
@@ -2708,85 +2409,62 @@ export async function verifyAndSettlePayment(params: {
   let rawGatewayPayload: Record<string, unknown> | null = params.webhookPayload ?? null;
   let verificationError: string | null = null;
 
-  // Step 2: If payment is still pending or verifying_manual and a live gateway / injected checker is active, verify server-to-server.
+  // Step 2: If payment is still pending (or awaiting manual verification) and a live gateway is selected, verify server-to-server.
   if (
     (snapshot.status === 'pending' || snapshot.status === 'verifying_manual') &&
     params.allowGatewayQuery !== false &&
     !params.trustedWebhookStatus &&
-    (typeof params.providerChecker === 'function' ||
-      snapshot.provider === 'payway' ||
-      snapshot.provider === 'bakong')
+    (snapshot.provider === 'payway' || snapshot.provider === 'bakong')
   ) {
-    if (typeof params.providerChecker === 'function') {
-      const check = await params.providerChecker(snapshot);
-      if (check && check.verified) {
-        gatewayVerifiedStatus =
-          check.status === 'PAID' ? 'paid' : check.status === 'FAILED' ? 'failed' : 'pending';
-        if (check.amount !== undefined && check.amount !== null) gatewayPaidAmount = check.amount;
-        if (check.currency) gatewayPaidCurrency = check.currency;
-        if (check.gatewayRef) gatewayRef = check.gatewayRef;
-        if (check.recipientAccountId) gatewayRecipientId = check.recipientAccountId;
-        if (check.notFound) gatewayNotFound = true;
-        if (check.gatewayMessage) gatewayMessage = check.gatewayMessage;
-        if (check.errorCode !== undefined && check.errorCode !== null) gatewayErrorCode = check.errorCode;
-        if (check.raw) rawGatewayPayload = check.raw;
-      } else if (check && !check.verified) {
-        gatewayVerifiedStatus = 'pending';
-        verificationError = check.error || null;
-      }
-    } else {
-      const readiness = getGatewayReadiness();
-      if (
-        (snapshot.provider === 'bakong' && readiness.provider === 'bakong' && !readiness.configured) ||
-        (snapshot.provider === 'payway' && readiness.provider === 'payway' && !readiness.configured)
-      ) {
-        const snapshotUser = snapshotStore.users[snapshot.userId];
-        const remoteBal = await hydrateUserBalanceFromSupabase(snapshot.userId);
-        const currentCredit = remoteBal ? remoteBal.credit : (snapshotUser?.credit ?? 0);
-        const currentBalance = remoteBal ? remoteBal.balance : (snapshotUser?.balance ?? 0);
-        return {
-          ok: true,
-          status: 200,
-          code: 'GATEWAY_NOT_CONFIGURED',
-          diagnosticCode: 'GATEWAY_NOT_CONFIGURED',
-          paymentStatus: 'PENDING',
-          canonicalStatus: snapshot.status === 'verifying_manual' ? 'VERIFYING_MANUAL' : 'PENDING',
-          alreadyProcessed: false,
-          tran_id: lookupTranId,
-          md5: lookupMd5,
-          case_id: snapshot.manualCaseId ?? null,
-          missingEnvVars: readiness.missingEnvVars,
-          message: readiness.message || `${snapshot.provider} is awaiting server configuration.`,
-          balance: currentBalance,
-          balanceUsd: currentBalance,
-          credit: currentCredit,
-          credits: currentCredit,
-          creditsAdded: 0,
-        };
-      }
+    const readiness = getGatewayReadiness();
+    if (
+      (snapshot.provider === 'bakong' && readiness.provider === 'bakong' && !readiness.configured) ||
+      (snapshot.provider === 'payway' && readiness.provider === 'payway' && !readiness.configured)
+    ) {
+      const snapshotUser = snapshotStore.users[snapshot.userId];
+      const remoteBal = await hydrateUserBalanceFromSupabase(snapshot.userId);
+      const currentCredit = remoteBal ? remoteBal.credit : (snapshotUser?.credit ?? 0);
+      const currentBalance = remoteBal ? remoteBal.balance : (snapshotUser?.balance ?? 0);
+      return {
+        ok: true,
+        status: 200,
+        code: 'GATEWAY_NOT_CONFIGURED',
+        diagnosticCode: 'GATEWAY_NOT_CONFIGURED',
+        paymentStatus: 'PENDING',
+        alreadyProcessed: false,
+        tran_id: lookupTranId,
+        md5: lookupMd5,
+        missingEnvVars: readiness.missingEnvVars,
+        message: readiness.message || `${snapshot.provider} is awaiting server configuration.`,
+        balance: currentBalance,
+        balanceUsd: currentBalance,
+        credit: currentCredit,
+        credits: currentCredit,
+        creditsAdded: 0,
+      };
+    }
 
-      const check =
-        snapshot.provider === 'payway'
-          ? await checkPayWayTransaction(lookupTranId)
-          : lookupMd5
-            ? await checkBakongTransactionByMd5(lookupMd5)
-            : null;
+    const check =
+      snapshot.provider === 'payway'
+        ? await checkPayWayTransaction(lookupTranId)
+        : lookupMd5
+          ? await checkBakongTransactionByMd5(lookupMd5)
+          : null;
 
-      if (check && check.verified) {
-        gatewayVerifiedStatus =
-          check.status === 'PAID' ? 'paid' : check.status === 'FAILED' ? 'failed' : 'pending';
-        if (check.amount !== null) gatewayPaidAmount = check.amount;
-        if (check.currency) gatewayPaidCurrency = check.currency;
-        if (check.gatewayRef) gatewayRef = check.gatewayRef;
-        if (check.recipientAccountId) gatewayRecipientId = check.recipientAccountId;
-        if (check.notFound) gatewayNotFound = true;
-        if (check.gatewayMessage) gatewayMessage = check.gatewayMessage;
-        if (check.errorCode !== undefined && check.errorCode !== null) gatewayErrorCode = check.errorCode;
-        rawGatewayPayload = check.raw;
-      } else if (check && !check.verified) {
-        gatewayVerifiedStatus = 'pending';
-        verificationError = check.error || 'Unable to verify payment with gateway right now.';
-      }
+    if (check && check.verified) {
+      gatewayVerifiedStatus =
+        check.status === 'PAID' ? 'paid' : check.status === 'FAILED' ? 'failed' : 'pending';
+      if (check.amount !== null) gatewayPaidAmount = check.amount;
+      if (check.currency) gatewayPaidCurrency = check.currency;
+      if (check.gatewayRef) gatewayRef = check.gatewayRef;
+      if (check.recipientAccountId) gatewayRecipientId = check.recipientAccountId;
+      if (check.notFound) gatewayNotFound = true;
+      if (check.gatewayMessage) gatewayMessage = check.gatewayMessage;
+      if (check.errorCode !== undefined && check.errorCode !== null) gatewayErrorCode = check.errorCode;
+      rawGatewayPayload = check.raw;
+    } else if (check && !check.verified) {
+      gatewayVerifiedStatus = 'pending';
+      verificationError = check.error || 'Unable to verify payment with gateway right now.';
     }
   }
 
@@ -2820,41 +2498,31 @@ export async function verifyAndSettlePayment(params: {
     const now = new Date().toISOString();
     const canonicalTranId = payment.tranId || payment.uniquePaymentId;
     const effectiveMd5 = payment.qrMd5 || explicitMd5 || null;
-    const cleanEventId = String(params.eventId || '').trim() || null;
-    const cleanReferenceCode =
-      String(params.referenceCode || gatewayRef || '').trim() || null;
-    const verifiedByLabel =
-      String(params.verifiedBy || 'WEBHOOK').trim().toUpperCase() || 'WEBHOOK';
+    const cleanEventId = typeof params.eventId === 'string' && params.eventId.trim() ? params.eventId.trim() : null;
+    const cleanRefCode =
+      typeof params.referenceCode === 'string' && params.referenceCode.trim()
+        ? params.referenceCode.trim()
+        : null;
+    const cleanVerifiedBy =
+      typeof params.verifiedBy === 'string' && params.verifiedBy.trim()
+        ? params.verifiedBy.trim()
+        : 'WEBHOOK';
     const providerKey = String(payment.provider || 'bakong').toLowerCase();
+    const eventLedgerKey = cleanEventId ? `${providerKey}:${cleanEventId}` : null;
 
-    if (!Array.isArray(store.processedEventIds)) store.processedEventIds = [];
-    if (!Array.isArray(store.manualCases)) store.manualCases = [];
-    if (!Array.isArray(store.adminActionLogs)) store.adminActionLogs = [];
-
-    // Event-id idempotency check
-    if (
-      cleanEventId &&
-      (payment.eventId === cleanEventId ||
-        store.processedEventIds.some(
-          (ev) => ev.eventId === cleanEventId && (!ev.provider || ev.provider === providerKey)
-        ))
-    ) {
-      const paidFlag = isPaymentSettledPaid(payment.status);
+    if (eventLedgerKey && store.processedEventIds?.[eventLedgerKey]) {
       return {
         ok: true,
         status: 200,
         code: 'DUPLICATE_BLOCKED',
-        diagnosticCode: paidFlag ? 'ALREADY_CREDITED' : payment.status === 'failed' ? 'FAILED' : 'PENDING',
-        paymentStatus: paidFlag ? 'PAID' : payment.status === 'failed' ? 'FAILED' : 'PENDING',
-        canonicalStatus: toCanonicalPaymentStatus(payment.status),
+        diagnosticCode: payment.status === 'failed' ? 'FAILED' : 'ALREADY_CREDITED',
+        paymentStatus: payment.status === 'failed' ? 'FAILED' : 'PAID',
+        canonicalStatus: payment.status === 'failed' ? 'FAILED' : 'CREDITED',
         verifiedBy: payment.verifiedBy ?? null,
         alreadyProcessed: true,
         tran_id: canonicalTranId,
         md5: effectiveMd5,
-        eventId: cleanEventId,
-        referenceCode: payment.referenceCode ?? null,
-        rejectedReason: payment.rejectedReason ?? null,
-        message: 'Duplicate webhook event ignored cleanly.',
+        message: 'Duplicate webhook event_id ignored safely.',
         payment,
         balance: user.balance,
         balanceUsd: user.balance,
@@ -2864,42 +2532,47 @@ export async function verifyAndSettlePayment(params: {
       };
     }
 
-    // Idempotency guard: already PAID / CREDITED or FAILED -> return 200 without double-crediting.
-    if (isPaymentSettledPaid(payment.status) || payment.status === 'failed') {
-      const paidFlag = isPaymentSettledPaid(payment.status);
+    // Idempotency guard: already PAID/CREDITED or FAILED -> return 200 without double-crediting.
+    if (payment.status === 'paid' || payment.status === 'credited' || payment.status === 'failed') {
+      const isAlreadyCredited = payment.status === 'paid' || payment.status === 'credited';
       let duplicateAlert: AdminAlertRecord | undefined;
-      if (params.logDuplicateAlert !== false) {
-        duplicateAlert = {
-          id: crypto.randomUUID(),
-          type: 'webhook_duplicate',
-          paymentId: canonicalTranId,
-          userId: payment.userId,
-          userName: user.accountName,
-          message: `Duplicate callback blocked for ${canonicalTranId} (already ${payment.status}).`,
-          isRead: false,
-          createdAt: now,
-        };
-        payment.webhookStatus = 'duplicate_blocked';
-        store.alerts.unshift(duplicateAlert);
-        if (store.alerts.length > 200) store.alerts.length = 200;
-        saveLedger(store);
-        await mirrorAlertToSupabase(duplicateAlert);
+      if (params.logDuplicateAlert === true) {
+        const alreadyHasDupAlert = store.alerts.some(
+          (a) => a.type === 'webhook_duplicate' && a.paymentId === canonicalTranId
+        );
+        if (!alreadyHasDupAlert) {
+          duplicateAlert = {
+            id: crypto.randomUUID(),
+            type: 'webhook_duplicate',
+            paymentId: canonicalTranId,
+            userId: payment.userId,
+            userName: user.accountName,
+            message: `Duplicate callback blocked for ${canonicalTranId} (already ${payment.status}).`,
+            isRead: true,
+            createdAt: now,
+          };
+          payment.webhookStatus = 'duplicate_blocked';
+          store.alerts.unshift(duplicateAlert);
+          if (store.alerts.length > 200) store.alerts.length = 200;
+          saveLedger(store);
+          await mirrorAlertToSupabase(duplicateAlert);
+        }
       }
 
       return {
         ok: true,
         status: 200,
         code: 'DUPLICATE_BLOCKED',
-        diagnosticCode: paidFlag ? 'ALREADY_CREDITED' : 'FAILED',
-        paymentStatus: paidFlag ? 'PAID' : 'FAILED',
-        canonicalStatus: paidFlag ? 'CREDITED' : 'FAILED',
+        diagnosticCode: isAlreadyCredited ? 'ALREADY_CREDITED' : 'FAILED',
+        paymentStatus: isAlreadyCredited ? 'PAID' : 'FAILED',
+        canonicalStatus: isAlreadyCredited ? 'CREDITED' : 'FAILED',
         verifiedBy: payment.verifiedBy ?? null,
+        rejectedReason: payment.rejectedReason ?? null,
+        case_id: payment.manualCaseId ?? null,
         alreadyProcessed: true,
         tran_id: canonicalTranId,
         md5: effectiveMd5,
-        case_id: payment.manualCaseId ?? null,
-        rejectedReason: payment.rejectedReason ?? null,
-        message: paidFlag
+        message: isAlreadyCredited
           ? 'Payment already verified and credited; no additional credits issued.'
           : 'Duplicate callback blocked; payment was already recorded as failed.',
         payment,
@@ -2912,36 +2585,37 @@ export async function verifyAndSettlePayment(params: {
       };
     }
 
-    // Cross-record idempotency by unique md5, gatewayRef, or provider+referenceCode
+    // Cross-record idempotency by unique md5 or gatewayRef (Bakong transaction hash)
     const localConflict = store.payments.some(
       (other) =>
-        isPaymentSettledPaid(other.status) &&
+        other.status === 'paid' &&
         (other.tranId || other.uniquePaymentId) !== canonicalTranId &&
         ((effectiveMd5 && other.qrMd5 === effectiveMd5) ||
-          (gatewayRef && other.gatewayRef && other.gatewayRef === gatewayRef) ||
-          (cleanReferenceCode &&
-            other.referenceCode &&
-            other.provider === payment.provider &&
-            other.referenceCode.trim().toLowerCase() === cleanReferenceCode.toLowerCase()))
+          (gatewayRef && other.gatewayRef && other.gatewayRef === gatewayRef))
     );
     if (gatewayVerifiedStatus === 'paid' && (localConflict || remoteConflict)) {
       let duplicateAlert: AdminAlertRecord | undefined;
-      if (params.logDuplicateAlert !== false) {
-        duplicateAlert = {
-          id: crypto.randomUUID(),
-          type: 'webhook_duplicate',
-          paymentId: canonicalTranId,
-          userId: payment.userId,
-          userName: user.accountName,
-          message: `Duplicate transaction (md5/hash) blocked for ${canonicalTranId}.`,
-          isRead: false,
-          createdAt: now,
-        };
-        payment.webhookStatus = 'duplicate_blocked';
-        store.alerts.unshift(duplicateAlert);
-        if (store.alerts.length > 200) store.alerts.length = 200;
-        saveLedger(store);
-        await mirrorAlertToSupabase(duplicateAlert);
+      if (params.logDuplicateAlert === true) {
+        const alreadyHasDupAlert = store.alerts.some(
+          (a) => a.type === 'webhook_duplicate' && a.paymentId === canonicalTranId
+        );
+        if (!alreadyHasDupAlert) {
+          duplicateAlert = {
+            id: crypto.randomUUID(),
+            type: 'webhook_duplicate',
+            paymentId: canonicalTranId,
+            userId: payment.userId,
+            userName: user.accountName,
+            message: `Duplicate transaction (md5/hash) blocked for ${canonicalTranId}.`,
+            isRead: true,
+            createdAt: now,
+          };
+          payment.webhookStatus = 'duplicate_blocked';
+          store.alerts.unshift(duplicateAlert);
+          if (store.alerts.length > 200) store.alerts.length = 200;
+          saveLedger(store);
+          await mirrorAlertToSupabase(duplicateAlert);
+        }
       }
 
       return {
@@ -2950,7 +2624,6 @@ export async function verifyAndSettlePayment(params: {
         code: 'DUPLICATE_BLOCKED',
         diagnosticCode: 'ALREADY_CREDITED',
         paymentStatus: 'PAID',
-        canonicalStatus: 'CREDITED',
         alreadyProcessed: true,
         tran_id: canonicalTranId,
         md5: effectiveMd5,
@@ -2965,39 +2638,10 @@ export async function verifyAndSettlePayment(params: {
       };
     }
 
-    // If payment is currently in manual verification and still awaiting bank/admin confirmation
-    if (
-      payment.status === 'verifying_manual' &&
-      (!gatewayVerifiedStatus || gatewayVerifiedStatus === 'pending')
-    ) {
-      const linkedCase = store.manualCases.find((c) => c.caseId === payment.manualCaseId || c.tranId === canonicalTranId);
-      return {
-        ok: true,
-        status: 200,
-        code: 'VERIFYING_MANUAL',
-        diagnosticCode: 'PENDING',
-        paymentStatus: 'PENDING',
-        canonicalStatus: 'VERIFYING_MANUAL',
-        alreadyProcessed: false,
-        tran_id: canonicalTranId,
-        md5: effectiveMd5,
-        case_id: linkedCase?.caseId ?? payment.manualCaseId ?? null,
-        has_receipt_image: Boolean(linkedCase?.hasReceiptImage),
-        guidance: 'Your receipt has been submitted and is waiting for admin approval or automatic bank settlement.',
-        message: 'Manual verification is currently under review.',
-        payment,
-        balance: user.balance,
-        balanceUsd: user.balance,
-        credit: user.credit,
-        credits: user.credit,
-        creditsAdded: 0,
-      };
-    }
-
-    // Check expiration if still awaiting payment (never expire if gateway/webhook already confirmed PAID)
+    // Check expiration if still awaiting payment
     if (
       (!gatewayVerifiedStatus || gatewayVerifiedStatus === 'pending') &&
-      !params.allowExpiredSettlement &&
+      payment.status !== 'verifying_manual' &&
       payment.expiresAt &&
       Date.now() > Date.parse(payment.expiresAt)
     ) {
@@ -3009,8 +2653,6 @@ export async function verifyAndSettlePayment(params: {
         paymentStatus: 'EXPIRED',
         canonicalStatus: 'EXPIRED',
         alreadyProcessed: false,
-        retryOrManual: true,
-        guidance: 'If you already transferred the payment before the QR expired, please submit your receipt for manual verification.',
         tran_id: canonicalTranId,
         md5: effectiveMd5,
         message: 'Payment QR code has expired.',
@@ -3023,8 +2665,35 @@ export async function verifyAndSettlePayment(params: {
       };
     }
 
-    // Still pending at gateway (or waiting for signed webhook)
+    // Still pending at gateway (or awaiting manual verification / signed webhook)
     if (!gatewayVerifiedStatus || gatewayVerifiedStatus === 'pending') {
+      if (payment.status === 'verifying_manual') {
+        const linkedCase = (store.manualCases ?? []).find(
+          (c) => (payment.manualCaseId && c.caseId === payment.manualCaseId) || c.tranId === canonicalTranId
+        );
+        return {
+          ok: true,
+          status: 200,
+          code: 'VERIFYING_MANUAL',
+          diagnosticCode: 'PENDING',
+          paymentStatus: 'PENDING',
+          canonicalStatus: 'VERIFYING_MANUAL',
+          case_id: payment.manualCaseId ?? linkedCase?.caseId ?? null,
+          has_receipt_image: Boolean(linkedCase?.hasReceiptImage),
+          referenceCode: payment.referenceCode ?? linkedCase?.referenceCode ?? null,
+          alreadyProcessed: false,
+          tran_id: canonicalTranId,
+          md5: effectiveMd5,
+          message: 'Your receipt is under manual verification by an administrator.',
+          guidance: 'Our team is verifying your transfer receipt and will credit your account shortly.',
+          payment,
+          balance: user.balance,
+          balanceUsd: user.balance,
+          credit: user.credit,
+          credits: user.credit,
+          creditsAdded: 0,
+        };
+      }
       const bakongCfg = getGatewayConfig();
       const usingGenericAbaHandle =
         payment.provider === 'bakong' &&
@@ -3049,9 +2718,9 @@ export async function verifyAndSettlePayment(params: {
         diagnosticCode: gatewayNotFound ? 'BAKONG_NOT_FOUND' : 'PENDING',
         paymentStatus: 'PENDING',
         canonicalStatus: 'PENDING',
-        alreadyProcessed: false,
         retryOrManual: true,
-        guidance: 'Bank confirmation has not arrived yet. You can wait a moment and click Check Again, or upload your payment receipt.',
+        guidance: 'Still awaiting confirmation from bank. Wait a few seconds and retry, or submit your receipt for manual verification.',
+        alreadyProcessed: false,
         tran_id: canonicalTranId,
         md5: effectiveMd5,
         message:
@@ -3089,9 +2758,7 @@ export async function verifyAndSettlePayment(params: {
           payment.status = 'failed';
           payment.webhookStatus = 'recipient_mismatch';
           payment.gatewayRef = gatewayRef ?? payment.gatewayRef ?? null;
-          payment.verifiedBy = verifiedByLabel;
           payment.webhookVerifiedAt = now;
-          payment.updatedAt = now;
           payment.webhookPayload = {
             ...(rawGatewayPayload ?? {}),
             rejectedReason: 'recipient_mismatch',
@@ -3116,8 +2783,6 @@ export async function verifyAndSettlePayment(params: {
             code: 'FAILED_RECORDED',
             diagnosticCode: 'RECIPIENT_MISMATCH',
             paymentStatus: 'FAILED',
-            canonicalStatus: 'FAILED',
-            verifiedBy: verifiedByLabel,
             alreadyProcessed: false,
             tran_id: canonicalTranId,
             md5: effectiveMd5,
@@ -3141,16 +2806,144 @@ export async function verifyAndSettlePayment(params: {
         paidCurrency: actualCurrency,
       });
 
+      const preservedCheckoutIntent =
+        payment.planId || payment.toolSlug
+          ? {
+              planId: payment.planId ?? null,
+              billingCycle: payment.billingCycle ?? null,
+              toolSlug: payment.toolSlug ?? null,
+            }
+          : extractCheckoutIntentFromPayload(payment.webhookPayload);
+      const hasCheckoutIntent = Boolean(preservedCheckoutIntent.planId || preservedCheckoutIntent.toolSlug);
+
       if (!amountCheck.ok) {
         const mismatchReason = amountCheck.reason;
+        const mismatchKind = amountCheck.mismatchKind;
+        payment.gatewayRef = gatewayRef ?? payment.gatewayRef ?? null;
+
+        if (mismatchKind === 'underpayment') {
+          payment.webhookStatus = 'partial_underpayment';
+          payment.webhookPayload = {
+            ...(payment.webhookPayload ?? {}),
+            ...(rawGatewayPayload ?? {}),
+            ...(hasCheckoutIntent ? { checkoutIntent: preservedCheckoutIntent } : {}),
+            mismatchKind: 'underpayment',
+            paidAmount: gatewayPaidAmount ?? null,
+            expectedAmount: payment.amountUsd,
+          };
+          const partialAlert: AdminAlertRecord = {
+            id: crypto.randomUUID(),
+            type: 'payment_failed',
+            paymentId: canonicalTranId,
+            userId: payment.userId,
+            userName: user.accountName,
+            message: `[UNDERPAYMENT] Payment ${canonicalTranId}: paid ${gatewayPaidAmount ?? 0} ${actualCurrency} < expected ${payment.amountUsd} ${expectedCurrency}. Order remains pending.`,
+            isRead: false,
+            createdAt: now,
+          };
+          store.alerts.unshift(partialAlert);
+          if (store.alerts.length > 200) store.alerts.length = 200;
+          saveLedger(store);
+          await mirrorPaymentToSupabase(payment);
+          await mirrorAlertToSupabase(partialAlert);
+          void pushSystemAndTelegramAlert({
+            category: 'payment',
+            severity: 'warning',
+            title: `Underpayment on ${canonicalTranId}`,
+            message: partialAlert.message,
+            userEmail: payment.userEmail || undefined,
+            userName: user.accountName,
+            source: 'Payment Settlement',
+            dedupeKey: `underpay:${canonicalTranId}`,
+            dedupeWindowMs: 30_000,
+          });
+          return {
+            ok: true,
+            status: 200,
+            code: 'PENDING',
+            diagnosticCode: 'PARTIAL_PAYMENT',
+            paymentStatus: 'PENDING',
+            alreadyProcessed: false,
+            tran_id: canonicalTranId,
+            md5: effectiveMd5,
+            mismatchReason: 'underpayment',
+            message: `Partial underpayment detected (${gatewayPaidAmount ?? 0} vs expected ${payment.amountUsd} ${expectedCurrency}). Order stays pending without unlock.`,
+            payment,
+            balance: user.balance,
+            balanceUsd: user.balance,
+            credit: user.credit,
+            credits: user.credit,
+            creditsAdded: 0,
+            alert: partialAlert,
+          };
+        }
+
+        if (mismatchKind === 'overpayment') {
+          payment.status = 'failed';
+          payment.webhookStatus = 'overpaid_review';
+          payment.webhookVerifiedAt = now;
+          payment.webhookPayload = {
+            ...(payment.webhookPayload ?? {}),
+            ...(rawGatewayPayload ?? {}),
+            ...(hasCheckoutIntent ? { checkoutIntent: preservedCheckoutIntent } : {}),
+            overpaidReview: true,
+            mismatchKind: 'overpayment',
+            paidAmount: gatewayPaidAmount ?? null,
+            expectedAmount: payment.amountUsd,
+          };
+          const overpayAlert: AdminAlertRecord = {
+            id: crypto.randomUUID(),
+            type: 'payment_failed',
+            paymentId: canonicalTranId,
+            userId: payment.userId,
+            userName: user.accountName,
+            message: `[OVERPAYMENT_REVIEW] Payment ${canonicalTranId}: paid ${gatewayPaidAmount ?? 0} ${actualCurrency} > expected ${payment.amountUsd} ${expectedCurrency}. Held for admin review.`,
+            isRead: false,
+            createdAt: now,
+          };
+          store.alerts.unshift(overpayAlert);
+          if (store.alerts.length > 200) store.alerts.length = 200;
+          saveLedger(store);
+          await mirrorPaymentToSupabase(payment);
+          await mirrorAlertToSupabase(overpayAlert);
+          void pushSystemAndTelegramAlert({
+            category: 'payment',
+            severity: 'warning',
+            title: `Overpayment Review Needed (${canonicalTranId})`,
+            message: overpayAlert.message,
+            userEmail: payment.userEmail || undefined,
+            userName: user.accountName,
+            source: 'Payment Settlement',
+            dedupeKey: `overpay:${canonicalTranId}`,
+            dedupeWindowMs: 30_000,
+          });
+          return {
+            ok: true,
+            status: 200,
+            code: 'FAILED_RECORDED',
+            diagnosticCode: 'OVERPAYMENT_REVIEW',
+            paymentStatus: 'FAILED',
+            alreadyProcessed: false,
+            tran_id: canonicalTranId,
+            md5: effectiveMd5,
+            mismatchReason: 'overpayment',
+            message: `Overpayment detected (${gatewayPaidAmount ?? 0} vs expected ${payment.amountUsd} ${expectedCurrency}). Flagged for admin review before crediting.`,
+            payment,
+            balance: user.balance,
+            balanceUsd: user.balance,
+            credit: user.credit,
+            credits: user.credit,
+            creditsAdded: 0,
+            alert: overpayAlert,
+          };
+        }
+
         payment.status = 'failed';
         payment.webhookStatus = mismatchReason;
-        payment.gatewayRef = gatewayRef ?? payment.gatewayRef ?? null;
-        payment.verifiedBy = verifiedByLabel;
         payment.webhookVerifiedAt = now;
-        payment.updatedAt = now;
         payment.webhookPayload = {
           ...(rawGatewayPayload ?? {}),
+          ...(hasCheckoutIntent ? { checkoutIntent: preservedCheckoutIntent } : {}),
           rejectedReason: mismatchReason,
         };
         const mismatchAlert: AdminAlertRecord = {
@@ -3173,8 +2966,6 @@ export async function verifyAndSettlePayment(params: {
           code: 'FAILED_RECORDED',
           diagnosticCode: mismatchReason === 'amount_mismatch' ? 'AMOUNT_MISMATCH' : 'CURRENCY_MISMATCH',
           paymentStatus: 'FAILED',
-          canonicalStatus: 'FAILED',
-          verifiedBy: verifiedByLabel,
           alreadyProcessed: false,
           tran_id: canonicalTranId,
           md5: effectiveMd5,
@@ -3191,16 +2982,22 @@ export async function verifyAndSettlePayment(params: {
       }
     }
 
+    const checkoutIntent =
+      payment.planId || payment.toolSlug
+        ? {
+            planId: payment.planId ?? null,
+            billingCycle: payment.billingCycle ?? null,
+            toolSlug: payment.toolSlug ?? null,
+          }
+        : extractCheckoutIntentFromPayload(payment.webhookPayload);
+    const hasIntent = Boolean(checkoutIntent.planId || checkoutIntent.toolSlug);
+
     payment.gatewayRef = gatewayRef ?? payment.gatewayRef ?? null;
-    payment.verifiedBy = verifiedByLabel;
-    if (cleanEventId) payment.eventId = cleanEventId;
-    if (cleanReferenceCode) payment.referenceCode = cleanReferenceCode;
-    payment.updatedAt = now;
     payment.webhookPayload = {
       status: gatewayVerifiedStatus,
       gateway_ref: payment.gatewayRef,
-      verified_by: verifiedByLabel,
       received_at: now,
+      ...(hasIntent ? { checkoutIntent } : {}),
       ...(rawGatewayPayload ? { gateway: rawGatewayPayload } : {}),
     };
     payment.webhookVerifiedAt = now;
@@ -3208,14 +3005,6 @@ export async function verifyAndSettlePayment(params: {
     if (gatewayVerifiedStatus === 'failed') {
       payment.status = 'failed';
       payment.webhookStatus = 'failed';
-      if (cleanEventId) {
-        store.processedEventIds.push({
-          provider: providerKey,
-          eventId: cleanEventId,
-          tranId: canonicalTranId,
-          createdAt: now,
-        });
-      }
       const failedAlert: AdminAlertRecord = {
         id: crypto.randomUUID(),
         type: 'payment_failed',
@@ -3237,8 +3026,6 @@ export async function verifyAndSettlePayment(params: {
         code: 'FAILED_RECORDED',
         diagnosticCode: 'FAILED',
         paymentStatus: 'FAILED',
-        canonicalStatus: 'FAILED',
-        verifiedBy: verifiedByLabel,
         alreadyProcessed: false,
         tran_id: canonicalTranId,
         md5: effectiveMd5,
@@ -3253,15 +3040,6 @@ export async function verifyAndSettlePayment(params: {
       };
     }
 
-    const billingCycleForUpgrade: '1m' | '1y' | null =
-      payment.billingCycle === '1m' || payment.billingCycle === '1y'
-        ? payment.billingCycle
-        : payment.webhookPayload &&
-            typeof payment.webhookPayload === 'object' &&
-            (payment.webhookPayload.planBillingCycle === '1m' || payment.webhookPayload.planBillingCycle === '1y')
-          ? (payment.webhookPayload.planBillingCycle as '1m' | '1y')
-          : null;
-
     // Verified PAID: try DB-side atomic RPC first (true multi-instance locking on Vercel),
     // then fall back to local locked settlement + mirrored Supabase updates.
     const rate = getCreditPerUsd();
@@ -3274,33 +3052,11 @@ export async function verifyAndSettlePayment(params: {
         gatewayRef: payment.gatewayRef,
         webhookPayload: payment.webhookPayload,
         rate,
-        verifiedBy: verifiedByLabel,
-        eventId: cleanEventId,
-        referenceCode: cleanReferenceCode,
       });
       if (rpc.handled && rpc.ok) {
         const isDup = rpc.code === 'DUPLICATE_BLOCKED' || Boolean(rpc.alreadyProcessed);
         payment.status = rpc.paymentStatus === 'FAILED' ? 'failed' : 'paid';
         payment.webhookStatus = isDup ? 'duplicate_blocked' : 'verified_paid';
-        payment.verifiedBy = rpc.verifiedBy ?? verifiedByLabel;
-        if (cleanEventId) {
-          store.processedEventIds.push({
-            provider: providerKey,
-            eventId: cleanEventId,
-            tranId: canonicalTranId,
-            createdAt: now,
-          });
-        }
-        if (!isDup) {
-          for (const mc of store.manualCases ?? []) {
-            if (mc.tranId === canonicalTranId && mc.status === 'open') {
-              mc.status = 'approved';
-              mc.reviewedBy = verifiedByLabel;
-              mc.reviewedAt = now;
-              mc.updatedAt = now;
-            }
-          }
-        }
         if (typeof rpc.credit === 'number' && typeof rpc.balance === 'number') {
           user.credit = rpc.credit;
           user.balance = rpc.balance;
@@ -3313,58 +3069,78 @@ export async function verifyAndSettlePayment(params: {
         }
         user.updatedAt = now;
 
+        let unlockInfo: {
+          unlockedPlan?: 'free' | 'pro';
+          proExpiresAt?: string | null;
+          unlockedToolSlug?: string | null;
+        } = {};
         if (!isDup) {
-          const expiryDays = getCreditExpiryDays();
-          const overrideDays =
-            billingCycleForUpgrade === '1y' && expiryDays > 0 ? Math.max(expiryDays, 365) : expiryDays;
-          user.creditExpiresAt = computeGrantedCreditExpiryIso(
-            user.creditExpiresAt,
-            false,
-            Date.now(),
-            overrideDays
-          );
-        }
-        if (!isDup && billingCycleForUpgrade) {
-          user.plan = 'pro';
-          user.proExpiresAt = addSubscriptionDurationIso(billingCycleForUpgrade, user.proExpiresAt ?? null);
-          await activateProSubscriptionOnSupabase(payment.userId, billingCycleForUpgrade);
+          unlockInfo = await applyCheckoutEntitlementUnlock({
+            user,
+            payment,
+            intent: checkoutIntent,
+          });
+          for (const existingAlert of store.alerts) {
+            if (existingAlert.paymentId === canonicalTranId) {
+              existingAlert.isRead = true;
+            }
+          }
+          if (!params.suppressUserNotification) {
+            const addedCr = rpc.creditsAdded ?? payment.credits;
+            const amountText =
+              payment.currency === 'KHR'
+                ? `${payment.amountUsd.toLocaleString()} KHR`
+                : `$${payment.amountUsd.toFixed(2)}`;
+            store.userNotifications = store.userNotifications ?? [];
+            const alreadyNotified = store.userNotifications.some(
+              (n) => n.tranId === canonicalTranId && n.status === 'success'
+            );
+            if (!alreadyNotified) {
+              store.userNotifications.unshift({
+                id: crypto.randomUUID(),
+                userId: payment.userId,
+                userEmail: (payment.userEmail || user.email || '').trim().toLowerCase(),
+                userName: user.accountName || payment.userName || 'Student',
+                tranId: canonicalTranId,
+                status: 'success',
+                amountUsd: payment.currency === 'KHR' ? Math.round((payment.amountUsd / 4000) * 100) / 100 : payment.amountUsd,
+                currency: payment.currency || 'USD',
+                credits: addedCr,
+                title: 'ការទូទាត់ត្រូវបានបញ្ជាក់ជោគជ័យ (Payment Confirmed)',
+                message: `ការទូទាត់ចំនួន ${amountText} សម្រាប់លេខបញ្ជាទិញ ${canonicalTranId} បានជោគជ័យ (+${addedCr} Credit)។`,
+                verifiedBy: cleanVerifiedBy,
+                senderEmail: null,
+                isRead: false,
+                createdAt: now,
+              });
+              if (store.userNotifications.length > 300) store.userNotifications.length = 300;
+            }
+          }
         }
 
         let duplicateAlert: AdminAlertRecord | undefined;
-        if (isDup && rpc.needsDuplicateAlert && params.logDuplicateAlert !== false) {
-          duplicateAlert = {
-            id: crypto.randomUUID(),
-            type: 'webhook_duplicate',
-            paymentId: canonicalTranId,
-            userId: payment.userId,
-            userName: user.accountName,
-            message: `Duplicate callback blocked for ${canonicalTranId} (23505/ALREADY_PAID).`,
-            isRead: false,
-            createdAt: now,
-          };
-          store.alerts.unshift(duplicateAlert);
-          if (store.alerts.length > 200) store.alerts.length = 200;
-          await mirrorAlertToSupabase(duplicateAlert);
+        if (isDup && rpc.needsDuplicateAlert && params.logDuplicateAlert === true) {
+          const alreadyHasDup = store.alerts.some(
+            (a) => a.type === 'webhook_duplicate' && a.paymentId === canonicalTranId
+          );
+          if (!alreadyHasDup) {
+            duplicateAlert = {
+              id: crypto.randomUUID(),
+              type: 'webhook_duplicate',
+              paymentId: canonicalTranId,
+              userId: payment.userId,
+              userName: user.accountName,
+              message: `Duplicate callback blocked for ${canonicalTranId} (23505/ALREADY_PAID).`,
+              isRead: true,
+              createdAt: now,
+            };
+            store.alerts.unshift(duplicateAlert);
+            if (store.alerts.length > 200) store.alerts.length = 200;
+            await mirrorAlertToSupabase(duplicateAlert);
+          }
         }
 
         saveLedger(store);
-
-        if (!isDup) {
-          publishPaymentEvent({
-            type: 'payment_approved',
-            userId: payment.userId,
-            tranId: canonicalTranId,
-            caseId: payment.manualCaseId ?? null,
-            amountUsd: payment.amountUsd,
-            currency: payment.currency === 'KHR' ? 'KHR' : 'USD',
-            credits: payment.credits,
-            creditsAdded: rpc.creditsAdded ?? payment.credits,
-            newBalance: user.balance,
-            newCredit: user.credit,
-            verifiedBy: payment.verifiedBy ?? verifiedByLabel,
-            updatedAt: now,
-          });
-        }
 
         return {
           ok: true,
@@ -3372,13 +3148,9 @@ export async function verifyAndSettlePayment(params: {
           code: isDup ? 'DUPLICATE_BLOCKED' : 'CREDITED',
           diagnosticCode: isDup ? 'ALREADY_CREDITED' : 'PAID',
           paymentStatus: 'PAID',
-          canonicalStatus: 'CREDITED',
-          verifiedBy: payment.verifiedBy ?? verifiedByLabel,
           alreadyProcessed: isDup,
           tran_id: canonicalTranId,
           md5: effectiveMd5,
-          eventId: cleanEventId,
-          referenceCode: payment.referenceCode ?? null,
           message: isDup
             ? 'Payment already verified and credited; no additional credits issued.'
             : `Payment verified and +${rpc.creditsAdded ?? payment.credits} Credit added.`,
@@ -3388,64 +3160,50 @@ export async function verifyAndSettlePayment(params: {
           credit: user.credit,
           credits: user.credit,
           creditsAdded: isDup ? 0 : (rpc.creditsAdded ?? payment.credits),
+          ...unlockInfo,
           ...(duplicateAlert ? { alert: duplicateAlert } : {}),
         };
       }
     }
 
     payment.status = 'paid';
-    payment.webhookStatus = 'verified_paid';
-    payment.verifiedBy = verifiedByLabel;
+    payment.verifiedBy = cleanVerifiedBy;
+    if (cleanEventId) payment.eventId = cleanEventId;
+    if (cleanRefCode || gatewayRef) {
+      payment.referenceCode = cleanRefCode || gatewayRef || payment.referenceCode || null;
+    }
     payment.updatedAt = now;
-    if (cleanEventId) {
-      store.processedEventIds.push({
+    payment.webhookStatus = 'verified_paid';
+    user.credit += payment.credits;
+    user.balance = creditsToUsd(user.credit, rate);
+    user.updatedAt = now;
+
+    if (eventLedgerKey) {
+      store.processedEventIds = store.processedEventIds || {};
+      store.processedEventIds[eventLedgerKey] = {
+        tranId: canonicalTranId,
         provider: providerKey,
-        eventId: cleanEventId,
-        tranId: canonicalTranId,
         createdAt: now,
-      });
-    }
-    for (const mc of store.manualCases ?? []) {
-      if (mc.tranId === canonicalTranId && mc.status === 'open') {
-        mc.status = 'approved';
-        mc.reviewedBy = verifiedByLabel;
-        mc.reviewedAt = now;
-        mc.updatedAt = now;
-      }
-    }
-    if (verifiedByLabel === 'CRON_RECONCILE') {
-      store.adminActionLogs.unshift({
-        id: crypto.randomUUID(),
-        action: 'auto_reconcile',
-        caseId: payment.manualCaseId || canonicalTranId,
-        tranId: canonicalTranId,
-        actor: 'CRON_RECONCILE',
-        channel: 'cron_reconcile',
-        reason: null,
-        creditsAdded: payment.credits,
-        createdAt: now,
-      });
+      };
     }
 
-    const effBeforeTopup = resolveEffectiveCreditState(user);
-    const hadActiveCredit = effBeforeTopup.credit > 0 && !effBeforeTopup.creditsExpired;
-    user.credit = (effBeforeTopup.creditsExpired ? 0 : Math.max(0, Number(user.credit) || 0)) + payment.credits;
-    const paidUsd = toNormalizedUsd(payment.amountUsd, payment.currency);
-    const baseUsd = effBeforeTopup.creditsExpired ? 0 : Math.max(0, Number(user.balance) || 0);
-    user.balance = Math.round((baseUsd + paidUsd) * 100) / 100;
-    const expiryDays = getCreditExpiryDays();
-    const overrideDays = billingCycleForUpgrade === '1y' && expiryDays > 0 ? Math.max(expiryDays, 365) : expiryDays;
-    user.creditExpiresAt = computeGrantedCreditExpiryIso(
-      user.creditExpiresAt,
-      hadActiveCredit,
-      Date.now(),
-      overrideDays
-    );
-    if (billingCycleForUpgrade) {
-      user.plan = 'pro';
-      user.proExpiresAt = addSubscriptionDurationIso(billingCycleForUpgrade, user.proExpiresAt ?? null);
+    // Auto-approve any open manual verification cases for this payment
+    if (Array.isArray(store.manualCases)) {
+      for (const mc of store.manualCases) {
+        if (mc.tranId === canonicalTranId && mc.status === 'open') {
+          mc.status = 'approved';
+          mc.reviewedBy = cleanVerifiedBy;
+          mc.reviewedAt = now;
+          mc.updatedAt = now;
+        }
+      }
     }
-    user.updatedAt = now;
+
+    const unlockInfo = await applyCheckoutEntitlementUnlock({
+      user,
+      payment,
+      intent: checkoutIntent,
+    });
 
     const amountLabel =
       payment.currency === 'KHR'
@@ -3463,44 +3221,66 @@ export async function verifyAndSettlePayment(params: {
     };
     store.transactions.unshift(tx);
 
-    const successAlert: AdminAlertRecord = {
-      id: crypto.randomUUID(),
-      type: 'payment_success',
-      paymentId: canonicalTranId,
-      userId: user.userId,
-      userName: user.accountName,
-      message: `${user.accountName} paid ${amountLabel} (+${payment.credits} Credit) via ${payment.method}.`,
-      isRead: false,
-      createdAt: now,
-    };
-    store.alerts.unshift(successAlert);
-    if (store.alerts.length > 200) store.alerts.length = 200;
+    for (const existingAlert of store.alerts) {
+      if (existingAlert.paymentId === canonicalTranId) {
+        existingAlert.isRead = true;
+      }
+    }
+    const isAdminInitiatedConfirm =
+      cleanVerifiedBy === 'ADMIN_MANUAL_CONFIRM' || cleanVerifiedBy === 'ADMIN_MANUAL_APPROVE';
+    const hasExistingSuccessAlert = store.alerts.some(
+      (a) => a.type === 'payment_success' && a.paymentId === canonicalTranId
+    );
+    let successAlert: AdminAlertRecord | undefined;
+    if (!hasExistingSuccessAlert) {
+      successAlert = {
+        id: crypto.randomUUID(),
+        type: 'payment_success',
+        paymentId: canonicalTranId,
+        userId: user.userId,
+        userName: user.accountName,
+        message: `${user.accountName} paid ${amountLabel} (+${payment.credits} Credit) via ${payment.method}.`,
+        isRead: isAdminInitiatedConfirm,
+        createdAt: now,
+      };
+      store.alerts.unshift(successAlert);
+      if (store.alerts.length > 200) store.alerts.length = 200;
+    }
+
+    if (!params.suppressUserNotification) {
+      store.userNotifications = store.userNotifications ?? [];
+      const alreadyNotified = store.userNotifications.some(
+        (n) => n.tranId === canonicalTranId && n.status === 'success'
+      );
+      if (!alreadyNotified) {
+        store.userNotifications.unshift({
+          id: crypto.randomUUID(),
+          userId: payment.userId,
+          userEmail: (payment.userEmail || user.email || '').trim().toLowerCase(),
+          userName: user.accountName || payment.userName || 'Student',
+          tranId: canonicalTranId,
+          status: 'success',
+          amountUsd: tx.amountUsd,
+          currency: payment.currency || 'USD',
+          credits: payment.credits,
+          title: 'ការទូទាត់ត្រូវបានបញ្ជាក់ជោគជ័យ (Payment Confirmed)',
+          message: `ការទូទាត់ចំនួន ${amountLabel} សម្រាប់លេខបញ្ជាទិញ ${canonicalTranId} បានជោគជ័យ (+${payment.credits} Credit)។`,
+          verifiedBy: cleanVerifiedBy,
+          senderEmail: null,
+          isRead: false,
+          createdAt: now,
+        });
+        if (store.userNotifications.length > 300) store.userNotifications.length = 300;
+      }
+    }
 
     saveLedger(store);
     await Promise.all([
       mirrorProfileToSupabase(user),
       mirrorTransactionToSupabase(tx),
       mirrorPaymentToSupabase(payment),
-      mirrorAlertToSupabase(successAlert),
-      ...(billingCycleForUpgrade
-        ? [activateProSubscriptionOnSupabase(user.userId, billingCycleForUpgrade)]
-        : []),
+      ...(successAlert ? [mirrorAlertToSupabase(successAlert)] : []),
     ]);
-
-    publishPaymentEvent({
-      type: 'payment_approved',
-      userId: user.userId,
-      tranId: canonicalTranId,
-      caseId: payment.manualCaseId ?? null,
-      amountUsd: payment.amountUsd,
-      currency: payment.currency === 'KHR' ? 'KHR' : 'USD',
-      credits: payment.credits,
-      creditsAdded: payment.credits,
-      newBalance: user.balance,
-      newCredit: user.credit,
-      verifiedBy: payment.verifiedBy ?? verifiedByLabel,
-      updatedAt: now,
-    });
 
     return {
       ok: true,
@@ -3509,12 +3289,11 @@ export async function verifyAndSettlePayment(params: {
       diagnosticCode: 'PAID',
       paymentStatus: 'PAID',
       canonicalStatus: 'CREDITED',
-      verifiedBy: payment.verifiedBy ?? verifiedByLabel,
+      verifiedBy: cleanVerifiedBy,
+      referenceCode: payment.referenceCode ?? null,
       alreadyProcessed: false,
       tran_id: canonicalTranId,
       md5: effectiveMd5,
-      eventId: cleanEventId,
-      referenceCode: payment.referenceCode ?? null,
       message: `Payment verified and +${payment.credits} Credit added.`,
       payment,
       balance: user.balance,
@@ -3522,41 +3301,118 @@ export async function verifyAndSettlePayment(params: {
       credit: user.credit,
       credits: user.credit,
       creditsAdded: payment.credits,
-      alert: successAlert,
+      ...unlockInfo,
+      ...(successAlert ? { alert: successAlert } : {}),
     };
   });
 }
 
-export async function creditOnce(params: {
-  tranId: string;
-  md5?: string;
-  status?: 'paid' | 'failed';
-  paidAmount?: number;
-  paidCurrency?: string;
-  gatewayRef?: string;
-  referenceCode?: string;
-  eventId?: string;
-  verifiedBy?: string;
-  webhookPayload?: Record<string, unknown>;
-  trustedRecipientAccountId?: string | null;
-  logDuplicateAlert?: boolean;
-}): Promise<WebhookProcessResult> {
-  return verifyAndSettlePayment({
-    tranId: params.tranId,
-    md5: params.md5,
-    trustedWebhookStatus: params.status ?? 'paid',
-    trustedWebhookAmount: params.paidAmount,
-    trustedWebhookCurrency: params.paidCurrency,
-    trustedRecipientAccountId: params.trustedRecipientAccountId,
-    gatewayRef: params.gatewayRef,
-    eventId: params.eventId,
-    referenceCode: params.referenceCode,
-    verifiedBy: params.verifiedBy || 'WEBHOOK',
-    webhookPayload: params.webhookPayload,
-    allowGatewayQuery: false,
-    allowExpiredSettlement: true,
-    logDuplicateAlert: params.logDuplicateAlert ?? true,
+async function applyCheckoutEntitlementUnlock(params: {
+  user: WalletUserRecord;
+  payment: PaymentRecord;
+  intent: {
+    planId: 'pro' | null;
+    billingCycle: BillingCycle | null;
+    toolSlug: string | null;
+  };
+}): Promise<{
+  unlockedPlan?: 'free' | 'pro';
+  proExpiresAt?: string | null;
+  unlockedToolSlug?: string | null;
+}> {
+  const { user, payment, intent } = params;
+  let unlockedPlan: 'free' | 'pro' | undefined;
+  let proExpiresAt: string | null | undefined;
+  let unlockedToolSlug: string | null | undefined;
+
+  if (intent.planId === 'pro') {
+    const cycle: BillingCycle = intent.billingCycle === '1y' ? '1y' : '1m';
+    const nextExpiry = computeProExpiryIso(cycle, new Date(), user.proExpiresAt);
+    user.plan = 'pro';
+    user.proExpiresAt = nextExpiry;
+    unlockedPlan = 'pro';
+    proExpiresAt = nextExpiry;
+  }
+
+  if (intent.toolSlug) {
+    const nextSet = new Set(user.unlockedTools ?? []);
+    nextSet.add(intent.toolSlug);
+    user.unlockedTools = Array.from(nextSet);
+    unlockedToolSlug = intent.toolSlug;
+  }
+
+  const supa = getSupabaseServiceEnv();
+  if (supa) {
+    try {
+      if (intent.planId === 'pro' && proExpiresAt) {
+        await fetch(`${supa.url}/rest/v1/profiles?id=eq.${encodeURIComponent(user.userId)}`, {
+          method: 'PATCH',
+          headers: {
+            apikey: supa.serviceKey,
+            Authorization: `Bearer ${supa.serviceKey}`,
+            'Content-Type': 'application/json',
+            Prefer: 'return=minimal',
+          },
+          body: JSON.stringify({
+            plan: 'pro',
+            pro_expires_at: proExpiresAt,
+          }),
+          signal: AbortSignal.timeout(3500),
+        });
+      }
+
+      if (intent.planId === 'pro' || intent.toolSlug) {
+        const cycle: BillingCycle | null =
+          intent.planId === 'pro' ? (intent.billingCycle === '1y' ? '1y' : '1m') : null;
+        await fetch(`${supa.url}/rest/v1/purchases`, {
+          method: 'POST',
+          headers: {
+            apikey: supa.serviceKey,
+            Authorization: `Bearer ${supa.serviceKey}`,
+            'Content-Type': 'application/json',
+            Prefer: 'return=minimal',
+          },
+          body: JSON.stringify({
+            user_id: user.userId,
+            item_type: intent.planId === 'pro' ? 'plan' : 'tool',
+            item_id: intent.planId === 'pro' ? 'pro' : intent.toolSlug,
+            amount: payment.amountUsd,
+            currency: payment.currency || 'USD',
+            payment_method: payment.method === 'Visa' ? 'card' : 'qr',
+            status: 'completed',
+            billing_cycle: cycle,
+            plan_months: cycle ? (cycle === '1y' ? 12 : 1) : null,
+            expires_at: proExpiresAt ?? null,
+          }),
+          signal: AbortSignal.timeout(3500),
+        });
+      }
+    } catch {
+      // Non-blocking Supabase profile/purchase mirror
+    }
+  }
+
+  void pushSystemAndTelegramAlert({
+    category: 'payment',
+    severity: 'info',
+    title:
+      intent.planId === 'pro'
+        ? `Pro Plan Activated (${payment.amountUsd} ${payment.currency || 'USD'})`
+        : intent.toolSlug
+          ? `Tool Unlocked (${intent.toolSlug})`
+          : `Payment Verified (${payment.amountUsd} ${payment.currency || 'USD'})`,
+    message: `${user.accountName} (${payment.tranId || payment.uniquePaymentId}) paid $${payment.amountUsd.toFixed(2)} via ${payment.method}.`,
+    userEmail: payment.userEmail || user.email || undefined,
+    userName: user.accountName,
+    source: 'Auto Payment Verification',
+    dedupeKey: `paid:${payment.tranId || payment.uniquePaymentId}`,
+    dedupeWindowMs: 60_000,
   });
+
+  return {
+    ...(unlockedPlan ? { unlockedPlan, proExpiresAt: proExpiresAt ?? null } : {}),
+    ...(unlockedToolSlug ? { unlockedToolSlug } : {}),
+  };
 }
 
 export async function processVerifiedPaymentWebhook(payload: {
@@ -3566,16 +3422,13 @@ export async function processVerifiedPaymentWebhook(payload: {
   uniquePaymentId?: string;
   status?: string;
   amount_usd?: number;
-  paidAmountUsd?: number;
   amount?: number;
+  paidAmountUsd?: number;
   currency?: string;
   paidCurrency?: string;
   gateway_ref?: string;
-  gatewayRef?: string;
-  event_id?: string;
-  eventId?: string;
-  reference_code?: string;
   referenceCode?: string;
+  eventId?: string;
   verifiedBy?: string;
   trustedSignature?: boolean;
 }): Promise<WebhookProcessResult> {
@@ -3599,12 +3452,44 @@ export async function processVerifiedPaymentWebhook(payload: {
     trustedWebhookStatus: normalizedStatus,
     trustedWebhookAmount: rawAmount !== undefined ? Number(rawAmount) : undefined,
     trustedWebhookCurrency: payload.paidCurrency ?? payload.currency,
-    gatewayRef: payload.gatewayRef ?? payload.gateway_ref,
-    eventId: payload.eventId ?? payload.event_id,
-    referenceCode: payload.referenceCode ?? payload.reference_code,
+    gatewayRef: payload.gateway_ref ?? payload.referenceCode,
+    referenceCode: payload.referenceCode,
+    eventId: payload.eventId,
     verifiedBy: payload.verifiedBy ?? 'WEBHOOK',
     allowGatewayQuery: false,
-    allowExpiredSettlement: true,
+    logDuplicateAlert: true,
+  });
+}
+
+export async function creditOnce(params: {
+  tranId: string;
+  md5?: string;
+  paidAmount?: number;
+  paidCurrency?: string;
+  gatewayRef?: string | null;
+  referenceCode?: string | null;
+  eventId?: string | null;
+  verifiedBy?: string | null;
+  verifiedStatus?: 'PAID' | 'FAILED';
+  webhookPayload?: Record<string, unknown>;
+  trustedRecipientAccountId?: string | null;
+  allowGatewayQuery?: boolean;
+  logDuplicateAlert?: boolean;
+}): Promise<WebhookProcessResult> {
+  return verifyAndSettlePayment({
+    tranId: params.tranId,
+    md5: params.md5,
+    trustedWebhookStatus: params.verifiedStatus === 'FAILED' ? 'failed' : 'paid',
+    trustedWebhookAmount: params.paidAmount,
+    trustedWebhookCurrency: params.paidCurrency,
+    trustedRecipientAccountId: params.trustedRecipientAccountId ?? null,
+    gatewayRef: params.gatewayRef ?? params.referenceCode ?? undefined,
+    referenceCode: params.referenceCode ?? params.gatewayRef ?? undefined,
+    eventId: params.eventId ?? undefined,
+    verifiedBy: params.verifiedBy ?? 'WEBHOOK',
+    webhookPayload: params.webhookPayload,
+    allowGatewayQuery: params.allowGatewayQuery ?? false,
+    logDuplicateAlert: params.logDuplicateAlert,
   });
 }
 
@@ -3620,7 +3505,7 @@ export async function getPaymentStatusForOwner(params: {
     (cleanTranId ? findPaymentById(store, cleanTranId) : undefined) ||
     (cleanMd5 ? findPaymentByMd5(store, cleanMd5) : undefined);
 
-  if (!payment || payment.status === 'pending' || payment.status === 'verifying_manual') {
+  if (!payment || payment.status === 'pending') {
     const hydrated = await hydratePaymentFromSupabase({ tranId: cleanTranId, md5: cleanMd5 });
     if (hydrated) {
       payment = hydrated;
@@ -3668,1006 +3553,6 @@ export async function getPaymentStatusForOwner(params: {
     }
   }
   return result;
-}
-
-export async function verifyPaymentActiveForOwner(params: {
-  userId: string;
-  tranId?: string;
-  md5?: string;
-  providerChecker?: PaymentProviderChecker;
-}): Promise<WebhookProcessResult> {
-  const cleanTranId = String(params.tranId || '').trim();
-  const cleanMd5 = String(params.md5 || '').trim();
-  let store = loadLedger();
-  let payment =
-    (cleanTranId ? findPaymentById(store, cleanTranId) : undefined) ||
-    (cleanMd5 ? findPaymentByMd5(store, cleanMd5) : undefined);
-
-  if (!payment) {
-    const hydrated = await hydratePaymentFromSupabase({ tranId: cleanTranId, md5: cleanMd5 });
-    if (hydrated) payment = hydrated;
-    store = loadLedger();
-  }
-  if (!payment) {
-    return {
-      ok: false,
-      status: 404,
-      code: 'PAYMENT_NOT_FOUND',
-      diagnosticCode: 'NOT_FOUND',
-      message: 'Payment record not found.',
-    };
-  }
-  if (payment.userId !== params.userId) {
-    return {
-      ok: false,
-      status: 403,
-      code: 'FORBIDDEN',
-      message: 'You can only verify your own payment.',
-    };
-  }
-
-  const res = await verifyAndSettlePayment({
-    tranId: payment.tranId || payment.uniquePaymentId,
-    md5: cleanMd5 || payment.qrMd5 || undefined,
-    allowGatewayQuery: true,
-    logDuplicateAlert: false,
-    verifiedBy: 'ACTIVE_VERIFY',
-    allowExpiredSettlement: Boolean(params.providerChecker),
-    providerChecker: params.providerChecker,
-  });
-
-  if (
-    res.ok &&
-    (res.canonicalStatus === 'PENDING' || res.canonicalStatus === 'EXPIRED' || !res.canonicalStatus)
-  ) {
-    return {
-      ...res,
-      canonicalStatus: res.canonicalStatus || 'PENDING',
-      retryOrManual: true,
-      guidance:
-        res.guidance ||
-        'Payment is still awaiting bank confirmation. Wait a few seconds and click Check Again, or upload your receipt below.',
-    };
-  }
-  return res;
-}
-
-const MAX_MANUAL_RECEIPT_BYTES = 5 * 1024 * 1024;
-const ALLOWED_RECEIPT_MIMES = new Set([
-  'image/jpeg',
-  'image/png',
-  'image/webp',
-  'application/pdf',
-]);
-
-function isPrivateOrLocalHostname(hostname: string): boolean {
-  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
-  if (!host) return true;
-  if (
-    host === 'localhost' ||
-    host === '127.0.0.1' ||
-    host === '0.0.0.0' ||
-    host === '::1' ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal') ||
-    host.endsWith('.localhost')
-  ) {
-    return true;
-  }
-  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (ipv4Match) {
-    const a = Number(ipv4Match[1]);
-    const b = Number(ipv4Match[2]);
-    if (a === 10 || a === 127 || a === 0) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-  }
-  return false;
-}
-
-function sanitizeReceiptFileName(rawName: string | null | undefined, mime: string): string {
-  const fallbackExt =
-    mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
-  const base = path.basename(String(rawName || '').trim())
-    .replace(/\.\.+/g, '')
-    .replace(/[^a-zA-Z0-9._-]/g, '_')
-    .slice(0, 80);
-  if (!base || base === '.' || base === '..') {
-    return `receipt.${fallbackExt}`;
-  }
-  return base;
-}
-
-function verifyImageMagicBytes(buf: Buffer, mime: string): boolean {
-  if (buf.length < 12) return false;
-  const headText = buf.subarray(0, Math.min(buf.length, 256)).toString('utf8').toLowerCase();
-  if (headText.includes('<svg') || headText.includes('<html') || headText.includes('<script')) {
-    return false;
-  }
-  if (mime === 'image/png') {
-    return (
-      buf[0] === 0x89 &&
-      buf[1] === 0x50 &&
-      buf[2] === 0x4e &&
-      buf[3] === 0x47 &&
-      buf[4] === 0x0d &&
-      buf[5] === 0x0a &&
-      buf[6] === 0x1a &&
-      buf[7] === 0x0a
-    );
-  }
-  if (mime === 'image/jpeg' || mime === 'image/jpg') {
-    return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
-  }
-  if (mime === 'image/webp') {
-    return (
-      buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
-      buf.subarray(8, 12).toString('ascii') === 'WEBP'
-    );
-  }
-  return false;
-}
-
-export interface ValidatedManualReceipt {
-  ok: true;
-  referenceCode: string | null;
-  receiptUrl: string | null;
-  receiptImage: {
-    buffer: Buffer;
-    mime: string;
-    fileName: string;
-    size: number;
-    dataUrl: string;
-  } | null;
-  notes: string | null;
-}
-
-export function validateManualReceiptInput(input: {
-  referenceCode?: string | null;
-  receiptUrl?: string | null;
-  receiptImageData?: string | null;
-  receiptFileName?: string | null;
-  receiptMimeType?: string | null;
-  receiptSizeBytes?: number | null;
-  notes?: string | null;
-}): ValidatedManualReceipt | { ok: false; status: number; code: string; error: string } {
-  const referenceCode = typeof input.referenceCode === 'string' ? input.referenceCode.trim() : '';
-  const receiptUrl = typeof input.receiptUrl === 'string' ? input.receiptUrl.trim() : '';
-  const receiptImageData =
-    typeof input.receiptImageData === 'string' ? input.receiptImageData.trim() : '';
-  const receiptMimeType =
-    typeof input.receiptMimeType === 'string' ? input.receiptMimeType.trim().toLowerCase() : '';
-  const receiptSizeBytes =
-    typeof input.receiptSizeBytes === 'number' && Number.isFinite(input.receiptSizeBytes)
-      ? input.receiptSizeBytes
-      : null;
-  const notes = typeof input.notes === 'string' ? input.notes.trim().slice(0, 500) : '';
-
-  if (!referenceCode && !receiptUrl && !receiptImageData) {
-    return {
-      ok: false,
-      status: 400,
-      code: 'INVALID_RECEIPT',
-      error: 'Provide a receipt image, bank reference code, or receipt URL.',
-    };
-  }
-
-  if (referenceCode && (referenceCode.length < 2 || referenceCode.length > 120 || /[<>]/.test(referenceCode))) {
-    return {
-      ok: false,
-      status: 400,
-      code: 'INVALID_REFERENCE_CODE',
-      error: 'Bank reference code format is invalid.',
-    };
-  }
-
-  if (receiptMimeType && !ALLOWED_RECEIPT_MIMES.has(receiptMimeType)) {
-    return {
-      ok: false,
-      status: 400,
-      code: 'INVALID_MIME_TYPE',
-      error: 'Unsupported receipt MIME type. Upload JPG, PNG, or WEBP.',
-    };
-  }
-
-  if (receiptSizeBytes !== null && (receiptSizeBytes < 0 || receiptSizeBytes > MAX_MANUAL_RECEIPT_BYTES)) {
-    return {
-      ok: false,
-      status: 400,
-      code: 'FILE_TOO_LARGE',
-      error: 'Receipt file must be 5 MB or smaller.',
-    };
-  }
-
-  let normalizedUrl: string | null = null;
-  if (receiptUrl) {
-    let parsed: URL;
-    try {
-      parsed = new URL(receiptUrl);
-    } catch {
-      return {
-        ok: false,
-        status: 400,
-        code: 'INVALID_RECEIPT_URL',
-        error: 'Receipt URL must be a valid http:// or https:// URL.',
-      };
-    }
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-      return {
-        ok: false,
-        status: 400,
-        code: 'UNSAFE_URL_PROTOCOL',
-        error: 'Only http:// and https:// URLs are allowed.',
-      };
-    }
-    if (isPrivateOrLocalHostname(parsed.hostname)) {
-      return {
-        ok: false,
-        status: 400,
-        code: 'PRIVATE_HOST_BLOCKED',
-        error: 'Local and private network receipt URLs are not allowed.',
-      };
-    }
-    if (/\.(exe|bat|cmd|sh|msi|dll|svg|html?|js)$/i.test(parsed.pathname)) {
-      return {
-        ok: false,
-        status: 400,
-        code: 'UNSAFE_FILE_EXTENSION',
-        error: 'Unsupported receipt file extension.',
-      };
-    }
-    normalizedUrl = parsed.toString();
-  }
-
-  let receiptImage: ValidatedManualReceipt['receiptImage'] = null;
-  if (receiptImageData) {
-    const match = receiptImageData.match(
-      /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=\r\n]+)$/i
-    );
-    if (!match) {
-      return {
-        ok: false,
-        status: 400,
-        code: 'INVALID_IMAGE_DATA',
-        error: 'Receipt photo must be a valid JPEG, PNG, or WEBP image.',
-      };
-    }
-    const rawMime = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
-    const base64Clean = match[2].replace(/\s+/g, '');
-    const buffer = Buffer.from(base64Clean, 'base64');
-    if (buffer.length === 0 || buffer.length > MAX_MANUAL_RECEIPT_BYTES) {
-      return {
-        ok: false,
-        status: 400,
-        code: 'FILE_TOO_LARGE',
-        error: 'Receipt photo exceeds the 5 MB size limit.',
-      };
-    }
-    if (!verifyImageMagicBytes(buffer, rawMime)) {
-      return {
-        ok: false,
-        status: 400,
-        code: 'INVALID_IMAGE_BYTES',
-        error: 'Uploaded file header does not match a valid image.',
-      };
-    }
-    const fileName = sanitizeReceiptFileName(input.receiptFileName, rawMime);
-    receiptImage = {
-      buffer,
-      mime: rawMime,
-      fileName,
-      size: buffer.length,
-      dataUrl: `data:${rawMime};base64,${buffer.toString('base64')}`,
-    };
-  }
-
-  return {
-    ok: true,
-    referenceCode: referenceCode || null,
-    receiptUrl: normalizedUrl,
-    receiptImage,
-    notes: notes || null,
-  };
-}
-
-export async function submitManualVerificationForOwner(params: {
-  userId: string;
-  tranId: string;
-  referenceCode?: string | null;
-  receiptUrl?: string | null;
-  receiptImageData?: string | null;
-  receiptFileName?: string | null;
-  receiptMimeType?: string | null;
-  receiptSizeBytes?: number | null;
-  notes?: string | null;
-  providerChecker?: PaymentProviderChecker;
-  onCaseCreated?: (
-    record: ManualVerificationCaseRecord,
-    payment: PaymentRecord,
-    receiptImage: ValidatedManualReceipt['receiptImage']
-  ) => Promise<void> | void;
-}): Promise<WebhookProcessResult> {
-  const cleanTranId = String(params.tranId || '').trim();
-  if (!cleanTranId) {
-    return {
-      ok: false,
-      status: 400,
-      code: 'INVALID_PAYLOAD',
-      message: 'tran_id is required.',
-    };
-  }
-
-  const validated = validateManualReceiptInput({
-    referenceCode: params.referenceCode,
-    receiptUrl: params.receiptUrl,
-    receiptImageData: params.receiptImageData,
-    receiptFileName: params.receiptFileName,
-    receiptMimeType: params.receiptMimeType,
-    receiptSizeBytes: params.receiptSizeBytes,
-    notes: params.notes,
-  });
-  if (!validated.ok) {
-    return {
-      ok: false,
-      status: validated.status,
-      code: 'INVALID_PAYLOAD',
-      message: validated.error,
-    };
-  }
-
-  let store = loadLedger();
-  let payment = findPaymentById(store, cleanTranId);
-  if (!payment) {
-    payment = (await hydratePaymentFromSupabase({ tranId: cleanTranId })) ?? undefined;
-    store = loadLedger();
-  }
-  if (!payment) {
-    return {
-      ok: false,
-      status: 404,
-      code: 'PAYMENT_NOT_FOUND',
-      diagnosticCode: 'NOT_FOUND',
-      message: 'Payment record not found.',
-    };
-  }
-  if (payment.userId !== params.userId) {
-    return {
-      ok: false,
-      status: 403,
-      code: 'FORBIDDEN',
-      message: 'You can only verify your own payment.',
-    };
-  }
-
-  if (isPaymentSettledPaid(payment.status)) {
-    const user = ensureUserRecord(store, payment.userId);
-    return {
-      ok: true,
-      status: 200,
-      code: 'CREDITED',
-      diagnosticCode: 'ALREADY_CREDITED',
-      paymentStatus: 'PAID',
-      canonicalStatus: 'CREDITED',
-      alreadyProcessed: true,
-      tran_id: payment.tranId || payment.uniquePaymentId,
-      message: 'Payment is already verified and credited.',
-      payment,
-      balance: user.balance,
-      balanceUsd: user.balance,
-      credit: user.credit,
-      credits: user.credit,
-      creditsAdded: 0,
-    };
-  }
-
-  // First check gateway / providerChecker in case transaction already settled at the bank
-  let immediatePaidCheck: PaymentProviderCheckResult | null = null;
-  if (typeof params.providerChecker === 'function') {
-    immediatePaidCheck = await params.providerChecker(payment);
-  } else if (
-    (payment.provider === 'payway' || payment.provider === 'bakong') &&
-    isLiveGatewayConfigured()
-  ) {
-    const readiness = getGatewayReadiness();
-    if (readiness.configured) {
-      immediatePaidCheck =
-        payment.provider === 'payway'
-          ? await checkPayWayTransaction(payment.tranId || payment.uniquePaymentId)
-          : payment.qrMd5
-            ? await checkBakongTransactionByMd5(payment.qrMd5)
-            : null;
-    }
-  }
-
-  if (immediatePaidCheck?.verified && immediatePaidCheck.status === 'PAID') {
-    return verifyAndSettlePayment({
-      tranId: payment.tranId || payment.uniquePaymentId,
-      md5: payment.qrMd5 || undefined,
-      trustedWebhookStatus: 'paid',
-      trustedWebhookAmount:
-        immediatePaidCheck.amount !== undefined && immediatePaidCheck.amount !== null
-          ? immediatePaidCheck.amount
-          : payment.amountUsd,
-      trustedWebhookCurrency: immediatePaidCheck.currency || payment.currency || 'USD',
-      trustedRecipientAccountId: immediatePaidCheck.recipientAccountId ?? null,
-      gatewayRef: immediatePaidCheck.gatewayRef ?? undefined,
-      referenceCode: validated.referenceCode || immediatePaidCheck.gatewayRef || undefined,
-      verifiedBy: 'MANUAL_CHECK_AUTO',
-      webhookPayload: immediatePaidCheck.raw ?? undefined,
-      allowGatewayQuery: false,
-      allowExpiredSettlement: true,
-    });
-  }
-
-  const lockOutcome = await withTxLock(async () => {
-    const txStore = loadLedger();
-    const target = findPaymentById(txStore, cleanTranId);
-    if (!target) {
-      return {
-        kind: 'error' as const,
-        result: {
-          ok: false,
-          status: 404,
-          code: 'PAYMENT_NOT_FOUND' as const,
-          diagnosticCode: 'NOT_FOUND' as const,
-          message: 'Payment record not found.',
-        },
-      };
-    }
-
-    const user = ensureUserRecord(txStore, target.userId, {
-      accountName: target.userName,
-      email: target.userEmail,
-    });
-    const canonicalTranId = target.tranId || target.uniquePaymentId;
-    if (!Array.isArray(txStore.manualCases)) txStore.manualCases = [];
-
-    if (validated.referenceCode) {
-      const refLower = validated.referenceCode.toLowerCase();
-      const dupInCases = txStore.manualCases.some(
-        (c) =>
-          c.status !== 'rejected' &&
-          c.tranId !== canonicalTranId &&
-          c.referenceCode &&
-          c.referenceCode.trim().toLowerCase() === refLower
-      );
-      const dupInPayments = txStore.payments.some(
-        (p) =>
-          (p.tranId || p.uniquePaymentId) !== canonicalTranId &&
-          (isPaymentSettledPaid(p.status) || p.status === 'verifying_manual') &&
-          p.referenceCode &&
-          p.referenceCode.trim().toLowerCase() === refLower
-      );
-      if (dupInCases || dupInPayments) {
-        return {
-          kind: 'error' as const,
-          result: {
-            ok: false,
-            status: 409,
-            code: 'DUPLICATE_REFERENCE' as const,
-            message: 'This bank reference code has already been submitted for another order.',
-          },
-        };
-      }
-    }
-
-    const now = new Date().toISOString();
-    const caseId = `CASE-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
-    const currency: 'USD' | 'KHR' = target.currency === 'KHR' ? 'KHR' : 'USD';
-
-    const record: ManualVerificationCaseRecord = {
-      caseId,
-      tranId: canonicalTranId,
-      userId: target.userId,
-      userName: user.accountName,
-      userEmail: user.email,
-      amountUsd: target.amountUsd,
-      currency,
-      credits: target.credits,
-      provider: target.provider || 'bakong',
-      referenceCode: validated.referenceCode,
-      receiptUrl: validated.receiptUrl,
-      receiptImageData: validated.receiptImage?.dataUrl ?? null,
-      receiptFileName: validated.receiptImage?.fileName ?? null,
-      receiptMime: validated.receiptImage?.mime ?? (validated.receiptUrl ? 'link' : null),
-      receiptSize: validated.receiptImage?.size ?? null,
-      hasReceiptImage: Boolean(validated.receiptImage),
-      notes: validated.notes,
-      status: 'open',
-      reviewedBy: null,
-      reviewedAt: null,
-      rejectedReason: null,
-      createdAt: now,
-      updatedAt: now,
-    };
-
-    // Close any prior rejected open cases on re-submission while keeping audit history,
-    // or append fresh manual verification case.
-    txStore.manualCases.unshift(record);
-    if (txStore.manualCases.length > 300) txStore.manualCases.length = 300;
-
-    target.status = 'verifying_manual';
-    target.webhookStatus = 'manual_review_pending';
-    target.manualCaseId = caseId;
-    if (validated.referenceCode) target.referenceCode = validated.referenceCode;
-    target.rejectedReason = null;
-    target.updatedAt = now;
-
-    const amountLabel =
-      currency === 'KHR' ? `${target.amountUsd.toLocaleString()} KHR` : `$${target.amountUsd.toFixed(2)}`;
-    const manualAlert: AdminAlertRecord = {
-      id: crypto.randomUUID(),
-      type: 'manual_verification',
-      paymentId: canonicalTranId,
-      userId: target.userId,
-      userName: user.accountName,
-      message: `${user.accountName} submitted receipt proof (${amountLabel} · ${caseId}) awaiting admin confirmation.`,
-      isRead: false,
-      createdAt: now,
-    };
-    txStore.alerts.unshift(manualAlert);
-    if (txStore.alerts.length > 200) txStore.alerts.length = 200;
-
-    saveLedger(txStore);
-    await Promise.all([
-      mirrorPaymentToSupabase(target),
-      mirrorAlertToSupabase(manualAlert),
-    ]);
-
-    return {
-      kind: 'ok' as const,
-      record,
-      payment: target,
-      user,
-      alert: manualAlert,
-    };
-  });
-
-  if (lockOutcome.kind === 'error') {
-    return lockOutcome.result;
-  }
-
-  publishPaymentEvent({
-    type: 'manual_case_created',
-    caseId: lockOutcome.record.caseId,
-    tranId: lockOutcome.record.tranId,
-    userId: lockOutcome.record.userId,
-    userName: lockOutcome.record.userName,
-    userEmail: lockOutcome.record.userEmail,
-    amountUsd: lockOutcome.record.amountUsd,
-    currency: lockOutcome.record.currency === 'KHR' ? 'KHR' : 'USD',
-    credits: lockOutcome.record.credits,
-    hasReceiptImage: lockOutcome.record.hasReceiptImage,
-    referenceCode: lockOutcome.record.referenceCode,
-    notes: lockOutcome.record.notes,
-    createdAt: lockOutcome.record.createdAt,
-  });
-
-  if (params.onCaseCreated) {
-    try {
-      await params.onCaseCreated(lockOutcome.record, lockOutcome.payment, validated.receiptImage);
-    } catch {
-      // Non-blocking notification callback
-    }
-  }
-
-  const canonicalTranId = lockOutcome.payment.tranId || lockOutcome.payment.uniquePaymentId;
-  return {
-    ok: true,
-    status: 200,
-    code: 'VERIFYING_MANUAL',
-    diagnosticCode: 'PENDING',
-    paymentStatus: 'PENDING',
-    canonicalStatus: 'VERIFYING_MANUAL',
-    alreadyProcessed: false,
-    tran_id: canonicalTranId,
-    md5: lockOutcome.payment.qrMd5 ?? null,
-    case_id: lockOutcome.record.caseId,
-    has_receipt_image: lockOutcome.record.hasReceiptImage,
-    referenceCode: lockOutcome.record.referenceCode,
-    guidance:
-      'Your receipt has been submitted for admin review. You will be alerted immediately once confirmed.',
-    message: 'Receipt submitted for manual verification.',
-    payment: lockOutcome.payment,
-    balance: lockOutcome.user.balance,
-    balanceUsd: lockOutcome.user.balance,
-    credit: lockOutcome.user.credit,
-    credits: lockOutcome.user.credit,
-    creditsAdded: 0,
-    alert: lockOutcome.alert,
-  };
-}
-
-export function listManualVerificationCases(): ManualVerificationCaseRecord[] {
-  const store = loadLedger();
-  return [...(store.manualCases ?? [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-}
-
-export async function attachTelegramMessageMetaToCase(
-  caseId: string,
-  meta: {
-    chatId?: string | null;
-    messageId?: number | null;
-    hasPhoto?: boolean;
-    caption?: string | null;
-  }
-): Promise<void> {
-  const cleanId = String(caseId || '').trim();
-  if (!cleanId || (!meta.chatId && !meta.messageId)) return;
-  await withTxLock(async () => {
-    const store = loadLedger();
-    const target = (store.manualCases ?? []).find((c) => c.caseId === cleanId);
-    if (!target) return;
-    if (meta.chatId) target.telegramChatId = String(meta.chatId);
-    if (typeof meta.messageId === 'number' && Number.isFinite(meta.messageId)) {
-      target.telegramMessageId = meta.messageId;
-    }
-    if (typeof meta.hasPhoto === 'boolean') target.telegramHasPhoto = meta.hasPhoto;
-    if (typeof meta.caption === 'string') target.telegramCaption = meta.caption.slice(0, 1020);
-    target.updatedAt = new Date().toISOString();
-    saveLedger(store);
-  });
-}
-
-export function getManualCaseReceiptImage(caseId: string): {
-  buffer: Buffer;
-  mime: string;
-  fileName: string;
-} | null {
-  const cleanId = String(caseId || '').trim();
-  if (!cleanId) return null;
-  const store = loadLedger();
-  const found = (store.manualCases ?? []).find((c) => c.caseId === cleanId);
-  if (!found || !found.receiptImageData) return null;
-  const match = found.receiptImageData.match(
-    /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=\r\n]+)$/i
-  );
-  if (!match) return null;
-  const mime = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
-  const buffer = Buffer.from(match[2], 'base64');
-  if (buffer.length === 0) return null;
-  return {
-    buffer,
-    mime,
-    fileName: sanitizeReceiptFileName(found.receiptFileName, mime),
-  };
-}
-
-export async function approveManualVerificationCase(params: {
-  caseId: string;
-  actor: string;
-  channel?: 'admin_dashboard' | 'telegram_bot' | string;
-}): Promise<
-  | {
-      ok: true;
-      status: 200;
-      caseId: string;
-      tranId: string;
-      creditsAdded: number;
-      alreadyProcessed: boolean;
-      credit?: number;
-      balance?: number;
-      telegramMeta?: {
-        chatId: string | null;
-        messageId: number | null;
-        hasPhoto: boolean;
-        caption: string | null;
-      };
-    }
-  | { ok: false; status: number; code: string; error: string }
-> {
-  const cleanCaseId = String(params.caseId || '').trim();
-  const cleanActor = String(params.actor || 'admin').trim().slice(0, 120) || 'admin';
-  const channel = params.channel || 'admin_dashboard';
-
-  const preStore = loadLedger();
-  const existingCase = (preStore.manualCases ?? []).find((c) => c.caseId === cleanCaseId);
-  if (!existingCase) {
-    return {
-      ok: false,
-      status: 404,
-      code: 'CASE_NOT_FOUND',
-      error: 'Manual verification case not found.',
-    };
-  }
-  const existingMeta = {
-    chatId: existingCase.telegramChatId ?? null,
-    messageId: existingCase.telegramMessageId ?? null,
-    hasPhoto: Boolean(existingCase.telegramHasPhoto ?? existingCase.hasReceiptImage),
-    caption: existingCase.telegramCaption ?? null,
-  };
-  if (existingCase.status === 'approved') {
-    const existingUser = preStore.users[existingCase.userId];
-    return {
-      ok: true,
-      status: 200,
-      caseId: existingCase.caseId,
-      tranId: existingCase.tranId,
-      creditsAdded: 0,
-      alreadyProcessed: true,
-      credit: existingUser?.credit,
-      balance: existingUser?.balance,
-      telegramMeta: existingMeta,
-    };
-  }
-  if (existingCase.status === 'rejected') {
-    return {
-      ok: false,
-      status: 409,
-      code: 'CASE_ALREADY_REJECTED',
-      error: 'This manual verification case was already rejected.',
-    };
-  }
-
-  const payment = findPaymentById(preStore, existingCase.tranId);
-  if (!payment) {
-    return {
-      ok: false,
-      status: 404,
-      code: 'PAYMENT_NOT_FOUND',
-      error: 'Linked payment record not found.',
-    };
-  }
-
-  const verifiedBy = channel === 'telegram_bot' ? 'TELEGRAM_ADMIN' : 'ADMIN_APPROVE';
-  const settleRes = await verifyAndSettlePayment({
-    tranId: payment.tranId || payment.uniquePaymentId,
-    md5: payment.qrMd5 || undefined,
-    trustedWebhookStatus: 'paid',
-    trustedWebhookAmount: payment.amountUsd,
-    trustedWebhookCurrency: payment.currency || 'USD',
-    gatewayRef: existingCase.referenceCode || `MANUAL-${existingCase.caseId}`,
-    referenceCode: existingCase.referenceCode || undefined,
-    verifiedBy,
-    allowGatewayQuery: false,
-    allowExpiredSettlement: true,
-    logDuplicateAlert: false,
-  });
-
-  if (!settleRes.ok) {
-    return {
-      ok: false,
-      status: settleRes.status || 500,
-      code: settleRes.code,
-      error: settleRes.message,
-    };
-  }
-
-  const lockedResult = await withTxLock(async () => {
-    const store = loadLedger();
-    if (!Array.isArray(store.manualCases)) store.manualCases = [];
-    if (!Array.isArray(store.adminActionLogs)) store.adminActionLogs = [];
-    const targetCase = store.manualCases.find((c) => c.caseId === cleanCaseId);
-    const now = new Date().toISOString();
-    const wasAlreadyApproved = targetCase?.status === 'approved';
-    if (targetCase && !wasAlreadyApproved) {
-      targetCase.status = 'approved';
-      targetCase.reviewedBy = cleanActor;
-      targetCase.reviewedAt = now;
-      targetCase.updatedAt = now;
-    }
-    const alreadyProcessed = Boolean(settleRes.alreadyProcessed);
-    store.adminActionLogs.unshift({
-      id: crypto.randomUUID(),
-      action: 'approve_manual_case',
-      caseId: cleanCaseId,
-      tranId: existingCase.tranId,
-      actor: cleanActor,
-      channel,
-      reason: null,
-      creditsAdded: settleRes.creditsAdded ?? 0,
-      createdAt: now,
-    });
-    if (store.adminActionLogs.length > 300) store.adminActionLogs.length = 300;
-    saveLedger(store);
-
-    const telegramMeta = targetCase
-      ? {
-          chatId: targetCase.telegramChatId ?? null,
-          messageId: targetCase.telegramMessageId ?? null,
-          hasPhoto: Boolean(targetCase.telegramHasPhoto ?? targetCase.hasReceiptImage),
-          caption: targetCase.telegramCaption ?? null,
-        }
-      : existingMeta;
-
-    return {
-      now,
-      alreadyProcessed,
-      telegramMeta,
-      shouldBroadcastResolved: !alreadyProcessed || !wasAlreadyApproved,
-    };
-  });
-
-  if (lockedResult.shouldBroadcastResolved) {
-    publishPaymentEvent({
-      type: 'manual_case_resolved',
-      caseId: cleanCaseId,
-      tranId: existingCase.tranId,
-      status: 'approved',
-      actor: cleanActor,
-      channel,
-      creditsAdded: settleRes.creditsAdded ?? 0,
-      reason: null,
-      resolvedAt: lockedResult.now,
-    });
-  }
-
-  return {
-    ok: true,
-    status: 200,
-    caseId: cleanCaseId,
-    tranId: existingCase.tranId,
-    creditsAdded: settleRes.creditsAdded ?? 0,
-    alreadyProcessed: lockedResult.alreadyProcessed,
-    credit: settleRes.credit,
-    balance: settleRes.balance,
-    telegramMeta: lockedResult.telegramMeta,
-  };
-}
-
-export async function rejectManualVerificationCase(params: {
-  caseId: string;
-  actor: string;
-  channel?: 'admin_dashboard' | 'telegram_bot' | string;
-  reason: string;
-}): Promise<
-  | {
-      ok: true;
-      status: 200;
-      caseId: string;
-      tranId: string;
-      reason: string;
-      alreadyRejected?: boolean;
-      telegramMeta?: {
-        chatId: string | null;
-        messageId: number | null;
-        hasPhoto: boolean;
-        caption: string | null;
-      };
-    }
-  | { ok: false; status: number; code: string; error: string }
-> {
-  const cleanCaseId = String(params.caseId || '').trim();
-  const cleanActor = String(params.actor || 'admin').trim().slice(0, 120) || 'admin';
-  const cleanReason = String(params.reason || '').trim().slice(0, 300);
-  const channel = params.channel || 'admin_dashboard';
-
-  if (!cleanReason) {
-    return {
-      ok: false,
-      status: 400,
-      code: 'REASON_REQUIRED',
-      error: 'A rejection reason is required.',
-    };
-  }
-
-  return withTxLock(async () => {
-    const store = loadLedger();
-    if (!Array.isArray(store.manualCases)) store.manualCases = [];
-    if (!Array.isArray(store.adminActionLogs)) store.adminActionLogs = [];
-
-    const targetCase = store.manualCases.find((c) => c.caseId === cleanCaseId);
-    if (!targetCase) {
-      return {
-        ok: false,
-        status: 404,
-        code: 'CASE_NOT_FOUND',
-        error: 'Manual verification case not found.',
-      };
-    }
-
-    const telegramMeta = {
-      chatId: targetCase.telegramChatId ?? null,
-      messageId: targetCase.telegramMessageId ?? null,
-      hasPhoto: Boolean(targetCase.telegramHasPhoto ?? targetCase.hasReceiptImage),
-      caption: targetCase.telegramCaption ?? null,
-    };
-
-    const payment = findPaymentById(store, targetCase.tranId);
-    if (targetCase.status === 'approved' || (payment && isPaymentSettledPaid(payment.status))) {
-      return {
-        ok: false,
-        status: 409,
-        code: 'ALREADY_APPROVED',
-        error: 'Cannot reject a payment that has already been approved and credited.',
-      };
-    }
-
-    if (targetCase.status === 'rejected') {
-      return {
-        ok: true,
-        status: 200,
-        caseId: cleanCaseId,
-        tranId: targetCase.tranId,
-        reason: targetCase.rejectedReason || cleanReason,
-        alreadyRejected: true,
-        telegramMeta,
-      };
-    }
-
-    const now = new Date().toISOString();
-    targetCase.status = 'rejected';
-    targetCase.rejectedReason = cleanReason;
-    targetCase.reviewedBy = cleanActor;
-    targetCase.reviewedAt = now;
-    targetCase.updatedAt = now;
-
-    if (payment) {
-      payment.status = 'failed';
-      payment.webhookStatus = 'manual_rejected';
-      payment.rejectedReason = cleanReason;
-      payment.verifiedBy = channel === 'telegram_bot' ? 'TELEGRAM_ADMIN' : 'ADMIN_REJECT';
-      payment.updatedAt = now;
-    }
-
-    store.adminActionLogs.unshift({
-      id: crypto.randomUUID(),
-      action: 'reject_manual_case',
-      caseId: cleanCaseId,
-      tranId: targetCase.tranId,
-      actor: cleanActor,
-      channel,
-      reason: cleanReason,
-      creditsAdded: 0,
-      createdAt: now,
-    });
-    if (store.adminActionLogs.length > 300) store.adminActionLogs.length = 300;
-
-    const rejectAlert: AdminAlertRecord = {
-      id: crypto.randomUUID(),
-      type: 'payment_failed',
-      paymentId: targetCase.tranId,
-      userId: targetCase.userId,
-      userName: targetCase.userName,
-      message: `Manual case ${cleanCaseId} rejected by ${cleanActor}: ${cleanReason}`,
-      isRead: false,
-      createdAt: now,
-    };
-    store.alerts.unshift(rejectAlert);
-    if (store.alerts.length > 200) store.alerts.length = 200;
-
-    saveLedger(store);
-    if (payment) {
-      await mirrorPaymentToSupabase(payment);
-    }
-    await mirrorAlertToSupabase(rejectAlert);
-
-    publishPaymentEvent({
-      type: 'manual_case_resolved',
-      caseId: cleanCaseId,
-      tranId: targetCase.tranId,
-      status: 'rejected',
-      actor: cleanActor,
-      channel,
-      creditsAdded: 0,
-      reason: cleanReason,
-      resolvedAt: now,
-    });
-
-    publishPaymentEvent({
-      type: 'payment_rejected',
-      userId: targetCase.userId,
-      tranId: targetCase.tranId,
-      caseId: cleanCaseId,
-      amountUsd: targetCase.amountUsd,
-      currency: targetCase.currency === 'KHR' ? 'KHR' : 'USD',
-      credits: targetCase.credits,
-      rejectedReason: cleanReason,
-      verifiedBy: channel === 'telegram_bot' ? 'TELEGRAM_ADMIN' : 'ADMIN_REJECT',
-      updatedAt: now,
-    });
-
-    return {
-      ok: true,
-      status: 200,
-      caseId: cleanCaseId,
-      tranId: targetCase.tranId,
-      reason: cleanReason,
-      alreadyRejected: false,
-      telegramMeta,
-    };
-  });
 }
 
 export async function checkBakongStatusForOwner(params: {
@@ -4733,105 +3618,86 @@ export async function verifySandboxPaymentForOwner(params: {
 }
 
 export function getServerToolBySlug(
-  slug?: string | null,
-  settings?: ServerToolSettingsLike | null
+  slug: string | null | undefined,
+  settings?: unknown
 ): ServerToolDefinition | null {
-  const clean = String(slug || '').trim();
-  if (!clean) return null;
-  const base = SERVER_TOOL_MAP.get(clean) ?? null;
-  const override = settings?.toolPlanOverrides?.[clean];
-  if (!base && !override) return null;
+  const cleanSlug = typeof slug === 'string' ? slug.trim() : '';
+  if (!cleanSlug) return null;
+  const base = SERVER_TOOL_MAP.get(cleanSlug);
+  if (!base) return null;
 
-  const fallback: ServerToolDefinition = base ?? {
-    slug: clean,
-    name: clean,
-    description: '',
-    is_pro: false,
-    cost: 0,
-    active: true,
-    route: `/tools/${clean}`,
-  };
-
-  if (!override) {
-    return fallback;
+  const settingsObj =
+    settings && typeof settings === 'object' ? (settings as Record<string, unknown>) : null;
+  const overrides =
+    settingsObj?.toolPlanOverrides && typeof settingsObj.toolPlanOverrides === 'object'
+      ? (settingsObj.toolPlanOverrides as Record<string, { is_pro?: boolean; price?: number; cost?: number }>)
+      : null;
+  const override = overrides?.[cleanSlug];
+  if (!override || typeof override.is_pro !== 'boolean') {
+    return base;
   }
-
-  if (!override.is_pro) {
-    return {
-      ...fallback,
-      is_pro: false,
-      cost: 0,
-    };
-  }
-
-  const rate = Math.max(1, getCreditPerUsd());
-  const resolvedCost =
-    typeof override.cost === 'number' && override.cost > 0
-      ? Math.round(override.cost)
-      : typeof override.price === 'number' && override.price > 0
-        ? Math.max(1, Math.round(override.price * rate))
-        : fallback.cost > 0
-          ? fallback.cost
-          : 1;
-
   return {
-    ...fallback,
-    is_pro: true,
-    cost: resolvedCost,
+    ...base,
+    is_pro: override.is_pro,
+    priceUsd:
+      override.is_pro && typeof override.price === 'number' && Number.isFinite(override.price)
+        ? override.price
+        : override.is_pro
+          ? base.priceUsd
+          : 0,
+    cost: override.is_pro
+      ? typeof override.cost === 'number' && Number.isFinite(override.cost) && override.cost >= 0
+        ? Math.round(override.cost)
+        : base.cost
+      : 0,
   };
 }
 
 export async function checkUserProCreditsForTool(params: {
   userId?: string | null;
-  toolSlug?: string | null;
+  toolSlug: string | null | undefined;
   accountName?: string | null;
   email?: string | null;
-  settings?: ServerToolSettingsLike | null;
+  settings?: unknown;
 }): Promise<
   | {
       ok: true;
       requiresCredits: boolean;
       tool: ServerToolDefinition | null;
-      required: number;
       credit: number;
       balance: number;
-      creditPerUsd: number;
     }
   | {
       ok: false;
       status: number;
-      code: 'AUTH_REQUIRED' | 'INSUFFICIENT_CREDIT';
+      code: string;
       error: string;
-      required: number;
-      credit: number;
-      balance: number;
-      toolName: string;
-      toolSlug: string;
+      required?: number;
+      credit?: number;
+      balance?: number;
+      toolName?: string;
+      toolSlug?: string;
     }
 > {
-  const slug = String(params.toolSlug || '').trim();
-  const tool = slug ? getServerToolBySlug(slug, params.settings) : null;
-  const rate = getCreditPerUsd();
-
+  const slug = typeof params.toolSlug === 'string' ? params.toolSlug.trim() : '';
+  const tool = getServerToolBySlug(slug, params.settings);
   if (!tool || !tool.active || !tool.is_pro || tool.cost <= 0) {
     return {
       ok: true,
       requiresCredits: false,
       tool,
-      required: 0,
       credit: 0,
       balance: 0,
-      creditPerUsd: rate,
     };
   }
 
-  const cleanUserId = typeof params.userId === 'string' ? params.userId.trim() : '';
-  if (!cleanUserId) {
+  const userId = typeof params.userId === 'string' ? params.userId.trim() : '';
+  if (!userId) {
     return {
       ok: false,
       status: 401,
-      code: 'AUTH_REQUIRED',
-      error: `Please sign in to use ${tool.name} (${tool.cost} Credit = $${(tool.cost / rate).toFixed(2)} per generated output).`,
+      code: 'UNAUTHORIZED',
+      error: 'Please log in to use Pro AI tools.',
       required: tool.cost,
       credit: 0,
       balance: 0,
@@ -4840,31 +3706,25 @@ export async function checkUserProCreditsForTool(params: {
     };
   }
 
-  if (!loadLedger().users[cleanUserId]) {
-    await hydrateUserWalletFromSupabase(cleanUserId, {
-      accountName: params.accountName,
-      email: params.email,
-    });
-  }
-
+  await hydrateUserWalletFromSupabase(userId, {
+    accountName: params.accountName,
+    email: params.email,
+  });
   const store = loadLedger();
-  const user = ensureUserRecord(store, cleanUserId, {
+  const user = ensureUserRecord(store, userId, {
     accountName: params.accountName,
     email: params.email,
   });
 
-  const eff = resolveEffectiveCreditState(user);
-  if (eff.credit < tool.cost) {
+  if (user.credit < tool.cost) {
     return {
       ok: false,
       status: 409,
       code: 'INSUFFICIENT_CREDIT',
-      error: eff.creditsExpired
-        ? `Your credits expired on ${eff.creditExpiresAt?.slice(0, 10) || 'the expiry date'}. Please top up to continue using ${tool.name}.`
-        : `Not enough credit for ${tool.name}. ${tool.cost} Credit ($${(tool.cost / rate).toFixed(2)}) required, ${eff.credit} available.`,
+      error: `Not enough credit. ${tool.cost} Credit required, ${user.credit} available.`,
       required: tool.cost,
-      balance: eff.balance,
-      credit: eff.credit,
+      credit: user.credit,
+      balance: user.balance,
       toolName: tool.name,
       toolSlug: tool.slug,
     };
@@ -4874,10 +3734,8 @@ export async function checkUserProCreditsForTool(params: {
     ok: true,
     requiresCredits: true,
     tool,
-    required: tool.cost,
-    credit: eff.credit,
-    balance: eff.balance,
-    creditPerUsd: rate,
+    credit: user.credit,
+    balance: user.balance,
   };
 }
 
@@ -4886,7 +3744,7 @@ export async function consumeProToolAtomically(params: {
   toolSlug: string;
   accountName?: string | null;
   email?: string | null;
-  settings?: ServerToolSettingsLike | null;
+  settings?: unknown;
 }): Promise<
   | {
       ok: true;
@@ -4919,13 +3777,6 @@ export async function consumeProToolAtomically(params: {
     };
   }
 
-  if (tool.is_pro && tool.cost > 0 && params.userId && !loadLedger().users[params.userId]) {
-    await hydrateUserWalletFromSupabase(params.userId, {
-      accountName: params.accountName,
-      email: params.email,
-    });
-  }
-
   return withTxLock(async () => {
     const store = loadLedger();
     const user = ensureUserRecord(store, params.userId, {
@@ -4934,61 +3785,35 @@ export async function consumeProToolAtomically(params: {
     });
     const rate = getCreditPerUsd();
 
-    const eff = resolveEffectiveCreditState(user);
     if (!tool.is_pro || tool.cost <= 0) {
       return {
         ok: true,
         tool,
         charged: 0,
-        balance: eff.balance,
-        credit: eff.credit,
+        balance: user.balance,
+        credit: user.credit,
         creditPerUsd: rate,
         transaction: null,
       };
     }
 
-    // Atomic check-before-deduct (prevents negative balances, expired-credit spend, and double spending under concurrency).
-    if (eff.credit < tool.cost) {
-      if (eff.creditsExpired && (user.credit > 0 || user.balance > 0)) {
-        const nowExp = new Date().toISOString();
-        const expiredAmt = Math.max(0, Number(user.credit) || 0);
-        user.credit = 0;
-        user.balance = 0;
-        user.updatedAt = nowExp;
-        if (expiredAmt > 0) {
-          store.transactions.unshift({
-            id: crypto.randomUUID(),
-            userId: user.userId,
-            type: 'admin_adjust',
-            description: `Expired unused credits (-${expiredAmt} Credit)`,
-            creditDelta: -expiredAmt,
-            amountUsd: 0,
-            createdAt: nowExp,
-          });
-        }
-        saveLedger(store);
-      }
+    // Atomic check-before-deduct (prevents negative balances and double spending under concurrency).
+    if (user.credit < tool.cost) {
       return {
         ok: false,
         status: 409,
         code: 'INSUFFICIENT_CREDIT',
-        error: eff.creditsExpired
-          ? `Your credits expired on ${eff.creditExpiresAt?.slice(0, 10) || 'the expiry date'}. Please top up to continue.`
-          : `Not enough credit. ${tool.cost} Credit required, ${eff.credit} available.`,
+        error: `Not enough credit. ${tool.cost} Credit required, ${user.credit} available.`,
         required: tool.cost,
-        balance: eff.balance,
-        credit: eff.credit,
+        balance: user.balance,
+        credit: user.credit,
         toolName: tool.name,
       };
     }
 
     const now = new Date().toISOString();
-    const beforeBalance = eff.balance;
-    user.credit = eff.credit - tool.cost;
-    user.balance =
-      user.credit <= 0
-        ? 0
-        : Math.max(0, Math.round(Math.min(beforeBalance, creditsToUsd(user.credit, rate)) * 100) / 100);
+    user.credit -= tool.cost;
+    user.balance = creditsToUsd(user.credit, rate);
     user.updatedAt = now;
 
     const tx: WalletTransactionRecord = {
@@ -5016,6 +3841,746 @@ export async function consumeProToolAtomically(params: {
       credit: user.credit,
       creditPerUsd: rate,
       transaction: tx,
+    };
+  });
+}
+
+export interface DecodedManualReceiptImage {
+  buffer: Buffer;
+  mime: string;
+  fileName: string;
+}
+
+const MAX_MANUAL_RECEIPT_BYTES = 5 * 1024 * 1024;
+const ALLOWED_RECEIPT_MIME_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/webp',
+  'image/gif',
+]);
+
+function detectImageMagicMime(buffer: Buffer): string | null {
+  if (buffer.length >= 8 && buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47) {
+    return 'image/png';
+  }
+  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (
+    buffer.length >= 6 &&
+    (buffer.subarray(0, 6).toString('ascii') === 'GIF87a' || buffer.subarray(0, 6).toString('ascii') === 'GIF89a')
+  ) {
+    return 'image/gif';
+  }
+  if (
+    buffer.length >= 12 &&
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  return null;
+}
+
+function isBlockedReceiptHostname(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) {
+    return true;
+  }
+  if (host === '::1' || host.startsWith('fe80:') || host.startsWith('fc') || host.startsWith('fd')) {
+    return true;
+  }
+  if (host === '127.0.0.1' || host.startsWith('127.') || host === '0.0.0.0') return true;
+  if (host.startsWith('10.') || host.startsWith('192.168.') || host.startsWith('169.254.')) return true;
+  const m = host.match(/^172\.(\d+)\./);
+  if (m) {
+    const second = Number(m[1]);
+    if (second >= 16 && second <= 31) return true;
+  }
+  return false;
+}
+
+function sanitizeReceiptFileName(rawName: unknown, mime: string): string {
+  const base = path.basename(String(rawName || 'receipt').replace(/\\/g, '/')).replace(/[^a-zA-Z0-9._-]/g, '_');
+  const ext = mime === 'image/png' ? 'png' : mime === 'image/gif' ? 'gif' : mime === 'image/webp' ? 'webp' : 'jpg';
+  if (!base || base === '.' || base === '..') return `receipt.${ext}`;
+  return base.slice(0, 80);
+}
+
+export function validateManualReceiptInput(input: {
+  referenceCode?: unknown;
+  receiptUrl?: unknown;
+  receiptImageData?: unknown;
+  receiptFileName?: unknown;
+  receiptMimeType?: unknown;
+  receiptSizeBytes?: unknown;
+  notes?: unknown;
+}):
+  | {
+      ok: true;
+      referenceCode: string | null;
+      receiptUrl: string | null;
+      receiptImageData: string | null;
+      receiptFileName: string | null;
+      receiptMimeType: string | null;
+      receiptSizeBytes: number | null;
+      notes: string | null;
+      decodedImage: DecodedManualReceiptImage | null;
+    }
+  | { ok: false; status: number; code: string; error: string } {
+  const referenceCode =
+    typeof input.referenceCode === 'string' && input.referenceCode.trim()
+      ? sanitizeText(input.referenceCode, 100)
+      : null;
+  const receiptUrlRaw =
+    typeof input.receiptUrl === 'string' && input.receiptUrl.trim() ? input.receiptUrl.trim() : null;
+  const receiptImageDataRaw =
+    typeof input.receiptImageData === 'string' && input.receiptImageData.trim()
+      ? input.receiptImageData.trim()
+      : null;
+  const notes =
+    typeof input.notes === 'string' && input.notes.trim() ? sanitizeText(input.notes, 300) : null;
+
+  if (!referenceCode && !receiptUrlRaw && !receiptImageDataRaw) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_MANUAL_RECEIPT',
+      error: 'Please enter a bank reference code, receipt image, or receipt URL.',
+    };
+  }
+
+  let validatedUrl: string | null = null;
+  if (receiptUrlRaw) {
+    let parsed: URL;
+    try {
+      parsed = new URL(receiptUrlRaw);
+    } catch {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_RECEIPT_URL',
+        error: 'Receipt URL must be a valid https:// or http:// link.',
+      };
+    }
+    if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || isBlockedReceiptHostname(parsed.hostname)) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'UNSAFE_RECEIPT_URL',
+        error: 'Unsafe or private network receipt URL is not allowed.',
+      };
+    }
+    if (/\.(svg|exe|bat|cmd|sh|js|html|htm)(\?|#|$)/i.test(parsed.pathname)) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'UNSUPPORTED_RECEIPT_TYPE',
+        error: 'Unsupported file type in receipt URL.',
+      };
+    }
+    validatedUrl = parsed.toString();
+  }
+
+  const rawMime =
+    typeof input.receiptMimeType === 'string' && input.receiptMimeType.trim()
+      ? input.receiptMimeType.trim().toLowerCase()
+      : null;
+  if (rawMime && !ALLOWED_RECEIPT_MIME_TYPES.has(rawMime)) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_RECEIPT_MIME',
+      error: 'Receipt must be a PNG, JPEG, WEBP, or GIF image.',
+    };
+  }
+
+  const rawSize = input.receiptSizeBytes !== undefined ? Number(input.receiptSizeBytes) : null;
+  if (rawSize !== null && (!Number.isFinite(rawSize) || rawSize <= 0 || rawSize > MAX_MANUAL_RECEIPT_BYTES)) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'RECEIPT_TOO_LARGE',
+      error: 'Receipt image must be 5 MB or smaller.',
+    };
+  }
+
+  let decodedImage: DecodedManualReceiptImage | null = null;
+  let normalizedImageData: string | null = null;
+  let finalMime: string | null = rawMime;
+  let finalSize: number | null = rawSize;
+  let finalFileName: string | null = null;
+
+  if (receiptImageDataRaw) {
+    const dataMatch = receiptImageDataRaw.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i);
+    if (!dataMatch) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_RECEIPT_IMAGE',
+        error: 'Invalid base64 image receipt payload.',
+      };
+    }
+    const declaredMime = dataMatch[1].toLowerCase();
+    if (!ALLOWED_RECEIPT_MIME_TYPES.has(declaredMime)) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_RECEIPT_MIME',
+        error: 'Only PNG, JPEG, WEBP, or GIF receipt images are allowed.',
+      };
+    }
+    const buf = Buffer.from(dataMatch[2].replace(/\s+/g, ''), 'base64');
+    if (buf.length === 0 || buf.length > MAX_MANUAL_RECEIPT_BYTES) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'RECEIPT_TOO_LARGE',
+        error: 'Receipt image exceeds the 5 MB limit.',
+      };
+    }
+    const detectedMime = detectImageMagicMime(buf);
+    if (!detectedMime) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_IMAGE_MAGIC_BYTES',
+        error: 'Uploaded file is not a valid PNG, JPEG, WEBP, or GIF image.',
+      };
+    }
+    normalizedImageData = `data:${detectedMime};base64,${buf.toString('base64')}`;
+    finalMime = detectedMime;
+    finalSize = buf.length;
+    finalFileName = sanitizeReceiptFileName(input.receiptFileName, detectedMime);
+    decodedImage = {
+      buffer: buf,
+      mime: detectedMime,
+      fileName: finalFileName,
+    };
+  }
+
+  return {
+    ok: true,
+    referenceCode,
+    receiptUrl: validatedUrl,
+    receiptImageData: normalizedImageData,
+    receiptFileName: finalFileName,
+    receiptMimeType: finalMime,
+    receiptSizeBytes: finalSize,
+    notes,
+    decodedImage,
+  };
+}
+
+export async function verifyPaymentActiveForOwner(params: {
+  userId: string;
+  tranId: string;
+  md5?: string;
+  providerChecker?: (p: PaymentRecord) => Promise<ReconcileProviderCheckResult>;
+}): Promise<WebhookProcessResult> {
+  const cleanTranId = String(params.tranId || '').trim();
+  const cleanMd5 = String(params.md5 || '').trim();
+  let store = loadLedger();
+  let payment =
+    (cleanTranId ? findPaymentById(store, cleanTranId) : undefined) ||
+    (cleanMd5 ? findPaymentByMd5(store, cleanMd5) : undefined);
+
+  if (!payment) {
+    payment = (await hydratePaymentFromSupabase({ tranId: cleanTranId, md5: cleanMd5 })) ?? undefined;
+    store = loadLedger();
+  }
+  if (!payment) {
+    return {
+      ok: false,
+      status: 404,
+      code: 'PAYMENT_NOT_FOUND',
+      diagnosticCode: 'NOT_FOUND',
+      message: 'Payment record not found.',
+    };
+  }
+  if (payment.userId !== params.userId) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'FORBIDDEN',
+      message: 'You can only verify your own payment.',
+    };
+  }
+
+  if (typeof params.providerChecker === 'function') {
+    const check = await params.providerChecker(payment);
+    if (check.verified && (check.status === 'PAID' || check.status === 'FAILED')) {
+      return verifyAndSettlePayment({
+        tranId: payment.tranId || payment.uniquePaymentId,
+        md5: cleanMd5 || payment.qrMd5 || undefined,
+        trustedWebhookStatus: check.status === 'PAID' ? 'paid' : 'failed',
+        trustedWebhookAmount: check.amount,
+        trustedWebhookCurrency: check.currency,
+        trustedRecipientAccountId: check.recipientAccountId ?? null,
+        gatewayRef: check.gatewayRef,
+        verifiedBy: 'ACTIVE_VERIFY',
+        webhookPayload: check.raw,
+        allowGatewayQuery: false,
+        logDuplicateAlert: false,
+      });
+    }
+    return verifyAndSettlePayment({
+      tranId: payment.tranId || payment.uniquePaymentId,
+      md5: cleanMd5 || payment.qrMd5 || undefined,
+      verifiedBy: 'ACTIVE_VERIFY',
+      allowGatewayQuery: false,
+      logDuplicateAlert: false,
+    });
+  }
+
+  return verifyAndSettlePayment({
+    tranId: payment.tranId || payment.uniquePaymentId,
+    md5: cleanMd5 || payment.qrMd5 || undefined,
+    verifiedBy: 'ACTIVE_VERIFY',
+    allowGatewayQuery: true,
+    logDuplicateAlert: false,
+  });
+}
+
+export async function submitManualVerificationForOwner(params: {
+  userId: string;
+  tranId: string;
+  referenceCode?: string;
+  receiptUrl?: string;
+  receiptImageData?: string;
+  receiptFileName?: string;
+  receiptMimeType?: string;
+  receiptSizeBytes?: number;
+  notes?: string;
+  providerChecker?: (p: PaymentRecord) => Promise<ReconcileProviderCheckResult>;
+  onCaseCreated?: (
+    record: ManualVerificationCaseRecord,
+    payment: PaymentRecord,
+    receiptImage: DecodedManualReceiptImage | null
+  ) => Promise<void> | void;
+}): Promise<WebhookProcessResult> {
+  const cleanTranId = String(params.tranId || '').trim();
+  const validation = validateManualReceiptInput({
+    referenceCode: params.referenceCode,
+    receiptUrl: params.receiptUrl,
+    receiptImageData: params.receiptImageData,
+    receiptFileName: params.receiptFileName,
+    receiptMimeType: params.receiptMimeType,
+    receiptSizeBytes: params.receiptSizeBytes,
+    notes: params.notes,
+  });
+  if (!validation.ok) {
+    return {
+      ok: false,
+      status: validation.status,
+      code: 'INVALID_PAYLOAD',
+      message: validation.error,
+    };
+  }
+
+  let store = loadLedger();
+  let payment = findPaymentById(store, cleanTranId);
+  if (!payment) {
+    payment = (await hydratePaymentFromSupabase({ tranId: cleanTranId })) ?? undefined;
+    store = loadLedger();
+  }
+  if (!payment) {
+    return {
+      ok: false,
+      status: 404,
+      code: 'PAYMENT_NOT_FOUND',
+      diagnosticCode: 'NOT_FOUND',
+      message: 'Payment record not found.',
+    };
+  }
+  if (payment.userId !== params.userId) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'FORBIDDEN',
+      message: 'You can only submit verification for your own payment.',
+    };
+  }
+
+  // Enforce duplicate reference_code check before calling gateway or opening a case
+  if (validation.referenceCode) {
+    const normalizedRef = validation.referenceCode.trim().toLowerCase();
+    const duplicateInCases = (store.manualCases ?? []).some(
+      (c) =>
+        c.status !== 'rejected' &&
+        c.tranId !== (payment!.tranId || payment!.uniquePaymentId) &&
+        c.referenceCode &&
+        c.referenceCode.trim().toLowerCase() === normalizedRef
+    );
+    const duplicateInPayments = store.payments.some(
+      (p) =>
+        p.status !== 'failed' &&
+        (p.tranId || p.uniquePaymentId) !== (payment!.tranId || payment!.uniquePaymentId) &&
+        ((p.referenceCode && p.referenceCode.trim().toLowerCase() === normalizedRef) ||
+          (p.gatewayRef && p.gatewayRef.trim().toLowerCase() === normalizedRef))
+    );
+    if (duplicateInCases || duplicateInPayments) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'DUPLICATE_REFERENCE',
+        message: 'This bank reference number has already been submitted for another order.',
+      };
+    }
+  }
+
+  // Check if provider already confirms PAID before opening a manual review case
+  if (typeof params.providerChecker === 'function') {
+    const check = await params.providerChecker(payment);
+    if (check.verified && check.status === 'PAID') {
+      return verifyAndSettlePayment({
+        tranId: payment.tranId || payment.uniquePaymentId,
+        md5: payment.qrMd5 || undefined,
+        trustedWebhookStatus: 'paid',
+        trustedWebhookAmount: check.amount,
+        trustedWebhookCurrency: check.currency,
+        trustedRecipientAccountId: check.recipientAccountId ?? null,
+        gatewayRef: check.gatewayRef ?? validation.referenceCode ?? undefined,
+        referenceCode: validation.referenceCode ?? check.gatewayRef ?? undefined,
+        verifiedBy: 'MANUAL_AUTO_VERIFY',
+        webhookPayload: check.raw,
+        allowGatewayQuery: false,
+        logDuplicateAlert: false,
+      });
+    }
+  } else if (
+    isLiveGatewayConfigured() &&
+    (payment.provider === 'bakong' || payment.provider === 'payway')
+  ) {
+    const autoAttempt = await verifyAndSettlePayment({
+      tranId: payment.tranId || payment.uniquePaymentId,
+      md5: payment.qrMd5 || undefined,
+      referenceCode: validation.referenceCode ?? undefined,
+      verifiedBy: 'MANUAL_AUTO_VERIFY',
+      allowGatewayQuery: true,
+      logDuplicateAlert: false,
+    });
+    if (autoAttempt.ok && autoAttempt.code === 'CREDITED') {
+      return autoAttempt;
+    }
+  }
+
+  const created = await withTxLock(async () => {
+    const txStore = loadLedger();
+    const targetPayment = findPaymentById(txStore, cleanTranId);
+    if (!targetPayment) {
+      return { ok: false as const, status: 404, code: 'PAYMENT_NOT_FOUND' as const, message: 'Payment not found.' };
+    }
+    const user = ensureUserRecord(txStore, targetPayment.userId, {
+      accountName: targetPayment.userName,
+      email: targetPayment.userEmail,
+    });
+    const canonicalTranId = targetPayment.tranId || targetPayment.uniquePaymentId;
+    const now = new Date().toISOString();
+    const caseId = `MC-${Date.now().toString(36).toUpperCase()}${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+
+    targetPayment.status = 'verifying_manual';
+    targetPayment.manualCaseId = caseId;
+    targetPayment.referenceCode = validation.referenceCode ?? targetPayment.referenceCode ?? null;
+    targetPayment.rejectedReason = null;
+    targetPayment.webhookStatus = 'verifying_manual';
+    targetPayment.updatedAt = now;
+
+    const caseRecord: ManualVerificationCaseRecord = {
+      caseId,
+      tranId: canonicalTranId,
+      userId: targetPayment.userId,
+      userName: targetPayment.userName || user.accountName,
+      userEmail: targetPayment.userEmail || user.email,
+      amountUsd: targetPayment.amountUsd,
+      currency: targetPayment.currency || 'USD',
+      credits: targetPayment.credits,
+      provider: targetPayment.provider || 'bakong',
+      referenceCode: validation.referenceCode,
+      receiptUrl: validation.receiptUrl,
+      receiptImageData: validation.receiptImageData,
+      receiptFileName: validation.receiptFileName,
+      receiptMime: validation.receiptMimeType,
+      receiptSize: validation.receiptSizeBytes,
+      hasReceiptImage: Boolean(validation.receiptImageData),
+      notes: validation.notes,
+      status: 'open',
+      reviewedBy: null,
+      reviewedAt: null,
+      rejectedReason: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    txStore.manualCases = [caseRecord, ...(txStore.manualCases ?? [])].slice(0, 300);
+
+    const manualAlert: AdminAlertRecord = {
+      id: crypto.randomUUID(),
+      type: 'manual_verification',
+      paymentId: canonicalTranId,
+      userId: targetPayment.userId,
+      userName: user.accountName,
+      message: `Manual receipt submitted for ${canonicalTranId} (${validation.referenceCode || caseId}). Review and approve/reject.`,
+      isRead: false,
+      createdAt: now,
+    };
+    txStore.alerts.unshift(manualAlert);
+    if (txStore.alerts.length > 200) txStore.alerts.length = 200;
+    saveLedger(txStore);
+    await mirrorPaymentToSupabase(targetPayment);
+
+    return {
+      ok: true as const,
+      caseRecord,
+      payment: targetPayment,
+      user,
+      alert: manualAlert,
+    };
+  });
+
+  if (!created.ok) {
+    return {
+      ok: false,
+      status: created.status,
+      code: created.code,
+      message: created.message,
+    };
+  }
+
+  await params.onCaseCreated?.(created.caseRecord, created.payment, validation.decodedImage);
+
+  return {
+    ok: true,
+    status: 200,
+    code: 'VERIFYING_MANUAL',
+    diagnosticCode: 'PENDING',
+    paymentStatus: 'PENDING',
+    canonicalStatus: 'VERIFYING_MANUAL',
+    case_id: created.caseRecord.caseId,
+    has_receipt_image: created.caseRecord.hasReceiptImage,
+    referenceCode: created.caseRecord.referenceCode,
+    tran_id: created.caseRecord.tranId,
+    md5: created.payment.qrMd5 ?? null,
+    message: 'Receipt submitted for manual verification.',
+    guidance: 'An administrator will review your receipt shortly.',
+    payment: created.payment,
+    balance: created.user.balance,
+    balanceUsd: created.user.balance,
+    credit: created.user.credit,
+    credits: created.user.credit,
+    creditsAdded: 0,
+    alert: created.alert,
+  };
+}
+
+export function listManualVerificationCases(): ManualVerificationCaseRecord[] {
+  const store = loadLedger();
+  return [...(store.manualCases ?? [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+export function getManualCaseReceiptImage(caseId: string): DecodedManualReceiptImage | null {
+  const store = loadLedger();
+  const mc = (store.manualCases ?? []).find((item) => item.caseId === caseId);
+  if (!mc?.receiptImageData) return null;
+  const match = mc.receiptImageData.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/i);
+  if (!match) return null;
+  return {
+    mime: mc.receiptMime || match[1],
+    fileName: sanitizeReceiptFileName(mc.receiptFileName, mc.receiptMime || match[1]),
+    buffer: Buffer.from(match[2], 'base64'),
+  };
+}
+
+export async function approveManualVerificationCase(params: {
+  caseId: string;
+  actor: string;
+  channel: 'admin_dashboard' | 'telegram_bot' | string;
+}): Promise<
+  | { ok: true; status: 200; caseId: string; tranId: string; creditsAdded: number; alreadyProcessed: boolean }
+  | { ok: false; status: number; error: string }
+> {
+  const store = loadLedger();
+  const mc = (store.manualCases ?? []).find((item) => item.caseId === params.caseId);
+  if (!mc) {
+    return { ok: false, status: 404, error: 'Manual verification case not found.' };
+  }
+  if (mc.status === 'approved') {
+    return {
+      ok: true,
+      status: 200,
+      caseId: mc.caseId,
+      tranId: mc.tranId,
+      creditsAdded: 0,
+      alreadyProcessed: true,
+    };
+  }
+  if (mc.status === 'rejected') {
+    return { ok: false, status: 409, error: 'Cannot approve an already rejected case.' };
+  }
+
+  const verifiedByLabel =
+    params.channel === 'telegram_bot' ? 'TELEGRAM_BOT' : 'ADMIN_MANUAL_APPROVE';
+  const settleRes = await verifyAndSettlePayment({
+    tranId: mc.tranId,
+    trustedWebhookStatus: 'paid',
+    trustedWebhookCurrency: mc.currency,
+    referenceCode: mc.referenceCode ?? undefined,
+    gatewayRef: mc.referenceCode ?? undefined,
+    verifiedBy: verifiedByLabel,
+    allowGatewayQuery: false,
+    logDuplicateAlert: false,
+  });
+
+  if (!settleRes.ok) {
+    return { ok: false, status: settleRes.status, error: settleRes.message };
+  }
+
+  await withTxLock(async () => {
+    const latest = loadLedger();
+    const targetCase = (latest.manualCases ?? []).find((item) => item.caseId === mc.caseId);
+    const now = new Date().toISOString();
+    if (targetCase) {
+      targetCase.status = 'approved';
+      targetCase.reviewedBy = params.actor;
+      targetCase.reviewedAt = now;
+      targetCase.updatedAt = now;
+    }
+    const log: AdminActionLogRecord = {
+      id: crypto.randomUUID(),
+      caseId: mc.caseId,
+      tranId: mc.tranId,
+      action: 'approve',
+      actor: params.actor,
+      channel: params.channel,
+      createdAt: now,
+    };
+    latest.adminActionLogs = [log, ...(latest.adminActionLogs ?? [])].slice(0, 300);
+    saveLedger(latest);
+  });
+
+  return {
+    ok: true,
+    status: 200,
+    caseId: mc.caseId,
+    tranId: mc.tranId,
+    creditsAdded: settleRes.creditsAdded ?? 0,
+    alreadyProcessed: Boolean(settleRes.alreadyProcessed),
+  };
+}
+
+export async function rejectManualVerificationCase(params: {
+  caseId: string;
+  actor: string;
+  channel: 'admin_dashboard' | 'telegram_bot' | string;
+  reason: string;
+}): Promise<
+  | { ok: true; status: 200; caseId: string; tranId: string; reason: string }
+  | { ok: false; status: number; error: string }
+> {
+  const cleanReason = typeof params.reason === 'string' ? params.reason.trim() : '';
+  if (!cleanReason) {
+    return { ok: false, status: 400, error: 'Rejection reason is required.' };
+  }
+
+  return withTxLock(async () => {
+    const store = loadLedger();
+    const mc = (store.manualCases ?? []).find((item) => item.caseId === params.caseId);
+    if (!mc) {
+      return { ok: false as const, status: 404, error: 'Manual verification case not found.' };
+    }
+    if (mc.status === 'approved') {
+      return { ok: false as const, status: 409, error: 'Cannot reject an already approved case.' };
+    }
+    if (mc.status === 'rejected') {
+      return { ok: false as const, status: 409, error: 'Manual verification case is already rejected.' };
+    }
+
+    const now = new Date().toISOString();
+    mc.status = 'rejected';
+    mc.reviewedBy = params.actor;
+    mc.reviewedAt = now;
+    mc.rejectedReason = cleanReason;
+    mc.updatedAt = now;
+
+    const payment = findPaymentById(store, mc.tranId);
+    if (payment) {
+      payment.status = 'failed';
+      payment.rejectedReason = cleanReason;
+      payment.verifiedBy = params.actor;
+      payment.webhookStatus = 'manual_rejected';
+      payment.webhookVerifiedAt = now;
+      payment.updatedAt = now;
+      await mirrorPaymentToSupabase(payment);
+    }
+
+    const log: AdminActionLogRecord = {
+      id: crypto.randomUUID(),
+      caseId: mc.caseId,
+      tranId: mc.tranId,
+      action: 'reject',
+      actor: params.actor,
+      channel: params.channel,
+      reason: cleanReason,
+      createdAt: now,
+    };
+    store.adminActionLogs = [log, ...(store.adminActionLogs ?? [])].slice(0, 300);
+
+    for (const existingAlert of store.alerts) {
+      if (existingAlert.paymentId === mc.tranId) {
+        existingAlert.isRead = true;
+      }
+    }
+
+    const rejectAlert: AdminAlertRecord = {
+      id: crypto.randomUUID(),
+      type: 'payment_failed',
+      paymentId: mc.tranId,
+      userId: mc.userId,
+      userName: mc.userName,
+      message: `Manual case ${mc.caseId} rejected by ${params.actor}: ${cleanReason}`,
+      isRead: params.channel === 'admin_dashboard',
+      createdAt: now,
+    };
+    store.alerts.unshift(rejectAlert);
+    if (store.alerts.length > 200) store.alerts.length = 200;
+
+    store.userNotifications = store.userNotifications ?? [];
+    const amountUsdValue =
+      mc.currency === 'KHR' ? Math.round((mc.amountUsd / 4000) * 100) / 100 : mc.amountUsd;
+    const amountLabel =
+      mc.currency === 'KHR'
+        ? `${mc.amountUsd.toLocaleString()} KHR`
+        : `$${mc.amountUsd.toFixed(2)}`;
+    store.userNotifications.unshift({
+      id: crypto.randomUUID(),
+      userId: mc.userId,
+      userEmail: (mc.userEmail || payment?.userEmail || store.users[mc.userId]?.email || '')
+        .trim()
+        .toLowerCase(),
+      userName: mc.userName || payment?.userName || 'Student',
+      tranId: mc.tranId,
+      status: 'failed',
+      amountUsd: amountUsdValue,
+      currency: mc.currency || 'USD',
+      credits: mc.credits,
+      title: 'ការផ្ទៀងផ្ទាត់ការទូទាត់បរាជ័យ (Payment Rejected)',
+      message: `ការទូទាត់ចំនួន ${amountLabel} (${mc.tranId}) មិនត្រូវបានអនុម័តទេ៖ ${cleanReason}`,
+      verifiedBy: params.actor,
+      senderEmail: params.actor.includes('@') ? params.actor.trim().toLowerCase() : null,
+      isRead: false,
+      createdAt: now,
+    });
+    if (store.userNotifications.length > 300) store.userNotifications.length = 300;
+
+    saveLedger(store);
+    await mirrorAlertToSupabase(rejectAlert);
+
+    return {
+      ok: true as const,
+      status: 200,
+      caseId: mc.caseId,
+      tranId: mc.tranId,
+      reason: cleanReason,
     };
   });
 }
@@ -5075,7 +4640,7 @@ export function getAdminPaymentsAndAlerts() {
 
   const adminActionLogs = [...(store.adminActionLogs ?? [])]
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-    .slice(0, 100);
+    .slice(0, 200);
 
   const expiredCount = store.payments.filter((p) => {
     if (p.status !== 'pending' || !p.expiresAt) return false;
@@ -5083,20 +4648,30 @@ export function getAdminPaymentsAndAlerts() {
     return Number.isFinite(ms) && nowMs > ms;
   }).length;
 
+  const verifyingManualCount = store.payments.filter((p) => p.status === 'verifying_manual').length;
+  const openManualCasesCount = (store.manualCases ?? []).filter((c) => c.status === 'open').length;
+  const activePendingCount = Math.max(
+    0,
+    store.payments.filter((p) => p.status === 'pending').length - expiredCount
+  );
+  const actionableCount = activePendingCount + Math.max(verifyingManualCount, openManualCasesCount);
+
   const summary = {
     totalRevenueUsd:
       Math.round(
         store.payments
-          .filter((p) => isPaymentSettledPaid(p.status))
+          .filter((p) => p.status === 'paid' || p.status === 'credited')
           .reduce((acc, p) => acc + toNormalizedUsd(p.amountUsd, p.currency), 0) * 100
       ) / 100,
     totalCreditsIssued: store.payments
-      .filter((p) => isPaymentSettledPaid(p.status))
+      .filter((p) => p.status === 'paid' || p.status === 'credited')
       .reduce((acc, p) => acc + p.credits, 0),
-    pendingCount: store.payments.filter((p) => p.status === 'pending').length - expiredCount,
-    verifyingManualCount: store.payments.filter((p) => p.status === 'verifying_manual').length,
+    pendingCount: activePendingCount,
+    verifyingManualCount,
+    openManualCasesCount,
+    actionableCount,
     expiredCount,
-    paidCount: store.payments.filter((p) => isPaymentSettledPaid(p.status)).length,
+    paidCount: store.payments.filter((p) => p.status === 'paid' || p.status === 'credited').length,
     failedCount: store.payments.filter((p) => p.status === 'failed').length,
     duplicateBlockedCount: store.alerts.filter((a) => a.type === 'webhook_duplicate').length,
     unreadAlertsCount: store.alerts.filter((a) => !a.isRead).length,
@@ -5163,6 +4738,538 @@ export async function recheckPaymentByAdmin(params: {
   });
 }
 
+export async function confirmPendingPaymentByAdmin(params: {
+  tranId: string;
+  actor: string;
+  expectedAmountUsd?: number | null;
+  adminMessage?: string | null;
+  sendMessageToUser?: boolean;
+}): Promise<
+  | {
+      ok: true;
+      status: 200;
+      tranId: string;
+      caseId: string | null;
+      userId: string;
+      userEmail: string;
+      userName: string;
+      amountUsd: number;
+      currency: 'USD' | 'KHR';
+      creditsAdded: number;
+      newBalance: number;
+      newCredit: number;
+      alreadyProcessed: boolean;
+      notification: UserNotificationRecord | null;
+      unlockedPlan?: 'free' | 'pro';
+      proExpiresAt?: string | null;
+      unlockedToolSlug?: string | null;
+    }
+  | { ok: false; status: number; error: string }
+> {
+  const cleanTranId = String(params.tranId || '').trim();
+  if (!cleanTranId) {
+    return { ok: false, status: 400, error: 'tranId is required.' };
+  }
+
+  let store = loadLedger();
+  let payment = findPaymentById(store, cleanTranId);
+  if (!payment) {
+    payment = (await hydratePaymentFromSupabase({ tranId: cleanTranId })) ?? undefined;
+    store = loadLedger();
+  }
+  if (!payment) {
+    return { ok: false, status: 404, error: 'Payment record not found.' };
+  }
+  if (payment.status === 'failed') {
+    return { ok: false, status: 409, error: 'Cannot confirm a payment that is already marked failed.' };
+  }
+
+  if (
+    typeof params.expectedAmountUsd === 'number' &&
+    Number.isFinite(params.expectedAmountUsd) &&
+    params.expectedAmountUsd > 0
+  ) {
+    const normalizedExpected = Math.round(params.expectedAmountUsd * 100) / 100;
+    const orderUsd = toNormalizedUsd(payment.amountUsd, payment.currency);
+    if (Math.abs(orderUsd - normalizedExpected) > 0.01) {
+      return {
+        ok: false,
+        status: 400,
+        error: `Amount mismatch: order expects $${orderUsd.toFixed(2)}, but confirmed amount is $${normalizedExpected.toFixed(2)}.`,
+      };
+    }
+  }
+
+  const canonicalTranId = payment.tranId || payment.uniquePaymentId;
+  const settleRes = await verifyAndSettlePayment({
+    tranId: canonicalTranId,
+    trustedWebhookStatus: 'paid',
+    trustedWebhookAmount: payment.amountUsd,
+    trustedWebhookCurrency: payment.currency || 'USD',
+    verifiedBy: 'ADMIN_MANUAL_CONFIRM',
+    allowGatewayQuery: false,
+    logDuplicateAlert: false,
+    suppressUserNotification: true,
+  });
+
+  if (!settleRes.ok) {
+    return { ok: false, status: settleRes.status, error: settleRes.message };
+  }
+
+  const now = new Date().toISOString();
+  const cleanMsg =
+    typeof params.adminMessage === 'string' && params.adminMessage.trim()
+      ? params.adminMessage.trim().slice(0, 600)
+      : null;
+
+  return withTxLock(async () => {
+    const latest = loadLedger();
+    const updatedPayment = findPaymentById(latest, canonicalTranId) || payment!;
+    const user = latest.users[updatedPayment.userId];
+    const resolvedEmail = (
+      updatedPayment.userEmail ||
+      user?.email ||
+      ''
+    )
+      .trim()
+      .toLowerCase();
+    const resolvedName = updatedPayment.userName || user?.accountName || 'Student';
+
+    for (const a of latest.alerts) {
+      if (a.paymentId === canonicalTranId) {
+        a.isRead = true;
+      }
+    }
+
+    if (!settleRes.alreadyProcessed) {
+      const log: AdminActionLogRecord = {
+        id: crypto.randomUUID(),
+        ...(updatedPayment.manualCaseId ? { caseId: updatedPayment.manualCaseId } : {}),
+        tranId: canonicalTranId,
+        action: 'approve',
+        actor: params.actor,
+        channel: 'admin_dashboard',
+        reason: cleanMsg,
+        createdAt: now,
+      };
+      latest.adminActionLogs = [log, ...(latest.adminActionLogs ?? [])].slice(0, 300);
+    }
+
+    let notification: UserNotificationRecord | null = null;
+    if (params.sendMessageToUser !== false && (!settleRes.alreadyProcessed || Boolean(cleanMsg))) {
+      const amountLabel =
+        updatedPayment.currency === 'KHR'
+          ? `${updatedPayment.amountUsd.toLocaleString()} KHR`
+          : `$${updatedPayment.amountUsd.toFixed(2)}`;
+      const creditsAdded = settleRes.alreadyProcessed
+        ? updatedPayment.credits
+        : (settleRes.creditsAdded ?? updatedPayment.credits);
+      notification = {
+        id: crypto.randomUUID(),
+        userId: updatedPayment.userId,
+        userEmail: resolvedEmail,
+        userName: resolvedName,
+        tranId: canonicalTranId,
+        status: 'success',
+        amountUsd: toNormalizedUsd(updatedPayment.amountUsd, updatedPayment.currency),
+        currency: updatedPayment.currency || 'USD',
+        credits: creditsAdded,
+        title: 'Admin បានបញ្ជាក់ការទូទាត់ជោគជ័យ',
+        message:
+          cleanMsg ||
+          `ការទូទាត់ចំនួន ${amountLabel} (${canonicalTranId}) ត្រូវបានបញ្ជាក់ជោគជ័យ! Credit +${creditsAdded} ត្រូវបានបញ្ចូលក្នុងគណនីរបស់អ្នករួចរាល់។`,
+        verifiedBy: params.actor,
+        senderEmail: params.actor.includes('@') ? params.actor.trim().toLowerCase() : null,
+        isRead: false,
+        createdAt: now,
+      };
+      latest.userNotifications = [notification, ...(latest.userNotifications ?? [])].slice(0, 300);
+    }
+
+    saveLedger(latest);
+
+    return {
+      ok: true as const,
+      status: 200 as const,
+      tranId: canonicalTranId,
+      caseId: updatedPayment.manualCaseId ?? null,
+      userId: updatedPayment.userId,
+      userEmail: resolvedEmail,
+      userName: resolvedName,
+      amountUsd: toNormalizedUsd(updatedPayment.amountUsd, updatedPayment.currency),
+      currency: updatedPayment.currency || 'USD',
+      creditsAdded: settleRes.creditsAdded ?? 0,
+      newBalance: settleRes.balance ?? user?.balance ?? 0,
+      newCredit: settleRes.credit ?? user?.credit ?? 0,
+      alreadyProcessed: Boolean(settleRes.alreadyProcessed),
+      notification,
+      unlockedPlan: settleRes.unlockedPlan,
+      proExpiresAt: settleRes.proExpiresAt,
+      unlockedToolSlug: settleRes.unlockedToolSlug,
+    };
+  });
+}
+
+export async function rejectPendingPaymentByAdmin(params: {
+  tranId: string;
+  actor: string;
+  reason: string;
+  adminMessage?: string | null;
+  sendMessageToUser?: boolean;
+}): Promise<
+  | {
+      ok: true;
+      status: 200;
+      tranId: string;
+      caseId: string | null;
+      userId: string;
+      userEmail: string;
+      userName: string;
+      amountUsd: number;
+      currency: 'USD' | 'KHR';
+      credits: number;
+      reason: string;
+      notification: UserNotificationRecord | null;
+    }
+  | { ok: false; status: number; error: string }
+> {
+  const cleanTranId = String(params.tranId || '').trim();
+  const cleanReason = typeof params.reason === 'string' ? params.reason.trim() : '';
+  if (!cleanTranId) {
+    return { ok: false, status: 400, error: 'tranId is required.' };
+  }
+  if (!cleanReason) {
+    return { ok: false, status: 400, error: 'Rejection reason is required.' };
+  }
+
+  return withTxLock(async () => {
+    const store = loadLedger();
+    let payment = findPaymentById(store, cleanTranId);
+    if (!payment) {
+      payment = (await hydratePaymentFromSupabase({ tranId: cleanTranId })) ?? undefined;
+    }
+    if (!payment) {
+      return { ok: false as const, status: 404, error: 'Payment record not found.' };
+    }
+    if (payment.status === 'paid' || payment.status === 'credited') {
+      return { ok: false as const, status: 409, error: 'Cannot reject a payment that has already been paid.' };
+    }
+
+    const canonicalTranId = payment.tranId || payment.uniquePaymentId;
+    const now = new Date().toISOString();
+    payment.status = 'failed';
+    payment.rejectedReason = cleanReason;
+    payment.verifiedBy = params.actor;
+    payment.webhookStatus = 'admin_rejected';
+    payment.webhookVerifiedAt = now;
+    payment.updatedAt = now;
+
+    if (Array.isArray(store.manualCases)) {
+      for (const mc of store.manualCases) {
+        if (mc.tranId === canonicalTranId && mc.status === 'open') {
+          mc.status = 'rejected';
+          mc.reviewedBy = params.actor;
+          mc.reviewedAt = now;
+          mc.rejectedReason = cleanReason;
+          mc.updatedAt = now;
+        }
+      }
+    }
+
+    for (const a of store.alerts) {
+      if (a.paymentId === canonicalTranId) {
+        a.isRead = true;
+      }
+    }
+
+    const log: AdminActionLogRecord = {
+      id: crypto.randomUUID(),
+      ...(payment.manualCaseId ? { caseId: payment.manualCaseId } : {}),
+      tranId: canonicalTranId,
+      action: 'reject',
+      actor: params.actor,
+      channel: 'admin_dashboard',
+      reason: cleanReason,
+      createdAt: now,
+    };
+    store.adminActionLogs = [log, ...(store.adminActionLogs ?? [])].slice(0, 300);
+
+    const user = store.users[payment.userId];
+    const resolvedEmail = (payment.userEmail || user?.email || '').trim().toLowerCase();
+    const resolvedName = payment.userName || user?.accountName || 'Student';
+    const cleanMsg =
+      typeof params.adminMessage === 'string' && params.adminMessage.trim()
+        ? params.adminMessage.trim().slice(0, 600)
+        : null;
+
+    let notification: UserNotificationRecord | null = null;
+    if (params.sendMessageToUser !== false) {
+      const amountLabel =
+        payment.currency === 'KHR'
+          ? `${payment.amountUsd.toLocaleString()} KHR`
+          : `$${payment.amountUsd.toFixed(2)}`;
+      notification = {
+        id: crypto.randomUUID(),
+        userId: payment.userId,
+        userEmail: resolvedEmail,
+        userName: resolvedName,
+        tranId: canonicalTranId,
+        status: 'failed',
+        amountUsd: toNormalizedUsd(payment.amountUsd, payment.currency),
+        currency: payment.currency || 'USD',
+        credits: payment.credits,
+        title: 'ការទូទាត់ត្រូវបានបដិសេធ (Payment Failed)',
+        message:
+          cleanMsg ||
+          `ការទូទាត់ចំនួន ${amountLabel} (${canonicalTranId}) មិនត្រូវបានអនុម័តទេ៖ ${cleanReason}`,
+        verifiedBy: params.actor,
+        senderEmail: params.actor.includes('@') ? params.actor.trim().toLowerCase() : null,
+        isRead: false,
+        createdAt: now,
+      };
+      store.userNotifications = [notification, ...(store.userNotifications ?? [])].slice(0, 300);
+    }
+
+    saveLedger(store);
+    await mirrorPaymentToSupabase(payment);
+
+    return {
+      ok: true as const,
+      status: 200 as const,
+      tranId: canonicalTranId,
+      caseId: payment.manualCaseId ?? null,
+      userId: payment.userId,
+      userEmail: resolvedEmail,
+      userName: resolvedName,
+      amountUsd: toNormalizedUsd(payment.amountUsd, payment.currency),
+      currency: payment.currency || 'USD',
+      credits: payment.credits,
+      reason: cleanReason,
+      notification,
+    };
+  });
+}
+
+export async function sendAdminUserNotification(params: {
+  userId?: string | null;
+  userEmail?: string | null;
+  tranId?: string | null;
+  status?: 'success' | 'failed' | 'info';
+  amountUsd?: number | null;
+  currency?: 'USD' | 'KHR';
+  credits?: number;
+  title?: string | null;
+  message: string;
+  actor: string;
+}): Promise<
+  | { ok: true; status: 200; notification: UserNotificationRecord }
+  | { ok: false; status: number; error: string }
+> {
+  const cleanMessage = typeof params.message === 'string' ? params.message.trim().slice(0, 800) : '';
+  if (!cleanMessage) {
+    return { ok: false, status: 400, error: 'Message text is required.' };
+  }
+
+  return withTxLock(async () => {
+    const store = loadLedger();
+    const cleanTranId = typeof params.tranId === 'string' && params.tranId.trim() ? params.tranId.trim() : null;
+    const payment = cleanTranId ? findPaymentById(store, cleanTranId) : undefined;
+    const cleanEmail = typeof params.userEmail === 'string' ? params.userEmail.trim().toLowerCase() : '';
+    let resolvedUserId = typeof params.userId === 'string' && params.userId.trim() ? params.userId.trim() : '';
+
+    if (!resolvedUserId && payment?.userId) {
+      resolvedUserId = payment.userId;
+    }
+    if (!resolvedUserId && cleanEmail) {
+      const matchedUser = Object.values(store.users).find(
+        (u) => (u.email || '').trim().toLowerCase() === cleanEmail
+      );
+      if (matchedUser) resolvedUserId = matchedUser.userId;
+    }
+    const finalEmail =
+      cleanEmail ||
+      (resolvedUserId ? (store.users[resolvedUserId]?.email || '').trim().toLowerCase() : '') ||
+      (payment?.userEmail || '').trim().toLowerCase();
+
+    if (!resolvedUserId && !finalEmail) {
+      return { ok: false as const, status: 400, error: 'Target userId or userEmail is required.' };
+    }
+
+    const userName =
+      (resolvedUserId ? store.users[resolvedUserId]?.accountName : undefined) ||
+      payment?.userName ||
+      (finalEmail ? finalEmail.split('@')[0] : 'Student');
+    const resolvedStatus: 'success' | 'failed' | 'info' =
+      params.status === 'success' || params.status === 'failed' ? params.status : 'info';
+    const resolvedAmountUsd =
+      typeof params.amountUsd === 'number' && Number.isFinite(params.amountUsd)
+        ? Math.round(params.amountUsd * 100) / 100
+        : payment
+          ? toNormalizedUsd(payment.amountUsd, payment.currency)
+          : null;
+    const resolvedCredits =
+      typeof params.credits === 'number' && Number.isFinite(params.credits)
+        ? Math.round(params.credits)
+        : payment?.credits ?? 0;
+
+    const notification: UserNotificationRecord = {
+      id: crypto.randomUUID(),
+      userId: resolvedUserId || `email:${finalEmail}`,
+      userEmail: finalEmail,
+      userName,
+      tranId: cleanTranId,
+      status: resolvedStatus,
+      amountUsd: resolvedAmountUsd,
+      currency: params.currency || payment?.currency || 'USD',
+      credits: resolvedCredits,
+      title:
+        typeof params.title === 'string' && params.title.trim()
+          ? params.title.trim().slice(0, 120)
+          : resolvedStatus === 'success'
+            ? 'សារបញ្ជាក់ការទូទាត់ពី Admin'
+            : resolvedStatus === 'failed'
+              ? 'សារជូនដំណឹងបញ្ហាការទូទាត់ពី Admin'
+              : 'សារជូនដំណឹងពី Admin',
+      message: cleanMessage,
+      verifiedBy: params.actor,
+      senderEmail: params.actor.includes('@') ? params.actor.trim().toLowerCase() : null,
+      isRead: false,
+      createdAt: new Date().toISOString(),
+    };
+
+    store.userNotifications = [notification, ...(store.userNotifications ?? [])].slice(0, 300);
+    saveLedger(store);
+
+    return { ok: true as const, status: 200 as const, notification };
+  });
+}
+
+export function getUserNotificationsForCaller(params: {
+  userId: string;
+  email?: string | null;
+}) {
+  const store = loadLedger();
+  const cleanEmail = (params.email || store.users[params.userId]?.email || '').trim().toLowerCase();
+  const notifications = (store.userNotifications ?? [])
+    .filter(
+      (n) =>
+        (n.userId && n.userId === params.userId) ||
+        (cleanEmail && n.userEmail && n.userEmail.trim().toLowerCase() === cleanEmail)
+    )
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+  return {
+    ok: true as const,
+    notifications,
+    unreadCount: notifications.filter((n) => !n.isRead).length,
+    email: cleanEmail,
+  };
+}
+
+export async function markUserNotificationsRead(params: {
+  userId: string;
+  email?: string | null;
+  notificationIds?: string[];
+}) {
+  return withTxLock(async () => {
+    const store = loadLedger();
+    const cleanEmail = (params.email || store.users[params.userId]?.email || '').trim().toLowerCase();
+    const idSet =
+      Array.isArray(params.notificationIds) && params.notificationIds.length > 0
+        ? new Set(params.notificationIds)
+        : null;
+
+    let unreadCount = 0;
+    for (const n of store.userNotifications ?? []) {
+      const belongsToCaller =
+        (n.userId && n.userId === params.userId) ||
+        (cleanEmail && n.userEmail && n.userEmail.trim().toLowerCase() === cleanEmail);
+      if (!belongsToCaller) continue;
+      if (!idSet || idSet.has(n.id)) {
+        n.isRead = true;
+      }
+      if (!n.isRead) {
+        unreadCount += 1;
+      }
+    }
+    saveLedger(store);
+    return { ok: true as const, unreadCount };
+  });
+}
+
+export async function deleteAdminPayments(ids: string[]): Promise<{
+  ok: true;
+  deletedCount: number;
+  deletedIds: string[];
+}> {
+  const cleanIds = Array.from(
+    new Set(
+      (Array.isArray(ids) ? ids : [])
+        .map((id) => (typeof id === 'string' ? id.trim() : ''))
+        .filter(Boolean)
+    )
+  );
+  if (cleanIds.length === 0) {
+    return { ok: true, deletedCount: 0, deletedIds: [] };
+  }
+
+  return withTxLock(async () => {
+    const store = loadLedger();
+    const idSet = new Set(cleanIds);
+    const deletedIds: string[] = [];
+    const removedTranIds = new Set<string>();
+
+    store.payments = store.payments.filter((p) => {
+      const canonical = p.tranId || p.uniquePaymentId;
+      const matched =
+        idSet.has(p.id) || idSet.has(p.uniquePaymentId) || (p.tranId ? idSet.has(p.tranId) : false);
+      if (matched) {
+        deletedIds.push(canonical);
+        removedTranIds.add(canonical);
+        return false;
+      }
+      return true;
+    });
+
+    if (removedTranIds.size > 0) {
+      for (const a of store.alerts) {
+        if (removedTranIds.has(a.paymentId)) {
+          a.isRead = true;
+        }
+      }
+    }
+
+    saveLedger(store);
+
+    const supa = getSupabaseServiceEnv();
+    if (supa && deletedIds.length > 0) {
+      try {
+        const quoted = deletedIds.map((id) => encodeURIComponent(id)).join(',');
+        await fetch(
+          `${supa.url}/rest/v1/payments?or=(tran_id.in.(${quoted}),unique_payment_id.in.(${quoted}))`,
+          {
+            method: 'DELETE',
+            headers: {
+              apikey: supa.serviceKey,
+              Authorization: `Bearer ${supa.serviceKey}`,
+              Prefer: 'return=minimal',
+            },
+            signal: AbortSignal.timeout(3500),
+          }
+        );
+      } catch {
+        // Non-blocking remote cleanup
+      }
+    }
+
+    return {
+      ok: true as const,
+      deletedCount: deletedIds.length,
+      deletedIds,
+    };
+  });
+}
+
 export async function markAdminAlertsRead(alertIds?: string[]) {
   return withTxLock(async () => {
     const store = loadLedger();
@@ -5201,124 +5308,6 @@ export async function markAdminAlertsRead(alertIds?: string[]) {
       unreadAlertsCount: store.alerts.filter((a) => !a.isRead).length,
     };
   });
-}
-
-const UUID_PATTERN =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
-export async function deleteAdminPaymentsByIds(
-  rawIds: string[]
-): Promise<{ ok: true; deletedCount: number; deletedIds: string[] }> {
-  const cleanIds = Array.from(
-    new Set(
-      rawIds
-        .map((id) => (typeof id === 'string' ? id.trim() : ''))
-        .filter((id) => id.length > 0)
-    )
-  ).slice(0, 200);
-
-  if (cleanIds.length === 0) {
-    return { ok: true, deletedCount: 0, deletedIds: [] };
-  }
-
-  const targetSet = new Set(cleanIds);
-
-  return withTxLock(async () => {
-    const store = loadLedger();
-    const removedPayments = store.payments.filter(
-      (p) => targetSet.has(p.id) || targetSet.has(p.uniquePaymentId)
-    );
-    const removedUniqueIds = new Set(removedPayments.map((p) => p.uniquePaymentId));
-    const removedUuids = new Set(
-      removedPayments.map((p) => p.id).filter((id) => UUID_PATTERN.test(id))
-    );
-    for (const id of cleanIds) {
-      if (UUID_PATTERN.test(id)) removedUuids.add(id);
-      removedUniqueIds.add(id);
-    }
-
-    store.payments = store.payments.filter(
-      (p) => !targetSet.has(p.id) && !targetSet.has(p.uniquePaymentId)
-    );
-    saveLedger(store);
-
-    const supa = getSupabaseServiceEnv();
-    if (supa) {
-      const headers = {
-        apikey: supa.serviceKey,
-        Authorization: `Bearer ${supa.serviceKey}`,
-        Prefer: 'return=minimal',
-      };
-      try {
-        const uniqueList = Array.from(removedUniqueIds).filter(Boolean);
-        if (uniqueList.length > 0) {
-          const filter = `unique_payment_id=in.(${uniqueList.map((id) => encodeURIComponent(id)).join(',')})`;
-          await fetch(`${supa.url}/rest/v1/payments?${filter}`, {
-            method: 'DELETE',
-            headers,
-            signal: AbortSignal.timeout(4000),
-          });
-        }
-        const uuidList = Array.from(removedUuids);
-        if (uuidList.length > 0) {
-          const filter = `id=in.(${uuidList.map((id) => encodeURIComponent(id)).join(',')})`;
-          await fetch(`${supa.url}/rest/v1/payments?${filter}`, {
-            method: 'DELETE',
-            headers,
-            signal: AbortSignal.timeout(4000),
-          });
-        }
-      } catch {
-        // Non-blocking remote delete
-      }
-    }
-
-    return {
-      ok: true,
-      deletedCount: removedPayments.length,
-      deletedIds: cleanIds,
-    };
-  });
-}
-
-export async function deleteAdminPurchasesByIds(
-  rawIds: string[]
-): Promise<{ ok: true; deletedCount: number; deletedIds: string[] }> {
-  const cleanIds = Array.from(
-    new Set(
-      rawIds
-        .map((id) => (typeof id === 'string' ? id.trim() : ''))
-        .filter((id) => id.length > 0)
-    )
-  ).slice(0, 200);
-
-  if (cleanIds.length === 0) {
-    return { ok: true, deletedCount: 0, deletedIds: [] };
-  }
-
-  const supa = getSupabaseServiceEnv();
-  const uuidList = cleanIds.filter((id) => UUID_PATTERN.test(id));
-  if (supa && uuidList.length > 0) {
-    const filter = `id=in.(${uuidList.map((id) => encodeURIComponent(id)).join(',')})`;
-    const res = await fetch(`${supa.url}/rest/v1/purchases?${filter}`, {
-      method: 'DELETE',
-      headers: {
-        apikey: supa.serviceKey,
-        Authorization: `Bearer ${supa.serviceKey}`,
-        Prefer: 'return=minimal',
-      },
-      signal: AbortSignal.timeout(4500),
-    });
-    if (!res.ok) {
-      throw new Error(`Supabase delete failed (${res.status})`);
-    }
-  }
-
-  return {
-    ok: true,
-    deletedCount: cleanIds.length,
-    deletedIds: cleanIds,
-  };
 }
 
 export function getBankReceivingInfo(): BankReceivingInfo {
@@ -5379,926 +5368,133 @@ export async function updateBankReceivingInfo(input: {
   });
 }
 
-function addSubscriptionDurationIso(cycle: '1m' | '1y', existingExpiry?: string | null): string {
-  const nowMs = Date.now();
-  const baseMs = existingExpiry ? Math.max(nowMs, Date.parse(existingExpiry) || nowMs) : nowMs;
-  const days = cycle === '1y' ? 365 : 30;
-  return new Date(baseMs + days * 24 * 60 * 60 * 1000).toISOString();
+export function isPaidProToolSlug(slug: string | null | undefined): boolean {
+  if (!slug) return false;
+  const tool = SERVER_TOOL_MAP.get(slug.trim());
+  return Boolean(tool?.is_pro);
 }
 
-async function activateProSubscriptionOnSupabase(
-  userId: string,
-  cycle: '1m' | '1y'
-): Promise<void> {
-  const supa = getSupabaseServiceEnv();
-  if (!supa || !userId || userId.startsWith('email:')) return;
-  try {
-    let existingExpiry: string | null = null;
-    const readRes = await fetch(
-      `${supa.url}/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}&select=pro_expires_at&limit=1`,
-      {
-        headers: { apikey: supa.serviceKey, Authorization: `Bearer ${supa.serviceKey}` },
-        signal: AbortSignal.timeout(3500),
-      }
-    );
-    if (readRes.ok) {
-      const rows = (await readRes.json()) as Array<{ pro_expires_at?: string | null }>;
-      existingExpiry = rows?.[0]?.pro_expires_at ?? null;
-    }
-    const nextExpiry = addSubscriptionDurationIso(cycle, existingExpiry);
-    const patchRes = await fetch(`${supa.url}/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}`, {
-      method: 'PATCH',
-      headers: {
-        apikey: supa.serviceKey,
-        Authorization: `Bearer ${supa.serviceKey}`,
-        'Content-Type': 'application/json',
-        Prefer: 'return=minimal',
-      },
-      body: JSON.stringify({ plan: 'pro', pro_expires_at: nextExpiry }),
-      signal: AbortSignal.timeout(3500),
-    });
-    if (!patchRes.ok) {
-      await fetch(`${supa.url}/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}`, {
-        method: 'PATCH',
-        headers: {
-          apikey: supa.serviceKey,
-          Authorization: `Bearer ${supa.serviceKey}`,
-          'Content-Type': 'application/json',
-          Prefer: 'return=minimal',
-        },
-        body: JSON.stringify({ plan: 'pro' }),
-        signal: AbortSignal.timeout(3500),
-      });
-    }
-  } catch {
-    // Non-blocking best-effort Pro sync after payment settlement
+export function checkUserProToolEntitlement(params: {
+  userId: string | null;
+  role: string | null;
+  profile?: {
+    plan?: string | null;
+    role?: string | null;
+    pro_expires_at?: string | null;
+  } | null;
+  toolSlug: string | null | undefined;
+}): { entitled: boolean; reason?: 'UNAUTHENTICATED' | 'PRO_ENTITLEMENT_REQUIRED' } {
+  const slug = params.toolSlug?.trim();
+  if (!slug || !isPaidProToolSlug(slug)) {
+    return { entitled: true };
   }
-}
-
-export interface AdminManagedUserRecord {
-  userId: string;
-  email: string;
-  accountName: string;
-  credit: number;
-  balance: number;
-  creditExpiresAt?: string | null;
-  creditsExpired?: boolean;
-  plan?: 'free' | 'pro';
-  pro_expires_at?: string | null;
-  pro_daily_limit?: number | null;
-  role?: 'user' | 'teacher' | 'admin';
-  updatedAt: string;
-}
-
-interface SupabaseAuthUserSummary {
-  id: string;
-  email?: string | null;
-  user_metadata?: { full_name?: string | null; name?: string | null } | null;
-}
-
-async function fetchSupabaseAdminAuthUsersMap(): Promise<{
-  byId: Map<string, SupabaseAuthUserSummary>;
-  byEmail: Map<string, SupabaseAuthUserSummary>;
-}> {
-  const byId = new Map<string, SupabaseAuthUserSummary>();
-  const byEmail = new Map<string, SupabaseAuthUserSummary>();
-  const supa = getSupabaseServiceEnv();
-  if (!supa) return { byId, byEmail };
-  try {
-    const res = await fetch(`${supa.url}/auth/v1/admin/users?page=1&per_page=1000`, {
-      headers: {
-        apikey: supa.serviceKey,
-        Authorization: `Bearer ${supa.serviceKey}`,
-      },
-      signal: AbortSignal.timeout(4500),
-    });
-    if (!res.ok) return { byId, byEmail };
-    const payload = (await res.json()) as { users?: SupabaseAuthUserSummary[] } | SupabaseAuthUserSummary[];
-    const list = Array.isArray(payload) ? payload : Array.isArray(payload?.users) ? payload.users : [];
-    for (const u of list) {
-      if (!u?.id) continue;
-      byId.set(u.id, u);
-      const cleanEmail = typeof u.email === 'string' ? u.email.trim().toLowerCase() : '';
-      if (cleanEmail) {
-        byEmail.set(cleanEmail, u);
-      }
-    }
-  } catch {
-    // Non-blocking lookup fallback
+  if (!params.userId) {
+    return { entitled: false, reason: 'UNAUTHENTICATED' };
   }
-  return { byId, byEmail };
-}
+  if (params.role === 'admin' || params.role === 'teacher') {
+    return { entitled: true };
+  }
+  if (
+    isProActive(
+      params.profile
+        ? {
+            plan: params.profile.plan === 'pro' ? 'pro' : 'free',
+            role:
+              params.profile.role === 'admin' || params.profile.role === 'teacher'
+                ? params.profile.role
+                : 'user',
+            pro_expires_at: params.profile.pro_expires_at ?? null,
+          }
+        : null
+    )
+  ) {
+    return { entitled: true };
+  }
 
-export async function listAdminUserWallets(): Promise<{
-  ok: true;
-  creditPerUsd: number;
-  defaultCreditExpiryDays: number;
-  users: AdminManagedUserRecord[];
-}> {
-  const rate = getCreditPerUsd();
   const store = loadLedger();
-  const byUserId = new Map<string, AdminManagedUserRecord>();
-
-  for (const user of Object.values(store.users)) {
-    const activePlan = resolveActiveWalletPlan(user);
-    const eff = resolveEffectiveCreditState(user);
-    byUserId.set(user.userId, {
-      userId: user.userId,
-      email: user.email || '',
-      accountName: user.accountName || 'Student',
-      credit: eff.credit,
-      balance: eff.balance,
-      creditExpiresAt: eff.creditExpiresAt,
-      creditsExpired: eff.creditsExpired,
-      ...(activePlan ? { plan: activePlan } : {}),
-      ...(user.proExpiresAt !== undefined ? { pro_expires_at: user.proExpiresAt } : {}),
-      updatedAt: user.updatedAt || user.createdAt || new Date().toISOString(),
-    });
-  }
-
-  const supa = getSupabaseServiceEnv();
-  if (supa) {
-    try {
-      const [{ byId: authById }, profRes] = await Promise.all([
-        fetchSupabaseAdminAuthUsersMap(),
-        fetch(
-          `${supa.url}/rest/v1/profiles?select=id,full_name,credit,balance,plan,pro_expires_at,pro_daily_limit,role&limit=1000`,
-          {
-            headers: {
-              apikey: supa.serviceKey,
-              Authorization: `Bearer ${supa.serviceKey}`,
-            },
-            signal: AbortSignal.timeout(4500),
-          }
-        ),
-      ]);
-      if (profRes.ok) {
-        const rows = (await profRes.json()) as Array<{
-          id: string;
-          full_name?: string | null;
-          credit?: number | string | null;
-          balance?: number | string | null;
-          plan?: string | null;
-          pro_expires_at?: string | null;
-          pro_daily_limit?: number | null;
-          role?: string | null;
-        }>;
-        if (Array.isArray(rows)) {
-          for (const row of rows) {
-            if (!row?.id) continue;
-            const local = byUserId.get(row.id);
-            const authUser = authById.get(row.id);
-            const remoteCredit = Number(row.credit);
-            const resolvedCredit = Number.isFinite(remoteCredit)
-              ? Math.max(0, Math.round(remoteCredit))
-              : (local?.credit ?? 0);
-            const remoteBalance = Number(row.balance);
-            const resolvedBalance = Number.isFinite(remoteBalance)
-              ? Math.max(0, Math.round(remoteBalance * 100) / 100)
-              : (local?.balance ?? creditsToUsd(resolvedCredit, rate));
-            const effMerged = resolveEffectiveCreditState({
-              credit: resolvedCredit,
-              balance: resolvedBalance,
-              creditExpiresAt: local?.creditExpiresAt ?? null,
-            });
-            byUserId.set(row.id, {
-              userId: row.id,
-              email: authUser?.email || local?.email || '',
-              accountName:
-                row.full_name ||
-                authUser?.user_metadata?.full_name ||
-                authUser?.user_metadata?.name ||
-                local?.accountName ||
-                'Student',
-              credit: effMerged.credit,
-              balance: effMerged.balance,
-              creditExpiresAt: effMerged.creditExpiresAt,
-              creditsExpired: effMerged.creditsExpired,
-              plan: row.plan === 'pro' ? 'pro' : 'free',
-              pro_expires_at: row.pro_expires_at ?? null,
-              pro_daily_limit:
-                typeof row.pro_daily_limit === 'number' ? row.pro_daily_limit : null,
-              role:
-                row.role === 'admin' || row.role === 'teacher' ? row.role : 'user',
-              updatedAt: local?.updatedAt || new Date().toISOString(),
-            });
-          }
-        }
-      }
-    } catch {
-      // Return local store records gracefully
-    }
-  }
-
-  return {
-    ok: true,
-    creditPerUsd: rate,
-    defaultCreditExpiryDays: getCreditExpiryDays(),
-    users: Array.from(byUserId.values()),
-  };
-}
-
-export async function adminManageUserProAndCredits(input: {
-  userId?: unknown;
-  email?: unknown;
-  fullName?: unknown;
-  creditMode?: unknown;
-  creditAmount?: unknown;
-  preserveUsd?: unknown;
-  creditExpiresAt?: unknown;
-  creditExpiryMode?: unknown;
-  plan?: unknown;
-  proDuration?: unknown;
-  proExpiresAt?: unknown;
-  proDailyLimit?: unknown;
-  role?: unknown;
-  note?: unknown;
-}): Promise<
-  | {
-      ok: true;
-      status: number;
-      creditPerUsd: number;
-      creditDelta: number;
-      user: AdminManagedUserRecord;
-      transaction: WalletTransactionRecord | null;
-    }
-  | { ok: false; status: number; code: string; error: string }
-> {
-  const rawUserId = typeof input.userId === 'string' ? input.userId.trim() : '';
-  const rawEmail = typeof input.email === 'string' ? input.email.trim().toLowerCase() : '';
-  if (!rawUserId && !rawEmail) {
-    return {
-      ok: false,
-      status: 400,
-      code: 'USER_IDENTIFIER_REQUIRED',
-      error: 'Please provide a user Email or User ID.',
-    };
-  }
-  if (rawEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
-    return {
-      ok: false,
-      status: 400,
-      code: 'INVALID_EMAIL',
-      error: 'Please enter a valid user email address.',
-    };
-  }
-
-  const creditMode: 'none' | 'add' | 'set' =
-    input.creditMode === 'add' || input.creditMode === 'set' ? input.creditMode : 'none';
-  const rawCreditAmount =
-    input.creditAmount !== undefined && input.creditAmount !== null && input.creditAmount !== ''
-      ? Number(input.creditAmount)
-      : 0;
-  if (creditMode !== 'none' && (!Number.isFinite(rawCreditAmount) || Math.abs(rawCreditAmount) > 10_000_000)) {
-    return {
-      ok: false,
-      status: 400,
-      code: 'INVALID_CREDIT_AMOUNT',
-      error: 'Credit amount must be a valid finite number.',
-    };
-  }
-  const roundedCreditAmount = Math.round(rawCreditAmount);
-  if (creditMode === 'set' && roundedCreditAmount < 0) {
-    return {
-      ok: false,
-      status: 400,
-      code: 'INVALID_CREDIT_AMOUNT',
-      error: 'Exact credit balance cannot be negative.',
-    };
-  }
-
-  // Resolve userId outside lock when querying Supabase Admin Auth
-  let resolvedUserId = rawUserId;
-  let resolvedEmail = rawEmail;
-  let resolvedName = typeof input.fullName === 'string' ? input.fullName.trim().slice(0, 80) : '';
-
-  const preStore = loadLedger();
-  if (!resolvedUserId && resolvedEmail) {
-    const matchedLocal = Object.values(preStore.users).find(
-      (u) => u.email && u.email.trim().toLowerCase() === resolvedEmail
-    );
-    if (matchedLocal) {
-      resolvedUserId = matchedLocal.userId;
-      resolvedName = resolvedName || matchedLocal.accountName;
-    }
-  }
-
-  const supa = getSupabaseServiceEnv();
-  if (supa) {
-    const { byId, byEmail } = await fetchSupabaseAdminAuthUsersMap();
-    if (!resolvedUserId && resolvedEmail) {
-      const matchedAuth = byEmail.get(resolvedEmail);
-      if (matchedAuth) {
-        resolvedUserId = matchedAuth.id;
-        resolvedName =
-          resolvedName ||
-          matchedAuth.user_metadata?.full_name ||
-          matchedAuth.user_metadata?.name ||
-          '';
-      }
-    } else if (resolvedUserId && !resolvedEmail) {
-      const matchedAuth = byId.get(resolvedUserId);
-      if (matchedAuth?.email) {
-        resolvedEmail = matchedAuth.email.trim().toLowerCase();
-      }
-    }
-    if (resolvedUserId) {
-      const remoteBal = await hydrateUserBalanceFromSupabase(resolvedUserId);
-      if (remoteBal) {
-        const localRec = preStore.users[resolvedUserId];
-        if (localRec) {
-          localRec.credit = remoteBal.credit;
-          localRec.balance = remoteBal.balance;
-        }
-      }
-    }
-  }
-
-  if (!resolvedUserId) {
-    if (supa && resolvedEmail) {
-      return {
-        ok: false,
-        status: 404,
-        code: 'USER_NOT_FOUND',
-        error: `No registered account found for email "${resolvedEmail}".`,
-      };
-    }
-    resolvedUserId = `email:${resolvedEmail}`;
-  }
-
-  return withTxLock(async () => {
-    const store = loadLedger();
-    const rate = getCreditPerUsd();
-    const user = ensureUserRecord(store, resolvedUserId, {
-      accountName: resolvedName || undefined,
-      email: resolvedEmail || undefined,
-    });
-    if (resolvedName) {
-      user.accountName = resolvedName;
-    }
-    if (resolvedEmail && !user.email) {
-      user.email = resolvedEmail;
-    }
-
-    const effBefore = resolveEffectiveCreditState(user);
-    const beforeCredit = effBefore.credit;
-    const beforeBalance = effBefore.balance;
-    let afterCredit = beforeCredit;
-    if (creditMode === 'set') {
-      afterCredit = Math.max(0, roundedCreditAmount);
-    } else if (creditMode === 'add') {
-      afterCredit = Math.max(0, beforeCredit + roundedCreditAmount);
-    }
-
-    const preserveUsd = input.preserveUsd === true || input.preserveUsd === 'true';
-    const creditDelta = afterCredit - beforeCredit;
-    const now = new Date().toISOString();
-    user.credit = afterCredit;
-    if (preserveUsd || creditMode === 'none') {
-      user.balance = Math.round(beforeBalance * 100) / 100;
-    } else {
-      user.balance = creditsToUsd(afterCredit, rate);
-    }
-    const creditExpiryMode =
-      input.creditExpiryMode === 'custom' ||
-      input.creditExpiryMode === 'none' ||
-      input.creditExpiryMode === 'default' ||
-      input.creditExpiryMode === 'keep'
-        ? input.creditExpiryMode
-        : undefined;
-    if (creditExpiryMode === 'none') {
-      user.creditExpiresAt = null;
-    } else if (creditExpiryMode === 'custom' && typeof input.creditExpiresAt === 'string') {
-      const trimmed = input.creditExpiresAt.trim();
-      user.creditExpiresAt = trimmed
-        ? trimmed.includes('T')
-          ? trimmed
-          : new Date(`${trimmed}T23:59:59.000Z`).toISOString()
-        : null;
-    } else if (
-      creditExpiryMode === 'default' ||
-      (creditExpiryMode === undefined && creditDelta > 0)
+  const localUser = store.users[params.userId];
+  if (localUser) {
+    if (
+      localUser.plan === 'pro' &&
+      (!localUser.proExpiresAt || Date.parse(localUser.proExpiresAt) > Date.now())
     ) {
-      user.creditExpiresAt = computeGrantedCreditExpiryIso(
-        user.creditExpiresAt,
-        beforeCredit > 0 && !effBefore.creditsExpired
-      );
+      return { entitled: true };
     }
-    user.updatedAt = now;
-
-    let tx: WalletTransactionRecord | null = null;
-    if (creditDelta !== 0) {
-      const note = sanitizeText(input.note, 140);
-      const description =
-        note ||
-        (preserveUsd
-          ? creditMode === 'set'
-            ? `Admin Promo/VIP set credit to ${afterCredit} Credit (USD preserved)`
-            : creditDelta > 0
-              ? `Admin Promo/VIP granted +${creditDelta} Credit (no USD charge)`
-              : `Admin deducted ${Math.abs(creditDelta)} Credit`
-          : creditMode === 'set'
-            ? `Admin set credit to ${afterCredit} Credit`
-            : creditDelta > 0
-              ? `Admin granted +${creditDelta} Credit`
-              : `Admin deducted ${Math.abs(creditDelta)} Credit`);
-      tx = {
-        id: crypto.randomUUID(),
-        userId: user.userId,
-        type: 'admin_adjust',
-        description,
-        creditDelta,
-        amountUsd: preserveUsd ? 0 : creditsToUsd(creditDelta, rate),
-        createdAt: now,
-      };
-      store.transactions.unshift(tx);
+    if (localUser.unlockedTools?.includes(slug)) {
+      return { entitled: true };
     }
-
-    saveLedger(store);
-
-    const requestedPlan: 'free' | 'pro' | undefined =
-      input.plan === 'pro' ? 'pro' : input.plan === 'free' ? 'free' : undefined;
-    const proDuration: 'none' | '1m' | '1y' | 'permanent' | 'clear' | 'custom' =
-      input.proDuration === '1m' ||
-      input.proDuration === '1y' ||
-      input.proDuration === 'permanent' ||
-      input.proDuration === 'clear' ||
-      input.proDuration === 'custom'
-        ? input.proDuration
-        : 'none';
-
-    let finalPlan: 'free' | 'pro' | undefined = requestedPlan;
-    let finalExpiry: string | null | undefined;
-    let currentRemotePlan: 'free' | 'pro' = 'free';
-    let currentRemoteExpiry: string | null = null;
-    let currentRemoteCap: number | null = null;
-    let currentRemoteRole: 'user' | 'teacher' | 'admin' = 'user';
-
-    if (supa && !user.userId.startsWith('email:')) {
-      try {
-        const readProf = await fetch(
-          `${supa.url}/rest/v1/profiles?id=eq.${encodeURIComponent(user.userId)}&select=plan,pro_expires_at,pro_daily_limit,role&limit=1`,
-          {
-            headers: { apikey: supa.serviceKey, Authorization: `Bearer ${supa.serviceKey}` },
-            signal: AbortSignal.timeout(3500),
-          }
-        );
-        if (readProf.ok) {
-          const rows = (await readProf.json()) as Array<{
-            plan?: string | null;
-            pro_expires_at?: string | null;
-            pro_daily_limit?: number | null;
-            role?: string | null;
-          }>;
-          const p = rows?.[0];
-          if (p) {
-            currentRemotePlan = p.plan === 'pro' ? 'pro' : 'free';
-            currentRemoteExpiry = p.pro_expires_at ?? null;
-            currentRemoteCap =
-              typeof p.pro_daily_limit === 'number' ? p.pro_daily_limit : null;
-            currentRemoteRole =
-              p.role === 'admin' || p.role === 'teacher' ? p.role : 'user';
-          }
-        }
-      } catch {
-        // Ignore remote profile pre-read failure
-      }
+    const tool = SERVER_TOOL_MAP.get(slug);
+    if (tool && localUser.credit >= tool.cost) {
+      return { entitled: true };
     }
+  }
 
-    if (proDuration === '1m' || proDuration === '1y') {
-      finalPlan = 'pro';
-      finalExpiry = addSubscriptionDurationIso(proDuration, currentRemoteExpiry ?? user.proExpiresAt ?? null);
-    } else if (proDuration === 'permanent') {
-      finalPlan = 'pro';
-      finalExpiry = null;
-    } else if (proDuration === 'clear' || finalPlan === 'free') {
-      finalPlan = 'free';
-      finalExpiry = null;
-    } else if (proDuration === 'custom' && typeof input.proExpiresAt === 'string') {
-      finalPlan = finalPlan ?? 'pro';
-      const trimmed = input.proExpiresAt.trim();
-      finalExpiry = trimmed
-        ? trimmed.includes('T')
-          ? trimmed
-          : new Date(`${trimmed}T23:59:59.000Z`).toISOString()
-        : null;
-    }
-
-    if (finalPlan) {
-      user.plan = finalPlan;
-    }
-    if (finalExpiry !== undefined) {
-      user.proExpiresAt = finalExpiry;
-    }
-    if (finalPlan || finalExpiry !== undefined) {
-      user.updatedAt = now;
-      saveLedger(store);
-    }
-
-    const parsedRole: 'user' | 'teacher' | 'admin' | undefined =
-      input.role === 'admin' || input.role === 'teacher' || input.role === 'user'
-        ? input.role
-        : undefined;
-    const parsedDailyCap: number | null | undefined =
-      input.proDailyLimit === null
-        ? null
-        : typeof input.proDailyLimit === 'number' && Number.isFinite(input.proDailyLimit) && input.proDailyLimit >= 0
-          ? Math.floor(input.proDailyLimit)
-          : undefined;
-
-    if (supa && !user.userId.startsWith('email:')) {
-      const profilePatch: Record<string, unknown> = {
-        full_name: user.accountName,
-        credit: user.credit,
-        balance: user.balance,
-      };
-      if (finalPlan) profilePatch.plan = finalPlan;
-      if (finalExpiry !== undefined) profilePatch.pro_expires_at = finalExpiry;
-      if (parsedDailyCap !== undefined) profilePatch.pro_daily_limit = parsedDailyCap;
-      if (parsedRole) profilePatch.role = parsedRole;
-
-      try {
-        const patchRes = await fetch(
-          `${supa.url}/rest/v1/profiles?id=eq.${encodeURIComponent(user.userId)}`,
-          {
-            method: 'PATCH',
-            headers: {
-              apikey: supa.serviceKey,
-              Authorization: `Bearer ${supa.serviceKey}`,
-              'Content-Type': 'application/json',
-              Prefer: 'return=minimal',
-            },
-            body: JSON.stringify(profilePatch),
-            signal: AbortSignal.timeout(4000),
-          }
-        );
-        if (!patchRes.ok) {
-          const fallbackPatch: Record<string, unknown> = {
-            full_name: user.accountName,
-            credit: user.credit,
-            balance: user.balance,
-            ...(finalPlan ? { plan: finalPlan } : {}),
-            ...(parsedRole ? { role: parsedRole } : {}),
-          };
-          await fetch(
-            `${supa.url}/rest/v1/profiles?id=eq.${encodeURIComponent(user.userId)}`,
-            {
-              method: 'PATCH',
-              headers: {
-                apikey: supa.serviceKey,
-                Authorization: `Bearer ${supa.serviceKey}`,
-                'Content-Type': 'application/json',
-                Prefer: 'return=minimal',
-              },
-              body: JSON.stringify(fallbackPatch),
-              signal: AbortSignal.timeout(4000),
-            }
-          );
-        }
-      } catch {
-        // Non-blocking remote update
-      }
-      if (tx) {
-        await mirrorTransactionToSupabase(tx);
-      }
-    }
-
-    const effectivePlan = finalPlan ?? resolveActiveWalletPlan(user) ?? currentRemotePlan;
-    const effectiveExpiry =
-      finalExpiry !== undefined ? finalExpiry : (user.proExpiresAt ?? currentRemoteExpiry);
-
-    const effAfter = resolveEffectiveCreditState(user);
-
-    return {
-      ok: true,
-      status: 200,
-      creditPerUsd: rate,
-      creditDelta,
-      user: {
-        userId: user.userId,
-        email: user.email || resolvedEmail,
-        accountName: user.accountName,
-        credit: effAfter.credit,
-        balance: effAfter.balance,
-        creditExpiresAt: effAfter.creditExpiresAt,
-        creditsExpired: effAfter.creditsExpired,
-        plan: effectivePlan,
-        pro_expires_at: effectiveExpiry,
-        pro_daily_limit: parsedDailyCap !== undefined ? parsedDailyCap : currentRemoteCap,
-        role: parsedRole ?? currentRemoteRole,
-        updatedAt: user.updatedAt,
-      },
-      transaction: tx,
-    };
-  });
+  return { entitled: false, reason: 'PRO_ENTITLEMENT_REQUIRED' };
 }
 
-export interface AdminCreditGrantRecord {
-  id: string;
+export async function grantManualEntitlement(params: {
+  adminId: string;
   userId: string;
-  email: string;
-  accountName: string;
-  type: 'admin_adjust' | 'topup';
-  description: string;
-  creditDelta: number;
-  amountUsd: number | null;
-  createdAt: string;
-  currentUserCredit: number;
-  currentUserBalance: number;
-}
-
-export async function listAdminCreditGrants(limit = 120): Promise<{
-  ok: true;
-  creditPerUsd: number;
-  grants: AdminCreditGrantRecord[];
-}> {
-  const safeLimit = Math.max(10, Math.min(300, Math.floor(limit) || 120));
-  const [walletsRes] = await Promise.all([listAdminUserWallets()]);
-  const walletMap = new Map<string, AdminManagedUserRecord>();
-  for (const w of walletsRes.users) {
-    walletMap.set(w.userId, w);
-  }
-
-  const store = loadLedger();
-  const txById = new Map<string, WalletTransactionRecord>();
-  const fallbackKeys = new Set<string>();
-
-  for (const tx of store.transactions) {
-    if (tx.type !== 'admin_adjust' && tx.type !== 'topup') continue;
-    txById.set(tx.id, tx);
-    fallbackKeys.add(`${tx.userId}|${tx.type}|${tx.creditDelta}|${tx.createdAt}`);
-  }
-
-  const supa = getSupabaseServiceEnv();
-  if (supa) {
-    try {
-      const txRes = await fetch(
-        `${supa.url}/rest/v1/transactions?type=in.(admin_adjust,topup)&select=id,user_id,type,description,credit_delta,amount_usd,created_at&order=created_at.desc&limit=${safeLimit}`,
-        {
-          headers: {
-            apikey: supa.serviceKey,
-            Authorization: `Bearer ${supa.serviceKey}`,
-          },
-          signal: AbortSignal.timeout(4500),
-        }
-      );
-      if (txRes.ok) {
-        const rows = (await txRes.json()) as Array<{
-          id?: string;
-          user_id?: string;
-          type?: string;
-          description?: string;
-          credit_delta?: number | string;
-          amount_usd?: number | string | null;
-          created_at?: string;
-        }>;
-        if (Array.isArray(rows)) {
-          for (const row of rows) {
-            if (!row?.user_id || !row?.created_at) continue;
-            const txType: 'admin_adjust' | 'topup' =
-              row.type === 'topup' ? 'topup' : 'admin_adjust';
-            const delta = Math.round(Number(row.credit_delta) || 0);
-            const fallbackKey = `${row.user_id}|${txType}|${delta}|${row.created_at}`;
-            if (row.id && txById.has(row.id)) continue;
-            if (fallbackKeys.has(fallbackKey)) continue;
-            const id = row.id || crypto.randomUUID();
-            txById.set(id, {
-              id,
-              userId: row.user_id,
-              type: txType,
-              description: String(row.description || ''),
-              creditDelta: delta,
-              amountUsd:
-                row.amount_usd !== null && row.amount_usd !== undefined
-                  ? Number(row.amount_usd)
-                  : null,
-              createdAt: row.created_at,
-            });
-            fallbackKeys.add(fallbackKey);
-          }
-        }
-      }
-    } catch {
-      // Fallback to local ledger transactions
-    }
-  }
-
-  const grants: AdminCreditGrantRecord[] = Array.from(txById.values())
-    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
-    .slice(0, safeLimit)
-    .map((tx) => {
-      const userInfo = walletMap.get(tx.userId);
-      const localUser = store.users[tx.userId];
-      return {
-        id: tx.id,
-        userId: tx.userId,
-        email: userInfo?.email || localUser?.email || (tx.userId.startsWith('email:') ? tx.userId.slice(6) : ''),
-        accountName: userInfo?.accountName || localUser?.accountName || 'Student',
-        type: tx.type === 'topup' ? 'topup' : 'admin_adjust',
-        description: tx.description,
-        creditDelta: tx.creditDelta,
-        amountUsd: tx.amountUsd,
-        createdAt: tx.createdAt,
-        currentUserCredit: userInfo?.credit ?? localUser?.credit ?? 0,
-        currentUserBalance: userInfo?.balance ?? localUser?.balance ?? 0,
-      };
-    });
-
-  return {
-    ok: true,
-    creditPerUsd: walletsRes.creditPerUsd,
-    grants,
-  };
-}
-
-export async function deleteAdminCreditTransaction(input: {
-  transactionId?: unknown;
-  userId?: unknown;
-  createdAt?: unknown;
-  creditDelta?: unknown;
+  plan?: 'free' | 'pro';
+  proExpiresAt?: string | null;
+  toolSlug?: string | null;
+  note?: string;
 }): Promise<
   | {
       ok: true;
-      status: number;
-      deletedTransactionId: string;
-      reversedCreditDelta: number;
-      user: AdminManagedUserRecord;
+      grant: ManualGrantRecord;
+      user: ReturnType<typeof safePublicUser>;
     }
-  | { ok: false; status: number; code: string; error: string }
+  | { ok: false; status: number; error: string }
 > {
-  const txId = typeof input.transactionId === 'string' ? input.transactionId.trim() : '';
-  const fallbackUserId = typeof input.userId === 'string' ? input.userId.trim() : '';
-  const fallbackCreatedAt = typeof input.createdAt === 'string' ? input.createdAt.trim() : '';
-  if (!txId && !(fallbackUserId && fallbackCreatedAt)) {
-    return {
-      ok: false,
-      status: 400,
-      code: 'TRANSACTION_ID_REQUIRED',
-      error: 'Transaction ID is required to delete a credit grant.',
-    };
+  const userId = String(params.userId || '').trim();
+  const adminId = String(params.adminId || '').trim();
+  if (!userId) {
+    return { ok: false, status: 400, error: 'userId is required.' };
   }
-
-  const supa = getSupabaseServiceEnv();
-
-  // Pre-lookup remote transaction row if not present in local store
-  let remoteTx: WalletTransactionRecord | null = null;
-  const preStore = loadLedger();
-  const hasLocalMatch =
-    (txId && preStore.transactions.some((t) => t.id === txId)) ||
-    (fallbackUserId &&
-      fallbackCreatedAt &&
-      preStore.transactions.some(
-        (t) => t.userId === fallbackUserId && t.createdAt === fallbackCreatedAt
-      ));
-
-  if (!hasLocalMatch && supa && txId) {
-    try {
-      const res = await fetch(
-        `${supa.url}/rest/v1/transactions?id=eq.${encodeURIComponent(txId)}&select=id,user_id,type,description,credit_delta,amount_usd,created_at&limit=1`,
-        {
-          headers: {
-            apikey: supa.serviceKey,
-            Authorization: `Bearer ${supa.serviceKey}`,
-          },
-          signal: AbortSignal.timeout(4000),
-        }
-      );
-      if (res.ok) {
-        const rows = (await res.json()) as Array<{
-          id: string;
-          user_id: string;
-          type: string;
-          description: string;
-          credit_delta: number | string;
-          amount_usd: number | string | null;
-          created_at: string;
-        }>;
-        const r = rows?.[0];
-        if (r && (r.type === 'admin_adjust' || r.type === 'topup')) {
-          remoteTx = {
-            id: r.id,
-            userId: r.user_id,
-            type: r.type,
-            description: r.description,
-            creditDelta: Math.round(Number(r.credit_delta) || 0),
-            amountUsd:
-              r.amount_usd !== null && r.amount_usd !== undefined ? Number(r.amount_usd) : null,
-            createdAt: r.created_at,
-          };
-        }
-      }
-    } catch {
-      // Ignore pre-lookup errors
-    }
-  }
+  const cleanPlan: 'free' | 'pro' = params.plan === 'pro' ? 'pro' : 'free';
+  const cleanToolSlug =
+    typeof params.toolSlug === 'string' && params.toolSlug.trim() ? params.toolSlug.trim() : null;
+  const cleanExpiry =
+    cleanPlan === 'pro' && typeof params.proExpiresAt === 'string' && params.proExpiresAt.trim()
+      ? params.proExpiresAt.trim()
+      : null;
+  const cleanNote = sanitizeText(params.note ?? '', 240);
 
   return withTxLock(async () => {
     const store = loadLedger();
-
-    let targetIdx = txId ? store.transactions.findIndex((t) => t.id === txId) : -1;
-    if (targetIdx === -1 && fallbackUserId && fallbackCreatedAt) {
-      targetIdx = store.transactions.findIndex(
-        (t) =>
-          (t.type === 'admin_adjust' || t.type === 'topup') &&
-          t.userId === fallbackUserId &&
-          t.createdAt === fallbackCreatedAt
-      );
-    }
-
-    const targetTx: WalletTransactionRecord | null =
-      targetIdx >= 0 ? store.transactions[targetIdx] : remoteTx;
-
-    if (!targetTx || (targetTx.type !== 'admin_adjust' && targetTx.type !== 'topup')) {
-      return {
-        ok: false,
-        status: 404,
-        code: 'TRANSACTION_NOT_FOUND',
-        error: 'Credit grant transaction not found or already deleted.',
-      };
-    }
-
-    if (supa && !targetTx.userId.startsWith('email:')) {
-      const remoteBal = await hydrateUserBalanceFromSupabase(targetTx.userId);
-      if (remoteBal && store.users[targetTx.userId]) {
-        store.users[targetTx.userId].credit = remoteBal.credit;
-        store.users[targetTx.userId].balance = remoteBal.balance;
-      }
-    }
-
-    const user = ensureUserRecord(store, targetTx.userId);
-    const effBefore = resolveEffectiveCreditState(user);
-    const beforeCredit = effBefore.credit;
-    const beforeBalance = effBefore.balance;
-
-    const afterCredit = Math.max(0, beforeCredit - targetTx.creditDelta);
-    const usdToReverse =
-      targetTx.amountUsd !== null && Number.isFinite(targetTx.amountUsd)
-        ? targetTx.amountUsd
-        : 0;
-    const afterBalance =
-      afterCredit === 0
-        ? 0
-        : Math.max(0, Math.round((beforeBalance - usdToReverse) * 100) / 100);
-
+    const user = ensureUserRecord(store, userId);
     const now = new Date().toISOString();
-    user.credit = afterCredit;
-    user.balance = afterBalance;
-    if (afterCredit === 0) {
-      user.creditExpiresAt = null;
+
+    if (params.plan !== undefined) {
+      user.plan = cleanPlan;
+      user.proExpiresAt = cleanPlan === 'pro' ? cleanExpiry : null;
+    }
+    if (cleanToolSlug) {
+      const nextTools = new Set(user.unlockedTools ?? []);
+      nextTools.add(cleanToolSlug);
+      user.unlockedTools = Array.from(nextTools);
     }
     user.updatedAt = now;
 
-    if (targetIdx >= 0) {
-      store.transactions.splice(targetIdx, 1);
-    } else {
-      store.transactions = store.transactions.filter((item) => item.id !== targetTx.id);
-    }
+    const grant: ManualGrantRecord = {
+      id: crypto.randomUUID(),
+      adminId,
+      userId,
+      plan: user.plan ?? cleanPlan,
+      proExpiresAt: user.proExpiresAt ?? null,
+      toolSlug: cleanToolSlug,
+      note: cleanNote,
+      createdAt: now,
+    };
+    store.manualGrants = [grant, ...(store.manualGrants ?? [])].slice(0, 500);
     saveLedger(store);
 
-    if (supa && !user.userId.startsWith('email:')) {
+    const supa = getSupabaseServiceEnv();
+    if (supa) {
       try {
-        const delById = await fetch(
-          `${supa.url}/rest/v1/transactions?id=eq.${encodeURIComponent(targetTx.id)}`,
-          {
-            method: 'DELETE',
-            headers: {
-              apikey: supa.serviceKey,
-              Authorization: `Bearer ${supa.serviceKey}`,
-              Prefer: 'return=representation',
-            },
-            signal: AbortSignal.timeout(4000),
-          }
-        );
-        let deletedRemote = false;
-        if (delById.ok) {
-          try {
-            const deletedRows = (await delById.json()) as unknown[];
-            deletedRemote = Array.isArray(deletedRows) && deletedRows.length > 0;
-          } catch {
-            deletedRemote = true;
-          }
-        }
-        if (!deletedRemote) {
-          await fetch(
-            `${supa.url}/rest/v1/transactions?user_id=eq.${encodeURIComponent(targetTx.userId)}&type=eq.${encodeURIComponent(targetTx.type)}&created_at=eq.${encodeURIComponent(targetTx.createdAt)}`,
-            {
-              method: 'DELETE',
-              headers: {
-                apikey: supa.serviceKey,
-                Authorization: `Bearer ${supa.serviceKey}`,
-              },
-              signal: AbortSignal.timeout(4000),
-            }
-          );
-        }
-      } catch {
-        // Non-blocking remote transaction cleanup
-      }
-
-      try {
-        await fetch(
-          `${supa.url}/rest/v1/profiles?id=eq.${encodeURIComponent(user.userId)}`,
-          {
+        if (params.plan !== undefined) {
+          await fetch(`${supa.url}/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}`, {
             method: 'PATCH',
             headers: {
               apikey: supa.serviceKey,
@@ -6307,36 +5503,97 @@ export async function deleteAdminCreditTransaction(input: {
               Prefer: 'return=minimal',
             },
             body: JSON.stringify({
-              credit: user.credit,
-              balance: user.balance,
+              plan: grant.plan,
+              pro_expires_at: grant.proExpiresAt,
             }),
-            signal: AbortSignal.timeout(4000),
-          }
-        );
+            signal: AbortSignal.timeout(3500),
+          });
+        }
+        if (grant.plan === 'pro' || grant.toolSlug) {
+          await fetch(`${supa.url}/rest/v1/purchases`, {
+            method: 'POST',
+            headers: {
+              apikey: supa.serviceKey,
+              Authorization: `Bearer ${supa.serviceKey}`,
+              'Content-Type': 'application/json',
+              Prefer: 'return=minimal',
+            },
+            body: JSON.stringify({
+              user_id: userId,
+              item_type: grant.toolSlug ? 'tool' : 'plan',
+              item_id: grant.toolSlug || 'pro',
+              amount: 0,
+              currency: 'USD',
+              payment_method: 'manual_admin',
+              status: 'completed',
+              expires_at: grant.proExpiresAt,
+            }),
+            signal: AbortSignal.timeout(3500),
+          });
+        }
       } catch {
-        // Non-blocking remote balance update
+        // Non-blocking remote mirror
       }
     }
 
-    const effAfter = resolveEffectiveCreditState(user);
-    return {
-      ok: true,
-      status: 200,
-      deletedTransactionId: targetTx.id,
-      reversedCreditDelta: targetTx.creditDelta,
-      user: {
-        userId: user.userId,
-        email: user.email || '',
-        accountName: user.accountName,
-        credit: effAfter.credit,
-        balance: effAfter.balance,
-        creditExpiresAt: effAfter.creditExpiresAt,
-        creditsExpired: effAfter.creditsExpired,
-        plan: resolveActiveWalletPlan(user) ?? 'free',
-        pro_expires_at: user.proExpiresAt ?? null,
-        updatedAt: user.updatedAt,
-      },
+    void pushSystemAndTelegramAlert({
+      category: 'payment',
+      severity: 'info',
+      title: `Manual Access Granted (${grant.toolSlug || grant.plan.toUpperCase()})`,
+      message: `Admin ${adminId} granted ${grant.toolSlug ? `tool ${grant.toolSlug}` : `plan ${grant.plan}`} to ${userId}${cleanNote ? ` (${cleanNote})` : ''}.`,
+      userEmail: user.email || undefined,
+      userName: user.accountName,
+      source: 'Manual Admin Grant',
+    });
+
+    return { ok: true, grant, user: safePublicUser(user) };
+  });
+}
+
+export function getManualGrantAuditLogs(): ManualGrantRecord[] {
+  const store = loadLedger();
+  return [...(store.manualGrants ?? [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+export async function createUnmatchedPaymentReviewAlert(params: {
+  provider: string;
+  tranId?: string | null;
+  md5?: string | null;
+  amount?: number | null;
+  currency?: string | null;
+}): Promise<AdminAlertRecord> {
+  return withTxLock(async () => {
+    const store = loadLedger();
+    const now = new Date().toISOString();
+    const refLabel = params.tranId || params.md5 || 'UNKNOWN_REF';
+    const amountInfo =
+      typeof params.amount === 'number' && Number.isFinite(params.amount)
+        ? ` (${params.amount} ${params.currency || 'USD'})`
+        : '';
+    const alert: AdminAlertRecord = {
+      id: crypto.randomUUID(),
+      type: 'payment_failed',
+      paymentId: refLabel,
+      userId: null,
+      userName: 'Unknown Payer',
+      message: `[UNMATCHED_PAYMENT] ${params.provider} webhook could not match pending order ${refLabel}${amountInfo}. Review manually.`,
+      isRead: false,
+      createdAt: now,
     };
+    store.alerts.unshift(alert);
+    if (store.alerts.length > 200) store.alerts.length = 200;
+    saveLedger(store);
+    await mirrorAlertToSupabase(alert);
+    void pushSystemAndTelegramAlert({
+      category: 'payment',
+      severity: 'warning',
+      title: `Unmatched Payment Webhook (${refLabel})`,
+      message: alert.message,
+      source: 'Webhook Receiver',
+      dedupeKey: `unmatched:${refLabel}`,
+      dedupeWindowMs: 30_000,
+    });
+    return alert;
   });
 }
 

@@ -117,6 +117,7 @@ import {
   deleteAdminCreditGrantApi,
   deleteAdminPurchasesApi,
   fetchAdminCreditGrants,
+  fetchAdminPayments,
   fetchAdminUserWallets,
   updateAdminCreditExpiry,
   updateAdminCreditRate,
@@ -187,8 +188,11 @@ export default function AdminDashboardPage() {
       ? 'telegram'
       : initialTabParam === 'slides'
         ? 'slides'
-        : 'overview'
+        : initialTabParam === 'purchases' || initialTabParam === 'payments'
+          ? 'purchases'
+          : 'overview'
   );
+  const [purchasesBadgeCount, setPurchasesBadgeCount] = useState<number>(0);
   const [purchasesSubTab, setPurchasesSubTab] = useState<PurchasesSubTab>('audit');
   const [usersSubTab, setUsersSubTab] = useState<UsersSubTab>('directory');
   const [adminDrawerOpen, setAdminDrawerOpen] = useState(false);
@@ -199,6 +203,76 @@ export default function AdminDashboardPage() {
   const [purchases, setPurchases] = useState<Purchase[]>([]);
   const [testimonials, setTestimonials] = useState<Testimonial[]>([]);
   const [dataLoading, setDataLoading] = useState(true);
+
+  useEffect(() => {
+    const param = searchParams.get('tab');
+    if (param === 'payments' || param === 'purchases') {
+      setTab('purchases');
+    } else if (param === 'telegram') {
+      setTab('telegram');
+    } else if (param === 'slides') {
+      setTab('slides');
+    }
+  }, [searchParams]);
+
+  useEffect(() => {
+    if (!session?.access_token) {
+      setPurchasesBadgeCount(0);
+      return;
+    }
+    let active = true;
+    const computeBadge = (summary?: {
+      actionableCount?: number;
+      pendingCount?: number;
+      openManualCasesCount?: number;
+      unreadAlertsCount?: number;
+    }) => {
+      if (!summary) return 0;
+      const actionable =
+        typeof summary.actionableCount === 'number'
+          ? summary.actionableCount
+          : (summary.pendingCount ?? 0) + (summary.openManualCasesCount ?? 0);
+      const unread = summary.unreadAlertsCount ?? 0;
+      return Math.max(actionable, unread);
+    };
+
+    const refreshPurchasesBadge = async () => {
+      try {
+        const res = await fetchAdminPayments(
+          { accessToken: session.access_token },
+          { reconcile: false }
+        );
+        if (active) setPurchasesBadgeCount(computeBadge(res.summary));
+      } catch {
+        // Keep current badge count silently
+      }
+    };
+
+    void refreshPurchasesBadge();
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void refreshPurchasesBadge();
+    }, 15_000);
+
+    const onUpdated = (evt: Event) => {
+      const detail = (evt as CustomEvent<{
+        actionableCount?: number;
+        pendingCount?: number;
+        openManualCasesCount?: number;
+        unreadAlertsCount?: number;
+      } | undefined>).detail;
+      if (detail) {
+        setPurchasesBadgeCount(computeBadge(detail));
+      } else {
+        void refreshPurchasesBadge();
+      }
+    };
+    window.addEventListener('edu:admin-payments-updated', onUpdated);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      window.removeEventListener('edu:admin-payments-updated', onUpdated);
+    };
+  }, [session?.access_token]);
 
   useEffect(() => {
     if (!adminDrawerOpen) return;
@@ -1324,6 +1398,14 @@ export default function AdminDashboardPage() {
                         <tb.icon className="w-4 h-4" />
                       </span>
                       <span className="truncate flex-1">{tb.label}</span>
+                      {tb.key === 'purchases' && purchasesBadgeCount > 0 && (
+                        <span
+                          data-testid="admin-purchases-badge"
+                          className="inline-flex min-w-[20px] items-center justify-center rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-extrabold text-white tabular-nums"
+                        >
+                          {purchasesBadgeCount > 99 ? '99+' : purchasesBadgeCount}
+                        </span>
+                      )}
                       <ChevronRight
                         className={`w-3.5 h-3.5 shrink-0 transition-all duration-150 ${
                           active

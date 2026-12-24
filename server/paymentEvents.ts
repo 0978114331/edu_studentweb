@@ -54,15 +54,33 @@ export interface PaymentRejectedEventPayload {
   updatedAt: string;
 }
 
+export interface UserNotificationEventPayload {
+  type: 'user_notification';
+  id: string;
+  userId: string;
+  userEmail: string;
+  tranId: string | null;
+  status: 'success' | 'failed' | 'info';
+  amountUsd: number | null;
+  currency: 'USD' | 'KHR';
+  credits: number;
+  title: string;
+  message: string;
+  senderEmail: string | null;
+  createdAt: string;
+}
+
 export type PaymentRealtimeEvent =
   | ManualCaseCreatedEventPayload
   | ManualCaseResolvedEventPayload
   | PaymentApprovedEventPayload
-  | PaymentRejectedEventPayload;
+  | PaymentRejectedEventPayload
+  | UserNotificationEventPayload;
 
 interface Subscriber {
   id: number;
   userId: string;
+  userEmail: string;
   isAdmin: boolean;
   send: (event: PaymentRealtimeEvent) => void;
 }
@@ -72,6 +90,7 @@ const subscribers = new Map<number, Subscriber>();
 
 export function subscribePaymentEvents(params: {
   userId: string;
+  userEmail?: string | null;
   isAdmin: boolean;
   send: (event: PaymentRealtimeEvent) => void;
 }): () => void {
@@ -79,6 +98,7 @@ export function subscribePaymentEvents(params: {
   subscribers.set(id, {
     id,
     userId: params.userId,
+    userEmail: typeof params.userEmail === 'string' ? params.userEmail.trim().toLowerCase() : '',
     isAdmin: params.isAdmin,
     send: params.send,
   });
@@ -92,6 +112,14 @@ export function publishPaymentEvent(event: PaymentRealtimeEvent): void {
     try {
       if (event.type === 'manual_case_created' || event.type === 'manual_case_resolved') {
         if (sub.isAdmin) {
+          sub.send(event);
+        }
+      } else if (event.type === 'user_notification') {
+        const targetEmail = (event.userEmail || '').trim().toLowerCase();
+        if (
+          (event.userId && sub.userId === event.userId) ||
+          (targetEmail && sub.userEmail && sub.userEmail === targetEmail)
+        ) {
           sub.send(event);
         }
       } else if (sub.userId === event.userId) {

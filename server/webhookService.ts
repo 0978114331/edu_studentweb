@@ -7,6 +7,7 @@ import {
   isExplicitLiveProvider,
 } from './paymentGateway.ts';
 import {
+  createUnmatchedPaymentReviewAlert,
   findStoredPaymentSnapshot,
   hasConfiguredWebhookSecret,
   processVerifiedPaymentWebhook,
@@ -426,6 +427,14 @@ export async function handleStatelessPayWayWebhook(
         logDuplicateAlert: true,
       });
 
+      if (result.code === 'PAYMENT_NOT_FOUND') {
+        await createUnmatchedPaymentReviewAlert({
+          provider,
+          tranId: tranId || null,
+          amount: check.amount ?? null,
+          currency: check.currency ?? null,
+        });
+      }
       const response = buildWebhookResponse(result);
       await logWebhookEvent({
         provider,
@@ -443,6 +452,15 @@ export async function handleStatelessPayWayWebhook(
     // Sandbox signed-webhook fallback (only when live PayWay credentials are absent and not explicit live mode).
     if (hasValidSignature && !isExplicitLiveProvider()) {
       const result = await processVerifiedPaymentWebhook(body);
+      if (result.code === 'PAYMENT_NOT_FOUND') {
+        const rawAmount = typeof body.amount === 'number' ? body.amount : Number(body.amount);
+        await createUnmatchedPaymentReviewAlert({
+          provider,
+          tranId: tranId || null,
+          amount: Number.isFinite(rawAmount) ? rawAmount : null,
+          currency: typeof body.currency === 'string' ? body.currency : null,
+        });
+      }
       const response = buildWebhookResponse(result);
       await logWebhookEvent({
         provider,
@@ -611,6 +629,16 @@ export async function handleStatelessBakongWebhook(
           ...body,
           tran_id: resolvedTranId,
         });
+        if (result.code === 'PAYMENT_NOT_FOUND') {
+          const rawAmount = typeof body.amount === 'number' ? body.amount : Number(body.amount);
+          await createUnmatchedPaymentReviewAlert({
+            provider,
+            tranId: resolvedTranId || null,
+            md5: resolvedMd5 || null,
+            amount: Number.isFinite(rawAmount) ? rawAmount : null,
+            currency: typeof body.currency === 'string' ? body.currency : null,
+          });
+        }
         const response = buildWebhookResponse(result);
         await logWebhookEvent({
           provider,
@@ -742,6 +770,16 @@ export async function handleStatelessBakongWebhook(
       allowGatewayQuery: false,
       logDuplicateAlert: true,
     });
+
+    if (result.code === 'PAYMENT_NOT_FOUND') {
+      await createUnmatchedPaymentReviewAlert({
+        provider,
+        tranId: resolvedTranId || null,
+        md5: resolvedMd5 || null,
+        amount: check.amount ?? null,
+        currency: check.currency ?? null,
+      });
+    }
 
     const response = buildWebhookResponse(result);
     await logWebhookEvent({

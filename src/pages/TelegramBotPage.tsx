@@ -1,18 +1,27 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowLeft,
+  Bell,
   Bot,
+  CheckCheck,
   CheckCircle2,
   ExternalLink,
   Loader2,
   Send,
   Shield,
   Sparkles,
+  XCircle,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useLang } from '@/context/LanguageContext';
 import { isAdminRole } from '@/lib/rbac';
+import {
+  fetchUserTelegramNotifications,
+  markUserTelegramNotificationsRead,
+  type UserNotificationItem,
+} from '@/lib/walletApi';
+import { subscribePaymentEventsStream } from '@/lib/paymentRealtimeClient';
 import {
   DEFAULT_TELEGRAM_BOT_CONFIG,
   buildTelegramReplyPayload,
@@ -70,6 +79,82 @@ export default function TelegramBotPage() {
   });
 
   const chatScrollRef = useRef<HTMLDivElement>(null);
+  const [botNotifications, setBotNotifications] = useState<UserNotificationItem[]>([]);
+  const [unreadNotifCount, setUnreadNotifCount] = useState(0);
+  const [loadingNotifs, setLoadingNotifs] = useState(false);
+  const [markingRead, setMarkingRead] = useState(false);
+
+  const loadUserNotifications = useCallback(async () => {
+    if (!session?.access_token) {
+      setBotNotifications([]);
+      setUnreadNotifCount(0);
+      return;
+    }
+    setLoadingNotifs(true);
+    try {
+      const res = await fetchUserTelegramNotifications({
+        accessToken: session.access_token,
+        userName: profile?.full_name ?? null,
+        userEmail: session.user?.email ?? null,
+      });
+      setBotNotifications(Array.isArray(res.notifications) ? res.notifications : []);
+      setUnreadNotifCount(Math.max(0, res.unreadCount ?? 0));
+    } catch {
+      // Keep inbox silent on transient network hiccups
+    } finally {
+      setLoadingNotifs(false);
+    }
+  }, [profile?.full_name, session?.access_token, session?.user?.email]);
+
+  useEffect(() => {
+    void loadUserNotifications();
+  }, [loadUserNotifications]);
+
+  useEffect(() => {
+    if (!session?.access_token) return;
+    const stopSse = subscribePaymentEventsStream({
+      accessToken: session.access_token,
+      userEmail: session.user?.email ?? null,
+      onMessage: (msg) => {
+        if (
+          msg.type === 'user_notification' ||
+          msg.type === 'payment_approved' ||
+          msg.type === 'payment_rejected'
+        ) {
+          void loadUserNotifications();
+        }
+      },
+    });
+    const onUpdated = () => {
+      void loadUserNotifications();
+    };
+    window.addEventListener('edu:user-notifications-updated', onUpdated);
+    return () => {
+      stopSse();
+      window.removeEventListener('edu:user-notifications-updated', onUpdated);
+    };
+  }, [loadUserNotifications, session?.access_token, session?.user?.email]);
+
+  async function handleMarkAllNotificationsRead() {
+    if (!session?.access_token || markingRead) return;
+    setMarkingRead(true);
+    try {
+      await markUserTelegramNotificationsRead({
+        accessToken: session.access_token,
+        userName: profile?.full_name ?? null,
+        userEmail: session.user?.email ?? null,
+      });
+      setBotNotifications((prev) => prev.map((item) => ({ ...item, isRead: true })));
+      setUnreadNotifCount(0);
+      window.dispatchEvent(
+        new CustomEvent('edu:user-notifications-updated', { detail: { unreadCount: 0 } })
+      );
+    } catch {
+      // Keep responsive
+    } finally {
+      setMarkingRead(false);
+    }
+  }
 
   useEffect(() => {
     let active = true;
@@ -252,6 +337,166 @@ export default function TelegramBotPage() {
             </a>
           </div>
         </div>
+
+        {/* User Payment & Admin Messages Inbox (Matched by Account / Email) */}
+        {session && (
+          <section
+            data-testid="telegram-user-notifications-inbox"
+            className="rounded-2xl border border-slate-200/80 bg-white p-4 sm:p-5 shadow-xs dark:border-white/[0.08] dark:bg-[#1E1E1E]"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 pb-3 dark:border-white/[0.08]">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#229ED9]/12 text-[#229ED9]">
+                  <Bell className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                      {isKm
+                        ? 'សារជូនដំណឹងការទូទាត់ & សារពី Admin'
+                        : 'Payment & Admin Messages'}
+                    </h2>
+                    {unreadNotifCount > 0 && (
+                      <span
+                        data-testid="telegram-inbox-unread-badge"
+                        className="inline-flex min-w-[20px] items-center justify-center rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-extrabold text-white tabular-nums"
+                      >
+                        {unreadNotifCount > 99 ? '99+' : unreadNotifCount}
+                      </span>
+                    )}
+                  </div>
+                  <p className="truncate text-[11px] text-slate-500 dark:text-zinc-400">
+                    {session.user?.email
+                      ? isKm
+                        ? `ផ្ញើជូនគណនី៖ ${session.user.email}`
+                        : `Delivered to account: ${session.user.email}`
+                      : isKm
+                        ? 'សារផ្ទាល់ពីប្រព័ន្ធ និង Admin'
+                        : 'Direct updates from system and Admin'}
+                  </p>
+                </div>
+              </div>
+
+              {unreadNotifCount > 0 && (
+                <button
+                  type="button"
+                  data-testid="telegram-mark-notifs-read-btn"
+                  disabled={markingRead}
+                  onClick={() => void handleMarkAllNotificationsRead()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 disabled:opacity-60 dark:border-white/[0.1] dark:bg-[#262626] dark:text-zinc-200 dark:hover:bg-[#303030]"
+                >
+                  {markingRead ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <CheckCheck className="h-3.5 w-3.5 text-emerald-500" />
+                  )}
+                  <span>{isKm ? 'សម្គាល់ថាបានអាន' : 'Mark all read'}</span>
+                </button>
+              )}
+            </div>
+
+            {loadingNotifs && botNotifications.length === 0 ? (
+              <div className="flex items-center justify-center py-6">
+                <Loader2 className="h-5 w-5 animate-spin text-[#229ED9]" />
+              </div>
+            ) : botNotifications.length === 0 ? (
+              <p className="py-5 text-center text-xs text-slate-500 dark:text-zinc-400">
+                {isKm
+                  ? 'មិនទាន់មានសារជូនដំណឹងការទូទាត់ ឬសារពី Admin នៅឡើយទេ។'
+                  : 'No payment updates or Admin messages yet.'}
+              </p>
+            ) : (
+              <div className="mt-3 max-h-72 space-y-2.5 overflow-y-auto pr-1">
+                {botNotifications.map((item) => {
+                  const isSuccess = item.status === 'success';
+                  const isFailed = item.status === 'failed';
+                  const amountText =
+                    typeof item.amountUsd === 'number' && item.amountUsd > 0
+                      ? item.currency === 'KHR'
+                        ? `${Math.round(item.amountUsd).toLocaleString()} KHR`
+                        : `$${item.amountUsd.toFixed(2)}`
+                      : null;
+
+                  return (
+                    <div
+                      key={item.id}
+                      data-testid={`telegram-inbox-item-${item.id}`}
+                      className={`rounded-xl border p-3 text-xs transition ${
+                        item.isRead
+                          ? 'border-slate-200/80 bg-slate-50/60 dark:border-white/[0.06] dark:bg-[#171717]'
+                          : 'border-[#229ED9]/35 bg-[#229ED9]/[0.05] dark:border-[#229ED9]/40 dark:bg-[#229ED9]/10'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                              isSuccess
+                                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                : isFailed
+                                  ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                                  : 'bg-sky-500/15 text-[#0088FF] dark:text-sky-300'
+                            }`}
+                          >
+                            {isSuccess ? (
+                              <CheckCircle2 className="h-3 w-3" />
+                            ) : isFailed ? (
+                              <XCircle className="h-3 w-3" />
+                            ) : (
+                              <Bell className="h-3 w-3" />
+                            )}
+                            <span>
+                              {isSuccess
+                                ? isKm
+                                  ? 'បានបញ្ជាក់ជោគជ័យ'
+                                  : 'Confirmed'
+                                : isFailed
+                                  ? isKm
+                                    ? 'បរាជ័យ'
+                                    : 'Failed'
+                                  : isKm
+                                    ? 'សារពី Admin'
+                                    : 'Admin Message'}
+                            </span>
+                          </span>
+
+                          {amountText && (
+                            <span className="rounded-md bg-slate-900/5 px-2 py-0.5 font-mono text-[11px] font-bold tabular-nums text-slate-800 dark:bg-white/10 dark:text-white">
+                              {amountText}
+                            </span>
+                          )}
+
+                          {typeof item.credits === 'number' && item.credits > 0 && isSuccess && (
+                            <span className="rounded-md bg-amber-500/15 px-2 py-0.5 font-mono text-[11px] font-bold tabular-nums text-amber-700 dark:text-amber-300">
+                              +{item.credits.toLocaleString()} CR
+                            </span>
+                          )}
+
+                          {item.tranId && (
+                            <span className="font-mono text-[10px] text-slate-500 dark:text-zinc-400">
+                              #{item.tranId}
+                            </span>
+                          )}
+                        </div>
+
+                        <span className="font-mono text-[10px] text-slate-400 tabular-nums">
+                          {item.createdAt.replace('T', ' ').slice(0, 16)}
+                        </span>
+                      </div>
+
+                      <p className="mt-1.5 font-bold text-slate-900 dark:text-white">
+                        {item.title}
+                      </p>
+                      <p className="mt-0.5 whitespace-pre-line leading-relaxed text-slate-600 dark:text-zinc-300">
+                        {item.message}
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
 
         {/* User View: Quick Buttons + Interactive Bot Chat */}
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">

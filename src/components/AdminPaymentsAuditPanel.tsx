@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bell,
+  Check,
   CheckCheck,
   CheckCircle2,
   Clock,
@@ -9,7 +10,9 @@ import {
   DollarSign,
   Eye,
   Loader2,
+  MessageSquare,
   RefreshCw,
+  Send,
   ShieldAlert,
   Trash2,
   Volume2,
@@ -22,16 +25,20 @@ import { useLang } from '@/context/LanguageContext';
 import { formatTemplate, getDashboardDict } from '@/lib/dashboardI18n';
 import {
   approveAdminManualCaseApi,
+  confirmAdminPaymentApi,
   deleteAdminPaymentsApi,
   fetchAdminPayments,
   markAdminAlertsReadApi,
+  notifyAdminPaymentUserApi,
   recheckAdminPayment,
   rejectAdminManualCaseApi,
+  rejectAdminPaymentApi,
   type AdminAlertRow,
   type AdminManualCaseRow,
   type AdminPaymentRow,
   type AdminPaymentsResponse,
 } from '@/lib/walletApi';
+import { dispatchWalletUpdated } from '@/lib/paymentSoundAlerts';
 import BankReceivingCard from '@/components/BankReceivingCard';
 
 const CHIME_STORAGE_KEY = 'edu-admin-payment-chime';
@@ -127,6 +134,7 @@ function useAdminPaymentsData(options?: UseAdminPaymentsOptions) {
         }
         setData(res);
         setError(null);
+        window.dispatchEvent(new CustomEvent('edu:admin-payments-updated', { detail: res.summary }));
       } catch (err) {
         if (!opts?.silent) {
           setError(err instanceof Error ? err.message : 'Unable to load payment audit data.');
@@ -164,6 +172,7 @@ function useAdminPaymentsData(options?: UseAdminPaymentsOptions) {
             }
           : prev
       );
+      window.dispatchEvent(new CustomEvent('edu:admin-payments-updated'));
     } catch {
       // Keep UI responsive without throwing
     }
@@ -239,8 +248,16 @@ export function AdminPaymentAlertsBell({ onOpenAudit }: { onOpenAudit?: () => vo
     };
   }, [open]);
 
-  const unreadCount = data?.summary.unreadAlertsCount ?? 0;
-  const alerts = data?.alerts ?? [];
+  const rawAlerts = data?.alerts ?? [];
+  const seenAlertKeys = new Set<string>();
+  const alerts: AdminAlertRow[] = [];
+  for (const item of rawAlerts) {
+    const key = `${item.paymentId}::${item.type}`;
+    if (seenAlertKeys.has(key)) continue;
+    seenAlertKeys.add(key);
+    alerts.push(item);
+  }
+  const unreadCount = alerts.filter((a) => !a.isRead).length;
 
   return (
     <div ref={ref} className="relative">
@@ -298,7 +315,7 @@ export function AdminPaymentAlertsBell({ onOpenAudit }: { onOpenAudit?: () => vo
                 {dict.admin.noAlerts}
               </p>
             ) : (
-              alerts.slice(0, 15).map((alert) => {
+              alerts.slice(0, 12).map((alert) => {
                 const meta = alertBadgeMeta(alert.type, dict);
                 const Icon = meta.icon;
                 return (
@@ -380,6 +397,15 @@ export default function AdminPaymentsAuditPanel({
   const [rejectingCase, setRejectingCase] = useState<AdminManualCaseRow | null>(null);
   const [rejectReason, setRejectReason] = useState('');
   const [previewReceiptImage, setPreviewReceiptImage] = useState<string | null>(null);
+  const [paymentActionModal, setPaymentActionModal] = useState<{
+    mode: 'confirm' | 'reject' | 'message';
+    payment: AdminPaymentRow;
+  } | null>(null);
+  const [actionExpectedUsd, setActionExpectedUsd] = useState('');
+  const [actionRejectReason, setActionRejectReason] = useState('');
+  const [actionBotMessage, setActionBotMessage] = useState('');
+  const [actionSendToBot, setActionSendToBot] = useState(true);
+  const [actionBusy, setActionBusy] = useState(false);
 
   const handleNewPaymentIds = useCallback((newIds: string[]) => {
     if (!chimeEnabledRef.current || newIds.length === 0) return;
@@ -456,10 +482,11 @@ export default function AdminPaymentsAuditPanel({
   };
 
   useEffect(() => {
-    if (!selectedReceipt && !confirmDeleteIds && !rejectingCase && !previewReceiptImage) return;
+    if (!selectedReceipt && !confirmDeleteIds && !rejectingCase && !previewReceiptImage && !paymentActionModal) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (previewReceiptImage) setPreviewReceiptImage(null);
+        else if (paymentActionModal && !actionBusy) setPaymentActionModal(null);
         else if (rejectingCase && !reviewingCaseId) setRejectingCase(null);
         else if (confirmDeleteIds && !deleting) setConfirmDeleteIds(null);
         else if (selectedReceipt) setSelectedReceipt(null);
@@ -467,7 +494,120 @@ export default function AdminPaymentsAuditPanel({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedReceipt, confirmDeleteIds, deleting, rejectingCase, reviewingCaseId, previewReceiptImage]);
+  }, [selectedReceipt, confirmDeleteIds, deleting, rejectingCase, reviewingCaseId, previewReceiptImage, paymentActionModal, actionBusy]);
+
+  const openPaymentActionModal = (mode: 'confirm' | 'reject' | 'message', payment: AdminPaymentRow) => {
+    const expectedUsd =
+      String(payment.currency || 'USD').toUpperCase() === 'KHR'
+        ? payment.amountUsd / 4000
+        : payment.amountUsd;
+    const expectedCredits = payment.creditsExpected ?? payment.credits;
+    setActionExpectedUsd(expectedUsd > 0 ? expectedUsd.toFixed(2) : '');
+    setActionRejectReason('');
+    setActionSendToBot(true);
+    if (mode === 'confirm') {
+      setActionBotMessage(
+        isKm
+          ? `ការទូទាត់ ${payment.uniquePaymentId} ចំនួន $${expectedUsd.toFixed(2)} ត្រូវបានបញ្ជាក់ជោគជ័យ! បានបន្ថែម +${expectedCredits.toLocaleString()} Credits ចូលគណនីរបស់អ្នក។`
+          : `Payment ${payment.uniquePaymentId} ($${expectedUsd.toFixed(2)}) has been confirmed! +${expectedCredits.toLocaleString()} Credits added to your account.`
+      );
+    } else if (mode === 'reject') {
+      setActionBotMessage(
+        isKm
+          ? `ការទូទាត់ ${payment.uniquePaymentId} ($${expectedUsd.toFixed(2)}) មិនត្រូវបានអនុម័តទេ។ សូមពិនិត្យវិក្កយបត្រ និងទាក់ទង Admin។`
+          : `Payment ${payment.uniquePaymentId} ($${expectedUsd.toFixed(2)}) was not approved. Please check your receipt or contact Admin.`
+      );
+    } else {
+      setActionBotMessage('');
+    }
+    setPaymentActionModal({ mode, payment });
+  };
+
+  const handleSubmitPaymentAction = async () => {
+    if (!session?.access_token || !paymentActionModal || actionBusy) return;
+    const { mode, payment } = paymentActionModal;
+    const tranId = payment.tran_id || payment.uniquePaymentId;
+    const authPayload = {
+      accessToken: session.access_token,
+      userEmail: session.user?.email ?? null,
+    };
+    setActionBusy(true);
+    try {
+      if (mode === 'confirm') {
+        const parsedExpected = Number(actionExpectedUsd);
+        const expectedAmountUsd =
+          Number.isFinite(parsedExpected) && parsedExpected > 0 ? parsedExpected : undefined;
+        const res = await confirmAdminPaymentApi(authPayload, {
+          tranId,
+          expectedAmountUsd,
+          adminMessage: actionBotMessage.trim() || undefined,
+          sendMessageToUser: actionSendToBot,
+        });
+        setDiagnostic({
+          paymentId: payment.uniquePaymentId,
+          code: res.alreadyProcessed ? 'ALREADY_PAID' : 'CONFIRMED',
+          message: isKm
+            ? `បានបញ្ជាក់ការទូទាត់ ${payment.uniquePaymentId} និងបញ្ចូល +${res.creditsAdded.toLocaleString()} Credits រួចរាល់${actionSendToBot ? ' (បានផ្ញើសារទៅ Bot អ្នកប្រើ)' : ''}។`
+            : `Confirmed ${payment.uniquePaymentId} (+${res.creditsAdded.toLocaleString()} Credits)${actionSendToBot ? ' and notified user inbox' : ''}.`,
+          tone: 'emerald',
+        });
+        dispatchWalletUpdated({ balance: res.balance, credit: res.credit });
+      } else if (mode === 'reject') {
+        const cleanReason =
+          actionRejectReason.trim() ||
+          (isKm ? 'ចំនួនទឹកប្រាក់ ឬវិក្កយបត្រមិនត្រឹមត្រូវ' : 'Payment verification failed');
+        await rejectAdminPaymentApi(authPayload, {
+          tranId,
+          reason: cleanReason,
+          adminMessage: actionBotMessage.trim() || undefined,
+          sendMessageToUser: actionSendToBot,
+        });
+        setDiagnostic({
+          paymentId: payment.uniquePaymentId,
+          code: 'REJECTED',
+          message: isKm
+            ? `បានបដិសេធ ${payment.uniquePaymentId}: ${cleanReason}`
+            : `Rejected ${payment.uniquePaymentId}: ${cleanReason}`,
+          tone: 'amber',
+        });
+      } else {
+        const cleanMsg = actionBotMessage.trim();
+        if (!cleanMsg) return;
+        const isPaid = payment.status === 'paid' || payment.status === 'credited';
+        const isFailed = payment.status === 'failed';
+        await notifyAdminPaymentUserApi(authPayload, {
+          userId: payment.userId,
+          userEmail: payment.userEmail,
+          tranId: payment.uniquePaymentId,
+          status: isPaid ? 'success' : isFailed ? 'failed' : 'info',
+          amountUsd: payment.amountUsd,
+          currency: payment.currency || 'USD',
+          credits: payment.creditsExpected ?? payment.credits,
+          message: cleanMsg,
+        });
+        setDiagnostic({
+          paymentId: payment.uniquePaymentId,
+          code: 'BOT_SENT',
+          message: isKm
+            ? `បានផ្ញើសារទៅកាន់ Telegram Bot របស់ ${payment.userEmail || payment.userName} រួចរាល់។`
+            : `Sent message to ${payment.userEmail || payment.userName}'s Telegram Bot inbox.`,
+          tone: 'emerald',
+        });
+      }
+      setPaymentActionModal(null);
+      setSelectedReceipt(null);
+      reload();
+    } catch (err) {
+      setDiagnostic({
+        paymentId: payment.uniquePaymentId,
+        code: 'ERROR',
+        message: err instanceof Error ? err.message : 'Unable to complete payment action.',
+        tone: 'rose',
+      });
+    } finally {
+      setActionBusy(false);
+    }
+  };
 
   const handleApproveManualCase = async (manualCase: AdminManualCaseRow) => {
     if (!session?.access_token || reviewingCaseId) return;
@@ -746,8 +886,8 @@ export default function AdminPaymentsAuditPanel({
               const busy = reviewingCaseId === mc.caseId;
               const amt =
                 mc.currency === 'KHR'
-                  ? `${mc.amountUsd.toLocaleString()} KHR`
-                  : `$${mc.amountUsd.toFixed(2)}`;
+                  ? `${Number(mc.amountUsd ?? 0).toLocaleString()} KHR`
+                  : `$${Number(mc.amountUsd ?? 0).toFixed(2)}`;
               return (
                 <div
                   key={mc.caseId}
@@ -773,7 +913,7 @@ export default function AdminPaymentsAuditPanel({
                         {mc.caseId}
                       </span>
                       <span className="font-mono font-bold text-amber-600 dark:text-amber-300">
-                        {amt} (+{mc.credits.toLocaleString()})
+                        {amt} (+{Number(mc.credits ?? 0).toLocaleString()})
                       </span>
                     </div>
                     <p className="truncate font-semibold text-slate-700 dark:text-slate-200">
@@ -911,7 +1051,7 @@ export default function AdminPaymentsAuditPanel({
             </thead>
             <tbody>
               {payments.map((payment, rowIdx) => {
-                const rowKey = payment.uniquePaymentId || payment.id;
+                const rowKey = payment.uniquePaymentId || payment.id || `payment-row-${rowIdx}`;
                 const isSelected = selectedKeys.has(rowKey);
                 const amountDisplay = formatPaymentAmount(payment);
                 const statusBadge =
@@ -949,7 +1089,7 @@ export default function AdminPaymentsAuditPanel({
 
                 return (
                   <tr
-                    key={payment.id}
+                    key={rowKey}
                     className={isSelected ? '!bg-brand-50/80 dark:!bg-brand-950/35' : undefined}
                   >
                     <td className="text-center">
@@ -1009,7 +1149,7 @@ export default function AdminPaymentsAuditPanel({
                     </td>
                     <td className="whitespace-nowrap text-slate-500 dark:text-slate-400">
                       <p className="tabular-nums">{payment.createdAt.replace('T', ' ').slice(0, 19)}</p>
-                      <div className="mt-1 flex items-center gap-1.5">
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5">
                         <button
                           type="button"
                           onClick={() => setSelectedReceipt(payment)}
@@ -1022,8 +1162,8 @@ export default function AdminPaymentsAuditPanel({
                         {payment.status === 'pending' && (
                           <button
                             type="button"
-                            disabled={isRechecking}
                             onClick={() => void handleRecheck(payment)}
+                            disabled={isRechecking}
                             className="inline-flex items-center gap-1 rounded-md border border-sky-500/30 bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-[#0088FF] transition hover:bg-sky-100 disabled:opacity-60 dark:bg-sky-500/10"
                             title={
                               isKm
@@ -1033,6 +1173,50 @@ export default function AdminPaymentsAuditPanel({
                           >
                             <RefreshCw className={`h-3 w-3 ${isRechecking ? 'animate-spin' : ''}`} />
                             {isKm ? 'ពិនិត្យ MD5' : 'Re-check MD5'}
+                          </button>
+                        )}
+                        {(payment.status === 'pending' || payment.status === 'verifying_manual') && (
+                          <>
+                            <button
+                              type="button"
+                              data-testid={`admin-payment-confirm-${rowKey}`}
+                              onClick={() => openPaymentActionModal('confirm', payment)}
+                              className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white shadow-xs transition hover:bg-emerald-500"
+                              title={
+                                isKm
+                                  ? 'បញ្ជាក់ការទូទាត់ និងបញ្ចូល Credit ដោយផ្ទាល់'
+                                  : 'Confirm payment & credit user'
+                              }
+                            >
+                              <Check className="h-3 w-3" />
+                              {isKm ? 'បញ្ជាក់' : 'Confirm'}
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`admin-payment-reject-${rowKey}`}
+                              onClick={() => openPaymentActionModal('reject', payment)}
+                              className="inline-flex items-center gap-1 rounded-md border border-rose-300 bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-600 transition hover:bg-rose-100 dark:border-rose-500/40 dark:bg-rose-500/10 dark:text-rose-300"
+                              title={isKm ? 'បដិសេធការទូទាត់' : 'Reject payment'}
+                            >
+                              <XCircle className="h-3 w-3" />
+                              {isKm ? 'បដិសេធ' : 'Reject'}
+                            </button>
+                          </>
+                        )}
+                        {(payment.userEmail || payment.userId) && (
+                          <button
+                            type="button"
+                            data-testid={`admin-payment-message-${rowKey}`}
+                            onClick={() => openPaymentActionModal('message', payment)}
+                            className="inline-flex items-center gap-1 rounded-md border border-[#229ED9]/35 bg-[#229ED9]/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#1b86ba] transition hover:bg-[#229ED9]/20 dark:text-sky-300"
+                            title={
+                              isKm
+                                ? 'ផ្ញើសារជូនដំណឹងទៅ Telegram Bot របស់អ្នកប្រើ'
+                                : 'Send message to user Telegram Bot inbox'
+                            }
+                          >
+                            <MessageSquare className="h-3 w-3" />
+                            {isKm ? 'ផ្ញើសារ Bot' : 'Message'}
                           </button>
                         )}
                         <button
@@ -1171,7 +1355,7 @@ export default function AdminPaymentsAuditPanel({
               )}
             </dl>
 
-            <div className="mt-5 flex items-center justify-end gap-2">
+            <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
               {selectedReceipt.status === 'pending' && (
                 <button
                   type="button"
@@ -1187,6 +1371,37 @@ export default function AdminPaymentsAuditPanel({
                     }`}
                   />
                   {isKm ? 'ពិនិត្យ MD5 ឡើងវិញ' : 'Re-check MD5'}
+                </button>
+              )}
+              {(selectedReceipt.status === 'pending' ||
+                selectedReceipt.status === 'verifying_manual') && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => openPaymentActionModal('confirm', selectedReceipt)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-emerald-500"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    {isKm ? 'បញ្ជាក់ការទូទាត់' : 'Confirm Payment'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openPaymentActionModal('reject', selectedReceipt)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-600 transition hover:bg-rose-100 dark:border-rose-500/40 dark:bg-rose-500/10 dark:text-rose-300"
+                  >
+                    <XCircle className="h-3.5 w-3.5" />
+                    {isKm ? 'បដិសេធ' : 'Reject'}
+                  </button>
+                </>
+              )}
+              {(selectedReceipt.userEmail || selectedReceipt.userId) && (
+                <button
+                  type="button"
+                  onClick={() => openPaymentActionModal('message', selectedReceipt)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#229ED9]/40 bg-[#229ED9]/10 px-3 py-2 text-xs font-bold text-[#1b86ba] transition hover:bg-[#229ED9]/20 dark:text-sky-300"
+                >
+                  <MessageSquare className="h-3.5 w-3.5" />
+                  {isKm ? 'ផ្ញើសារ Bot' : 'Message User'}
                 </button>
               )}
               <button
@@ -1373,18 +1588,239 @@ export default function AdminPaymentsAuditPanel({
               >
                 {isKm ? 'បោះបង់' : 'Cancel'}
               </button>
+                <button
+                  type="button"
+                  disabled={Boolean(reviewingCaseId) || !rejectReason.trim()}
+                  onClick={() => void handleConfirmRejectManualCase()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-rose-700 disabled:opacity-60"
+                >
+                  {reviewingCaseId === rejectingCase.caseId ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <XCircle className="h-3.5 w-3.5" />
+                  )}
+                  {isKm ? 'បញ្ជាក់បដិសេធ' : 'Confirm Reject'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+      {/* Unified Admin Confirm / Reject / Message User via Bot Modal */}
+      {paymentActionModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
+          onClick={() => !actionBusy && setPaymentActionModal(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            data-testid="admin-payment-action-modal"
+            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-700 dark:bg-[#111A2E]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-3 dark:border-slate-800">
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                  {paymentActionModal.mode === 'confirm'
+                    ? isKm
+                      ? 'បញ្ជាក់ការទូទាត់ & បញ្ចូល Credit'
+                      : 'Confirm Payment & Credit User'
+                    : paymentActionModal.mode === 'reject'
+                      ? isKm
+                        ? 'បដិសេធការទូទាត់'
+                        : 'Reject Payment'
+                      : isKm
+                        ? 'ផ្ញើសារទៅ Telegram Bot របស់អ្នកប្រើ'
+                        : 'Send Message to User Bot Inbox'}
+                </h3>
+                <p className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                  {paymentActionModal.payment.uniquePaymentId} ·{' '}
+                  {paymentActionModal.payment.userEmail || paymentActionModal.payment.userName}
+                </p>
+              </div>
               <button
                 type="button"
-                disabled={Boolean(reviewingCaseId) || !rejectReason.trim()}
-                onClick={() => void handleConfirmRejectManualCase()}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-rose-700 disabled:opacity-60"
+                disabled={actionBusy}
+                onClick={() => setPaymentActionModal(null)}
+                aria-label={isKm ? 'បិទ' : 'Close'}
+                className="rounded-lg p-1 text-slate-500 hover:bg-slate-100 disabled:opacity-50 dark:hover:bg-slate-800"
               >
-                {reviewingCaseId === rejectingCase.caseId ? (
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-3 text-xs">
+              <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 dark:border-slate-800 dark:bg-[#0B1220]">
+                <span className="text-slate-500 dark:text-slate-400">
+                  {isKm ? 'ទឹកប្រាក់ & Credit' : 'Amount & Credits'}
+                </span>
+                <span className="font-mono font-bold tabular-nums text-slate-900 dark:text-white">
+                  {formatPaymentAmount(paymentActionModal.payment).primary} · +
+                  {(
+                    paymentActionModal.payment.creditsExpected ?? paymentActionModal.payment.credits
+                  ).toLocaleString()}{' '}
+                  CR
+                </span>
+              </div>
+
+              {paymentActionModal.mode === 'confirm' && (
+                <div>
+                  <label
+                    htmlFor="admin-confirm-expected-usd"
+                    className="mb-1 block font-semibold text-slate-700 dark:text-slate-200"
+                  >
+                    {isKm ? 'ផ្ទៀងផ្ទាត់ចំនួន USD ដែលទទួលបាន' : 'Verify received amount (USD)'}
+                  </label>
+                  <input
+                    id="admin-confirm-expected-usd"
+                    data-testid="admin-confirm-expected-usd"
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    value={actionExpectedUsd}
+                    onChange={(e) => setActionExpectedUsd(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs font-bold tabular-nums text-slate-900 outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-[#0B1220] dark:text-white"
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                    {isKm
+                      ? 'បើចំនួន USD ត្រឹមត្រូវ ប្រព័ន្ធនឹងបញ្ចូល Credit ចូលគណនីអ្នកទិញភ្លាមៗ។'
+                      : 'When USD matches the order, credits are issued immediately.'}
+                  </p>
+                </div>
+              )}
+
+              {paymentActionModal.mode === 'reject' && (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap gap-1.5">
+                    {(isKm
+                      ? [
+                          'ចំនួនទឹកប្រាក់មិនត្រឹមត្រូវ',
+                          'មិនឃើញប្រតិបត្តិការក្នុងធនាគារ',
+                          'រូបភាពវិក្កយបត្រមិនច្បាស់',
+                        ]
+                      : [
+                          'Payment amount mismatch',
+                          'Transaction not found in bank',
+                          'Receipt screenshot is unclear',
+                        ]
+                    ).map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setActionRejectReason(preset)}
+                        className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700 transition hover:border-rose-400 hover:bg-rose-50 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-200"
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="admin-reject-payment-reason"
+                      className="mb-1 block font-semibold text-slate-700 dark:text-slate-200"
+                    >
+                      {isKm ? 'មូលហេតុបដិសេធ' : 'Rejection reason'}
+                    </label>
+                    <input
+                      id="admin-reject-payment-reason"
+                      type="text"
+                      value={actionRejectReason}
+                      onChange={(e) => setActionRejectReason(e.target.value)}
+                      placeholder={isKm ? 'បញ្ចូលមូលហេតុ...' : 'Enter rejection reason...'}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 outline-none focus:border-rose-500 dark:border-slate-700 dark:bg-[#0B1220] dark:text-white"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {paymentActionModal.mode !== 'message' && (
+                <label className="flex items-center gap-2 font-semibold text-slate-700 dark:text-slate-200 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={actionSendToBot}
+                    onChange={(e) => setActionSendToBot(e.target.checked)}
+                    className="h-4 w-4 rounded border-slate-300 text-[#229ED9] focus:ring-[#229ED9]"
+                  />
+                  <span>
+                    {isKm
+                      ? 'ផ្ញើសារជូនដំណឹងទៅ Telegram Bot របស់អ្នកប្រើប្រាស់'
+                      : 'Send notification to user Telegram Bot inbox'}
+                  </span>
+                </label>
+              )}
+
+              {(paymentActionModal.mode === 'message' || actionSendToBot) && (
+                <div>
+                  <label
+                    htmlFor="admin-bot-message-textarea"
+                    className="mb-1 block font-semibold text-slate-700 dark:text-slate-200"
+                  >
+                    {isKm ? 'សារជូនដំណឹងទៅគណនីអ្នកប្រើ' : 'Message delivered to user Telegram Bot'}
+                  </label>
+                  <textarea
+                    id="admin-bot-message-textarea"
+                    rows={3}
+                    value={actionBotMessage}
+                    onChange={(e) => setActionBotMessage(e.target.value)}
+                    placeholder={
+                      isKm
+                        ? 'សរសេរសារសម្រាប់ផ្ញើទៅកាន់ Telegram Bot របស់អ្នកប្រើ...'
+                        : 'Write a message for the user...'
+                    }
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 outline-none focus:border-[#229ED9] dark:border-slate-700 dark:bg-[#0B1220] dark:text-white"
+                  />
+                </div>
+              )}
+            </div>
+
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={actionBusy}
+                onClick={() => setPaymentActionModal(null)}
+                className="rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                {isKm ? 'បោះបង់' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                data-testid="admin-payment-action-submit"
+                disabled={
+                  actionBusy ||
+                  (paymentActionModal.mode === 'message' && !actionBotMessage.trim())
+                }
+                onClick={() => void handleSubmitPaymentAction()}
+                className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold text-white transition disabled:opacity-60 ${
+                  paymentActionModal.mode === 'confirm'
+                    ? 'bg-emerald-600 hover:bg-emerald-500'
+                    : paymentActionModal.mode === 'reject'
+                      ? 'bg-rose-600 hover:bg-rose-700'
+                      : 'bg-[#229ED9] hover:bg-[#1c8cc2]'
+                }`}
+              >
+                {actionBusy ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
+                ) : paymentActionModal.mode === 'confirm' ? (
+                  <Check className="h-3.5 w-3.5" />
+                ) : paymentActionModal.mode === 'reject' ? (
                   <XCircle className="h-3.5 w-3.5" />
+                ) : (
+                  <Send className="h-3.5 w-3.5" />
                 )}
-                {isKm ? 'បញ្ជាក់បដិសេធ' : 'Confirm Reject'}
+                <span>
+                  {paymentActionModal.mode === 'confirm'
+                    ? isKm
+                      ? 'បញ្ជាក់ & បញ្ចូល Credit'
+                      : 'Confirm & Credit'
+                    : paymentActionModal.mode === 'reject'
+                      ? isKm
+                        ? 'បញ្ជាក់បដិសេធ'
+                        : 'Confirm Reject'
+                      : isKm
+                        ? 'ផ្ញើសារឥឡូវ'
+                        : 'Send Message'}
+                </span>
               </button>
             </div>
           </div>

@@ -1,18 +1,20 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import {
-  adminManageUserProAndCredits,
   changeUserPasswordInStore,
+  checkUserProToolEntitlement,
   createPendingPayment,
   getAdminPaymentsAndAlerts,
   getBankReceivingInfo,
+  getManualGrantAuditLogs,
   getPaymentStatusForOwner,
   getWalletSummary,
+  grantManualEntitlement,
   isSandboxVerificationEnabled,
-  listAdminUserWallets,
   markAdminAlertsRead,
   processVerifiedPaymentWebhook,
   resetWalletStoreForTests,
+  setAdminCreditPerUsd,
   signWebhookPayload,
   updateBankReceivingInfo,
   updateUserPreferences,
@@ -55,7 +57,7 @@ describe('walletStore', () => {
     if (!created.ok) return;
 
     assert.equal(created.payment.status, 'pending');
-    assert.equal(created.payment.credits, 200);
+    assert.equal(created.payment.credits, 1000);
     assert.equal(created.credit, 0);
 
     const processed = await processVerifiedPaymentWebhook({
@@ -65,18 +67,18 @@ describe('walletStore', () => {
     });
     assert.equal(processed.ok, true);
     assert.equal(processed.code, 'CREDITED');
-    assert.equal(processed.credit, 200);
+    assert.equal(processed.credit, 1000);
     assert.equal(processed.balance, 10);
 
     const summary = getWalletSummary({ userId: 'user-1' });
-    assert.equal(summary.credit, 200);
+    assert.equal(summary.credit, 1000);
     assert.equal(summary.balance, 10);
     assert.equal(summary.totalTransactions, 1);
-    assert.equal(summary.transactions[0]?.creditDelta, 200);
+    assert.equal(summary.transactions[0]?.creditDelta, 1000);
 
     const admin = getAdminPaymentsAndAlerts();
     assert.equal(admin.summary.totalRevenueUsd, 10);
-    assert.equal(admin.summary.totalCreditsIssued, 200);
+    assert.equal(admin.summary.totalCreditsIssued, 1000);
     assert.equal(admin.summary.unreadAlertsCount, 1);
     assert.equal(admin.alerts[0]?.type, 'payment_success');
   });
@@ -97,7 +99,7 @@ describe('walletStore', () => {
       amount_usd: 5,
     });
     assert.equal(first.code, 'CREDITED');
-    assert.equal(first.credit, 100);
+    assert.equal(first.credit, 500);
 
     const second = await processVerifiedPaymentWebhook({
       unique_payment_id: created.payment.uniquePaymentId,
@@ -105,7 +107,7 @@ describe('walletStore', () => {
       amount_usd: 5,
     });
     assert.equal(second.code, 'DUPLICATE_BLOCKED');
-    assert.equal(second.credit, 100);
+    assert.equal(second.credit, 500);
     assert.equal(second.creditsAdded, 0);
 
     const admin = getAdminPaymentsAndAlerts();
@@ -132,7 +134,7 @@ describe('walletStore', () => {
     assert.equal(result.ok, false);
     if (result.ok) return;
     assert.equal(result.code, 'INSUFFICIENT_CREDIT');
-    assert.equal(result.required, 1);
+    assert.equal(result.required, 20);
     assert.equal(result.credit, 0);
 
     const summary = getWalletSummary({ userId: 'user-low' });
@@ -153,13 +155,13 @@ describe('walletStore', () => {
       status: 'paid',
       amount_usd: 1,
     });
-    // Drain from 20 credits to 1 credit by running 19 x 1-credit ($0.05) image calls
-    for (let i = 0; i < 19; i++) {
+    // Drain to 20 credits by running 4 x 20-credit image calls
+    for (let i = 0; i < 4; i++) {
       const okCall = await consumeProToolAtomically({ userId: 'user-race', toolSlug: 'ai-image-generator' });
       assert.equal(okCall.ok, true);
     }
 
-    // Now only 1 credit remains; fire two concurrent 1-credit requests.
+    // Now only 20 credits remain; fire two concurrent 20-credit requests.
     const [a, b] = await Promise.all([
       consumeProToolAtomically({ userId: 'user-race', toolSlug: 'ai-image-generator' }),
       consumeProToolAtomically({ userId: 'user-race', toolSlug: 'ai-image-generator' }),
@@ -341,8 +343,8 @@ describe('walletStore', () => {
     if (!created.ok) return;
 
     assert.ok(created.tran_id.length > 0 && created.tran_id.length <= 20);
-    assert.ok(created.qr_string.startsWith('000201'));
-    assert.match(created.qr_md5, /^[0-9a-f]{32}$/);
+    assert.ok(created.qr_string && created.qr_string.startsWith('000201'));
+    assert.match(created.qr_md5 || '', /^[0-9a-f]{32}$/);
     const ttlMs = Date.parse(created.expires_at) - Date.now();
     assert.ok(ttlMs > 0 && ttlMs <= 10 * 60_000 + 5_000);
 
@@ -364,17 +366,34 @@ describe('walletStore', () => {
     assert.equal(pending.paymentStatus, 'PENDING');
     assert.equal(pending.alreadyProcessed, false);
 
-    // Amount mismatch must reject and mark FAILED without crediting
-    const mismatch = await verifyAndSettlePayment({
+    // Partial underpayment must stay PENDING without crediting or unlocking
+    const underpay = await verifyAndSettlePayment({
       tranId: created.tran_id,
       trustedWebhookStatus: 'paid',
       trustedWebhookAmount: 1,
       trustedWebhookCurrency: 'USD',
       allowGatewayQuery: false,
     });
-    assert.equal(mismatch.code, 'FAILED_RECORDED');
-    assert.equal(mismatch.paymentStatus, 'FAILED');
-    assert.equal(mismatch.creditsAdded, 0);
+    assert.equal(underpay.code, 'PENDING');
+    assert.equal(underpay.diagnosticCode, 'PARTIAL_PAYMENT');
+    assert.equal(underpay.paymentStatus, 'PENDING');
+    assert.equal(underpay.mismatchReason, 'underpayment');
+    assert.equal(underpay.creditsAdded, 0);
+    assert.equal(getWalletSummary({ userId: 'user-owner' }).credit, 0);
+
+    // Overpayment must halt for admin review (FAILED_RECORDED / OVERPAYMENT_REVIEW) without crediting
+    const overpay = await verifyAndSettlePayment({
+      tranId: created.tran_id,
+      trustedWebhookStatus: 'paid',
+      trustedWebhookAmount: 20,
+      trustedWebhookCurrency: 'USD',
+      allowGatewayQuery: false,
+    });
+    assert.equal(overpay.code, 'FAILED_RECORDED');
+    assert.equal(overpay.diagnosticCode, 'OVERPAYMENT_REVIEW');
+    assert.equal(overpay.paymentStatus, 'FAILED');
+    assert.equal(overpay.mismatchReason, 'overpayment');
+    assert.equal(overpay.creditsAdded, 0);
     assert.equal(getWalletSummary({ userId: 'user-owner' }).credit, 0);
 
     // Currency mismatch on a fresh payment also rejects cleanly
@@ -415,7 +434,7 @@ describe('walletStore', () => {
     });
     assert.equal(first.code, 'CREDITED');
     assert.equal(first.alreadyProcessed, false);
-    assert.equal(first.creditsAdded, 200);
+    assert.equal(first.creditsAdded, 1000);
 
     // Owner status poll returns PAID & alreadyProcessed=true without creating a duplicate alert
     const poll = await getPaymentStatusForOwner({
@@ -438,7 +457,7 @@ describe('walletStore', () => {
     assert.equal(dup.status, 200);
     assert.equal(dup.alreadyProcessed, true);
     assert.equal(dup.creditsAdded, 0);
-    assert.equal(getWalletSummary({ userId: 'user-idem' }).credit, 200);
+    assert.equal(getWalletSummary({ userId: 'user-idem' }).credit, 1000);
     assert.equal(getAdminPaymentsAndAlerts().summary.duplicateBlockedCount, 1);
   });
 
@@ -611,9 +630,9 @@ describe('walletStore', () => {
     assert.equal(tenCents.ok, true);
     if (!tenCents.ok) return;
     assert.equal(tenCents.payment.amountUsd, 0.1);
-    assert.equal(tenCents.payment.credits, 2);
+    assert.equal(tenCents.payment.credits, 10);
 
-    // Ensure a $0.02 paid amount is rejected for a $0.01 payment
+    // Ensure a $0.02 paid amount triggers OVERPAYMENT_REVIEW for a $0.01 payment
     const mismatch = await verifyAndSettlePayment({
       tranId: oneCent.payment.uniquePaymentId,
       trustedWebhookStatus: 'paid',
@@ -622,10 +641,12 @@ describe('walletStore', () => {
       allowGatewayQuery: false,
     });
     assert.equal(mismatch.code, 'FAILED_RECORDED');
+    assert.equal(mismatch.diagnosticCode, 'OVERPAYMENT_REVIEW');
     assert.equal(mismatch.paymentStatus, 'FAILED');
+    assert.equal(mismatch.mismatchReason, 'overpayment');
     assert.equal(mismatch.creditsAdded, 0);
 
-    // Ensure an exact $0.10 payment settles and issues exactly 2 credits ($0.10 * 20 Credits/$1)
+    // Ensure an exact $0.10 payment settles and issues exactly 10 credits
     const settled = await verifyAndSettlePayment({
       tranId: tenCents.payment.uniquePaymentId,
       trustedWebhookStatus: 'paid',
@@ -635,7 +656,7 @@ describe('walletStore', () => {
     });
     assert.equal(settled.ok, true);
     assert.equal(settled.paymentStatus, 'PAID');
-    assert.equal(settled.creditsAdded, 2);
+    assert.equal(settled.creditsAdded, 10);
   });
 
   it('routes PayWay confirmations through signature check + checkPayWayTransaction, Bakong through checkBakongTransactionByMd5, and logs webhook_duplicate on 23505/ALREADY_PAID', async () => {
@@ -681,7 +702,7 @@ describe('walletStore', () => {
           return new Response('', { status: 201 });
         }
         if (target.includes('/rest/v1/profiles?')) {
-          return new Response(JSON.stringify([{ credit: 100, balance: 5 }]), {
+          return new Response(JSON.stringify([{ credit: 500, balance: 5 }]), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
           });
@@ -696,7 +717,7 @@ describe('walletStore', () => {
           }
           if (settleMode === 'already_paid') {
             return new Response(
-              JSON.stringify({ ok: false, code: 'ALREADY_PAID', message: 'ALREADY_PAID', credit: 100, balance: 5 }),
+              JSON.stringify({ ok: false, code: 'ALREADY_PAID', message: 'ALREADY_PAID', credit: 500, balance: 5 }),
               { status: 200, headers: { 'Content-Type': 'application/json' } }
             );
           }
@@ -706,9 +727,9 @@ describe('walletStore', () => {
               alreadyProcessed: false,
               code: 'CREDITED',
               paymentStatus: 'PAID',
-              credit: 100,
+              credit: 500,
               balance: 5,
-              creditsAdded: 100,
+              creditsAdded: 500,
             }),
             { status: 200, headers: { 'Content-Type': 'application/json' } }
           );
@@ -775,7 +796,7 @@ describe('walletStore', () => {
       assert.equal(savedPayments[0]?.provider, 'payway');
       assert.equal(savedPayments[0]?.tran_id, pwCreated.tran_id);
       assert.equal(savedPayments[0]?.amount_usd, 5);
-      assert.equal(savedPayments[0]?.credits, 100);
+      assert.equal(savedPayments[0]?.credits, 500);
 
       const pwBody = JSON.stringify({ tran_id: pwCreated.tran_id, status: 'paid' });
       const badSigRes = await handleStatelessPayWayWebhook({
@@ -817,7 +838,7 @@ describe('walletStore', () => {
       assert.equal(savedPayments.at(-1)?.tran_id, bkCreated.tran_id);
       assert.match(String(savedPayments.at(-1)?.qr_md5 || ''), /^[0-9a-f]{32}$/);
       assert.equal(savedPayments.at(-1)?.amount_usd, 5);
-      assert.equal(savedPayments.at(-1)?.credits, 100);
+      assert.equal(savedPayments.at(-1)?.credits, 500);
 
       const mismatchMd5Res = await handleStatelessBakongWebhook({
         headers: {},
@@ -957,7 +978,7 @@ describe('walletStore', () => {
       }) as typeof fetch;
 
       const nf = await checkBakongTransactionByMd5(upperMd5);
-      assert.equal(sentBody?.md5, upperMd5.toLowerCase());
+      assert.equal((sentBody as { md5?: string } | null)?.md5, upperMd5.toLowerCase());
       assert.equal(nf.verified, true);
       assert.equal(nf.status, 'PENDING');
       assert.equal(nf.notFound, true);
@@ -1047,483 +1068,242 @@ describe('walletStore', () => {
       }
     }
   });
-
-  it('allows admin to manage Pro & credits by email, merges email pre-credits on sign-in, and records KHQR billingCycle', async () => {
-    // 1. Pre-credit by email before user record exists in wallet ledger
-    const preGrant = await adminManageUserProAndCredits({
-      email: 'ProStudent@Example.com',
-      creditMode: 'add',
-      creditAmount: 180,
-      proDuration: '1m',
-      note: 'KHQR $9 Pro top-up',
-    });
-    assert.equal(preGrant.ok, true);
-    if (!preGrant.ok) return;
-    assert.equal(preGrant.creditPerUsd, 20);
-    assert.equal(preGrant.creditDelta, 180);
-    assert.equal(preGrant.user.credit, 180);
-    assert.equal(preGrant.user.balance, 9);
-    assert.equal(preGrant.user.plan, 'pro');
-    assert.equal(preGrant.transaction?.type, 'admin_adjust');
-
-    // 2. When that email authenticates with a real userId, pre-seeded credits and Pro plan merge cleanly
-    const mergedSummary = getWalletSummary({
-      userId: 'user-real-99',
-      email: 'prostudent@example.com',
-      accountName: 'Pro Student',
-    });
-    assert.equal(mergedSummary.credit, 180);
-    assert.equal(mergedSummary.balance, 9);
-    assert.equal(mergedSummary.user.plan, 'pro');
-    assert.ok(mergedSummary.user.proExpiresAt);
-    assert.equal(mergedSummary.transactions.length, 1);
-
-    // 3. Admin sets exact credits and deducts without going negative, preserving Pro plan
-    const setRes = await adminManageUserProAndCredits({
-      email: 'prostudent@example.com',
-      creditMode: 'set',
-      creditAmount: 20,
-    });
-    assert.equal(setRes.ok, true);
-    if (!setRes.ok) return;
-    assert.equal(setRes.user.credit, 20);
-    assert.equal(setRes.user.balance, 1);
-    assert.equal(setRes.user.plan, 'pro');
-
-    const deductRes = await adminManageUserProAndCredits({
-      email: 'prostudent@example.com',
-      creditMode: 'add',
-      creditAmount: -999,
-    });
-    assert.equal(deductRes.ok, true);
-    if (!deductRes.ok) return;
-    assert.equal(deductRes.user.credit, 0);
-    assert.equal(deductRes.user.balance, 0);
-    assert.equal(deductRes.user.plan, 'pro');
-
-    const listed = await listAdminUserWallets();
-    assert.equal(listed.ok, true);
-    assert.equal(listed.creditPerUsd, 20);
-    assert.ok(
-      listed.users.some(
-        (u) => u.userId === 'user-real-99' && u.email === 'prostudent@example.com' && u.plan === 'pro'
-      )
-    );
-
-    // 4. Pro checkout KHQR payment preserves planBillingCycle and sets Pro on a fresh user
-    const proPay = await createPendingPayment({
-      userId: 'user-khqr-pro-1',
-      amountUsd: 9,
+  it('locks USD Pro plan prices server-side, unlocks plan immediately on exact USD settlement, and enforces duplicate idempotency', async () => {
+    const proMonthly = await createPendingPayment({
+      userId: 'user-pro-1m',
+      amountUsd: 1, // tampered client amount must be overridden by backend $9 catalog
+      currency: 'USD',
       method: 'KHQR',
+      planId: 'pro',
       billingCycle: '1m',
-      email: 'khqrpro@example.com',
+      accountName: 'Dara',
     });
-    assert.equal(proPay.ok, true);
-    if (!proPay.ok) return;
-    assert.equal(proPay.payment.credits, 180);
+    assert.equal(proMonthly.ok, true);
+    if (!proMonthly.ok) return;
+    assert.equal(proMonthly.amount, 9);
+    assert.equal(proMonthly.payment.amountUsd, 9);
+    assert.equal(proMonthly.payment.credits, 900);
+    assert.equal(proMonthly.planId, 'pro');
+    assert.equal(proMonthly.billingCycle, '1m');
 
-    const settled = await verifyAndSettlePayment({
-      tranId: proPay.tran_id,
+    const settled1m = await verifyAndSettlePayment({
+      tranId: proMonthly.tran_id,
       trustedWebhookStatus: 'paid',
       trustedWebhookAmount: 9,
       trustedWebhookCurrency: 'USD',
       allowGatewayQuery: false,
     });
-    assert.equal(settled.ok, true);
-    assert.equal(settled.paymentStatus, 'PAID');
-    assert.equal(settled.creditsAdded, 180);
+    assert.equal(settled1m.ok, true);
+    assert.equal(settled1m.code, 'CREDITED');
+    assert.equal(settled1m.creditsAdded, 900);
+    assert.equal(settled1m.unlockedPlan, 'pro');
+    assert.ok(settled1m.proExpiresAt && Date.parse(settled1m.proExpiresAt) > Date.now());
 
-    const khqrProSummary = getWalletSummary({
-      userId: 'user-khqr-pro-1',
-      email: 'khqrpro@example.com',
-    });
-    assert.equal(khqrProSummary.user.plan, 'pro');
-    assert.ok(khqrProSummary.user.proExpiresAt);
-  });
-
-  it('supports promo/VIP credits via preserveUsd without raising USD balance and editable credit rate with default 20', async () => {
-    const {
-      getCreditPerUsd,
-      getDefaultCreditPerUsd,
-      setAdminCreditPerUsd,
-      consumeProToolAtomically,
-    } = await import('./walletStore.ts');
-
-    // System baseline stays 20 Credits per $1
-    assert.equal(getDefaultCreditPerUsd(), 20);
-    assert.equal(getCreditPerUsd(), 20);
-
-    // Grant $1.00 = 20 Credits normally, then grant +20 VIP bonus credits WITHOUT raising USD balance
-    await adminManageUserProAndCredits({
-      userId: 'user-vip-promo',
-      email: 'vip@example.com',
-      creditMode: 'set',
-      creditAmount: 20,
-    });
-    const bonusGrant = await adminManageUserProAndCredits({
-      userId: 'user-vip-promo',
-      email: 'vip@example.com',
-      creditMode: 'add',
-      creditAmount: 20,
-      preserveUsd: true,
-    });
-    assert.equal(bonusGrant.ok, true);
-    if (!bonusGrant.ok) return;
-    assert.equal(bonusGrant.user.credit, 40);
-    assert.equal(bonusGrant.user.balance, 1);
-    assert.equal(bonusGrant.transaction?.amountUsd, 0);
-
-    // Spending 1 Credit (39 remaining) must NOT jump USD balance from $1.00 to $1.95
-    const afterOneUse = await consumeProToolAtomically({
-      userId: 'user-vip-promo',
-      toolSlug: 'ai-image-generator',
-    });
-    assert.equal(afterOneUse.ok, true);
-    if (!afterOneUse.ok) return;
-    assert.equal(afterOneUse.credit, 39);
-    assert.equal(afterOneUse.balance, 1);
-
-    // Admin temporarily switches promo rate to 30 Credits per $1, then 40, then resets to system default 20
-    const rate30 = await setAdminCreditPerUsd(30);
-    assert.equal(rate30.ok, true);
-    if (!rate30.ok) return;
-    assert.equal(rate30.creditPerUsd, 30);
-    assert.equal(rate30.defaultCreditPerUsd, 20);
-    assert.equal(rate30.isCustomRate, true);
-
-    const promoPay = await createPendingPayment({
-      userId: 'user-promo-rate-30',
-      amountUsd: 1,
-      method: 'KHQR',
-      email: 'promo30@example.com',
-    });
-    assert.equal(promoPay.ok, true);
-    if (!promoPay.ok) return;
-    assert.equal(promoPay.payment.credits, 30);
-
-    const promoSettled = await verifyAndSettlePayment({
-      tranId: promoPay.tran_id,
+    const dup1m = await verifyAndSettlePayment({
+      tranId: proMonthly.tran_id,
       trustedWebhookStatus: 'paid',
-      trustedWebhookAmount: 1,
+      trustedWebhookAmount: 9,
       trustedWebhookCurrency: 'USD',
       allowGatewayQuery: false,
     });
-    assert.equal(promoSettled.ok, true);
-    assert.equal(promoSettled.credit, 30);
-    assert.equal(promoSettled.balance, 1);
+    assert.equal(dup1m.code, 'DUPLICATE_BLOCKED');
+    assert.equal(dup1m.creditsAdded, 0);
+
+    const proYearly = await createPendingPayment({
+      userId: 'user-pro-1y',
+      amountUsd: 5, // tampered client amount must be overridden by backend $79 catalog
+      currency: 'USD',
+      method: 'ABA Pay',
+      planId: 'pro',
+      billingCycle: '1y',
+    });
+    assert.equal(proYearly.ok, true);
+    if (!proYearly.ok) return;
+    assert.equal(proYearly.amount, 79);
+    assert.equal(proYearly.payment.credits, 7900);
+
+    const settled1y = await verifyAndSettlePayment({
+      tranId: proYearly.tran_id,
+      trustedWebhookStatus: 'paid',
+      trustedWebhookAmount: 79,
+      trustedWebhookCurrency: 'USD',
+      allowGatewayQuery: false,
+    });
+    assert.equal(settled1y.code, 'CREDITED');
+    assert.equal(settled1y.unlockedPlan, 'pro');
+    assert.equal(settled1y.creditsAdded, 7900);
+  });
+
+  it('logs an unmatched payment review alert when a verified webhook references an unknown tran_id', async () => {
+    const { handleStatelessPaymentWebhook } = await import('./webhookService.ts');
+    const savedSecret = process.env.PAYMENT_WEBHOOK_SECRET;
+    try {
+      process.env.PAYMENT_WEBHOOK_SECRET = 'test-unmatched-secret';
+      const bodyObj = { tran_id: 'EDUUNKNOWN999', status: 'paid', amount: 9, currency: 'USD' };
+      const rawBody = Buffer.from(JSON.stringify(bodyObj));
+      const sig = signWebhookPayload(rawBody);
+      const res = await handleStatelessPaymentWebhook({
+        provider: 'payway',
+        headers: { 'x-webhook-signature': sig },
+        body: bodyObj,
+        query: {},
+        rawBody,
+      });
+      assert.equal(res.status, 404);
+      assert.equal(res.body.code, 'PAYMENT_NOT_FOUND');
+
+      const admin = getAdminPaymentsAndAlerts();
+      assert.ok(admin.alerts.some((a) => a.message.includes('[UNMATCHED_PAYMENT]') && a.paymentId === 'EDUUNKNOWN999'));
+    } finally {
+      if (savedSecret === undefined) delete process.env.PAYMENT_WEBHOOK_SECRET;
+      else process.env.PAYMENT_WEBHOOK_SECRET = savedSecret;
+    }
+  });
+
+  it('grants manual admin Pro and tool entitlements with an audit log and enforces server-side Pro tool access', async () => {
+    const { checkToolPermissionOnServer } = await import('./adminSettingsStore.ts');
+
+    // Unauthenticated visitor blocked from paid Pro tool, allowed on free tool
+    const guestProRes = await checkToolPermissionOnServer('ai-pdf-reader', {});
+    assert.equal(guestProRes.allowed, false);
+    if (!guestProRes.allowed) {
+      assert.equal(guestProRes.status, 401);
+      assert.equal(guestProRes.code, 'UNAUTHENTICATED');
+    }
+    const guestFreeRes = await checkToolPermissionOnServer('ai-chat', {});
+    assert.equal(guestFreeRes.allowed, true);
+
+    // Authenticated free user without entitlement is blocked from paid Pro tool
+    const freeBlocked = checkUserProToolEntitlement({
+      userId: 'user-free-only',
+      role: 'user',
+      profile: { plan: 'free', role: 'user', pro_expires_at: null },
+      toolSlug: 'ai-pdf-reader',
+    });
+    assert.equal(freeBlocked.entitled, false);
+    assert.equal(freeBlocked.reason, 'PRO_ENTITLEMENT_REQUIRED');
+
+    // Manual admin grant unlocks individual tool and records audit trail
+    const toolGrant = await grantManualEntitlement({
+      adminId: 'admin-1',
+      userId: 'user-free-only',
+      toolSlug: 'ai-pdf-reader',
+      note: 'Chat manual order #101',
+    });
+    assert.equal(toolGrant.ok, true);
+    if (toolGrant.ok) {
+      assert.equal(toolGrant.grant.toolSlug, 'ai-pdf-reader');
+      assert.ok(toolGrant.user.unlockedTools.includes('ai-pdf-reader'));
+    }
+    const afterToolGrant = checkUserProToolEntitlement({
+      userId: 'user-free-only',
+      role: 'user',
+      profile: { plan: 'free', role: 'user', pro_expires_at: null },
+      toolSlug: 'ai-pdf-reader',
+    });
+    assert.equal(afterToolGrant.entitled, true);
+
+    // Manual admin grant also unlocks Pro plan and audit logs persist
+    const expires = new Date(Date.now() + 30 * 86_400_000).toISOString();
+    const proGrant = await grantManualEntitlement({
+      adminId: 'admin-1',
+      userId: 'user-manual-pro',
+      plan: 'pro',
+      proExpiresAt: expires,
+      note: 'Manual bank transfer verified',
+    });
+    assert.equal(proGrant.ok, true);
+    assert.equal(
+      checkUserProToolEntitlement({
+        userId: 'user-manual-pro',
+        role: 'user',
+        profile: { plan: 'free', role: 'user', pro_expires_at: null },
+        toolSlug: 'ai-image-generator',
+      }).entitled,
+      true
+    );
+
+    // Admin role always entitled
+    assert.equal(
+      checkUserProToolEntitlement({
+        userId: 'user-admin-1',
+        role: 'admin',
+        profile: null,
+        toolSlug: 'ai-image-generator',
+      }).entitled,
+      true
+    );
+
+    const auditLogs = getManualGrantAuditLogs();
+    assert.equal(auditLogs.length >= 2, true);
+    assert.equal(auditLogs[0]?.userId, 'user-manual-pro');
+    assert.equal(auditLogs[1]?.toolSlug, 'ai-pdf-reader');
+  });
+
+  it('enforces authoritative $4.99 USD tool catalog price and unlocks tool immediately upon verified settlement', async () => {
+    const created = await createPendingPayment({
+      userId: 'user-tool-buyer',
+      amountUsd: 0.01, // tampered client price must be overridden by server catalog ($4.99)
+      currency: 'USD',
+      method: 'KHQR',
+      toolSlug: 'ai-pdf-reader',
+    });
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
+
+    assert.equal(created.amount, 4.99);
+    assert.equal(created.toolSlug, 'ai-pdf-reader');
+
+    const settled = await verifyAndSettlePayment({
+      tranId: created.tran_id,
+      trustedWebhookStatus: 'paid',
+      trustedWebhookAmount: 4.99,
+      trustedWebhookCurrency: 'USD',
+      allowGatewayQuery: false,
+    });
+    assert.equal(settled.ok, true);
+    assert.equal(settled.paymentStatus, 'PAID');
+    assert.equal(settled.unlockedToolSlug, 'ai-pdf-reader');
+    assert.equal(settled.creditsAdded, 499);
+
+    const summary = getWalletSummary({ userId: 'user-tool-buyer' });
+    assert.equal(summary.user.unlockedTools.includes('ai-pdf-reader'), true);
+    assert.equal(
+      checkUserProToolEntitlement({
+        userId: 'user-tool-buyer',
+        role: 'user',
+        profile: { plan: 'free', role: 'user', pro_expires_at: null },
+        toolSlug: 'ai-pdf-reader',
+      }).entitled,
+      true
+    );
+  });
+
+  it('persists admin creditPerUsd override for Pro checkout and resets cleanly to default', async () => {
+    const updated = await setAdminCreditPerUsd(20);
+    assert.equal(updated.ok, true);
+    if (!updated.ok) return;
+    assert.equal(updated.creditPerUsd, 20);
+    assert.equal(updated.defaultCreditPerUsd, 100);
+
+    const promoPro = await createPendingPayment({
+      userId: 'user-promo-rate',
+      amountUsd: 1,
+      currency: 'USD',
+      method: 'KHQR',
+      planId: 'pro',
+      billingCycle: '1m',
+    });
+    assert.equal(promoPro.ok, true);
+    if (!promoPro.ok) return;
+    assert.equal(promoPro.amount, 9);
+    assert.equal(promoPro.payment.credits, 180);
 
     const resetRes = await setAdminCreditPerUsd(null);
     assert.equal(resetRes.ok, true);
-    if (!resetRes.ok) return;
-    assert.equal(resetRes.creditPerUsd, 20);
-    assert.equal(resetRes.isCustomRate, false);
-  });
-
-  it('keeps photo-studio as 1 credit ($0.05) Pro tool and pre-checks read-only before output deduction', async () => {
-    const {
-      checkUserProCreditsForTool,
-      getServerToolBySlug,
-    } = await import('./walletStore.ts');
-
-    const studioTool = getServerToolBySlug('photo-studio');
-    assert.ok(studioTool);
-    assert.equal(studioTool.is_pro, true);
-    assert.equal(studioTool.cost, 1);
-
-    await adminManageUserProAndCredits({
-      userId: 'user-studio-precheck',
-      email: 'studio@example.com',
-      creditMode: 'set',
-      creditAmount: 20,
-    });
-
-    // Read-only pre-check passes without deducting credits or USD
-    const precheck = await checkUserProCreditsForTool({
-      userId: 'user-studio-precheck',
-      toolSlug: 'photo-studio',
-    });
-    assert.equal(precheck.ok, true);
-    if (!precheck.ok) return;
-    assert.equal(precheck.credit, 20);
-    assert.equal(precheck.balance, 1);
-
-    const beforeUse = getWalletSummary({ userId: 'user-studio-precheck' });
-    assert.equal(beforeUse.credit, 20);
-    assert.equal(beforeUse.balance, 1);
-    assert.equal(beforeUse.totalTransactions, 1);
-
-    // Deduct strictly once upon completed generated output (20 -> 19 credits, $1.00 -> $0.95)
-    const deducted = await consumeProToolAtomically({
-      userId: 'user-studio-precheck',
-      toolSlug: 'photo-studio',
-      email: 'studio@example.com',
-    });
-    assert.equal(deducted.ok, true);
-    if (!deducted.ok) return;
-    assert.equal(deducted.credit, 19);
-    assert.equal(deducted.balance, 0.95);
-    assert.equal(deducted.charged, 1);
-    assert.equal(deducted.creditPerUsd, 20);
-  });
-
-  it('dynamically enforces Admin toolPlanOverrides in getServerToolBySlug, checkUserProCreditsForTool, and consumeProToolAtomically', async () => {
-    const {
-      checkUserProCreditsForTool,
-      getPublicToolCatalog,
-      getServerToolBySlug,
-    } = await import('./walletStore.ts');
-
-    const overrides = {
-      toolPlanOverrides: {
-        'ai-writing': { is_pro: true, price: 0.05 },
-        'photo-studio': { is_pro: false, price: 0 },
-      },
-    };
-
-    const writingTool = getServerToolBySlug('ai-writing', overrides);
-    assert.ok(writingTool);
-    assert.equal(writingTool.is_pro, true);
-    assert.equal(writingTool.cost, 1);
-
-    const studioFree = getServerToolBySlug('photo-studio', overrides);
-    assert.ok(studioFree);
-    assert.equal(studioFree.is_pro, false);
-    assert.equal(studioFree.cost, 0);
-
-    const catalog = getPublicToolCatalog(overrides);
-    const catalogWriting = catalog.tools.find((t) => t.slug === 'ai-writing');
-    const catalogStudio = catalog.tools.find((t) => t.slug === 'photo-studio');
-    assert.equal(catalogWriting?.is_pro, true);
-    assert.equal(catalogWriting?.cost, 1);
-    assert.equal(catalogStudio?.is_pro, false);
-    assert.equal(catalogStudio?.cost, 0);
-
-    // Zero-credit user cannot run Free tool toggled to Pro
-    const blocked = await checkUserProCreditsForTool({
-      userId: 'user-override-0',
-      toolSlug: 'ai-writing',
-      settings: overrides,
-    });
-    assert.equal(blocked.ok, false);
-    if (!blocked.ok) {
-      assert.equal(blocked.status, 409);
-      assert.equal(blocked.code, 'INSUFFICIENT_CREDIT');
+    if (resetRes.ok) {
+      assert.equal(resetRes.creditPerUsd, 100);
     }
-
-    // Zero-credit user CAN run photo-studio when Admin toggles it to Free (0 credits deducted)
-    const allowedFree = await checkUserProCreditsForTool({
-      userId: 'user-override-0',
-      toolSlug: 'photo-studio',
-      settings: overrides,
-    });
-    assert.equal(allowedFree.ok, true);
-
-    const consumedFree = await consumeProToolAtomically({
-      userId: 'user-override-0',
-      toolSlug: 'photo-studio',
-      settings: overrides,
-    });
-    assert.equal(consumedFree.ok, true);
-    if (consumedFree.ok) {
-      assert.equal(consumedFree.charged, 0);
-      assert.equal(consumedFree.credit, 0);
-    }
-
-    // Funded user deducts 1 credit for ai-writing toggled to Pro
-    await adminManageUserProAndCredits({
-      userId: 'user-override-funded',
-      email: 'override-funded@example.com',
-      creditMode: 'set',
-      creditAmount: 5,
-    });
-    const consumedPro = await consumeProToolAtomically({
-      userId: 'user-override-funded',
-      toolSlug: 'ai-writing',
-      settings: overrides,
-    });
-    assert.equal(consumedPro.ok, true);
-    if (consumedPro.ok) {
-      assert.equal(consumedPro.charged, 1);
-      assert.equal(consumedPro.credit, 4);
-    }
-  });
-
-  it('enforces Admin-configurable credit expiry days, expires unused credits automatically, and supports custom/none overrides', async () => {
-    const {
-      checkUserProCreditsForTool,
-      getCreditExpiryDays,
-      setAdminCreditExpiryDays,
-    } = await import('./walletStore.ts');
-
-    assert.equal(getCreditExpiryDays(), 30);
-
-    const bad = await setAdminCreditExpiryDays(-5);
-    assert.equal(bad.ok, false);
-    const badHuge = await setAdminCreditExpiryDays(9999);
-    assert.equal(badHuge.ok, false);
-
-    const set7 = await setAdminCreditExpiryDays(7);
-    assert.equal(set7.ok, true);
-    assert.equal(getCreditExpiryDays(), 7);
-
-    // Granted credits automatically receive a ~7 day expiry timestamp
-    const granted = await adminManageUserProAndCredits({
-      userId: 'user-exp-auto',
-      email: 'exp-auto@example.com',
-      creditMode: 'set',
-      creditAmount: 20,
-    });
-    assert.equal(granted.ok, true);
-    if (!granted.ok) return;
-    assert.ok(granted.user.creditExpiresAt);
-    const deltaDays = (Date.parse(granted.user.creditExpiresAt!) - Date.now()) / 86_400_000;
-    assert.ok(deltaDays > 6.5 && deltaDays < 7.5);
-
-    // Using credits before expiry works normally
-    const spentBeforeExpiry = await consumeProToolAtomically({
-      userId: 'user-exp-auto',
-      toolSlug: 'photo-studio',
-    });
-    assert.equal(spentBeforeExpiry.ok, true);
-    if (spentBeforeExpiry.ok) {
-      assert.equal(spentBeforeExpiry.credit, 19);
-    }
-
-    // Setting a past custom expiry causes unused credits to expire to 0 automatically
-    const pastIso = new Date(Date.now() - 86_400_000).toISOString();
-    const expiredSet = await adminManageUserProAndCredits({
-      userId: 'user-exp-past',
-      email: 'exp-past@example.com',
-      creditMode: 'set',
-      creditAmount: 50,
-      creditExpiryMode: 'custom',
-      creditExpiresAt: pastIso,
-    });
-    assert.equal(expiredSet.ok, true);
-
-    const expiredSummary = getWalletSummary({ userId: 'user-exp-past' });
-    assert.equal(expiredSummary.credit, 0);
-    assert.equal(expiredSummary.creditsExpired, true);
-    assert.equal(expiredSummary.expiredCreditAmount, 50);
-
-    const precheckExpired = await checkUserProCreditsForTool({
-      userId: 'user-exp-past',
-      toolSlug: 'photo-studio',
-    });
-    assert.equal(precheckExpired.ok, false);
-    if (!precheckExpired.ok) {
-      assert.equal(precheckExpired.code, 'INSUFFICIENT_CREDIT');
-    }
-
-    const consumeExpired = await consumeProToolAtomically({
-      userId: 'user-exp-past',
-      toolSlug: 'photo-studio',
-    });
-    assert.equal(consumeExpired.ok, false);
-    if (!consumeExpired.ok) {
-      assert.equal(consumeExpired.code, 'INSUFFICIENT_CREDIT');
-    }
-
-    // Admin can explicitly disable expiry for a specific user or globally (0 = never)
-    const noExpUser = await adminManageUserProAndCredits({
-      userId: 'user-exp-none',
-      email: 'exp-none@example.com',
-      creditMode: 'set',
-      creditAmount: 10,
-      creditExpiryMode: 'none',
-    });
-    assert.equal(noExpUser.ok, true);
-    if (noExpUser.ok) {
-      assert.equal(noExpUser.user.creditExpiresAt, null);
-    }
-
-    const setNever = await setAdminCreditExpiryDays(0);
-    assert.equal(setNever.ok, true);
-    assert.equal(getCreditExpiryDays(), 0);
-    const resetDefault = await setAdminCreditExpiryDays(30);
-    assert.equal(resetDefault.ok, true);
-    assert.equal(getCreditExpiryDays(), 30);
-  });
-
-  it('lists admin credit grants and safely reverses/deletes a mistaken grant without double-deduction', async () => {
-    const { listAdminCreditGrants, deleteAdminCreditTransaction } = await import('./walletStore.ts');
-
-    // Initial legitimate grant (+40 credits = $2.00)
-    const legit = await adminManageUserProAndCredits({
-      userId: 'user-mistake-audit',
-      email: 'mistake@example.com',
-      creditMode: 'add',
-      creditAmount: 40,
-      note: 'Legit Pro Top-up',
-    });
-    assert.equal(legit.ok, true);
-
-    // Mistaken grant (+500 credits = $25.00)
-    const mistaken = await adminManageUserProAndCredits({
-      userId: 'user-mistake-audit',
-      email: 'mistake@example.com',
-      creditMode: 'add',
-      creditAmount: 500,
-      note: 'Mistaken extra grant',
-    });
-    assert.equal(mistaken.ok, true);
-    if (!mistaken.ok || !mistaken.transaction) return;
-    assert.equal(mistaken.user.credit, 540);
-    assert.equal(mistaken.user.balance, 27);
-
-    // Mistaken promo grant (+30 credits with preserveUsd: true -> amountUsd = 0)
-    const mistakenPromo = await adminManageUserProAndCredits({
-      userId: 'user-mistake-audit',
-      email: 'mistake@example.com',
-      creditMode: 'add',
-      creditAmount: 30,
-      preserveUsd: true,
-      note: 'Mistaken promo grant',
-    });
-    assert.equal(mistakenPromo.ok, true);
-    if (!mistakenPromo.ok || !mistakenPromo.transaction) return;
-    assert.equal(mistakenPromo.user.credit, 570);
-    assert.equal(mistakenPromo.user.balance, 27);
-
-    // List audit log should contain all 3 grants
-    const listRes = await listAdminCreditGrants(50);
-    assert.equal(listRes.ok, true);
-    const matching = listRes.grants.filter((g) => g.userId === 'user-mistake-audit');
-    assert.equal(matching.length, 3);
-
-    // Reverse the mistaken promo grant (+30 with USD preserved -> USD stays 27)
-    const revPromo = await deleteAdminCreditTransaction({
-      transactionId: mistakenPromo.transaction.id,
-    });
-    assert.equal(revPromo.ok, true);
-    if (!revPromo.ok) return;
-    assert.equal(revPromo.reversedCreditDelta, 30);
-    assert.equal(revPromo.user.credit, 540);
-    assert.equal(revPromo.user.balance, 27);
-
-    // Reverse the mistaken +500 grant ($25.00) -> restores exact 40 credits & $2.00
-    const revMain = await deleteAdminCreditTransaction({
-      transactionId: mistaken.transaction.id,
-    });
-    assert.equal(revMain.ok, true);
-    if (!revMain.ok) return;
-    assert.equal(revMain.reversedCreditDelta, 500);
-    assert.equal(revMain.user.credit, 40);
-    assert.equal(revMain.user.balance, 2);
-
-    // Deleting the same transaction a second time must return 404 (idempotent safety)
-    const doubleDel = await deleteAdminCreditTransaction({
-      transactionId: mistaken.transaction.id,
-    });
-    assert.equal(doubleDel.ok, false);
-    if (!doubleDel.ok) {
-      assert.equal(doubleDel.status, 404);
-    }
-    const afterList = await listAdminCreditGrants(50);
-    const remaining = afterList.grants.filter((g) => g.userId === 'user-mistake-audit');
-    assert.equal(remaining.length, 1);
-    assert.equal(remaining[0].creditDelta, 40);
   });
 });
-
 

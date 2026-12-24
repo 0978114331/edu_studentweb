@@ -60,6 +60,7 @@ import {
 import {
   changeWalletPassword,
   createTopUpPayment,
+  fetchUserTelegramNotifications,
   fetchWalletMe,
   fetchWalletTools,
   updateWalletSettings,
@@ -430,6 +431,7 @@ export default function DashboardPage() {
   const [txPage, setTxPage] = useState(1);
   const [txTotalPages, setTxTotalPages] = useState(1);
   const [pendingPayments, setPendingPayments] = useState<PendingPayment[]>([]);
+  const [unreadBotNotifs, setUnreadBotNotifs] = useState(0);
 
   // Tool catalogs (server authoritative costs + Supabase metadata for icons/routes)
   const [serverTools, setServerTools] = useState<ServerToolItem[]>([]);
@@ -499,6 +501,9 @@ export default function DashboardPage() {
         setTxPage(Number(data.pagination?.page ?? 1) || 1);
         setTxTotalPages(Number(data.pagination?.totalPages ?? 1) || 1);
         setPendingPayments(Array.isArray(data.pendingPayments) ? data.pendingPayments : []);
+        if (typeof data.unreadNotificationsCount === 'number') {
+          setUnreadBotNotifs(Math.max(0, data.unreadNotificationsCount));
+        }
         setAccountName(data.user?.accountName || derivedAccountName);
         setNameInput(data.user?.accountName || derivedAccountName);
         setNotificationsEnabled(Boolean(data.user?.notificationsEnabled ?? true));
@@ -541,6 +546,31 @@ export default function DashboardPage() {
     window.addEventListener('edu-wallet-updated', handleWalletUpdated);
     return () => window.removeEventListener('edu-wallet-updated', handleWalletUpdated);
   }, [session?.access_token, loadWallet]);
+
+  useEffect(() => {
+    if (!session?.access_token) {
+      setUnreadBotNotifs(0);
+      return;
+    }
+    const syncNotifCount = async () => {
+      try {
+        const res = await fetchUserTelegramNotifications(authHeaders);
+        setUnreadBotNotifs(Math.max(0, res.unreadCount ?? 0));
+      } catch {
+        // Keep current count silently
+      }
+    };
+    const onNotifsUpdated = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ unreadCount?: number } | undefined>).detail;
+      if (detail && typeof detail.unreadCount === 'number') {
+        setUnreadBotNotifs(Math.max(0, detail.unreadCount));
+      } else {
+        void syncNotifCount();
+      }
+    };
+    window.addEventListener('edu:user-notifications-updated', onNotifsUpdated);
+    return () => window.removeEventListener('edu:user-notifications-updated', onNotifsUpdated);
+  }, [session?.access_token, authHeaders]);
 
   useEffect(() => {
     let active = true;
@@ -996,7 +1026,15 @@ export default function DashboardPage() {
                       <Icon
                         className={`h-4 w-4 shrink-0 transition-transform duration-150 group-hover:scale-110 ${item.iconClassName ?? 'text-[#0088FF]'}`}
                       />
-                      <span className="truncate">{item.label}</span>
+                      <span className="truncate flex-1">{item.label}</span>
+                      {item.id === 'telegram-bot' && unreadBotNotifs > 0 && (
+                        <span
+                          data-testid="dashboard-telegram-unread-badge"
+                          className="inline-flex min-w-[20px] items-center justify-center rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-extrabold text-white tabular-nums"
+                        >
+                          {unreadBotNotifs > 99 ? '99+' : unreadBotNotifs}
+                        </span>
+                      )}
                     </Link>
                   );
                 }
@@ -1919,17 +1957,24 @@ export default function DashboardPage() {
                       data-testid="credit-history-scroll-container"
                       className="max-h-[420px] overflow-x-auto overflow-y-auto"
                     >
-                      <table className="w-full min-w-[500px] text-left text-sm">
+                      <table className="w-full min-w-[580px] text-left text-sm">
                         <thead className="sticky top-0 z-10 border-b border-slate-200/80 bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:border-white/[0.08] dark:bg-[#171717] dark:text-zinc-400">
                           <tr>
                             <th className="px-5 py-3">{dict.account.colDate}</th>
                             <th className="px-5 py-3">{dict.account.colDescription}</th>
+                            <th className="px-5 py-3 text-right">
+                              {isKm ? 'ទឹកប្រាក់ (USD)' : 'Amount (USD)'}
+                            </th>
                             <th className="px-5 py-3 text-right">{dict.account.colCredit}</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100 dark:divide-white/[0.06]">
                           {transactions.map((tx) => {
                             const positive = tx.creditDelta >= 0;
+                            const hasUsd =
+                              typeof tx.amountUsd === 'number' &&
+                              Number.isFinite(tx.amountUsd) &&
+                              tx.amountUsd > 0;
                             return (
                               <tr key={tx.id} className="hover:bg-slate-50/70 dark:hover:bg-white/[0.02]">
                                 <td className="whitespace-nowrap px-5 py-3 font-mono text-xs text-slate-500 dark:text-zinc-400 tabular-nums">
@@ -1937,6 +1982,9 @@ export default function DashboardPage() {
                                 </td>
                                 <td className="px-5 py-3 font-medium text-slate-900 dark:text-zinc-100">
                                   {tx.description}
+                                </td>
+                                <td className="whitespace-nowrap px-5 py-3 text-right font-mono text-xs font-semibold text-slate-700 dark:text-zinc-200 tabular-nums">
+                                  {hasUsd ? formatUsd(tx.amountUsd) : '—'}
                                 </td>
                                 <td
                                   className={`whitespace-nowrap px-5 py-3 text-right font-mono font-bold tabular-nums ${
