@@ -342,7 +342,7 @@ export const SERVER_TOOLS: readonly ServerToolDefinition[] = [
     name: 'AI PDF Reader',
     description: 'Extract and understand content from PDF documents.',
     is_pro: true,
-    cost: 10,
+    cost: 1,
     priceUsd: 4.99,
     active: true,
     route: '/tools/ai-pdf-reader',
@@ -352,7 +352,7 @@ export const SERVER_TOOLS: readonly ServerToolDefinition[] = [
     name: 'AI Document Summarizer',
     description: 'Summarize long documents into key points.',
     is_pro: true,
-    cost: 10,
+    cost: 1,
     priceUsd: 4.99,
     active: true,
     route: '/tools/ai-doc-summarizer',
@@ -362,7 +362,7 @@ export const SERVER_TOOLS: readonly ServerToolDefinition[] = [
     name: 'AI Image Generator',
     description: 'Create stunning images from text prompts.',
     is_pro: true,
-    cost: 20,
+    cost: 1,
     priceUsd: 5.99,
     active: true,
     route: '/tools/ai-image-generator',
@@ -372,7 +372,7 @@ export const SERVER_TOOLS: readonly ServerToolDefinition[] = [
     name: 'AI Logo Generator',
     description: 'Design professional logos in seconds.',
     is_pro: true,
-    cost: 20,
+    cost: 1,
     priceUsd: 5.99,
     active: true,
     route: '/tools/ai-logo-generator',
@@ -382,7 +382,7 @@ export const SERVER_TOOLS: readonly ServerToolDefinition[] = [
     name: 'AI Presentation Generator',
     description: 'Build slide decks from a topic outline.',
     is_pro: true,
-    cost: 15,
+    cost: 1,
     priceUsd: 5.99,
     active: true,
     route: '/tools/ai-presentation',
@@ -392,7 +392,7 @@ export const SERVER_TOOLS: readonly ServerToolDefinition[] = [
     name: 'AI Research Assistant',
     description: 'Find and organize research sources.',
     is_pro: true,
-    cost: 10,
+    cost: 1,
     priceUsd: 4.99,
     active: true,
     route: '/tools/ai-research',
@@ -1644,10 +1644,12 @@ async function mirrorAlertToSupabase(alert: AdminAlertRecord): Promise<void> {
   }
 }
 
-export function getPublicToolCatalog() {
+export function getPublicToolCatalog(settings?: unknown) {
   return {
     creditPerUsd: getCreditPerUsd(),
-    tools: SERVER_TOOLS.filter((tool) => tool.active),
+    tools: SERVER_TOOLS.filter((tool) => tool.active).map(
+      (tool) => getServerToolBySlug(tool.slug, settings) ?? tool
+    ),
   };
 }
 
@@ -3625,7 +3627,6 @@ export function getServerToolBySlug(
   const cleanSlug = typeof slug === 'string' ? slug.trim() : '';
   if (!cleanSlug) return null;
   const base = SERVER_TOOL_MAP.get(cleanSlug);
-  if (!base) return null;
 
   const settingsObj =
     settings && typeof settings === 'object' ? (settings as Record<string, unknown>) : null;
@@ -3634,9 +3635,37 @@ export function getServerToolBySlug(
       ? (settingsObj.toolPlanOverrides as Record<string, { is_pro?: boolean; price?: number; cost?: number }>)
       : null;
   const override = overrides?.[cleanSlug];
+  if (!base) {
+    if (!override || !override.is_pro) return null;
+    const customCost =
+      typeof override.cost === 'number' && Number.isFinite(override.cost) && override.cost > 0
+        ? Math.round(override.cost)
+        : 1;
+    const customPrice =
+      typeof override.price === 'number' && Number.isFinite(override.price) && override.price > 0
+        ? Math.round(override.price * 100) / 100
+        : Math.round((customCost / getCreditPerUsd()) * 100) / 100;
+    return {
+      slug: cleanSlug,
+      name: cleanSlug,
+      description: '',
+      is_pro: true,
+      cost: customCost,
+      priceUsd: customPrice,
+      active: true,
+      route: `/tools/${cleanSlug}`,
+    };
+  }
   if (!override || typeof override.is_pro !== 'boolean') {
     return base;
   }
+  const resolvedCost = override.is_pro
+    ? typeof override.cost === 'number' && Number.isFinite(override.cost) && override.cost >= 0
+      ? Math.round(override.cost)
+      : base.cost > 0
+        ? base.cost
+        : 1
+    : 0;
   return {
     ...base,
     is_pro: override.is_pro,
@@ -3644,13 +3673,9 @@ export function getServerToolBySlug(
       override.is_pro && typeof override.price === 'number' && Number.isFinite(override.price)
         ? override.price
         : override.is_pro
-          ? base.priceUsd
+          ? base.priceUsd ?? Math.round((resolvedCost / getCreditPerUsd()) * 100) / 100
           : 0,
-    cost: override.is_pro
-      ? typeof override.cost === 'number' && Number.isFinite(override.cost) && override.cost >= 0
-        ? Math.round(override.cost)
-        : base.cost
-      : 0,
+    cost: resolvedCost,
   };
 }
 

@@ -428,13 +428,20 @@ export default function AdminDashboardPage() {
   }
 
   async function handleToggleToolPlan(tool: AITool) {
-    const effective = resolveEffectiveToolPlan(
-      tool,
-      toolSettings,
-      walletRate || DEFAULT_CREDITS_PER_USD
-    );
+    const rate = Math.max(1, Math.round(walletRate || DEFAULT_CREDITS_PER_USD));
+    const effective = resolveEffectiveToolPlan(tool, toolSettings, rate);
+    const existingOverride = toolSettings.toolPlanOverrides?.[tool.slug];
     const nextIsPro = !effective.is_pro;
-    const nextPrice = nextIsPro ? (effective.price > 0 ? effective.price : 0.05) : 0;
+    const nextCost = nextIsPro
+      ? typeof existingOverride?.cost === 'number' && existingOverride.cost > 0
+        ? Math.round(existingOverride.cost)
+        : effective.creditCost > 0
+          ? effective.creditCost
+          : 1
+      : 0;
+    const nextPrice = nextIsPro
+      ? Math.round((nextCost / rate) * 100) / 100
+      : 0;
 
     setTools((prev) =>
       prev.map((item) =>
@@ -453,7 +460,38 @@ export default function AdminDashboardPage() {
       ...toolSettings,
       toolPlanOverrides: {
         ...(toolSettings.toolPlanOverrides ?? {}),
-        [tool.slug]: { is_pro: nextIsPro, price: nextPrice },
+        [tool.slug]: { is_pro: nextIsPro, price: nextPrice, cost: nextCost },
+      },
+    });
+    window.dispatchEvent(new Event('edu-site-content-updated'));
+  }
+
+  async function handleUpdateToolCreditCost(tool: AITool, rawCredits: number) {
+    const rate = Math.max(1, Math.round(walletRate || DEFAULT_CREDITS_PER_USD));
+    const effective = resolveEffectiveToolPlan(tool, toolSettings, rate);
+    if (!effective.is_pro) return;
+    const nextCost = Math.max(1, Math.min(1000, Math.round(rawCredits || 1)));
+    if (nextCost === effective.creditCost && toolSettings.toolPlanOverrides?.[tool.slug]?.cost === nextCost) {
+      return;
+    }
+    const nextPrice = Math.round((nextCost / rate) * 100) / 100;
+
+    setTools((prev) =>
+      prev.map((item) => (item.slug === tool.slug ? { ...item, price: nextPrice } : item))
+    );
+
+    if (!isCatalogFallbackId(tool.id)) {
+      await supabase
+        .from('ai_tools')
+        .update({ is_pro: true, price: nextPrice })
+        .eq('id', tool.id);
+    }
+
+    await saveToolSettings({
+      ...toolSettings,
+      toolPlanOverrides: {
+        ...(toolSettings.toolPlanOverrides ?? {}),
+        [tool.slug]: { is_pro: true, price: nextPrice, cost: nextCost },
       },
     });
     window.dispatchEvent(new Event('edu-site-content-updated'));
@@ -1937,7 +1975,7 @@ export default function AdminDashboardPage() {
                               <th>{t('common.plan')}</th>
                               <th>{lang === 'km' ? 'ស្ថានភាព / កម្រិតថ្ងៃ' : 'Access / Daily Cap'}</th>
                               <th>{lang === 'km' ? 'ប្រព័ន្ធ AI' : 'AI Engine'}</th>
-                              <th>{t('common.price')}</th>
+                              <th>{lang === 'km' ? 'កាត់ Credit / ដង' : 'Credit / Use'}</th>
                               <th>{t('common.actions')}</th>
                             </tr>
                           </thead>
@@ -2075,7 +2113,49 @@ export default function AdminDashboardPage() {
                                       <option value="anthropic">Claude</option>
                                     </select>
                                   </td>
-                                  <td className="p-3 font-semibold tabular-nums">${effectivePlan.price.toFixed(2)}</td>
+                                  <td className="p-3">
+                                    {effectivePlan.is_pro ? (
+                                      <div className="flex flex-col gap-0.5">
+                                        <div className="flex items-center gap-1">
+                                          <input
+                                            type="number"
+                                            min={1}
+                                            max={1000}
+                                            step={1}
+                                            key={`cost-${tool.slug}-${effectivePlan.creditCost}`}
+                                            defaultValue={effectivePlan.creditCost}
+                                            data-testid={`admin-tool-credit-${tool.slug}`}
+                                            aria-label={`${trTool.name} ${lang === 'km' ? 'កាត់ Credit ក្នុងមួយដង' : 'credit per use'}`}
+                                            disabled={toolSettingsSaving}
+                                            onKeyDown={(e) => {
+                                              if (e.key === 'Enter') {
+                                                e.currentTarget.blur();
+                                              }
+                                            }}
+                                            onBlur={(e) => {
+                                              const parsed = Number(e.target.value.trim());
+                                              if (!Number.isFinite(parsed) || parsed < 1) {
+                                                e.currentTarget.value = String(effectivePlan.creditCost);
+                                                return;
+                                              }
+                                              void handleUpdateToolCreditCost(tool, parsed);
+                                            }}
+                                            className="input !w-16 !py-1 !px-2 text-xs font-bold tabular-nums"
+                                          />
+                                          <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 whitespace-nowrap">
+                                            {lang === 'km' ? 'Credit/ដង' : 'Cr/use'}
+                                          </span>
+                                        </div>
+                                        <span className="text-[10px] text-slate-400 tabular-nums">
+                                          ${(effectivePlan.creditCost / Math.max(1, walletRate || DEFAULT_CREDITS_PER_USD)).toFixed(2)}
+                                        </span>
+                                      </div>
+                                    ) : (
+                                      <span className="text-xs font-medium text-slate-400">
+                                        {lang === 'km' ? 'ឥតគិតថ្លៃ' : 'Free'}
+                                      </span>
+                                    )}
+                                  </td>
                                   <td className="p-3">
                                     <div className="flex items-center gap-1">
                                       <button
@@ -2144,7 +2224,40 @@ export default function AdminDashboardPage() {
                                             <span className="badge-free">{t('common.free')}</span>
                                           )}
                                         </button>
-                                        <span className="tabular-nums font-semibold">${effectivePlan.price.toFixed(2)}</span>
+                                        {effectivePlan.is_pro ? (
+                                          <div className="inline-flex items-center gap-1">
+                                            <input
+                                              type="number"
+                                              min={1}
+                                              max={1000}
+                                              step={1}
+                                              key={`mobile-cost-${tool.slug}-${effectivePlan.creditCost}`}
+                                              defaultValue={effectivePlan.creditCost}
+                                              data-testid={`admin-mobile-tool-credit-${tool.slug}`}
+                                              aria-label={`${trTool.name} credit per use mobile`}
+                                              disabled={toolSettingsSaving}
+                                              onKeyDown={(e) => {
+                                                if (e.key === 'Enter') {
+                                                  e.currentTarget.blur();
+                                                }
+                                              }}
+                                              onBlur={(e) => {
+                                                const parsed = Number(e.target.value.trim());
+                                                if (!Number.isFinite(parsed) || parsed < 1) {
+                                                  e.currentTarget.value = String(effectivePlan.creditCost);
+                                                  return;
+                                                }
+                                                void handleUpdateToolCreditCost(tool, parsed);
+                                              }}
+                                              className="input !w-14 !py-0.5 !px-1.5 text-xs font-bold tabular-nums"
+                                            />
+                                            <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                                              {lang === 'km' ? 'Cr/ដង' : 'Cr'}
+                                            </span>
+                                          </div>
+                                        ) : (
+                                          <span className="text-xs text-slate-400">{lang === 'km' ? 'ឥតគិតថ្លៃ' : 'Free'}</span>
+                                        )}
                                       </div>
                                     </div>
                                   </div>
@@ -4647,13 +4760,26 @@ export default function AdminDashboardPage() {
       {showToolModal && (
         <ToolModal
           tool={editingTool}
+          creditPerUsd={walletRate || DEFAULT_CREDITS_PER_USD}
+          initialCost={
+            editingTool
+              ? resolveEffectiveToolPlan(
+                  editingTool,
+                  toolSettings,
+                  walletRate || DEFAULT_CREDITS_PER_USD
+                ).creditCost
+              : 1
+          }
           onClose={() => setShowToolModal(false)}
-          onSave={async (saved) => {
+          onSave={async (saved, creditCost) => {
             if (editingTool) {
               setTools((prev) => prev.map((t) => (t.id === saved.id ? saved : t)));
             } else {
               setTools((prev) => [saved, ...prev]);
             }
+            const rate = Math.max(1, Math.round(walletRate || DEFAULT_CREDITS_PER_USD));
+            const nextCost = saved.is_pro ? Math.max(1, Math.min(1000, Math.round(creditCost || 1))) : 0;
+            const nextPrice = saved.is_pro ? Math.round((nextCost / rate) * 100) / 100 : 0;
             const wasDeleted = toolSettings.deletedTools?.includes(saved.slug);
             const hasCustomHome = Array.isArray(toolSettings.homeToolSlugs);
             const nextDeleted = wasDeleted
@@ -4671,7 +4797,8 @@ export default function AdminDashboardPage() {
                 ...(toolSettings.toolPlanOverrides ?? {}),
                 [saved.slug]: {
                   is_pro: Boolean(saved.is_pro),
-                  price: saved.is_pro ? Math.max(0.05, Number(saved.price) || 0.05) : 0,
+                  price: nextPrice,
+                  cost: nextCost,
                 },
               },
             });
@@ -5526,8 +5653,21 @@ function PurchaseTable({
   );
 }
 
-function ToolModal({ tool, onClose, onSave }: { tool: AITool | null; onClose: () => void; onSave: (t: AITool) => void }) {
+function ToolModal({
+  tool,
+  initialCost = 1,
+  creditPerUsd = DEFAULT_CREDITS_PER_USD,
+  onClose,
+  onSave,
+}: {
+  tool: AITool | null;
+  initialCost?: number;
+  creditPerUsd?: number;
+  onClose: () => void;
+  onSave: (t: AITool, creditCost: number) => void;
+}) {
   const { t, lang } = useLang();
+  const safeRate = Math.max(1, Math.round(creditPerUsd || DEFAULT_CREDITS_PER_USD));
   const [form, setForm] = useState({
     name: tool?.name ?? '',
     slug: tool?.slug ?? '',
@@ -5536,6 +5676,7 @@ function ToolModal({ tool, onClose, onSave }: { tool: AITool | null; onClose: ()
     category: tool?.category ?? 'Writing',
     is_pro: tool?.is_pro ?? false,
     usage_limit_free: tool?.usage_limit_free ?? 5,
+    creditCost: tool?.is_pro ? Math.max(1, Math.round(initialCost || 1)) : 0,
     price: tool?.price ?? 0,
     rating: tool?.rating ?? 0,
     reviews_count: tool?.reviews_count ?? 0,
@@ -5547,8 +5688,11 @@ function ToolModal({ tool, onClose, onSave }: { tool: AITool | null; onClose: ()
     e.preventDefault();
     setSaving(true);
     setError(null);
+    const normalizedCost = form.is_pro
+      ? Math.max(1, Math.min(1000, Math.round(Number(form.creditCost) || 1)))
+      : 0;
     const normalizedPrice = form.is_pro
-      ? Math.max(0.05, Number(form.price) || 0.05)
+      ? Math.round((normalizedCost / safeRate) * 100) / 100
       : 0;
     const payload = {
       name: form.name,
@@ -5564,7 +5708,7 @@ function ToolModal({ tool, onClose, onSave }: { tool: AITool | null; onClose: ()
     };
     if (tool && isCatalogFallbackId(tool.id)) {
       setSaving(false);
-      onSave({ ...tool, ...payload });
+      onSave({ ...tool, ...payload }, normalizedCost);
       return;
     }
     let result;
@@ -5578,7 +5722,10 @@ function ToolModal({ tool, onClose, onSave }: { tool: AITool | null; onClose: ()
       setError(result.error.message);
       return;
     }
-    onSave((result.data as AITool | null) ?? ({ ...(tool ?? {}), ...payload } as AITool));
+    onSave(
+      (result.data as AITool | null) ?? ({ ...(tool ?? {}), ...payload } as AITool),
+      normalizedCost
+    );
   }
 
   return (
@@ -5613,23 +5760,49 @@ function ToolModal({ tool, onClose, onSave }: { tool: AITool | null; onClose: ()
           <Field label={t('admin.toolUsageLimit')}>
             <input type="number" value={form.usage_limit_free} onChange={(e) => setForm({ ...form, usage_limit_free: Number(e.target.value) })} className="input" />
           </Field>
-          <Field label={t('admin.toolPrice')}>
-            <input type="number" step="0.01" min="0" value={form.price} onChange={(e) => setForm({ ...form, price: Number(e.target.value) })} className="input" />
+          <Field label={lang === 'km' ? 'កាត់ Credit / ដង' : 'Credit / use'}>
+            <input
+              type="number"
+              step="1"
+              min={form.is_pro ? 1 : 0}
+              max={1000}
+              disabled={!form.is_pro}
+              data-testid="admin-modal-credit-cost"
+              value={form.is_pro ? form.creditCost : 0}
+              onChange={(e) => {
+                const c = Math.max(0, Math.min(1000, Math.round(Number(e.target.value) || 0)));
+                setForm({
+                  ...form,
+                  creditCost: c,
+                  price: form.is_pro ? Math.round((Math.max(1, c) / safeRate) * 100) / 100 : 0,
+                });
+              }}
+              className="input disabled:opacity-50"
+            />
           </Field>
           <Field label={t('admin.toolRating')}>
             <input type="number" step="0.1" max="5" value={form.rating} onChange={(e) => setForm({ ...form, rating: Number(e.target.value) })} className="input" />
           </Field>
         </div>
+        {form.is_pro && (
+          <p className="text-[11px] text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 rounded-lg px-2.5 py-1.5 tabular-nums">
+            {lang === 'km'
+              ? `កាត់ ${Math.max(1, form.creditCost)} Credit ក្នុងមួយដង ($${(Math.max(1, form.creditCost) / safeRate).toFixed(2)} · 1 USD = ${safeRate} Credit)`
+              : `Deducts ${Math.max(1, form.creditCost)} Credit per result ($${(Math.max(1, form.creditCost) / safeRate).toFixed(2)} · 1 USD = ${safeRate} Credits)`}
+          </p>
+        )}
         <label className="flex items-center gap-2 text-sm">
           <input
             type="checkbox"
             checked={form.is_pro}
             onChange={(e) => {
               const checked = e.target.checked;
+              const nextCost = checked ? (form.creditCost > 0 ? form.creditCost : 1) : 0;
               setForm({
                 ...form,
                 is_pro: checked,
-                price: checked ? (Number(form.price) > 0 ? Number(form.price) : 0.05) : 0,
+                creditCost: nextCost,
+                price: checked ? Math.round((nextCost / safeRate) * 100) / 100 : 0,
               });
             }}
             className="rounded"

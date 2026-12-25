@@ -60,6 +60,7 @@ import {
   approveManualVerificationCase,
   changeUserPasswordInStore,
   checkBakongStatusForOwner,
+  checkUserProCreditsForTool,
   confirmPendingPaymentByAdmin,
   createPendingPayment,
   deleteAdminPayments,
@@ -69,6 +70,7 @@ import {
   getManualGrantAuditLogs,
   getPaymentStatusForOwner,
   getPublicToolCatalog,
+  getServerToolBySlug,
   getUserNotificationsForCaller,
   getWalletSummaryAsync,
   grantManualEntitlement,
@@ -364,6 +366,10 @@ async function startServer() {
         body.userDailyLimits && typeof body.userDailyLimits === 'object'
           ? body.userDailyLimits
           : current.userDailyLimits,
+      toolPlanOverrides:
+        body.toolPlanOverrides && typeof body.toolPlanOverrides === 'object'
+          ? body.toolPlanOverrides
+          : current.toolPlanOverrides,
       enabledEngines:
         body.enabledEngines && typeof body.enabledEngines === 'object'
           ? body.enabledEngines
@@ -468,6 +474,74 @@ async function startServer() {
       hasPdf,
       isCoding,
     });
+
+    const proDef = getServerToolBySlug(activeSlug, perm.settings);
+    const caller =
+      proDef?.is_pro && proDef.cost > 0 ? await verifyCallerIdentity(req.headers) : null;
+    const creditCheck = await checkUserProCreditsForTool({
+      userId: caller?.userId,
+      toolSlug: activeSlug,
+      accountName: caller?.accountName,
+      email: caller?.email,
+      settings: perm.settings,
+    });
+    if (!creditCheck.ok) {
+      res.status(creditCheck.status).json({
+        error: creditCheck.error,
+        code: creditCheck.code,
+        required: creditCheck.required,
+        credit: creditCheck.credit,
+        balance: creditCheck.balance,
+        toolName: creditCheck.toolName,
+        toolSlug: creditCheck.toolSlug,
+      });
+      return;
+    }
+
+    let clientDisconnected = false;
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        clientDisconnected = true;
+      }
+    });
+
+    const settleProChatCredits = async () => {
+      if (!creditCheck.requiresCredits || !caller?.userId || !activeSlug) {
+        return { ok: true as const, wallet: undefined };
+      }
+      if (clientDisconnected || req.aborted || req.destroyed) {
+        return { ok: false as const, aborted: true as const };
+      }
+      const consumed = await consumeProToolAtomically({
+        userId: caller.userId,
+        toolSlug: activeSlug,
+        accountName: caller.accountName,
+        email: caller.email,
+        settings: perm.settings,
+      });
+      if (!consumed.ok) {
+        return {
+          ok: false as const,
+          aborted: false as const,
+          error: consumed.error,
+          code: consumed.code,
+          required: consumed.required,
+          credit: consumed.credit,
+          balance: consumed.balance,
+          toolName: consumed.toolName,
+        };
+      }
+      return {
+        ok: true as const,
+        wallet: {
+          charged: consumed.charged,
+          credit: consumed.credit,
+          balance: consumed.balance,
+          creditPerUsd: consumed.creditPerUsd,
+          toolSlug: consumed.tool.slug,
+        },
+      };
+    };
     const systemInstruction = safeToolContext?.slug
       ? getToolSystemInstruction(
           safeToolContext.slug,
@@ -540,6 +614,22 @@ async function startServer() {
             });
 
             if (collab.text?.trim()) {
+              const settled = await settleProChatCredits();
+              if (!settled.ok) {
+                if (settled.aborted) return;
+                res.write(
+                  `data: ${JSON.stringify({
+                    error: settled.error,
+                    code: settled.code,
+                    required: settled.required,
+                    credit: settled.credit,
+                    balance: settled.balance,
+                    toolName: settled.toolName,
+                  })}\n\n`
+                );
+                res.end();
+                return;
+              }
               res.write(
                 `data: ${JSON.stringify({
                   engine: collab.primaryEngine,
@@ -549,7 +639,12 @@ async function startServer() {
                 })}\n\n`
               );
               res.write(`data: ${JSON.stringify({ text: collab.text })}\n\n`);
-              res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+              res.write(
+                `data: ${JSON.stringify({
+                  done: true,
+                  ...(settled.wallet ? { wallet: settled.wallet } : {}),
+                })}\n\n`
+              );
               res.end();
               return;
             }
@@ -644,7 +739,28 @@ async function startServer() {
           }
 
           if (yieldedForProvider) {
-            res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+            const settled = await settleProChatCredits();
+            if (!settled.ok) {
+              if (settled.aborted) return;
+              res.write(
+                `data: ${JSON.stringify({
+                  error: settled.error,
+                  code: settled.code,
+                  required: settled.required,
+                  credit: settled.credit,
+                  balance: settled.balance,
+                  toolName: settled.toolName,
+                })}\n\n`
+              );
+              res.end();
+              return;
+            }
+            res.write(
+              `data: ${JSON.stringify({
+                done: true,
+                ...(settled.wallet ? { wallet: settled.wallet } : {}),
+              })}\n\n`
+            );
             res.end();
             return;
           }
@@ -765,6 +881,81 @@ async function startServer() {
         return;
       }
 
+      const proDef = getServerToolBySlug(safeSlug, perm.settings);
+      const caller =
+        proDef?.is_pro && proDef.cost > 0 ? await verifyCallerIdentity(req.headers) : null;
+      const creditCheck = await checkUserProCreditsForTool({
+        userId: caller?.userId,
+        toolSlug: safeSlug,
+        accountName: caller?.accountName,
+        email: caller?.email,
+        settings: perm.settings,
+      });
+      if (!creditCheck.ok) {
+        res.status(creditCheck.status).json({
+          error: creditCheck.error,
+          code: creditCheck.code,
+          required: creditCheck.required,
+          credit: creditCheck.credit,
+          balance: creditCheck.balance,
+          toolName: creditCheck.toolName,
+          toolSlug: creditCheck.toolSlug,
+        });
+        return;
+      }
+
+      let clientDisconnected = false;
+      res.on('close', () => {
+        if (!res.writableEnded) {
+          clientDisconnected = true;
+        }
+      });
+
+      const settleProToolCredits = async (outputText: string) => {
+        if (!outputText.trim()) {
+          throw new Error('AI returned an empty output.');
+        }
+        if (!creditCheck.requiresCredits || !caller?.userId) {
+          return { ok: true as const, wallet: undefined };
+        }
+        if (clientDisconnected || req.aborted || req.destroyed) {
+          return { ok: false as const, aborted: true as const };
+        }
+        const consumed = await consumeProToolAtomically({
+          userId: caller.userId,
+          toolSlug: safeSlug,
+          accountName: caller.accountName,
+          email: caller.email,
+          settings: perm.settings,
+        });
+        if (!consumed.ok) {
+          return {
+            ok: false as const,
+            aborted: false as const,
+            status: consumed.status,
+            payload: {
+              error: consumed.error,
+              code: consumed.code,
+              required: consumed.required,
+              credit: consumed.credit,
+              balance: consumed.balance,
+              toolName: consumed.toolName,
+              toolSlug: safeSlug,
+            },
+          };
+        }
+        return {
+          ok: true as const,
+          wallet: {
+            charged: consumed.charged,
+            credit: consumed.credit,
+            balance: consumed.balance,
+            creditPerUsd: consumed.creditPerUsd,
+            toolSlug: consumed.tool.slug,
+          },
+        };
+      };
+
       const enabled = perm.settings.enabledEngines;
       const systemInstruction = getToolSystemInstruction(safeSlug, safeName, safeDesc, safeLang);
       const status = {
@@ -818,12 +1009,19 @@ async function startServer() {
           status,
           runners,
         });
+        const settled = await settleProToolCredits(collab.text);
+        if (!settled.ok) {
+          if (settled.aborted) return;
+          res.status(settled.status).json(settled.payload);
+          return;
+        }
         res.json({
           output: collab.text,
           engine: collab.primaryEngine,
           model: collab.model,
           enginesUsed: collab.enginesUsed,
           ...(collab.fallbackFrom ? { fallbackFrom: collab.fallbackFrom } : {}),
+          ...(settled.wallet ? { wallet: settled.wallet } : {}),
         });
         return;
       }
@@ -834,12 +1032,19 @@ async function startServer() {
         input: safeInput,
         runners,
       });
+      const settled = await settleProToolCredits(result.text);
+      if (!settled.ok) {
+        if (settled.aborted) return;
+        res.status(settled.status).json(settled.payload);
+        return;
+      }
       res.json({
         output: result.text,
         engine: result.engine,
         model: result.model,
         enginesUsed: [result.engine],
         ...(result.fallbackFrom ? { fallbackFrom: result.fallbackFrom } : {}),
+        ...(settled.wallet ? { wallet: settled.wallet } : {}),
       });
     } catch (err) {
       const mapped = mapGeminiError(err, singleEngineHint);
@@ -891,6 +1096,76 @@ async function startServer() {
       configured: { gemini: geminiReady, openai: openAiReady },
     });
 
+    let clientDisconnected = false;
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        clientDisconnected = true;
+      }
+    });
+
+    const proDef = getServerToolBySlug(targetSlug, perm.settings);
+    const verifyProCredits = async () => {
+      const caller =
+        proDef?.is_pro && proDef.cost > 0 ? await verifyCallerIdentity(req.headers) : null;
+      const creditCheck = await checkUserProCreditsForTool({
+        userId: caller?.userId,
+        toolSlug: targetSlug,
+        accountName: caller?.accountName,
+        email: caller?.email,
+        settings: perm.settings,
+      });
+      return { caller, creditCheck };
+    };
+
+    const settleProImageCredits = async (
+      caller: Awaited<ReturnType<typeof verifyCallerIdentity>> | null,
+      requiresCredits: boolean,
+      imageDataUrl?: string | null
+    ) => {
+      if (!imageDataUrl || !imageDataUrl.trim()) {
+        throw new Error('Image generation returned empty image data.');
+      }
+      if (!requiresCredits || !caller?.userId || !targetSlug) {
+        return { ok: true as const, wallet: undefined };
+      }
+      if (clientDisconnected || req.aborted || req.destroyed) {
+        return { ok: false as const, aborted: true as const };
+      }
+      const consumed = await consumeProToolAtomically({
+        userId: caller.userId,
+        toolSlug: targetSlug,
+        accountName: caller.accountName,
+        email: caller.email,
+        settings: perm.settings,
+      });
+      if (!consumed.ok) {
+        return {
+          ok: false as const,
+          aborted: false as const,
+          status: consumed.status,
+          payload: {
+            error: consumed.error,
+            code: consumed.code,
+            required: consumed.required,
+            credit: consumed.credit,
+            balance: consumed.balance,
+            toolName: consumed.toolName,
+            toolSlug: targetSlug,
+          },
+        };
+      }
+      return {
+        ok: true as const,
+        wallet: {
+          charged: consumed.charged,
+          credit: consumed.credit,
+          balance: consumed.balance,
+          creditPerUsd: consumed.creditPerUsd,
+          toolSlug: consumed.tool.slug,
+        },
+      };
+    };
+
     try {
       if (mode === 'tryon' || mode === 'retouch') {
         const personDataUrl = typeof body.personDataUrl === 'string' ? body.personDataUrl.trim() : '';
@@ -898,6 +1173,19 @@ async function startServer() {
           res.status(400).json({
             error: 'Please upload a valid portrait photo for studio enhancement.',
             code: 'BAD_IMAGE',
+          });
+          return;
+        }
+        const { caller, creditCheck } = await verifyProCredits();
+        if (!creditCheck.ok) {
+          res.status(creditCheck.status).json({
+            error: creditCheck.error,
+            code: creditCheck.code,
+            required: creditCheck.required,
+            credit: creditCheck.credit,
+            balance: creditCheck.balance,
+            toolName: creditCheck.toolName,
+            toolSlug: creditCheck.toolSlug,
           });
           return;
         }
@@ -940,6 +1228,7 @@ async function startServer() {
 
         const enginesTried: string[] = [];
         for (const provider of providers) {
+          if (clientDisconnected || req.aborted) break;
           enginesTried.push(provider);
           try {
             const result =
@@ -968,11 +1257,22 @@ async function startServer() {
                     sizeLabel,
                     mode,
                   });
+            const settled = await settleProImageCredits(
+              caller,
+              creditCheck.requiresCredits,
+              result.imageDataUrl
+            );
+            if (!settled.ok) {
+              if (settled.aborted) return;
+              res.status(settled.status).json(settled.payload);
+              return;
+            }
             res.json({
               ...result,
               engine: provider,
               enginesTried,
               fallbackFrom: enginesTried.length > 1 ? enginesTried[0] : undefined,
+              ...(settled.wallet ? { wallet: settled.wallet } : {}),
             });
             return;
           } catch {
@@ -982,12 +1282,23 @@ async function startServer() {
 
         // Cloud Studio fallback preserves pre-cutout & clean composition
         enginesTried.push('cloud');
+        const settled = await settleProImageCredits(
+          caller,
+          creditCheck.requiresCredits,
+          personDataUrl
+        );
+        if (!settled.ok) {
+          if (settled.aborted) return;
+          res.status(settled.status).json(settled.payload);
+          return;
+        }
         res.json({
           imageDataUrl: personDataUrl,
           model: 'edu-cloud-studio',
           engine: 'cloud',
           enginesTried,
           fallbackFrom: enginesTried[0] !== 'cloud' ? enginesTried[0] : undefined,
+          ...(settled.wallet ? { wallet: settled.wallet } : {}),
         });
         return;
       }
@@ -1012,6 +1323,20 @@ async function startServer() {
         return;
       }
 
+      const { caller, creditCheck } = await verifyProCredits();
+      if (!creditCheck.ok) {
+        res.status(creditCheck.status).json({
+          error: creditCheck.error,
+          code: creditCheck.code,
+          required: creditCheck.required,
+          credit: creditCheck.credit,
+          balance: creditCheck.balance,
+          toolName: creditCheck.toolName,
+          toolSlug: creditCheck.toolSlug,
+        });
+        return;
+      }
+
       const rawSize = typeof body.size === 'string' ? body.size : '1024x1024';
       const size = VALID_IMAGE_SIZES.has(rawSize)
         ? (rawSize as '1024x1024' | '1536x1024' | '1024x1536')
@@ -1024,17 +1349,29 @@ async function startServer() {
       let lastErr: unknown;
       const enginesTried: Array<'openai' | 'gemini'> = [];
       for (const provider of providers) {
+        if (clientDisconnected || req.aborted) return;
         enginesTried.push(provider);
         try {
           const result =
             provider === 'openai'
               ? await generateOpenAiImage({ prompt: prompt.slice(0, 4000), size, styleHint })
               : await generateGeminiImage({ prompt: prompt.slice(0, 4000), size, styleHint });
+          const settled = await settleProImageCredits(
+            caller,
+            creditCheck.requiresCredits,
+            result.imageDataUrl
+          );
+          if (!settled.ok) {
+            if (settled.aborted) return;
+            res.status(settled.status).json(settled.payload);
+            return;
+          }
           res.json({
             ...result,
             engine: provider,
             enginesTried,
             fallbackFrom: enginesTried.length > 1 ? enginesTried[0] : undefined,
+            ...(settled.wallet ? { wallet: settled.wallet } : {}),
           });
           return;
         } catch (err) {
@@ -1353,8 +1690,9 @@ async function startServer() {
   // Credit Wallet, Payments, Verified Webhook, Pro Tool Deduction & Admin Alerts
   // ---------------------------------------------------------------------------
 
-  app.get('/api/wallet/tools', (_req, res) => {
-    res.json(getPublicToolCatalog());
+  app.get('/api/wallet/tools', async (_req, res) => {
+    const settings = await getAuthoritativeAdminSettings();
+    res.json(getPublicToolCatalog(settings));
   });
 
   app.get('/api/wallet/me', async (req, res) => {
@@ -1982,11 +2320,13 @@ async function startServer() {
     }
     const accountNameHeader = req.headers['x-user-name'];
     const emailHeader = req.headers['x-user-email'];
+    const settings = await getAuthoritativeAdminSettings();
     const result = await consumeProToolAtomically({
       userId: caller.userId,
       toolSlug,
       accountName: Array.isArray(accountNameHeader) ? accountNameHeader[0] : accountNameHeader,
       email: Array.isArray(emailHeader) ? emailHeader[0] : emailHeader,
+      settings,
     });
     if (!result.ok) {
       res.status(result.status).json(result);

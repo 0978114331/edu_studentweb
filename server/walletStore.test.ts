@@ -8,6 +8,7 @@ import {
   getBankReceivingInfo,
   getManualGrantAuditLogs,
   getPaymentStatusForOwner,
+  getPublicToolCatalog,
   getWalletSummary,
   grantManualEntitlement,
   isSandboxVerificationEnabled,
@@ -134,12 +135,67 @@ describe('walletStore', () => {
     assert.equal(result.ok, false);
     if (result.ok) return;
     assert.equal(result.code, 'INSUFFICIENT_CREDIT');
-    assert.equal(result.required, 20);
+    assert.equal(result.required, 1);
     assert.equal(result.credit, 0);
 
     const summary = getWalletSummary({ userId: 'user-low' });
     assert.equal(summary.credit, 0);
     assert.equal(summary.totalTransactions, 0);
+  });
+
+  it('defaults every Pro tool to 1 credit per result and honors Admin custom credit-per-use overrides', async () => {
+    const defaultsCatalog = getPublicToolCatalog();
+    const proTools = defaultsCatalog.tools.filter((tool) => tool.is_pro);
+    assert.ok(proTools.length >= 6);
+    for (const tool of proTools) {
+      assert.equal(tool.cost, 1, `${tool.slug} should default to 1 credit`);
+    }
+
+    const customSettings = {
+      toolPlanOverrides: {
+        'ai-image-generator': { is_pro: true, price: 0.15, cost: 3 },
+        'ai-writing': { is_pro: true, price: 0.05 },
+      },
+    };
+    const customCatalog = getPublicToolCatalog(customSettings);
+    const imgTool = customCatalog.tools.find((t) => t.slug === 'ai-image-generator');
+    const writingTool = customCatalog.tools.find((t) => t.slug === 'ai-writing');
+    assert.equal(imgTool?.cost, 3);
+    assert.equal(writingTool?.is_pro, true);
+    assert.equal(writingTool?.cost, 1);
+
+    const created = await createPendingPayment({
+      userId: 'user-custom-cost',
+      amountUsd: 1,
+      method: 'Wing',
+    });
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
+    await processVerifiedPaymentWebhook({
+      unique_payment_id: created.payment.uniquePaymentId,
+      status: 'paid',
+      amount_usd: 1,
+    });
+    const before = getWalletSummary({ userId: 'user-custom-cost' }).credit;
+    const chargedImg = await consumeProToolAtomically({
+      userId: 'user-custom-cost',
+      toolSlug: 'ai-image-generator',
+      settings: customSettings,
+    });
+    assert.equal(chargedImg.ok, true);
+    if (!chargedImg.ok) return;
+    assert.equal(chargedImg.charged, 3);
+    assert.equal(chargedImg.credit, before - 3);
+
+    const chargedWriting = await consumeProToolAtomically({
+      userId: 'user-custom-cost',
+      toolSlug: 'ai-writing',
+      settings: customSettings,
+    });
+    assert.equal(chargedWriting.ok, true);
+    if (!chargedWriting.ok) return;
+    assert.equal(chargedWriting.charged, 1);
+    assert.equal(chargedWriting.credit, before - 4);
   });
 
   it('atomically deducts exact server cost for Pro tool and prevents concurrent double-spend', async () => {
@@ -155,13 +211,15 @@ describe('walletStore', () => {
       status: 'paid',
       amount_usd: 1,
     });
-    // Drain to 20 credits by running 4 x 20-credit image calls
-    for (let i = 0; i < 4; i++) {
+    const initialCredit = getWalletSummary({ userId: 'user-race' }).credit;
+    assert.ok(initialCredit >= 2);
+    // Drain down to 1 remaining credit by calling 1-credit Pro tool sequentially
+    for (let i = 0; i < initialCredit - 1; i++) {
       const okCall = await consumeProToolAtomically({ userId: 'user-race', toolSlug: 'ai-image-generator' });
       assert.equal(okCall.ok, true);
     }
 
-    // Now only 20 credits remain; fire two concurrent 20-credit requests.
+    // Now only 1 credit remains; fire two concurrent 1-credit requests.
     const [a, b] = await Promise.all([
       consumeProToolAtomically({ userId: 'user-race', toolSlug: 'ai-image-generator' }),
       consumeProToolAtomically({ userId: 'user-race', toolSlug: 'ai-image-generator' }),

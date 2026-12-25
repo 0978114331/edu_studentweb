@@ -270,6 +270,10 @@ app.post('/api/admin/tool-settings', async (req, res) => {
       body.userDailyLimits && typeof body.userDailyLimits === 'object'
         ? body.userDailyLimits
         : current.userDailyLimits,
+    toolPlanOverrides:
+      body.toolPlanOverrides && typeof body.toolPlanOverrides === 'object'
+        ? body.toolPlanOverrides
+        : current.toolPlanOverrides,
     enabledEngines:
       body.enabledEngines && typeof body.enabledEngines === 'object'
         ? body.enabledEngines
@@ -296,8 +300,9 @@ app.post('/api/admin/tool-settings', async (req, res) => {
 // Credit Wallet, Payments (Bakong KHQR / ABA PayWay), Webhooks & Admin Alerts
 // ---------------------------------------------------------------------------
 
-app.get('/api/wallet/tools', (_req, res) => {
-  res.json(getPublicToolCatalog());
+app.get('/api/wallet/tools', async (_req, res) => {
+  const settings = await getAuthoritativeAdminSettings();
+  res.json(getPublicToolCatalog(settings));
 });
 
 app.get('/api/wallet/me', async (req, res) => {
@@ -931,11 +936,13 @@ app.post('/api/tools/use', async (req, res) => {
   }
   const accountNameHeader = req.headers['x-user-name'];
   const emailHeader = req.headers['x-user-email'];
+  const settings = await getAuthoritativeAdminSettings();
   const result = await consumeProToolAtomically({
     userId: caller.userId,
     toolSlug,
     accountName: Array.isArray(accountNameHeader) ? accountNameHeader[0] : accountNameHeader,
     email: Array.isArray(emailHeader) ? emailHeader[0] : emailHeader,
+    settings,
   });
   if (!result.ok) {
     res.status(result.status).json(result);
