@@ -1,5 +1,27 @@
 [
   {
+    "id": "sys_1798205130707_4v93k",
+    "category": "security_alert",
+    "severity": "critical",
+    "title": "ការសាកល្បងវាយប្រហារផ្ទួនៗ (5x HTTP 403)",
+    "message": "HTTP 403 burst · IP: 198.51.100.2 · Path: /api/admin/stats",
+    "source": "Security Auth Guard",
+    "createdAt": "2026-12-25T13:25:30.707Z",
+    "read": false,
+    "telegramDelivered": false
+  },
+  {
+    "id": "sys_1798205130702_pcnxu",
+    "category": "security_alert",
+    "severity": "critical",
+    "title": "សង្ស័យការលួចចូល / Invalid Secret (/api/telegram/webhook)",
+    "message": "Invalid Telegram secret · IP: 198.51.100.1 · Path: /api/telegram/webhook",
+    "source": "Security Auth Guard",
+    "createdAt": "2026-12-25T13:25:30.702Z",
+    "read": false,
+    "telegramDelivered": false
+  },
+  {
     "id": "sys_1798198270384_uiuwc",
     "category": "security_alert",
     "severity": "critical",
