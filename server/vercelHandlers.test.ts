@@ -349,4 +349,21 @@ test('Vercel /api/ai/chat and /api/ai/tool execute cleanly when only Claude (Ant
   }
 });
 
+test('Vercel /api/ai/image requires authentication for Pro tool access when API key is configured', async () => {
+  const prevOpenAi = process.env.OPENAI_API_KEY;
+  process.env.OPENAI_API_KEY = 'sk-test-dummy-key';
+  try {
+    const res = await invokeHandler(imageHandler, 'POST', {
+      prompt: 'A minimalist university emblem',
+      aspectRatio: '1:1',
+    });
+    assert.equal(res.status, 401);
+    const body = res.json as { code?: string };
+    assert.equal(body.code, 'AUTHENTICATION_REQUIRED');
+  } finally {
+    if (prevOpenAi === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = prevOpenAi;
+  }
+});
+
 

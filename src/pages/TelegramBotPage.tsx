@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowLeft,
-  Bell,
   Bot,
   CheckCheck,
   CheckCircle2,
@@ -11,7 +10,6 @@ import {
   Send,
   Shield,
   Sparkles,
-  XCircle,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useLang } from '@/context/LanguageContext';
@@ -22,7 +20,6 @@ import {
   fetchAdminPayments,
   fetchUserTelegramNotifications,
   markUserTelegramNotificationsRead,
-  notifyAdminPaymentUserApi,
   rejectAdminManualCaseApi,
   rejectAdminPaymentApi,
   type AdminManualCaseRow,
@@ -100,7 +97,6 @@ export default function TelegramBotPage() {
   const chatScrollRef = useRef<HTMLDivElement>(null);
   const [botNotifications, setBotNotifications] = useState<UserNotificationItem[]>([]);
   const [unreadNotifCount, setUnreadNotifCount] = useState(0);
-  const [loadingNotifs, setLoadingNotifs] = useState(false);
   const [markingRead, setMarkingRead] = useState(false);
 
   // Additive Admin payment request chat state (all user payment requests to confirm)
@@ -119,7 +115,6 @@ export default function TelegramBotPage() {
       setUnreadNotifCount(0);
       return;
     }
-    setLoadingNotifs(true);
     try {
       const res = await fetchUserTelegramNotifications({
         accessToken: session.access_token,
@@ -130,8 +125,6 @@ export default function TelegramBotPage() {
       setUnreadNotifCount(Math.max(0, res.unreadCount ?? 0));
     } catch {
       // Keep inbox silent on transient network hiccups
-    } finally {
-      setLoadingNotifs(false);
     }
   }, [profile?.full_name, session?.access_token, session?.user?.email]);
 
@@ -180,8 +173,7 @@ export default function TelegramBotPage() {
         }
         if (
           isAdmin &&
-          (msg.type === 'pending_purchase_created' ||
-            msg.type === 'manual_case_created' ||
+          (msg.type === 'manual_case_created' ||
             msg.type === 'manual_case_resolved' ||
             msg.type === 'payment_approved' ||
             msg.type === 'payment_rejected')
@@ -270,47 +262,6 @@ export default function TelegramBotPage() {
       setAdminActionFeedback({
         kind: 'error',
         text: err instanceof Error ? err.message : isKm ? 'មិនអាចបដិសេធបានទេ' : 'Failed to reject request',
-      });
-    } finally {
-      setAdminActionBusyId(null);
-    }
-  }
-
-  async function handleAdminReplyRequest(item: AdminBotPaymentRequestMessage, message: string) {
-    if (!session?.access_token || adminActionBusyId) return;
-    setAdminActionBusyId(item.id);
-    setAdminActionFeedback(null);
-    const auth = {
-      accessToken: session.access_token,
-      userName: profile?.full_name ?? null,
-      userEmail: session.user?.email ?? null,
-    };
-    try {
-      await notifyAdminPaymentUserApi(auth, {
-        userId: item.userId || undefined,
-        userEmail: item.userEmail || undefined,
-        tranId: item.tranId || undefined,
-        status: item.status === 'approved' ? 'success' : item.status === 'rejected' ? 'failed' : 'info',
-        amountUsd: item.amountUsd,
-        currency: item.currency,
-        credits: item.credits,
-        title: isKm
-          ? `សារឆ្លើយតបពី Admin (#${item.tranId})`
-          : `Admin Reply (#${item.tranId})`,
-        message,
-      });
-      setAdminActionFeedback({
-        kind: 'success',
-        text: isKm
-          ? `បានឆ្លើយតបក្នុង Bot ជូន ${item.userEmail || item.userName} រួចរាល់!`
-          : `Sent Bot reply to ${item.userEmail || item.userName}.`,
-      });
-      await Promise.all([loadAdminPaymentRequests(), loadUserNotifications()]);
-      window.dispatchEvent(new Event('edu:user-notifications-updated'));
-    } catch (err) {
-      setAdminActionFeedback({
-        kind: 'error',
-        text: err instanceof Error ? err.message : isKm ? 'មិនអាចផ្ញើសារឆ្លើយតបបានទេ' : 'Failed to send reply',
       });
     } finally {
       setAdminActionBusyId(null);
@@ -534,181 +485,6 @@ export default function TelegramBotPage() {
           </div>
         </div>
 
-        {/* User Payment & Admin Messages Inbox (Matched by Account / Email) */}
-        {session && (
-          <section
-            data-testid="telegram-user-notifications-inbox"
-            className="rounded-2xl border border-slate-200/80 bg-white p-4 sm:p-5 shadow-xs dark:border-white/[0.08] dark:bg-[#1E1E1E]"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/80 pb-3 dark:border-white/[0.08]">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#229ED9]/12 text-[#229ED9]">
-                  <Bell className="h-4 w-4" />
-                </div>
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-                      {isKm
-                        ? 'សារជូនដំណឹងការទូទាត់ & សារពី Admin'
-                        : 'Payment & Admin Messages'}
-                    </h2>
-                    {unreadNotifCount > 0 && (
-                      <span
-                        data-testid="telegram-inbox-unread-badge"
-                        className="inline-flex min-w-[20px] items-center justify-center rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-extrabold text-white tabular-nums"
-                      >
-                        {unreadNotifCount > 99 ? '99+' : unreadNotifCount}
-                      </span>
-                    )}
-                  </div>
-                  <p className="truncate text-[11px] text-slate-500 dark:text-zinc-400">
-                    {session.user?.email
-                      ? isKm
-                        ? `ផ្ញើជូនគណនី៖ ${session.user.email}`
-                        : `Delivered to account: ${session.user.email}`
-                      : isKm
-                        ? 'សារផ្ទាល់ពីប្រព័ន្ធ និង Admin'
-                        : 'Direct updates from system and Admin'}
-                  </p>
-                </div>
-              </div>
-
-              {unreadNotifCount > 0 && (
-                <button
-                  type="button"
-                  data-testid="telegram-mark-notifs-read-btn"
-                  disabled={markingRead}
-                  onClick={() => void handleMarkAllNotificationsRead()}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 disabled:opacity-60 dark:border-white/[0.1] dark:bg-[#262626] dark:text-zinc-200 dark:hover:bg-[#303030]"
-                >
-                  {markingRead ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <CheckCheck className="h-3.5 w-3.5 text-emerald-500" />
-                  )}
-                  <span>{isKm ? 'សម្គាល់ថាបានអាន' : 'Mark all read'}</span>
-                </button>
-              )}
-            </div>
-
-            {loadingNotifs && botNotifications.length === 0 ? (
-              <div className="flex items-center justify-center py-6">
-                <Loader2 className="h-5 w-5 animate-spin text-[#229ED9]" />
-              </div>
-            ) : botNotifications.length === 0 ? (
-              <p className="py-5 text-center text-xs text-slate-500 dark:text-zinc-400">
-                {isKm
-                  ? 'មិនទាន់មានសារជូនដំណឹងការទូទាត់ ឬសារពី Admin នៅឡើយទេ។'
-                  : 'No payment updates or Admin messages yet.'}
-              </p>
-            ) : (
-              <div className="mt-3 max-h-72 space-y-2.5 overflow-y-auto pr-1">
-                {botNotifications.map((item) => {
-                  const isSuccess = item.status === 'success';
-                  const isFailed = item.status === 'failed';
-                  const amountText =
-                    typeof item.amountUsd === 'number' && item.amountUsd > 0
-                      ? item.currency === 'KHR'
-                        ? `${Math.round(item.amountUsd).toLocaleString()} KHR`
-                        : `$${item.amountUsd.toFixed(2)}`
-                      : null;
-
-                  return (
-                    <div
-                      key={item.id}
-                      data-testid={`telegram-inbox-item-${item.id}`}
-                      className={`rounded-xl border p-3 text-xs transition ${
-                        item.isRead
-                          ? 'border-slate-200/80 bg-slate-50/60 dark:border-white/[0.06] dark:bg-[#171717]'
-                          : 'border-[#229ED9]/35 bg-[#229ED9]/[0.05] dark:border-[#229ED9]/40 dark:bg-[#229ED9]/10'
-                      }`}
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span
-                            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                              isSuccess
-                                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                                : isFailed
-                                  ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
-                                  : 'bg-sky-500/15 text-[#0088FF] dark:text-sky-300'
-                            }`}
-                          >
-                            {isSuccess ? (
-                              <CheckCircle2 className="h-3 w-3" />
-                            ) : isFailed ? (
-                              <XCircle className="h-3 w-3" />
-                            ) : (
-                              <Bell className="h-3 w-3" />
-                            )}
-                            <span>
-                              {isSuccess
-                                ? isKm
-                                  ? 'បានបញ្ជាក់ជោគជ័យ'
-                                  : 'Confirmed'
-                                : isFailed
-                                  ? isKm
-                                    ? 'បរាជ័យ'
-                                    : 'Failed'
-                                  : isKm
-                                    ? 'សារពី Admin'
-                                    : 'Admin Message'}
-                            </span>
-                          </span>
-
-                          {amountText && (
-                            <span className="rounded-md bg-slate-900/5 px-2 py-0.5 font-mono text-[11px] font-bold tabular-nums text-slate-800 dark:bg-white/10 dark:text-white">
-                              {amountText}
-                            </span>
-                          )}
-
-                          {typeof item.credits === 'number' && item.credits > 0 && isSuccess && (
-                            <span className="rounded-md bg-amber-500/15 px-2 py-0.5 font-mono text-[11px] font-bold tabular-nums text-amber-700 dark:text-amber-300">
-                              +{item.credits.toLocaleString()} CR
-                            </span>
-                          )}
-
-                          {item.tranId && (
-                            <span className="font-mono text-[10px] text-slate-500 dark:text-zinc-400">
-                              #{item.tranId}
-                            </span>
-                          )}
-                        </div>
-
-                        <span className="font-mono text-[10px] text-slate-400 tabular-nums">
-                          {item.createdAt.replace('T', ' ').slice(0, 16)}
-                        </span>
-                      </div>
-
-                      <p className="mt-1.5 font-bold text-slate-900 dark:text-white">
-                        {item.title}
-                      </p>
-                      <p className="mt-0.5 whitespace-pre-line leading-relaxed text-slate-600 dark:text-zinc-300">
-                        {item.message}
-                      </p>
-                      {(item.userEmail || item.senderEmail || item.verifiedBy) && (
-                        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500 dark:text-zinc-400">
-                          {item.userEmail && (
-                            <span className="truncate">
-                              {isKm ? `អ៊ីមែល៖ ${item.userEmail}` : `Email: ${item.userEmail}`}
-                            </span>
-                          )}
-                          {(item.senderEmail || item.verifiedBy) && (
-                            <span className="truncate">
-                              {isKm
-                                ? `ដោយ៖ ${item.senderEmail || item.verifiedBy}`
-                                : `By: ${item.senderEmail || item.verifiedBy}`}
-                            </span>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-        )}
 
         {/* User View: Quick Buttons + Interactive Bot Chat */}
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">
@@ -787,7 +563,7 @@ export default function TelegramBotPage() {
               className="overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-sm dark:border-white/[0.1] dark:bg-[#1E1E1E]"
             >
               {/* Telegram Chat Header */}
-              <div className="flex items-center justify-between gap-3 border-b border-slate-200/80 bg-[#229ED9] px-4 py-3 text-white dark:border-white/[0.08] dark:bg-[#17212B]">
+              <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-200/80 bg-[#229ED9] px-4 py-3 text-white dark:border-white/[0.08] dark:bg-[#17212B]">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/20 text-white">
                     <Bot className="h-5 w-5" />
@@ -796,19 +572,46 @@ export default function TelegramBotPage() {
                     <div className="flex items-center gap-1.5">
                       <span className="truncate text-sm font-bold">{config.botName}</span>
                       <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-sky-200" />
+                      {session && unreadNotifCount > 0 && (
+                        <span
+                          data-testid="telegram-inbox-unread-badge"
+                          className="inline-flex min-w-[20px] items-center justify-center rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-extrabold text-white tabular-nums shadow-xs"
+                        >
+                          {unreadNotifCount > 99 ? '99+' : unreadNotifCount}
+                        </span>
+                      )}
                     </div>
                     <p className="truncate text-[11px] text-white/80">
                       @{cleanUsername} · bot
+                      {session?.user?.email ? ` · ${session.user.email}` : ''}
                     </p>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => sendToBot({ text: '/start', userEcho: '/start' })}
-                  className="rounded-lg bg-white/15 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-white/25 transition"
-                >
-                  /start
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {session && unreadNotifCount > 0 && (
+                    <button
+                      type="button"
+                      data-testid="telegram-mark-notifs-read-btn"
+                      disabled={markingRead}
+                      onClick={() => void handleMarkAllNotificationsRead()}
+                      className="inline-flex items-center gap-1 rounded-lg bg-white/15 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-white/25 disabled:opacity-60"
+                    >
+                      {markingRead ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <CheckCheck className="h-3 w-3 text-emerald-200" />
+                      )}
+                      <span>{isKm ? 'សម្គាល់ថាបានអាន' : 'Mark all read'}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => sendToBot({ text: '/start', userEcho: '/start' })}
+                    className="rounded-lg bg-white/15 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-white/25 transition"
+                  >
+                    /start
+                  </button>
+                </div>
               </div>
 
               {/* Additive Admin Filter Strip (only visible to Admin) */}
@@ -986,7 +789,6 @@ export default function TelegramBotPage() {
                         busyId={adminActionBusyId}
                         onApprove={handleAdminApproveRequest}
                         onReject={handleAdminRejectRequest}
-                        onReply={handleAdminReplyRequest}
                       />
                     ))}
                   </div>

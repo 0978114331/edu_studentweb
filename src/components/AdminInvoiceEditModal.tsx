@@ -6,11 +6,18 @@ import {
   saveLocalInvoiceOverride,
   type InvoicePurchaseOverride,
 } from '@/lib/invoiceModel';
+import { saveAdminPaymentOverrideApi } from '@/lib/walletApi';
 
 interface AdminInvoiceEditModalProps {
   purchase: Purchase;
   defaultCreditExpiryDays: number;
   lang: 'en' | 'km';
+  authHeaders?: {
+    accessToken?: string | null;
+    userEmail?: string | null;
+    userName?: string | null;
+    adminCode?: string | null;
+  };
   onClose: () => void;
   onSaved: (updated: Purchase) => void;
 }
@@ -26,6 +33,7 @@ export default function AdminInvoiceEditModal({
   purchase,
   defaultCreditExpiryDays,
   lang,
+  authHeaders,
   onClose,
   onSaved,
 }: AdminInvoiceEditModalProps) {
@@ -108,6 +116,24 @@ export default function AdminInvoiceEditModal({
 
     // Save local override so InvoiceModal reflects Admin edits instantaneously (including note)
     saveLocalInvoiceOverride(purchase.id, override);
+
+    // Sync override to backend wallet ledger for payment/invoice records stored on server
+    if (authHeaders?.accessToken) {
+      try {
+        await saveAdminPaymentOverrideApi(authHeaders, {
+          id: purchase.id,
+          amount: override.amount,
+          status,
+          payment_method: cleanMethod,
+          created_at: createdAtIso,
+          expires_at: expiresAtIso,
+          note: cleanNote,
+          invoice_number: cleanInvoiceNo,
+        });
+      } catch {
+        // Non-blocking fallback for Supabase-only records or static builds
+      }
+    }
 
     const updated: Purchase = {
       ...purchase,

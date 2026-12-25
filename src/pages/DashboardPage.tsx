@@ -60,7 +60,7 @@ import {
 import {
   changeWalletPassword,
   createTopUpPayment,
-  fetchUserTelegramNotifications,
+  fetchPaymentStatus,
   fetchWalletMe,
   fetchWalletTools,
   updateWalletSettings,
@@ -68,11 +68,8 @@ import {
   type PaymentMethod,
   type PendingPayment,
   type ServerToolItem,
-  type UserNotificationItem,
   type WalletTransaction,
 } from '@/lib/walletApi';
-import { sortUserNotificationsChronological } from '@/lib/botPaymentChat';
-import { UserPaymentChatBubble } from '@/components/BotPaymentChatMessages';
 import EverydayToolDialog, {
   type EverydayToolId,
 } from '@/components/everyday-tools/EverydayToolDialog';
@@ -434,8 +431,6 @@ export default function DashboardPage() {
   const [txPage, setTxPage] = useState(1);
   const [txTotalPages, setTxTotalPages] = useState(1);
   const [pendingPayments, setPendingPayments] = useState<PendingPayment[]>([]);
-  const [unreadBotNotifs, setUnreadBotNotifs] = useState(0);
-  const [accountBotMessages, setAccountBotMessages] = useState<UserNotificationItem[]>([]);
 
   // Tool catalogs (server authoritative costs + Supabase metadata for icons/routes)
   const [serverTools, setServerTools] = useState<ServerToolItem[]>([]);
@@ -505,9 +500,6 @@ export default function DashboardPage() {
         setTxPage(Number(data.pagination?.page ?? 1) || 1);
         setTxTotalPages(Number(data.pagination?.totalPages ?? 1) || 1);
         setPendingPayments(Array.isArray(data.pendingPayments) ? data.pendingPayments : []);
-        if (typeof data.unreadNotificationsCount === 'number') {
-          setUnreadBotNotifs(Math.max(0, data.unreadNotificationsCount));
-        }
         setAccountName(data.user?.accountName || derivedAccountName);
         setNameInput(data.user?.accountName || derivedAccountName);
         setNotificationsEnabled(Boolean(data.user?.notificationsEnabled ?? true));
@@ -535,48 +527,70 @@ export default function DashboardPage() {
     loadWallet(txPage);
   }, [session?.access_token, txPage, loadWallet]);
 
+  const checkedReturnTranIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    const returnTranId = (searchParams.get('tran_id') || searchParams.get('tranId') || '').trim();
+    if (!returnTranId || !session?.access_token) return;
+    if (checkedReturnTranIdRef.current === returnTranId) return;
+    checkedReturnTranIdRef.current = returnTranId;
+
+    let cancelled = false;
+    fetchPaymentStatus(authHeaders, returnTranId)
+      .then((res) => {
+        if (cancelled) return;
+        const resolvedStatus = typeof res.status === 'string' ? res.status : res.paymentStatus;
+        if (resolvedStatus === 'PAID') {
+          if (typeof res.balanceUsd === 'number') setBalanceUsd(res.balanceUsd);
+          if (typeof res.credits === 'number') setCredit(res.credits);
+          if (res.plan === 'pro' || res.plan === 'free') setWalletPlan(res.plan);
+          if (res.proExpiresAt !== undefined) setWalletProExpiresAt(res.proExpiresAt);
+          showToast({
+            title: formatTemplate(dict.topup.verifiedSuccess, {
+              credits: (res.creditsAdded ?? 0).toLocaleString(),
+            }),
+            variant: 'success',
+          });
+          window.dispatchEvent(new Event('edu-wallet-updated'));
+          void refreshProfile();
+          void loadWallet(1);
+        } else if (res.payment && resolvedStatus === 'PENDING') {
+          setActiveKhqrPayment(res.payment);
+        }
+      })
+      .catch(() => {
+        // Silent; user can still click Refresh Status in pending list
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [searchParams, session?.access_token, authHeaders, dict.topup.verifiedSuccess, showToast, refreshProfile, loadWallet]);
+
   useEffect(() => {
     if (!session?.access_token) return;
     const handleWalletUpdated = (evt: Event) => {
-      const detail = (evt as CustomEvent<{ credit?: number; balance?: number } | undefined>).detail;
+      const detail = (
+        evt as CustomEvent<
+          | { credit?: number; balance?: number; plan?: 'free' | 'pro'; proExpiresAt?: string | null }
+          | undefined
+        >
+      ).detail;
       if (detail && typeof detail.credit === 'number') {
         setCredit(detail.credit);
       }
       if (detail && typeof detail.balance === 'number') {
         setBalanceUsd(detail.balance);
       }
+      if (detail && (detail.plan === 'pro' || detail.plan === 'free')) {
+        setWalletPlan(detail.plan);
+      }
+      if (detail && detail.proExpiresAt !== undefined) {
+        setWalletProExpiresAt(detail.proExpiresAt);
+      }
       void loadWallet(1);
     };
     window.addEventListener('edu-wallet-updated', handleWalletUpdated);
     return () => window.removeEventListener('edu-wallet-updated', handleWalletUpdated);
   }, [session?.access_token, loadWallet]);
-
-  useEffect(() => {
-    if (!session?.access_token) {
-      setUnreadBotNotifs(0);
-      setAccountBotMessages([]);
-      return;
-    }
-    const syncNotifCount = async () => {
-      try {
-        const res = await fetchUserTelegramNotifications(authHeaders);
-        setUnreadBotNotifs(Math.max(0, res.unreadCount ?? 0));
-        setAccountBotMessages(Array.isArray(res.notifications) ? res.notifications : []);
-      } catch {
-        // Keep current count silently
-      }
-    };
-    void syncNotifCount();
-    const onNotifsUpdated = (evt: Event) => {
-      const detail = (evt as CustomEvent<{ unreadCount?: number } | undefined>).detail;
-      if (detail && typeof detail.unreadCount === 'number') {
-        setUnreadBotNotifs(Math.max(0, detail.unreadCount));
-      }
-      void syncNotifCount();
-    };
-    window.addEventListener('edu:user-notifications-updated', onNotifsUpdated);
-    return () => window.removeEventListener('edu:user-notifications-updated', onNotifsUpdated);
-  }, [session?.access_token, authHeaders]);
 
   useEffect(() => {
     let active = true;
@@ -700,11 +714,21 @@ export default function DashboardPage() {
   );
 
   const handleKhqrPaid = useCallback(
-    (result: { balance?: number; balanceUsd?: number; credit?: number; credits?: number; creditsAdded?: number }) => {
+    (result: {
+      balance?: number;
+      balanceUsd?: number;
+      credit?: number;
+      credits?: number;
+      creditsAdded?: number;
+      plan?: 'free' | 'pro';
+      proExpiresAt?: string | null;
+    }) => {
       const nextBalance = typeof result.balanceUsd === 'number' ? result.balanceUsd : result.balance;
       const nextCredit = typeof result.credits === 'number' ? result.credits : result.credit;
       if (typeof nextBalance === 'number') setBalanceUsd(nextBalance);
       if (typeof nextCredit === 'number') setCredit(nextCredit);
+      if (result.plan === 'pro' || result.plan === 'free') setWalletPlan(result.plan);
+      if (result.proExpiresAt !== undefined) setWalletProExpiresAt(result.proExpiresAt);
       setLatestPendingPayment(null);
       setPendingPayments((prev) =>
         activeKhqrPayment
@@ -1032,15 +1056,7 @@ export default function DashboardPage() {
                       <Icon
                         className={`h-4 w-4 shrink-0 transition-transform duration-150 group-hover:scale-110 ${item.iconClassName ?? 'text-[#0088FF]'}`}
                       />
-                      <span className="truncate flex-1">{item.label}</span>
-                      {item.id === 'telegram-bot' && unreadBotNotifs > 0 && (
-                        <span
-                          data-testid="dashboard-telegram-unread-badge"
-                          className="inline-flex min-w-[20px] items-center justify-center rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-extrabold text-white tabular-nums"
-                        >
-                          {unreadBotNotifs > 99 ? '99+' : unreadBotNotifs}
-                        </span>
-                      )}
+                      <span className="truncate">{item.label}</span>
                     </Link>
                   );
                 }
@@ -1188,10 +1204,10 @@ export default function DashboardPage() {
       {/* Minimal Clean Top Header: Logo + Brand, Plain Flag Toggle, Own Account */}
       <header
         data-testid="dashboard-top-header"
-        className="sticky top-0 z-40 pwa-safe-top border-b border-slate-200/80 bg-white dark:bg-[#040711] md:bg-white/85 md:dark:bg-[#040711]/80 md:backdrop-blur-xl dark:border-white/[0.08]"
+        className="sticky top-0 z-40 pwa-safe-top border-b border-slate-200/80 bg-white/80 backdrop-blur-xl dark:border-white/[0.08] dark:bg-[#040711]/75"
       >
-        <div className="flex h-14 md:h-16 w-full items-center justify-between gap-2 sm:gap-4 px-3 sm:px-6">
-          <div className="flex min-w-0 shrink-0 items-center gap-2">
+        <div className="flex h-14 w-full items-center justify-between gap-3 px-4 sm:px-6">
+          <div className="flex min-w-0 shrink-0 items-center gap-2.5">
             <button
               type="button"
               onClick={() => setMobileDrawerOpen(true)}
@@ -1200,19 +1216,19 @@ export default function DashboardPage() {
             >
               <Menu className="h-5 w-5" />
             </button>
-            <Link to="/" className="flex items-center gap-2 sm:gap-2.5 font-extrabold whitespace-nowrap shrink-0 min-w-0">
+            <Link to="/" className="flex shrink-0 items-center gap-2">
               <img
                 src="/assets/aistudio/c27be6ea-8cd8-4d42-82c5-7d46549d0957_0d84879e.png"
-                alt={lang === 'km' ? 'និមិត្តសញ្ញា EDU' : 'EDU Logo'}
-                className="w-10 h-10 md:w-11 md:h-11 shrink-0 object-contain"
+                alt={dict.brand}
+                className="h-11 w-11 sm:h-10 sm:w-10 shrink-0 object-contain"
               />
-              <span className="text-brand-600 dark:text-brand-400 tracking-tight text-base sm:text-lg">
-                EDU
+              <span className="text-sm sm:text-base font-extrabold tracking-tight text-slate-900 dark:text-white">
+                {dict.brand}
               </span>
             </Link>
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             {/* Plain Waving Flag Language Toggle (no box/panel border) */}
             <button
               type="button"
@@ -1230,7 +1246,7 @@ export default function DashboardPage() {
               type="button"
               data-testid="dashboard-header-account-btn"
               onClick={() => setActiveTab('account')}
-              className="inline-flex items-center gap-1.5 sm:gap-2 rounded-lg px-1.5 sm:px-2 py-1 text-xs font-semibold text-slate-700 transition hover:bg-slate-100/80 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0088FF]/40 dark:text-zinc-200 dark:hover:bg-white/[0.06]"
+              className="inline-flex items-center gap-2 rounded-lg px-2 py-1 text-xs font-semibold text-slate-700 transition hover:bg-slate-100/80 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0088FF]/40 dark:text-zinc-200 dark:hover:bg-white/[0.06]"
             >
               <UserAvatar
                 email={userEmail || null}
@@ -1239,14 +1255,14 @@ export default function DashboardPage() {
                 userMetadata={userMetadata}
                 size="xs"
               />
-              <span className="max-w-[92px] sm:max-w-[120px] truncate">{displayedName}</span>
+              <span className="max-w-[120px] truncate">{displayedName}</span>
             </button>
           </div>
         </div>
       </header>
 
       {/* Main Layout: Independent Left Sidebar (flush left edge) & Right Content Viewport on Desktop/iPad */}
-      <div className="flex w-full min-h-[calc(100vh-3.5rem)] min-[760px]:h-[calc(100vh-4rem)] min-[760px]:overflow-hidden">
+      <div className="flex w-full min-h-[calc(100vh-3.5rem)] min-[760px]:h-[calc(100vh-3.5rem)] min-[760px]:overflow-hidden">
         {/* Desktop Sidebar (>= 760px) — Calm Slate Surface distinct from main canvas */}
         <aside
           data-testid="dashboard-desktop-sidebar"
@@ -1262,22 +1278,16 @@ export default function DashboardPage() {
               className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm"
               onClick={() => setMobileDrawerOpen(false)}
             />
-            <aside className="fixed inset-y-0 left-0 flex w-72 max-w-[82vw] flex-col pwa-safe-top border-r border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-[#040711]">
-              <div className="flex h-14 items-center justify-between border-b border-slate-200 px-3 dark:border-white/[0.08]">
-                <Link
-                  to="/"
-                  onClick={() => setMobileDrawerOpen(false)}
-                  className="flex items-center gap-2 font-extrabold"
-                >
+            <aside className="fixed inset-y-0 left-0 flex w-72 max-w-[82vw] flex-col border-r border-slate-200 bg-slate-100 shadow-2xl dark:border-slate-800 dark:bg-[#1B2230]">
+              <div className="flex h-14 items-center justify-between border-b border-slate-200 px-4 dark:border-white/[0.08]">
+                <div className="flex items-center gap-2">
                   <img
                     src="/assets/aistudio/c27be6ea-8cd8-4d42-82c5-7d46549d0957_0d84879e.png"
-                    alt={lang === 'km' ? 'និមិត្តសញ្ញា EDU' : 'EDU Logo'}
+                    alt={dict.brand}
                     className="h-10 w-10 shrink-0 object-contain"
                   />
-                  <span className="text-brand-600 dark:text-brand-400 tracking-tight text-base">
-                    EDU
-                  </span>
-                </Link>
+                  <span className="font-extrabold text-slate-900 dark:text-white">{dict.brand}</span>
+                </div>
                 <button
                   type="button"
                   onClick={() => setMobileDrawerOpen(false)}
@@ -1287,7 +1297,7 @@ export default function DashboardPage() {
                   <X className="h-5 w-5" />
                 </button>
               </div>
-              <div className="flex-1 overflow-y-auto bg-slate-50/70 dark:bg-[#1B2230]">{renderSidebarLinks()}</div>
+              <div className="flex-1 overflow-y-auto">{renderSidebarLinks()}</div>
             </aside>
           </div>
         )}
@@ -1726,62 +1736,6 @@ export default function DashboardPage() {
                     <span>{isKm ? 'វិភាគទិន្នន័យ (Analysis)' : 'Analytics'}</span>
                   </Link>
                 </div>
-
-                {/* Additive Bot Credit & Payment Message Chat Card in User Account */}
-                <div
-                  data-testid="account-bot-payment-messages-card"
-                  className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs dark:border-white/[0.08] dark:bg-[#1E1E1E]"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 px-4 py-3 dark:border-white/[0.08]">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-[#229ED9]/15 text-[#229ED9]">
-                        <TelegramPlaneIcon className="h-4 w-4" />
-                      </span>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
-                            {isKm ? 'សារ Credit & ការទូទាត់ពី Bot' : 'Bot Credit & Payment Messages'}
-                          </h3>
-                          {unreadBotNotifs > 0 && (
-                            <span className="inline-flex min-w-[18px] items-center justify-center rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-extrabold text-white tabular-nums">
-                              {unreadBotNotifs > 99 ? '99+' : unreadBotNotifs}
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-[11px] text-slate-500 dark:text-zinc-400 truncate">
-                          {isKm
-                            ? 'សារបញ្ជាក់នៅពេល Admin អនុម័តការទូទាត់ & បញ្ចូល Credit'
-                            : 'Live credit approval and payment confirmation chat updates'}
-                        </p>
-                      </div>
-                    </div>
-                    <Link
-                      to="/telegram-bot"
-                      className="inline-flex items-center gap-1 rounded-lg bg-[#229ED9]/12 px-2.5 py-1.5 text-[11px] font-semibold text-[#229ED9] transition hover:bg-[#229ED9] hover:text-white"
-                    >
-                      <span>{isKm ? 'បើកឆាត Bot' : 'Open Bot Chat'}</span>
-                      <ArrowRight className="h-3 w-3" />
-                    </Link>
-                  </div>
-
-                  {accountBotMessages.length === 0 ? (
-                    <p className="px-4 py-5 text-center text-xs text-slate-500 dark:text-zinc-400">
-                      {isKm
-                        ? 'មិនទាន់មានសារបញ្ជាក់ Credit ឬការទូទាត់នៅឡើយទេ។'
-                        : 'No credit or payment chat messages yet.'}
-                    </p>
-                  ) : (
-                    <div className="max-h-72 overflow-y-auto bg-[#EBF3FA] p-3.5 space-y-2.5 dark:bg-[#0E1621]">
-                      {sortUserNotificationsChronological(accountBotMessages.slice(0, 12)).map((notif) => (
-                        <UserPaymentChatBubble
-                          key={notif.id}
-                          item={notif}
-                          isKm={isKm}
-                        />
-                      ))}
-                    </div>
-                  )}
-                </div>
               </div>
 
               {/* Unified 3x2 Hairline Sparkline & Capacity Grid */}
@@ -2019,24 +1973,17 @@ export default function DashboardPage() {
                       data-testid="credit-history-scroll-container"
                       className="max-h-[420px] overflow-x-auto overflow-y-auto"
                     >
-                      <table className="w-full min-w-[580px] text-left text-sm">
+                      <table className="w-full min-w-[500px] text-left text-sm">
                         <thead className="sticky top-0 z-10 border-b border-slate-200/80 bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:border-white/[0.08] dark:bg-[#171717] dark:text-zinc-400">
                           <tr>
                             <th className="px-5 py-3">{dict.account.colDate}</th>
                             <th className="px-5 py-3">{dict.account.colDescription}</th>
-                            <th className="px-5 py-3 text-right">
-                              {isKm ? 'ទឹកប្រាក់ (USD)' : 'Amount (USD)'}
-                            </th>
                             <th className="px-5 py-3 text-right">{dict.account.colCredit}</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100 dark:divide-white/[0.06]">
                           {transactions.map((tx) => {
                             const positive = tx.creditDelta >= 0;
-                            const hasUsd =
-                              typeof tx.amountUsd === 'number' &&
-                              Number.isFinite(tx.amountUsd) &&
-                              tx.amountUsd > 0;
                             return (
                               <tr key={tx.id} className="hover:bg-slate-50/70 dark:hover:bg-white/[0.02]">
                                 <td className="whitespace-nowrap px-5 py-3 font-mono text-xs text-slate-500 dark:text-zinc-400 tabular-nums">
@@ -2044,9 +1991,6 @@ export default function DashboardPage() {
                                 </td>
                                 <td className="px-5 py-3 font-medium text-slate-900 dark:text-zinc-100">
                                   {tx.description}
-                                </td>
-                                <td className="whitespace-nowrap px-5 py-3 text-right font-mono text-xs font-semibold text-slate-700 dark:text-zinc-200 tabular-nums">
-                                  {hasUsd ? formatUsd(tx.amountUsd) : '—'}
                                 </td>
                                 <td
                                   className={`whitespace-nowrap px-5 py-3 text-right font-mono font-bold tabular-nums ${

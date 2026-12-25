@@ -5,18 +5,18 @@ import { isAnthropicConfigured, runAnthropicPrompt } from '../_lib/anthropic';
 import { isGeminiConfigured, runToolPrompt, transcribeAudioWithGemini } from '../_lib/gemini';
 import { collaborateTranscriptRepair, type CollabEngine } from '../_lib/multiAiCollab';
 import { isOpenAiConfigured, runOpenAiPrompt, transcribeAudioWithOpenAi } from '../_lib/openai';
+import { verifyCallerIdentity } from '../_lib/adminSettingsStore';
+import { createRateLimiter, extractClientIp } from '../_lib/rateLimit';
+import { applyCorsHeaders, applySecurityHeaders } from '../_lib/security';
 import {
   cleanBilingualTranscript,
   detectTranscriptLanguage,
   normalizeAudioMime,
 } from '../_lib/transcriptClean';
-import { verifyCallerIdentity } from '../_lib/adminSettingsStore';
 import { assertToolEnabledForRequest, resolveToolSlugForAiRoute } from '../_lib/toolPermissions';
-import {
-  checkUserProCreditsForTool,
-  consumeProToolAtomically,
-  getServerToolBySlug,
-} from '../_lib/walletStore';
+import { resolveServerToolEntitlement } from '../_lib/walletStore';
+
+const aiTranscribeRateLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 40 });
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.statusCode = status;
@@ -48,6 +48,9 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
 
 export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
   try {
+    applySecurityHeaders(res, { isApiRoute: true });
+    applyCorsHeaders(req, res);
+
     if (req.method === 'OPTIONS') {
       res.statusCode = 204;
       res.end();
@@ -57,6 +60,18 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     if (req.method !== 'POST') {
       res.setHeader('Allow', 'POST');
       sendJson(res, 405, { error: 'Method Not Allowed', code: 'METHOD_NOT_ALLOWED' });
+      return;
+    }
+
+    const ip = extractClientIp(req.headers, req.socket?.remoteAddress);
+    const verdict = aiTranscribeRateLimiter.check(ip);
+    res.setHeader('X-RateLimit-Remaining', String(verdict.remaining));
+    if (!verdict.allowed) {
+      res.setHeader('Retry-After', String(verdict.resetAfterSec));
+      sendJson(res, 429, {
+        error: `Too many AI requests. Please wait ${verdict.resetAfterSec}s before trying again.`,
+        code: 'RATE_LIMITED',
+      });
       return;
     }
 
@@ -107,34 +122,6 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     const activeAnthropic = anthropicReady && enabledEngines.anthropic !== false;
     const allowFailover = perm.settings.autoFailover !== false;
 
-    const proDef = mode === 'meeting' ? getServerToolBySlug(targetSlug, perm.settings) : null;
-    const caller =
-      mode === 'meeting' && proDef?.is_pro && proDef.cost > 0
-        ? await verifyCallerIdentity(req.headers as Record<string, string | string[] | undefined>)
-        : null;
-    const creditCheck =
-      mode === 'meeting'
-        ? await checkUserProCreditsForTool({
-            userId: caller?.userId,
-            toolSlug: targetSlug,
-            accountName: caller?.accountName,
-            email: caller?.email,
-            settings: perm.settings,
-          })
-        : { ok: true as const, requiresCredits: false };
-    if (!creditCheck.ok) {
-      sendJson(res, creditCheck.status, {
-        error: creditCheck.error,
-        code: creditCheck.code,
-        required: creditCheck.required,
-        credit: creditCheck.credit,
-        balance: creditCheck.balance,
-        toolName: creditCheck.toolName,
-        toolSlug: creditCheck.toolSlug,
-      });
-      return;
-    }
-
     if (!activeGemini && !activeOpenAi) {
       const anyConfigured = geminiReady || openAiReady;
       sendJson(res, 503, {
@@ -143,6 +130,19 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           : 'AI voice transcription requires GEMINI_API_KEY or OPENAI_API_KEY in server secrets.',
         code: anyConfigured ? 'NO_AI_ENGINE_ENABLED' : 'GEMINI_API_KEY_MISSING',
       });
+      return;
+    }
+
+    const caller = await verifyCallerIdentity(req.headers);
+    const entitlement = await resolveServerToolEntitlement({
+      slug: targetSlug,
+      userId: caller.userId,
+      role: caller.role,
+      profile: caller.profile,
+      bearerToken: caller.bearerToken,
+    });
+    if (!entitlement.entitled) {
+      sendJson(res, entitlement.status, { error: entitlement.error, code: entitlement.code });
       return;
     }
 
@@ -367,50 +367,11 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       }
     }
 
-    let walletPayload:
-      | {
-          charged: number;
-          credit: number;
-          balance: number;
-          creditPerUsd: number;
-          toolSlug: string;
-        }
-      | undefined;
-    if (creditCheck.requiresCredits && caller?.userId && targetSlug && finalText.trim()) {
-      const consumed = await consumeProToolAtomically({
-        userId: caller.userId,
-        toolSlug: targetSlug,
-        accountName: caller.accountName,
-        email: caller.email,
-        settings: perm.settings,
-      });
-      if (!consumed.ok) {
-        sendJson(res, consumed.status, {
-          error: consumed.error,
-          code: consumed.code,
-          required: consumed.required,
-          credit: consumed.credit,
-          balance: consumed.balance,
-          toolName: consumed.toolName,
-          toolSlug: targetSlug,
-        });
-        return;
-      }
-      walletPayload = {
-        charged: consumed.charged,
-        credit: consumed.credit,
-        balance: consumed.balance,
-        creditPerUsd: consumed.creditPerUsd,
-        toolSlug: consumed.tool.slug,
-      };
-    }
-
     sendJson(res, 200, {
       text: finalText,
       detectedLang: detectTranscriptLanguage(finalText),
       engine: primaryEngine,
       enginesUsed,
-      ...(walletPayload ? { wallet: walletPayload } : {}),
     });
   } catch (err) {
     const mapped = mapGeminiError(err);

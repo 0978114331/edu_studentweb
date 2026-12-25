@@ -516,6 +516,9 @@ export interface SalesMonthPoint {
 export interface SalesAndYearOverview {
   year: number;
   availableYears: number[];
+  todayKey: string;
+  todayRevenue: number;
+  todayPurchasesCount: number;
   monthKey: string;
   monthRevenue: number;
   monthPurchasesCount: number;
@@ -538,6 +541,7 @@ export function computeSalesAndYearOverview(params: {
 }): SalesAndYearOverview {
   const ref = params.referenceDate ?? new Date();
   const targetYear = params.year ?? ref.getFullYear();
+  const todayKey = toLocalDateKey(ref);
   const activeMonthKey =
     params.activeMonthKey && /^\d{4}-\d{2}$/.test(params.activeMonthKey)
       ? params.activeMonthKey
@@ -547,6 +551,8 @@ export function computeSalesAndYearOverview(params: {
   const revByMonth = new Map<string, { revenue: number; count: number }>();
   const usageByMonth = new Map<string, { count: number; users: Set<string> }>();
 
+  let todayRevenue = 0;
+  let todayPurchasesCount = 0;
   let allTimeRevenue = 0;
   let allTimePurchasesCount = 0;
   let yearRevenue = 0;
@@ -559,9 +565,14 @@ export function computeSalesAndYearOverview(params: {
     if (Number.isNaN(d.getTime())) continue;
     const y = d.getFullYear();
     const mk = getMonthKey(d);
+    const dk = toLocalDateKey(d);
     yearsSet.add(y);
     allTimeRevenue += amt;
     allTimePurchasesCount++;
+    if (dk === todayKey) {
+      todayRevenue += amt;
+      todayPurchasesCount++;
+    }
     if (y === targetYear) {
       yearRevenue += amt;
       yearPurchasesCount++;
@@ -622,6 +633,9 @@ export function computeSalesAndYearOverview(params: {
   return {
     year: targetYear,
     availableYears: Array.from(yearsSet).sort((a, b) => b - a),
+    todayKey,
+    todayRevenue: Number(todayRevenue.toFixed(2)),
+    todayPurchasesCount,
     monthKey: activeMonthKey,
     monthRevenue: Number(activeRev.revenue.toFixed(2)),
     monthPurchasesCount: activeRev.count,

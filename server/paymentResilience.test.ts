@@ -1,27 +1,29 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import {
+  adminManageUserProAndCredits,
   approveManualVerificationCase,
-  confirmPendingPaymentByAdmin,
+  attachTelegramMessageMetaToCase,
+  confirmAdminPaymentByTranId,
   createPendingPayment,
   creditOnce,
-  deleteAdminPayments,
   getAdminPaymentsAndAlerts,
   getManualCaseReceiptImage,
-  getUserNotificationsForCaller,
   getWalletSummary,
+  listAdminUserWallets,
   listManualVerificationCases,
-  markUserNotificationsRead,
+  listUserNotificationsForOwner,
   processVerifiedPaymentWebhook,
   reconcilePendingBakongPayments,
+  rejectAdminPaymentByTranId,
   rejectManualVerificationCase,
-  rejectPendingPaymentByAdmin,
   resetWalletStoreForTests,
-  sendAdminUserNotification,
   submitManualVerificationForOwner,
+  updateAdminPaymentOverride,
   validateManualReceiptInput,
   verifyPaymentActiveForOwner,
 } from './walletStore.ts';
+import { subscribePaymentEvents, type PaymentRealtimeEvent } from './paymentEvents.ts';
 
 describe('payment resilience & fallback flow', () => {
   beforeEach(() => {
@@ -545,109 +547,217 @@ describe('payment resilience & fallback flow', () => {
     assert.ok((audit.adminActionLogs ?? []).length >= 2);
   });
 
-  it('confirms and rejects pending payments directly as Admin with USD validation, calm alerts, and email-matched user notifications', async () => {
-    const pConfirm = await createPendingPayment({
-      userId: 'res-admin-confirm-u',
-      amountUsd: 5,
+  it('attaches Telegram metadata and emits SSE payment events with updated wallet balances', async () => {
+    const adminEvents: PaymentRealtimeEvent[] = [];
+    const userEvents: PaymentRealtimeEvent[] = [];
+    const unsubAdmin = subscribePaymentEvents({
+      userId: 'admin-sse',
+      isAdmin: true,
+      send: (ev) => adminEvents.push(ev),
+    });
+    const unsubUser = subscribePaymentEvents({
+      userId: 'res-sse-user',
+      isAdmin: false,
+      send: (ev) => userEvents.push(ev),
+    });
+
+    try {
+      const p1 = await createPendingPayment({
+        userId: 'res-sse-user',
+        amountUsd: 5,
+        method: 'KHQR',
+        accountName: 'SSE User',
+        email: 'sse@example.com',
+      });
+      const p2 = await createPendingPayment({
+        userId: 'res-sse-user',
+        amountUsd: 5,
+        method: 'KHQR',
+        accountName: 'SSE User',
+        email: 'sse@example.com',
+      });
+      assert.equal(p1.ok && p2.ok, true);
+      if (!p1.ok || !p2.ok) return;
+
+      const sub1 = await submitManualVerificationForOwner({
+        userId: 'res-sse-user',
+        tranId: p1.payment.tranId || p1.payment.uniquePaymentId,
+        referenceCode: 'REF-SSE-1',
+        providerChecker: async () => ({ verified: false, status: 'PENDING' }),
+      });
+      const sub2 = await submitManualVerificationForOwner({
+        userId: 'res-sse-user',
+        tranId: p2.payment.tranId || p2.payment.uniquePaymentId,
+        referenceCode: 'REF-SSE-2',
+        providerChecker: async () => ({ verified: false, status: 'PENDING' }),
+      });
+      assert.ok(sub1.case_id && sub2.case_id);
+
+      const attached1 = await attachTelegramMessageMetaToCase(sub1.case_id!, {
+        chatId: '-100999',
+        messageId: 42,
+        hasPhoto: true,
+        caption: 'Receipt caption 1',
+      });
+      const attachedMissing = await attachTelegramMessageMetaToCase('NONEXISTENT', {
+        chatId: '-100999',
+        messageId: 99,
+        hasPhoto: false,
+      });
+      assert.equal(attached1, true);
+      assert.equal(attachedMissing, false);
+
+      const appRes = await approveManualVerificationCase({
+        caseId: sub1.case_id!,
+        actor: 'admin@example.com',
+        channel: 'admin_dashboard',
+      });
+      assert.equal(appRes.ok, true);
+      if (appRes.ok) {
+        assert.equal(appRes.caseId, sub1.case_id);
+        assert.equal(appRes.telegramMeta?.chatId, '-100999');
+        assert.equal(appRes.telegramMeta?.messageId, 42);
+        assert.equal(appRes.telegramMeta?.hasPhoto, true);
+      }
+
+      const rejRes = await rejectManualVerificationCase({
+        caseId: sub2.case_id!,
+        actor: 'admin@example.com',
+        channel: 'admin_dashboard',
+        reason: 'Blurry screenshot',
+      });
+      assert.equal(rejRes.ok, true);
+      if (rejRes.ok) {
+        assert.equal(rejRes.caseId, sub2.case_id);
+      }
+
+      const summary = getWalletSummary({ userId: 'res-sse-user' });
+      const latestApproved = summary.recentPaymentUpdates?.find(
+        (u) => u.tranId === (p1.payment.tranId || p1.payment.uniquePaymentId)
+      );
+      assert.equal(latestApproved?.newCredit, p1.payment.credits);
+      assert.equal(typeof latestApproved?.newBalance, 'number');
+      assert.ok(latestApproved?.updatedAt);
+
+      assert.equal(adminEvents.filter((e) => e.type === 'manual_case_created').length, 2);
+      assert.equal(adminEvents.filter((e) => e.type === 'manual_case_resolved').length, 2);
+      assert.equal(userEvents.filter((e) => e.type === 'payment_approved').length, 1);
+      assert.equal(userEvents.filter((e) => e.type === 'payment_rejected').length, 1);
+    } finally {
+      unsubAdmin();
+      unsubUser();
+    }
+  });
+
+  it('supports admin confirm/reject by tranId idempotently, invoice overrides, purchase totals, and automated Bot alerts', async () => {
+    const p1 = await createPendingPayment({
+      userId: 'admin-flow-user',
+      amountUsd: 9,
       method: 'KHQR',
-      accountName: 'Bora',
-      email: 'Bora@Example.COM',
+      billingCycle: '1m',
+      accountName: 'Dara',
+      email: 'dara@example.com',
     });
-    const pReject = await createPendingPayment({
-      userId: 'res-admin-reject-u',
-      amountUsd: 10,
-      method: 'ABA Pay',
-      accountName: 'Nary',
-      email: 'nary@example.com',
-    });
-    assert.equal(pConfirm.ok && pReject.ok, true);
-    if (!pConfirm.ok || !pReject.ok) return;
+    assert.equal(p1.ok, true);
+    if (!p1.ok) return;
+    const tran1 = p1.payment.tran_id || p1.payment.uniquePaymentId;
 
-    const confirmTranId = pConfirm.payment.tranId || pConfirm.payment.uniquePaymentId;
-    const rejectTranId = pReject.payment.tranId || pReject.payment.uniquePaymentId;
+    // Confirm payment by tranId
+    const confirm1 = await confirmAdminPaymentByTranId({
+      tranId: tran1,
+      actor: 'admin@example.com',
+      channel: 'admin_dashboard',
+    });
+    assert.equal(confirm1.ok, true);
+    if (!confirm1.ok) return;
+    assert.equal(confirm1.alreadyProcessed, false);
+    assert.equal(confirm1.plan, 'pro');
+    assert.ok(confirm1.proExpiresAt);
 
-    // USD mismatch must fail cleanly without crediting
-    const mismatch = await confirmPendingPaymentByAdmin({
-      tranId: confirmTranId,
-      actor: 'admin@edukh.app',
-      expectedAmountUsd: 2,
+    // Replay confirm must be idempotent and add 0 credits
+    const confirmReplay = await confirmAdminPaymentByTranId({
+      tranId: tran1,
+      actor: 'admin@example.com',
+      channel: 'admin_dashboard',
     });
-    assert.equal(mismatch.ok, false);
-    assert.equal(mismatch.status, 400);
-    assert.equal(getWalletSummary({ userId: 'res-admin-confirm-u' }).credit, 0);
-
-    // Valid USD confirm credits account, calms alerts, and sends Telegram Bot inbox message
-    const confirmed = await confirmPendingPaymentByAdmin({
-      tranId: confirmTranId,
-      actor: 'admin@edukh.app',
-      expectedAmountUsd: 5,
-      adminMessage: 'បានបញ្ជាក់ការទូទាត់ $5.00 រួចរាល់!',
-      sendMessageToUser: true,
-    });
-    assert.equal(confirmed.ok, true);
-    if (!confirmed.ok) return;
-    assert.equal(confirmed.creditsAdded, pConfirm.payment.credits);
-    assert.equal(confirmed.notification?.status, 'success');
-    assert.equal(getWalletSummary({ userId: 'res-admin-confirm-u' }).credit, pConfirm.payment.credits);
-
-    // Duplicate webhook replay without explicit logDuplicateAlert stays calm (does not add unread flood)
-    const auditBeforeReplay = getAdminPaymentsAndAlerts();
-    const unreadBeforeReplay = auditBeforeReplay.summary.unreadAlertsCount;
-    await processVerifiedPaymentWebhook({
-      uniquePaymentId: confirmTranId,
-      status: 'paid',
-      paidAmountUsd: 5,
-      paidCurrency: 'USD',
-      eventId: 'evt_quiet_dup_1',
-      verifiedBy: 'WEBHOOK',
-      trustedSignature: true,
-    });
-    assert.equal(getAdminPaymentsAndAlerts().summary.unreadAlertsCount, unreadBeforeReplay);
-
-    // Email-based lookup (different userId in mock/oauth preview, same lowercase email) matches notification
-    const inboxByEmail = getUserNotificationsForCaller({
-      userId: 'different-session-id',
-      email: 'bora@example.com',
-    });
-    assert.equal(inboxByEmail.unreadCount, 1);
-    assert.equal(inboxByEmail.notifications[0]?.amountUsd, 5);
-    assert.equal(inboxByEmail.notifications[0]?.message, 'បានបញ្ជាក់ការទូទាត់ $5.00 រួចរាល់!');
-
-    const readRes = await markUserNotificationsRead({
-      userId: 'different-session-id',
-      email: 'bora@example.com',
-    });
-    assert.equal(readRes.unreadCount, 0);
-
-    // Reject pending payment + direct Admin message
-    const rejected = await rejectPendingPaymentByAdmin({
-      tranId: rejectTranId,
-      actor: 'admin@edukh.app',
-      reason: 'មិនឃើញទឹកប្រាក់ចូលធនាគារ',
-      sendMessageToUser: true,
-    });
-    assert.equal(rejected.ok, true);
-    const directMsg = await sendAdminUserNotification({
-      userEmail: 'NARY@example.com',
-      tranId: rejectTranId,
-      status: 'info',
-      amountUsd: 10,
-      message: 'សូមផ្ញើវិក្កយបត្រម្តងទៀត',
-      actor: 'admin@edukh.app',
-    });
-    assert.equal(directMsg.ok, true);
-    if (directMsg.ok) {
-      assert.equal(directMsg.notification.status, 'info');
+    assert.equal(confirmReplay.ok, true);
+    if (confirmReplay.ok) {
+      assert.equal(confirmReplay.alreadyProcessed, true);
+      assert.equal(confirmReplay.creditsAdded, 0);
     }
 
-    const naryInbox = getUserNotificationsForCaller({
-      userId: 'res-admin-reject-u',
-      email: 'nary@example.com',
+    // Pending second payment rejected by tranId with reason validation
+    const p2 = await createPendingPayment({
+      userId: 'admin-flow-user',
+      amountUsd: 5,
+      method: 'ABA Pay',
+      accountName: 'Dara',
+      email: 'dara@example.com',
     });
-    assert.equal(naryInbox.unreadCount, 2);
+    assert.equal(p2.ok, true);
+    if (!p2.ok) return;
+    const tran2 = p2.payment.tran_id || p2.payment.uniquePaymentId;
 
-    // Delete single record cleanly
-    const delRes = await deleteAdminPayments([rejectTranId]);
-    assert.equal(delRes.deletedCount, 1);
+    const missingReason = await rejectAdminPaymentByTranId({
+      tranId: tran2,
+      actor: 'admin@example.com',
+      reason: '   ',
+    });
+    assert.equal(missingReason.ok, false);
+
+    const rejected = await rejectAdminPaymentByTranId({
+      tranId: tran2,
+      actor: 'admin@example.com',
+      reason: 'Invalid receipt',
+    });
+    assert.equal(rejected.ok, true);
+
+    // Override payment invoice metadata
+    const overrideRes = await updateAdminPaymentOverride({
+      id: tran1,
+      amount: 12.5,
+      invoice_number: 'INV-CUSTOM-001',
+      note: 'VIP adjusted invoice',
+    });
+    assert.equal(overrideRes.ok, true);
+    if (overrideRes.ok) {
+      assert.equal(overrideRes.updatedLocal, true);
+    }
+
+    // Aggregated user purchase totals reflect updated $12.50 paid order only (not rejected p2)
+    const walletsRes = await listAdminUserWallets();
+    const daraWallet = walletsRes.users.find((u) => u.userId === 'admin-flow-user');
+    assert.ok(daraWallet);
+    assert.equal(daraWallet.totalPurchasedUsd, 12.5);
+    assert.equal(daraWallet.purchasesCount, 1);
+
+    // Admin drops credits to <= 10 CR and sets Pro expiry within 2 days -> triggers automatic Bot alerts
+    const soonIso = new Date(Date.now() + 2 * 86_400_000).toISOString();
+    const manageRes = await adminManageUserProAndCredits({
+      adminId: 'admin@example.com',
+      userId: 'admin-flow-user',
+      email: 'dara@example.com',
+      creditMode: 'set',
+      creditAmount: 5,
+      plan: 'pro',
+      proDuration: 'custom',
+      proExpiresAt: soonIso,
+      note: 'Testing auto alerts',
+    });
+    assert.equal(manageRes.ok, true);
+
+    // Calling getWalletSummary also evaluates auto low-credit & expiring-pro alerts
+    getWalletSummary({ userId: 'admin-flow-user' });
+    const inbox = listUserNotificationsForOwner({
+      userId: 'admin-flow-user',
+      userEmail: 'dara@example.com',
+    });
+    assert.ok(inbox.notifications.length >= 3);
+    assert.ok(inbox.notifications.some((n) => n.tranId === 'auto:low-credit' && n.status === 'info'));
+    assert.ok(
+      inbox.notifications.some(
+        (n) => typeof n.tranId === 'string' && n.tranId.startsWith('auto:expiring-pro:') && n.status === 'info'
+      )
+    );
   });
 });

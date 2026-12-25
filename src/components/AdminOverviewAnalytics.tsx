@@ -375,8 +375,8 @@ export default function AdminOverviewAnalytics({
                 {salesOverview.monthGrowthPercent !== null
                   ? `${salesOverview.monthGrowthPercent >= 0 ? '+' : ''}${salesOverview.monthGrowthPercent}% MoM`
                   : isKm
-                    ? `ឆ្នាំ ${salesOverview.year}: $${salesOverview.yearRevenue.toFixed(0)}`
-                    : `${salesOverview.year}: $${salesOverview.yearRevenue.toFixed(0)}`}
+                    ? `ថ្ងៃនេះ៖ $${salesOverview.todayRevenue.toFixed(2)}`
+                    : `Today: $${salesOverview.todayRevenue.toFixed(2)}`}
               </div>
             </div>
           </div>
@@ -1117,6 +1117,20 @@ export default function AdminOverviewAnalytics({
               </div>
 
               <div className="grid grid-cols-2 xl:grid-cols-1 gap-2.5 pt-2.5 border-t border-slate-200/80 dark:border-slate-800">
+                <div>
+                  <div className="text-[11px] text-slate-400">
+                    {isKm ? `ការលក់ថ្ងៃនេះ (${salesOverview.todayKey})` : `Today's Sales (${salesOverview.todayKey})`}
+                  </div>
+                  <div
+                    data-testid="overview-today-revenue"
+                    className="text-sm font-extrabold tabular-nums text-sky-600 dark:text-sky-400"
+                  >
+                    ${salesOverview.todayRevenue.toFixed(2)}{' '}
+                    <span className="text-[11px] font-semibold text-slate-400">
+                      ({salesOverview.todayPurchasesCount})
+                    </span>
+                  </div>
+                </div>
                 <div>
                   <div className="text-[11px] text-slate-400">
                     {isKm ? `ខែ ${salesOverview.monthKey}` : `Month (${salesOverview.monthKey})`}

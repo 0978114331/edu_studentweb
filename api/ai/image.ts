@@ -12,12 +12,12 @@ import {
   isOpenAiConfigured,
   virtualTryOnOpenAi,
 } from '../_lib/openai';
+import { createRateLimiter, extractClientIp } from '../_lib/rateLimit';
+import { applyCorsHeaders, applySecurityHeaders } from '../_lib/security';
 import { assertToolEnabledForRequest, resolveToolSlugForAiRoute } from '../_lib/toolPermissions';
-import {
-  checkUserProCreditsForTool,
-  consumeProToolAtomically,
-  getServerToolBySlug,
-} from '../_lib/walletStore';
+import { resolveServerToolEntitlement } from '../_lib/walletStore';
+
+const aiImageRateLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 40 });
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.statusCode = status;
@@ -53,6 +53,9 @@ type ImageProvider = 'openai' | 'gemini';
 
 export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
   try {
+    applySecurityHeaders(res, { isApiRoute: true });
+    applyCorsHeaders(req, res);
+
     if (req.method === 'OPTIONS') {
       res.statusCode = 204;
       res.end();
@@ -62,6 +65,18 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     if (req.method !== 'POST') {
       res.setHeader('Allow', 'POST');
       sendJson(res, 405, { error: 'Method Not Allowed', code: 'METHOD_NOT_ALLOWED' });
+      return;
+    }
+
+    const ip = extractClientIp(req.headers, req.socket?.remoteAddress);
+    const verdict = aiImageRateLimiter.check(ip);
+    res.setHeader('X-RateLimit-Remaining', String(verdict.remaining));
+    if (!verdict.allowed) {
+      res.setHeader('Retry-After', String(verdict.resetAfterSec));
+      sendJson(res, 429, {
+        error: `Too many AI requests. Please wait ${verdict.resetAfterSec}s before trying again.`,
+        code: 'RATE_LIMITED',
+      });
       return;
     }
 
@@ -91,98 +106,12 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       configured: { gemini: geminiReady, openai: openAiReady },
     });
 
-    let clientDisconnected = false;
-    res.on('close', () => {
-      if (!res.writableEnded) {
-        clientDisconnected = true;
-      }
-    });
-
-    const proDef = getServerToolBySlug(targetSlug, perm.settings);
-    const verifyProCredits = async () => {
-      const caller =
-        proDef?.is_pro && proDef.cost > 0
-          ? await verifyCallerIdentity(req.headers as Record<string, string | string[] | undefined>)
-          : null;
-      const creditCheck = await checkUserProCreditsForTool({
-        userId: caller?.userId,
-        toolSlug: targetSlug,
-        accountName: caller?.accountName,
-        email: caller?.email,
-        settings: perm.settings,
-      });
-      return { caller, creditCheck };
-    };
-
-    const settleProImageCredits = async (
-      caller: Awaited<ReturnType<typeof verifyCallerIdentity>> | null,
-      requiresCredits: boolean,
-      imageDataUrl?: string | null
-    ) => {
-      if (!imageDataUrl || !imageDataUrl.trim()) {
-        throw new Error('Image generation returned empty image data.');
-      }
-      if (!requiresCredits || !caller?.userId || !targetSlug) {
-        return { ok: true as const, wallet: undefined };
-      }
-      if (clientDisconnected || req.aborted || req.destroyed) {
-        return { ok: false as const, aborted: true as const };
-      }
-      const consumed = await consumeProToolAtomically({
-        userId: caller.userId,
-        toolSlug: targetSlug,
-        accountName: caller.accountName,
-        email: caller.email,
-        settings: perm.settings,
-      });
-      if (!consumed.ok) {
-        return {
-          ok: false as const,
-          aborted: false as const,
-          status: consumed.status,
-          payload: {
-            error: consumed.error,
-            code: consumed.code,
-            required: consumed.required,
-            credit: consumed.credit,
-            balance: consumed.balance,
-            toolName: consumed.toolName,
-            toolSlug: targetSlug,
-          },
-        };
-      }
-      return {
-        ok: true as const,
-        wallet: {
-          charged: consumed.charged,
-          credit: consumed.credit,
-          balance: consumed.balance,
-          creditPerUsd: consumed.creditPerUsd,
-          toolSlug: consumed.tool.slug,
-        },
-      };
-    };
-
     if (mode === 'tryon' || mode === 'retouch') {
       const personDataUrl = typeof body.personDataUrl === 'string' ? body.personDataUrl.trim() : '';
       if (!personDataUrl.startsWith('data:image/')) {
         sendJson(res, 400, {
           error: 'Please upload a valid portrait photo for studio enhancement.',
           code: 'BAD_IMAGE',
-        });
-        return;
-      }
-
-      const { caller, creditCheck } = await verifyProCredits();
-      if (!creditCheck.ok) {
-        sendJson(res, creditCheck.status, {
-          error: creditCheck.error,
-          code: creditCheck.code,
-          required: creditCheck.required,
-          credit: creditCheck.credit,
-          balance: creditCheck.balance,
-          toolName: creditCheck.toolName,
-          toolSlug: creditCheck.toolSlug,
         });
         return;
       }
@@ -229,7 +158,6 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
       // Tier 1 & Tier 2: Automatic silent failover OpenAI -> Gemini
       for (const provider of providers) {
-        if (clientDisconnected || req.aborted) break;
         enginesTried.push(provider);
         try {
           const result =
@@ -260,25 +188,11 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
                   mode,
                 });
 
-          const settled = await settleProImageCredits(
-            caller,
-            creditCheck.requiresCredits,
-            result.imageDataUrl
-          );
-          if (!settled.ok) {
-            if (!settled.aborted) {
-              sendJson(res, settled.status, settled.payload);
-            } else if (!res.writableEnded) {
-              res.end();
-            }
-            return;
-          }
           sendJson(res, 200, {
             ...result,
             engine: provider,
             enginesTried,
             fallbackFrom: enginesTried.length > 1 ? enginesTried[0] : undefined,
-            ...(settled.wallet ? { wallet: settled.wallet } : {}),
           });
           return;
         } catch {
@@ -286,33 +200,14 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         }
       }
 
-      if (clientDisconnected || req.aborted) {
-        if (!res.writableEnded) res.end();
-        return;
-      }
-
       // Tier 3: Resilient Cloud Studio fallback keeps pre-cutout & studio lighting seamless
       enginesTried.push('cloud');
-      const settledCloud = await settleProImageCredits(
-        caller,
-        creditCheck.requiresCredits,
-        personDataUrl
-      );
-      if (!settledCloud.ok) {
-        if (!settledCloud.aborted) {
-          sendJson(res, settledCloud.status, settledCloud.payload);
-        } else if (!res.writableEnded) {
-          res.end();
-        }
-        return;
-      }
       sendJson(res, 200, {
         imageDataUrl: personDataUrl,
         model: 'edu-cloud-studio',
         engine: 'cloud',
         enginesTried,
         fallbackFrom: enginesTried[0] !== 'cloud' ? enginesTried[0] : undefined,
-        ...(settledCloud.wallet ? { wallet: settledCloud.wallet } : {}),
       });
       return;
     }
@@ -337,17 +232,16 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       return;
     }
 
-    const { caller, creditCheck } = await verifyProCredits();
-    if (!creditCheck.ok) {
-      sendJson(res, creditCheck.status, {
-        error: creditCheck.error,
-        code: creditCheck.code,
-        required: creditCheck.required,
-        credit: creditCheck.credit,
-        balance: creditCheck.balance,
-        toolName: creditCheck.toolName,
-        toolSlug: creditCheck.toolSlug,
-      });
+    const caller = await verifyCallerIdentity(req.headers);
+    const entitlement = await resolveServerToolEntitlement({
+      slug: targetSlug,
+      userId: caller.userId,
+      role: caller.role,
+      profile: caller.profile,
+      bearerToken: caller.bearerToken,
+    });
+    if (!entitlement.entitled) {
+      sendJson(res, entitlement.status, { error: entitlement.error, code: entitlement.code });
       return;
     }
 
@@ -365,7 +259,6 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     const enginesTried: ImageProvider[] = [];
 
     for (const provider of providers) {
-      if (clientDisconnected || req.aborted) break;
       enginesTried.push(provider);
       try {
         const result =
@@ -373,25 +266,11 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
             ? await generateGeminiImage({ prompt: prompt.slice(0, 4000), size, styleHint })
             : await generateOpenAiImage({ prompt: prompt.slice(0, 4000), size, styleHint });
 
-        const settled = await settleProImageCredits(
-          caller,
-          creditCheck.requiresCredits,
-          result.imageDataUrl
-        );
-        if (!settled.ok) {
-          if (!settled.aborted) {
-            sendJson(res, settled.status, settled.payload);
-          } else if (!res.writableEnded) {
-            res.end();
-          }
-          return;
-        }
         sendJson(res, 200, {
           ...result,
           engine: provider,
           enginesTried,
           fallbackFrom: enginesTried.length > 1 ? enginesTried[0] : undefined,
-          ...(settled.wallet ? { wallet: settled.wallet } : {}),
         });
         return;
       } catch (err) {
@@ -405,11 +284,6 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         }
         lastErr = err;
       }
-    }
-
-    if (clientDisconnected || req.aborted) {
-      if (!res.writableEnded) res.end();
-      return;
     }
 
     throw (

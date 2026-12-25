@@ -280,7 +280,7 @@ export async function verifyCallerIdentity(
 
 export async function isCallerAuthorizedAdmin(
   headers: Record<string, string | string[] | undefined>
-): Promise<{ ok: true; caller: VerifiedCaller } | { ok: false; status: number; error: string }> {
+): Promise<{ ok: true; caller: VerifiedCaller; email: string | null } | { ok: false; status: number; error: string }> {
   const caller = await verifyCallerIdentity(headers);
   if (!caller.authenticated) {
     return { ok: false, status: 401, error: 'Authentication required for admin settings.' };
@@ -288,7 +288,7 @@ export async function isCallerAuthorizedAdmin(
   if (caller.role !== 'admin') {
     return { ok: false, status: 403, error: 'Administrator access is required.' };
   }
-  return { ok: true, caller };
+  return { ok: true, caller, email: caller.email ?? null };
 }
 
 export async function getPublicSettingsForCaller(

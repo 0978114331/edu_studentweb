@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { verifyCallerIdentity } from '../../_lib/adminSettingsStore';
 import { createRateLimiter, extractClientIp } from '../../_lib/rateLimit';
+import { applyCorsHeaders, applySecurityHeaders, sanitizeClientError } from '../../_lib/security';
 import { getPaymentStatusForOwner } from '../../_lib/walletStore';
 
 const statusRateLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 60 });
@@ -62,6 +63,9 @@ export default async function handler(
   req: VercelIncomingMessage,
   res: ServerResponse
 ): Promise<void> {
+  applySecurityHeaders(res, { isApiRoute: true, noStore: true });
+  applyCorsHeaders(req, res);
+
   if (req.method === 'OPTIONS') {
     res.statusCode = 204;
     res.end();
@@ -170,7 +174,7 @@ export default async function handler(
     sendJson(res, 500, {
       ok: false,
       code: 'PAYMENT_STATUS_ERROR',
-      error: err instanceof Error ? err.message : 'Unable to check payment status.',
+      error: sanitizeClientError(err, 'Unable to check payment status.'),
     });
   }
 }

@@ -326,6 +326,239 @@ export function evaluatePaidAmountAndCurrency(params: {
   return { ok: false, reason: 'currency_mismatch', mismatchKind: 'currency_mismatch' };
 }
 
+export interface AmountCurrencyClassification {
+  kind: 'exact_match' | 'underpayment' | 'overpayment' | 'currency_mismatch';
+  expectedAmountUsd: number;
+  paidAmountUsd: number | null;
+  remainingAmountUsd: number;
+  excessAmountUsd: number;
+  expectedCurrency: 'USD' | 'KHR';
+  actualCurrency: string;
+}
+
+function roundUsd(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+export function classifyPaidAmountAndCurrency(params: {
+  expectedAmount: number;
+  expectedCurrency: string;
+  paidAmount: number | undefined;
+  paidCurrency: string | undefined;
+}): AmountCurrencyClassification {
+  const expectedCurrNorm = normalizeBakongCurrency(params.expectedCurrency || 'USD');
+  const expectedCurr: 'USD' | 'KHR' = expectedCurrNorm === 'KHR' ? 'KHR' : 'USD';
+  const rawActualCurr = String(params.paidCurrency || expectedCurr).trim();
+  const actualCurrNorm = normalizeBakongCurrency(rawActualCurr);
+  const expectedUsd =
+    expectedCurr === 'KHR' ? roundUsd(params.expectedAmount / 4000) : roundUsd(params.expectedAmount);
+
+  if (!actualCurrNorm) {
+    return {
+      kind: 'currency_mismatch',
+      expectedAmountUsd: expectedUsd,
+      paidAmountUsd: null,
+      remainingAmountUsd: expectedUsd,
+      excessAmountUsd: 0,
+      expectedCurrency: expectedCurr,
+      actualCurrency: rawActualCurr || expectedCurr,
+    };
+  }
+
+  const paid = params.paidAmount;
+  if (paid === undefined) {
+    return {
+      kind: actualCurrNorm === expectedCurr ? 'exact_match' : 'currency_mismatch',
+      expectedAmountUsd: expectedUsd,
+      paidAmountUsd: actualCurrNorm === expectedCurr ? expectedUsd : null,
+      remainingAmountUsd: actualCurrNorm === expectedCurr ? 0 : expectedUsd,
+      excessAmountUsd: 0,
+      expectedCurrency: expectedCurr,
+      actualCurrency: actualCurrNorm,
+    };
+  }
+
+  if (!Number.isFinite(paid) || paid < 0) {
+    return {
+      kind: 'underpayment',
+      expectedAmountUsd: expectedUsd,
+      paidAmountUsd: 0,
+      remainingAmountUsd: expectedUsd,
+      excessAmountUsd: 0,
+      expectedCurrency: expectedCurr,
+      actualCurrency: actualCurrNorm,
+    };
+  }
+
+  const paidUsd = actualCurrNorm === 'KHR' ? roundUsd(paid / 4000) : roundUsd(paid);
+
+  if (actualCurrNorm === expectedCurr) {
+    if (expectedCurr === 'USD') {
+      const diffCents = Math.round(paid * 100) - Math.round(params.expectedAmount * 100);
+      if (Math.abs(diffCents) <= 0) {
+        return {
+          kind: 'exact_match',
+          expectedAmountUsd: expectedUsd,
+          paidAmountUsd: paidUsd,
+          remainingAmountUsd: 0,
+          excessAmountUsd: 0,
+          expectedCurrency: expectedCurr,
+          actualCurrency: actualCurrNorm,
+        };
+      }
+      if (diffCents < 0) {
+        return {
+          kind: 'underpayment',
+          expectedAmountUsd: expectedUsd,
+          paidAmountUsd: paidUsd,
+          remainingAmountUsd: roundUsd(Math.max(0.01, expectedUsd - paidUsd)),
+          excessAmountUsd: 0,
+          expectedCurrency: expectedCurr,
+          actualCurrency: actualCurrNorm,
+        };
+      }
+      return {
+        kind: 'overpayment',
+        expectedAmountUsd: expectedUsd,
+        paidAmountUsd: paidUsd,
+        remainingAmountUsd: 0,
+        excessAmountUsd: roundUsd(Math.max(0.01, paidUsd - expectedUsd)),
+        expectedCurrency: expectedCurr,
+        actualCurrency: actualCurrNorm,
+      };
+    }
+
+    const diffKhr = Math.round(paid) - Math.round(params.expectedAmount);
+    if (Math.abs(diffKhr) <= 100) {
+      return {
+        kind: 'exact_match',
+        expectedAmountUsd: expectedUsd,
+        paidAmountUsd: paidUsd,
+        remainingAmountUsd: 0,
+        excessAmountUsd: 0,
+        expectedCurrency: expectedCurr,
+        actualCurrency: actualCurrNorm,
+      };
+    }
+    if (diffKhr < 0) {
+      return {
+        kind: 'underpayment',
+        expectedAmountUsd: expectedUsd,
+        paidAmountUsd: paidUsd,
+        remainingAmountUsd: roundUsd(Math.max(0.01, expectedUsd - paidUsd)),
+        excessAmountUsd: 0,
+        expectedCurrency: expectedCurr,
+        actualCurrency: actualCurrNorm,
+      };
+    }
+    return {
+      kind: 'overpayment',
+      expectedAmountUsd: expectedUsd,
+      paidAmountUsd: paidUsd,
+      remainingAmountUsd: 0,
+      excessAmountUsd: roundUsd(Math.max(0.01, paidUsd - expectedUsd)),
+      expectedCurrency: expectedCurr,
+      actualCurrency: actualCurrNorm,
+    };
+  }
+
+  // Cross-currency settlement is disabled by default (strict currency match) unless ALLOW_KHR_FX_CONVERSION=true
+  if (process.env.ALLOW_KHR_FX_CONVERSION !== 'true') {
+    return {
+      kind: 'currency_mismatch',
+      expectedAmountUsd: expectedUsd,
+      paidAmountUsd: paidUsd,
+      remainingAmountUsd: expectedUsd,
+      excessAmountUsd: 0,
+      expectedCurrency: expectedCurr,
+      actualCurrency: actualCurrNorm,
+    };
+  }
+
+  // Explicitly configured FX conversion tolerance between USD (840) and KHR (116)
+  if (expectedCurr === 'USD' && actualCurrNorm === 'KHR') {
+    const minKhr = params.expectedAmount * 3900;
+    const maxKhr = params.expectedAmount * 4350;
+    if (paid >= minKhr && paid <= maxKhr) {
+      return {
+        kind: 'exact_match',
+        expectedAmountUsd: expectedUsd,
+        paidAmountUsd: expectedUsd,
+        remainingAmountUsd: 0,
+        excessAmountUsd: 0,
+        expectedCurrency: expectedCurr,
+        actualCurrency: actualCurrNorm,
+      };
+    }
+    if (paid < minKhr) {
+      return {
+        kind: 'underpayment',
+        expectedAmountUsd: expectedUsd,
+        paidAmountUsd: paidUsd,
+        remainingAmountUsd: roundUsd(Math.max(0.01, expectedUsd - paidUsd)),
+        excessAmountUsd: 0,
+        expectedCurrency: expectedCurr,
+        actualCurrency: actualCurrNorm,
+      };
+    }
+    return {
+      kind: 'overpayment',
+      expectedAmountUsd: expectedUsd,
+      paidAmountUsd: paidUsd,
+      remainingAmountUsd: 0,
+      excessAmountUsd: roundUsd(Math.max(0.01, paidUsd - expectedUsd)),
+      expectedCurrency: expectedCurr,
+      actualCurrency: actualCurrNorm,
+    };
+  }
+
+  if (expectedCurr === 'KHR' && actualCurrNorm === 'USD') {
+    const minUsd = params.expectedAmount / 4350;
+    const maxUsd = params.expectedAmount / 3900;
+    if (paid >= minUsd - 0.01 && paid <= maxUsd + 0.01) {
+      return {
+        kind: 'exact_match',
+        expectedAmountUsd: expectedUsd,
+        paidAmountUsd: expectedUsd,
+        remainingAmountUsd: 0,
+        excessAmountUsd: 0,
+        expectedCurrency: expectedCurr,
+        actualCurrency: actualCurrNorm,
+      };
+    }
+    if (paid < minUsd - 0.01) {
+      return {
+        kind: 'underpayment',
+        expectedAmountUsd: expectedUsd,
+        paidAmountUsd: paidUsd,
+        remainingAmountUsd: roundUsd(Math.max(0.01, expectedUsd - paidUsd)),
+        excessAmountUsd: 0,
+        expectedCurrency: expectedCurr,
+        actualCurrency: actualCurrNorm,
+      };
+    }
+    return {
+      kind: 'overpayment',
+      expectedAmountUsd: expectedUsd,
+      paidAmountUsd: paidUsd,
+      remainingAmountUsd: 0,
+      excessAmountUsd: roundUsd(Math.max(0.01, paidUsd - expectedUsd)),
+      expectedCurrency: expectedCurr,
+      actualCurrency: actualCurrNorm,
+    };
+  }
+
+  return {
+    kind: 'currency_mismatch',
+    expectedAmountUsd: expectedUsd,
+    paidAmountUsd: paidUsd,
+    remainingAmountUsd: expectedUsd,
+    excessAmountUsd: 0,
+    expectedCurrency: expectedCurr,
+    actualCurrency: actualCurrNorm,
+  };
+}
+
 const DEFAULT_PAYWAY_SANDBOX_URL = 'https://checkout-sandbox.payway.com.kh';
 const DEFAULT_BAKONG_PRODUCTION_URL = 'https://api-bakong.nbc.gov.kh';
 const DEFAULT_BAKONG_SIT_URL = 'https://sit-api-bakong.nbc.gov.kh';

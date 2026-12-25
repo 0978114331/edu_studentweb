@@ -37,6 +37,8 @@ export interface PaymentApprovedEventPayload {
   creditsAdded: number;
   newBalance: number;
   newCredit: number;
+  plan?: 'free' | 'pro';
+  proExpiresAt?: string | null;
   verifiedBy: string | null;
   updatedAt: string;
 }
