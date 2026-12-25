@@ -165,6 +165,7 @@ async function startServer() {
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' data: https://fonts.gstatic.com",
     "img-src 'self' data: blob: https:",
+    "media-src 'self' data: blob: https:",
     "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://api.openai.com https://generativelanguage.googleapis.com https://api.anthropic.com https://api-bakong.nbc.gov.kh https://checkout-sandbox.payway.com.kh https://checkout.payway.com.kh https://api.telegram.org ws://localhost:* wss://localhost:*",
     "worker-src 'self' blob:",
     "object-src 'none'",
@@ -1905,6 +1906,9 @@ async function startServer() {
         }
       },
     });
+    if (result.ok && result.notification) {
+      emitUserNotificationEvent(result.notification);
+    }
     res.status(result.status).json(result);
   });
 
@@ -2312,6 +2316,21 @@ async function startServer() {
       res.status(result.status).json({ ok: false, error: result.error });
       return;
     }
+    const now = new Date().toISOString();
+    publishPaymentEvent({
+      type: 'payment_approved',
+      userId: result.userId,
+      tranId: result.tranId,
+      caseId: result.caseId,
+      amountUsd: result.amountUsd,
+      currency: result.currency,
+      credits: result.creditsAdded,
+      creditsAdded: result.creditsAdded,
+      newBalance: result.newBalance,
+      newCredit: result.newCredit,
+      verifiedBy: actor,
+      updatedAt: now,
+    });
     publishPaymentEvent({
       type: 'manual_case_resolved',
       caseId: result.caseId,
@@ -2321,8 +2340,9 @@ async function startServer() {
       channel: 'admin_dashboard',
       creditsAdded: result.creditsAdded,
       reason: null,
-      resolvedAt: new Date().toISOString(),
+      resolvedAt: now,
     });
+    emitUserNotificationEvent(result.notification);
     res.json(result);
   });
 
@@ -2345,6 +2365,19 @@ async function startServer() {
       res.status(result.status).json({ ok: false, error: result.error });
       return;
     }
+    const now = new Date().toISOString();
+    publishPaymentEvent({
+      type: 'payment_rejected',
+      userId: result.userId,
+      tranId: result.tranId,
+      caseId: result.caseId,
+      amountUsd: result.amountUsd,
+      currency: result.currency,
+      credits: result.credits,
+      rejectedReason: result.reason,
+      verifiedBy: actor,
+      updatedAt: now,
+    });
     publishPaymentEvent({
       type: 'manual_case_resolved',
       caseId: result.caseId,
@@ -2354,8 +2387,9 @@ async function startServer() {
       channel: 'admin_dashboard',
       creditsAdded: 0,
       reason: result.reason,
-      resolvedAt: new Date().toISOString(),
+      resolvedAt: now,
     });
+    emitUserNotificationEvent(result.notification);
     res.json(result);
   });
 
@@ -2823,6 +2857,33 @@ async function startServer() {
           if (!resAction.ok) {
             return { ok: false, message: resAction.error };
           }
+          const now = new Date().toISOString();
+          publishPaymentEvent({
+            type: 'payment_approved',
+            userId: resAction.userId,
+            tranId: resAction.tranId,
+            caseId: resAction.caseId,
+            amountUsd: resAction.amountUsd,
+            currency: resAction.currency,
+            credits: resAction.creditsAdded,
+            creditsAdded: resAction.creditsAdded,
+            newBalance: resAction.newBalance,
+            newCredit: resAction.newCredit,
+            verifiedBy: actor,
+            updatedAt: now,
+          });
+          publishPaymentEvent({
+            type: 'manual_case_resolved',
+            caseId: resAction.caseId,
+            tranId: resAction.tranId,
+            status: 'approved',
+            actor,
+            channel: 'telegram_bot',
+            creditsAdded: resAction.creditsAdded,
+            reason: null,
+            resolvedAt: now,
+          });
+          emitUserNotificationEvent(resAction.notification);
           return {
             ok: true,
             message: resAction.alreadyProcessed
@@ -2839,6 +2900,31 @@ async function startServer() {
         if (!resAction.ok) {
           return { ok: false, message: resAction.error };
         }
+        const now = new Date().toISOString();
+        publishPaymentEvent({
+          type: 'payment_rejected',
+          userId: resAction.userId,
+          tranId: resAction.tranId,
+          caseId: resAction.caseId,
+          amountUsd: resAction.amountUsd,
+          currency: resAction.currency,
+          credits: resAction.credits,
+          rejectedReason: resAction.reason,
+          verifiedBy: actor,
+          updatedAt: now,
+        });
+        publishPaymentEvent({
+          type: 'manual_case_resolved',
+          caseId: resAction.caseId,
+          tranId: resAction.tranId,
+          status: 'rejected',
+          actor,
+          channel: 'telegram_bot',
+          creditsAdded: 0,
+          reason: resAction.reason,
+          resolvedAt: now,
+        });
+        emitUserNotificationEvent(resAction.notification);
         return {
           ok: true,
           message: `Rejected ${caseId} (${resAction.tranId}): ${resAction.reason}`,

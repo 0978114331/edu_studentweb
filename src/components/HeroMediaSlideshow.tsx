@@ -17,9 +17,13 @@ import { useLang } from '@/context/LanguageContext';
 export default function HeroMediaSlideshow({
   compact = false,
   className = '',
+  hideControls = false,
+  hideProgress = false,
 }: {
   compact?: boolean;
   className?: string;
+  hideControls?: boolean;
+  hideProgress?: boolean;
 }) {
   const { content } = useSiteContent();
   const { lang } = useLang();
@@ -369,12 +373,14 @@ export default function HeroMediaSlideshow({
       })}
 
       {/* High-contrast Bottom Scrim for Overlay Caption & Controls */}
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-32 bg-gradient-to-t from-slate-950/90 via-slate-950/55 to-transparent z-20" />
+      {(!hideControls || titleText || subtitleText || linkUrl) && (
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-32 bg-gradient-to-t from-slate-950/90 via-slate-950/55 to-transparent z-20" />
+      )}
 
       {/* Caption & Optional Slide Link */}
       {(titleText || subtitleText || linkUrl) && (
         <div
-          className={`absolute left-3.5 right-3.5 ${compact ? 'bottom-11' : 'bottom-12'} z-20 flex items-end justify-between gap-3 pointer-events-none`}
+          className={`absolute left-3.5 right-3.5 ${hideControls ? 'bottom-4' : compact ? 'bottom-11' : 'bottom-12'} z-20 flex items-end justify-between gap-3 pointer-events-none`}
         >
           <div className="min-w-0">
             {titleText && (
@@ -415,6 +421,7 @@ export default function HeroMediaSlideshow({
       )}
 
       {/* Playback Controls Row (Prev / Pause-Play / Dots / Next) */}
+      {!hideControls && (
       <div className="absolute inset-x-3 bottom-2 z-30 flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5">
           <button
@@ -479,8 +486,10 @@ export default function HeroMediaSlideshow({
           </div>
         )}
       </div>
+      )}
 
       {/* Synchronized Progress Bar (follows video currentTime or image seconds) */}
+      {!hideProgress && (
       <div
         role="progressbar"
         data-testid="hero-slideshow-progress"
@@ -495,6 +504,7 @@ export default function HeroMediaSlideshow({
           style={{ width: `${Math.min(100, Math.max(0, progress * 100))}%` }}
         />
       </div>
+      )}
     </div>
   );
 }

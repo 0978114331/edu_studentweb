@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   Search,
@@ -48,7 +48,6 @@ import { useSiteContent } from '@/context/SiteContentContext';
 import { useAuth } from '@/context/AuthContext';
 import { useEducation } from '@/context/EducationContext';
 import { useToolPermissions } from '@/lib/useToolPermissions';
-import { stepPingPongSlide } from '@/lib/marqueeMotion';
 import { buildTopUpCheckoutUrl, DEFAULT_CREDITS_PER_USD, resolvePricingConfig } from '@/lib/pricingConfig';
 
 const STATS_SESSION_CACHE_KEY = 'edu_public_stats_cache_v1';
@@ -95,7 +94,7 @@ const SUBJECT_ICON_MAP = {
   khmer: BookOpen,
 } as const;
 
-function DesktopHeroSlideshowSlot() {
+function HeroSlideshowBanner() {
   const [isDesktop, setIsDesktop] = useState<boolean>(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return true;
     return window.matchMedia('(min-width: 768px)').matches;
@@ -111,223 +110,13 @@ function DesktopHeroSlideshowSlot() {
   }, []);
 
   if (!isDesktop) return null;
-  return <HeroMediaSlideshow className="h-full" />;
-}
-
-interface DesktopHeroCardProps {
-  isKm: boolean;
-  title: string;
-  highlight: string;
-  query: string;
-  setQuery: (next: string) => void;
-  onSearch: (e: React.FormEvent) => void;
-  searchPlaceholder: string;
-  searchButtonLabel: string;
-  coursesLabel: string;
-  aiTutorLabel: string;
-  mascotSrc: string;
-}
-
-function DesktopHeroCard({
-  isKm,
-  title,
-  highlight,
-  query,
-  setQuery,
-  onSearch,
-  searchPlaceholder,
-  searchButtonLabel,
-  coursesLabel,
-  aiTutorLabel,
-  mascotSrc,
-}: DesktopHeroCardProps) {
-  const [slideIndex, setSlideIndex] = useState(0);
-  const directionRef = useRef<1 | -1>(1);
-  const pausedUntilRef = useRef<number>(0);
-
-  const showcaseItems = [
-    {
-      id: 'tutor',
-      title: isKm ? 'ជំនួយការ AI ២៤/៧' : '24/7 AI Companion',
-      subtitle: isKm
-        ? 'សួរ AI Tutor ដោះស្រាយលំហាត់ និងពន្យល់មេរៀនភ្លាមៗ'
-        : 'Instant step-by-step AI study help anytime',
-      to: '/assistant',
-      visual: 'mascot' as const,
-    },
-    {
-      id: 'math-code',
-      title: isKm ? 'ដោះស្រាយគណិត & កូដងាយយល់' : 'Step-by-Step Math & Code',
-      subtitle: isKm
-        ? 'បំបែករូបមន្តគណិតវិទ្យា និងកូដ HTML / Python ផ្ទាល់'
-        : 'Structured math solutions and live HTML / Python output',
-      to: '/tools/ai-math-solver',
-      visual: 'math' as const,
-    },
-    {
-      id: 'voice-pdf',
-      title: isKm ? 'និយាយសំឡេង ខ្មែរ / EN & PDF' : 'Khmer / EN Voice & PDF',
-      subtitle: isKm
-        ? 'និយាយសួរជាសំឡេង និងភ្ជាប់រូបភាពឬ PDF សម្រាប់សង្ខេប'
-        : 'Speak naturally in Khmer or English, or attach images & PDFs',
-      to: '/assistant',
-      visual: 'voice' as const,
-    },
-  ];
-
-  useEffect(() => {
-    const prefersReducedMotion =
-      typeof window !== 'undefined' &&
-      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    if (prefersReducedMotion) return;
-
-    const timer = window.setInterval(() => {
-      if (Date.now() < pausedUntilRef.current) return;
-      setSlideIndex((prev) => {
-        const next = stepPingPongSlide(prev, directionRef.current, showcaseItems.length);
-        directionRef.current = next.direction;
-        return next.index;
-      });
-    }, 3600);
-
-    return () => window.clearInterval(timer);
-  }, [showcaseItems.length]);
-
-  function selectShowcase(idx: number) {
-    pausedUntilRef.current = Date.now() + 6000;
-    if (idx > slideIndex) directionRef.current = 1;
-    else if (idx < slideIndex) directionRef.current = -1;
-    setSlideIndex(idx);
-  }
 
   return (
-    <div className="col-span-12 lg:col-span-6 flex flex-col justify-between animate-edu-reveal bg-white/95 dark:bg-slate-900/80 backdrop-blur-md rounded-3xl border border-slate-200/80 dark:border-slate-700/50 p-7 lg:p-8 shadow-[0_1px_3px_rgba(15,23,42,0.04)]">
-      <div>
-        <h1
-          data-testid="desktop-hero-heading"
-          className={`text-2xl md:text-[1.75rem] lg:text-[1.52rem] xl:text-[1.88rem] font-extrabold text-slate-900 dark:text-white ${
-            isKm ? 'leading-[1.45] tracking-normal' : 'leading-[1.16] tracking-tight'
-          }`}
-        >
-          <span className="block">{title}</span>
-          <span className="block mt-1 text-brand-600 dark:text-brand-400">
-            {highlight}
-          </span>
-        </h1>
-
-        <form onSubmit={onSearch} className="mt-5">
-          <div className="relative">
-            <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-brand-500" />
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={searchPlaceholder}
-              className="input !pl-12 !pr-28 !py-3 text-sm rounded-2xl bg-[#F4F6FA] dark:bg-slate-800/70 border-slate-200/80 dark:border-slate-700"
-            />
-            <button
-              type="submit"
-              className="btn-primary !rounded-xl !py-2 !px-4 !min-h-[38px] absolute right-1.5 top-1/2 -translate-y-1/2 text-xs"
-            >
-              {searchButtonLabel}
-            </button>
-          </div>
-        </form>
-
-        <div className="mt-4 flex flex-wrap items-center gap-3">
-          <Link to="/courses" className="btn-primary !rounded-xl !px-5">
-            <BookOpen className="w-4 h-4" />
-            {coursesLabel}
-            <ArrowRight className="w-4 h-4" />
-          </Link>
-          <Link to="/assistant" className="btn-dark !rounded-xl !px-5">
-            <Bot className="w-4 h-4" />
-            {aiTutorLabel}
-          </Link>
-        </div>
-      </div>
-
-      {/* Smooth Back-and-Forth Portfolio Showcase Strip */}
-      <div
-        data-testid="desktop-hero-portfolio-strip"
-        onMouseEnter={() => {
-          pausedUntilRef.current = Date.now() + 60000;
-        }}
-        onMouseLeave={() => {
-          pausedUntilRef.current = Date.now() + 1200;
-        }}
-        className="mt-5 rounded-2xl bg-gradient-to-r from-[#EEF5FF] via-[#E8F1FF] to-[#F4F8FF] dark:from-brand-950/60 dark:via-slate-800/80 dark:to-slate-900/80 border border-brand-100/90 dark:border-brand-900/40 pt-3 pb-2.5 overflow-hidden"
-      >
-        <div
-          className="flex transition-transform duration-700 ease-[cubic-bezier(0.22,1,0.36,1)]"
-          style={{ transform: `translate3d(-${slideIndex * 100}%, 0, 0)` }}
-        >
-          {showcaseItems.map((item) => (
-            <Link
-              key={item.id}
-              to={item.to}
-              className="w-full shrink-0 px-4 flex items-center justify-between gap-3 group"
-            >
-              <div className="min-w-0 flex-1">
-                <div className="text-xs font-extrabold text-brand-700 dark:text-brand-300 truncate group-hover:underline">
-                  {item.title}
-                </div>
-                <div className="text-[11px] text-slate-600 dark:text-slate-300 truncate mt-0.5">
-                  {item.subtitle}
-                </div>
-              </div>
-              {item.visual === 'mascot' ? (
-                <div className="w-11 h-11 rounded-xl overflow-hidden shrink-0 border border-brand-200/80 dark:border-brand-800/60 shadow-sm bg-white dark:bg-slate-900 animate-edu-portfolio">
-                  <img
-                    src={mascotSrc}
-                    alt={item.title}
-                    className="w-full h-full object-cover"
-                  />
-                </div>
-              ) : item.visual === 'math' ? (
-                <div className="w-11 h-11 rounded-xl shrink-0 border border-brand-200/80 dark:border-brand-800/60 shadow-sm bg-brand-600 text-white flex items-center justify-center gap-0.5 animate-edu-portfolio">
-                  <Calculator className="w-4 h-4 text-amber-200" />
-                  <Code2 className="w-4 h-4 text-cyan-200" />
-                </div>
-              ) : (
-                <div className="w-11 h-11 rounded-xl shrink-0 border border-brand-200/80 dark:border-brand-800/60 shadow-sm bg-brand-600 text-white flex items-center justify-center gap-0.5 animate-edu-portfolio">
-                  <Mic className="w-4 h-4 text-emerald-200" />
-                  <FileText className="w-4 h-4 text-blue-100" />
-                </div>
-              )}
-            </Link>
-          ))}
-        </div>
-
-        <div
-          className="mt-2 flex items-center justify-center gap-1.5"
-          role="tablist"
-          aria-label={isKm ? 'ផ្ទាំងបង្ហាញ AI' : 'AI Showcase Slides'}
-        >
-          {showcaseItems.map((item, idx) => {
-            const active = idx === slideIndex;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                aria-label={item.title}
-                onClick={() => selectShowcase(idx)}
-                className="p-0.5 flex items-center justify-center"
-              >
-                <span
-                  className={`block h-1.5 rounded-full transition-all duration-300 ${
-                    active
-                      ? 'w-5 bg-brand-600 dark:bg-brand-400'
-                      : 'w-1.5 bg-brand-300/80 dark:bg-slate-600 hover:bg-brand-400'
-                  }`}
-                />
-              </button>
-            );
-          })}
-        </div>
-      </div>
-    </div>
+    <HeroMediaSlideshow
+      hideControls
+      hideProgress
+      className="w-full md:max-h-[580px] xl:max-h-[640px]"
+    />
   );
 }
 
@@ -799,6 +588,109 @@ export default function LandingPage() {
 
   return (
     <div className="pt-14 md:pt-16 pb-20 md:pb-0">
+      {/* FULL-BLEED EDGE-TO-EDGE HERO VIDEO/SLIDESHOW (tablet & desktop only; hidden on phone) */}
+      <section
+        data-testid="desktop-hero-full-video-card"
+        className="hidden md:block relative w-full overflow-hidden"
+      >
+        <div className="w-full bg-slate-900 overflow-hidden">
+          <HeroSlideshowBanner />
+        </div>
+
+        {/* Blue Footer Bar stays centered at the same .section width as the rest of the page */}
+        {(() => {
+          const learnersCount = Math.max(0, Number(stats.students ?? 0));
+          const lessonsAndToolsCount =
+            Math.max(Number(stats.tools ?? 0), allCatalogToolsMap.size) +
+            Math.max(
+              Number(stats.lessons ?? 0),
+              courses.reduce(
+                (sum, item) => sum + (Array.isArray(item.lessons) ? item.lessons.length : 0),
+                0
+              )
+            ) +
+            Math.max(0, Number(stats.resources ?? 0));
+
+          return (
+            <div
+              data-testid="hero-video-footer-stats"
+              className="hidden md:block w-full bg-brand-600 text-white relative z-10 shadow-[0_10px_30px_rgba(15,23,42,0.12)] dark:shadow-black/35"
+            >
+              <div
+                data-testid="hero-video-footer-content"
+                className="section py-3.5 lg:py-4 flex flex-wrap lg:flex-nowrap items-center justify-between gap-4"
+              >
+                <Link
+                  to="/assistant"
+                  className="flex items-center gap-3 min-w-0 shrink-0 group"
+                >
+                  <img
+                    src={mascotAiTutorImg}
+                    alt={isKm ? 'AI Tutor របស់ EDU' : 'EDU AI Tutor'}
+                    className="w-10 h-10 rounded-xl object-cover shrink-0 ring-2 ring-white/30 transition-transform duration-200 group-hover:scale-105"
+                  />
+                  <div className="min-w-0">
+                    <div className="text-sm sm:text-[15px] font-extrabold text-white truncate group-hover:underline">
+                      {isKm ? 'ជំនួយការ AI ២៤/៧' : '24/7 AI Companion'}
+                    </div>
+                    <div className="text-xs text-blue-100 truncate">
+                      {isKm ? 'គណិត · អង់គ្លេស · កូដ · PDF' : 'Math · English · Code · PDF'}
+                    </div>
+                  </div>
+                </Link>
+
+                <div
+                  data-testid="hero-proof-banner"
+                  className="flex items-center gap-2.5 sm:gap-3 lg:gap-4 w-full sm:w-auto justify-between sm:justify-end"
+                >
+                  <div className="flex items-center gap-2.5 rounded-2xl bg-white/15 border border-white/15 px-3.5 py-2 sm:px-4 sm:py-2.5 min-w-0 flex-1 sm:flex-none">
+                    <span className="grid h-8 w-8 place-items-center rounded-xl bg-white/15 shrink-0">
+                      <Users className="w-4 h-4 text-white" />
+                    </span>
+                    <div className="min-w-0 leading-tight">
+                      <div className="text-lg sm:text-xl font-extrabold tabular-nums text-white">
+                        <CountUpNumber target={learnersCount} />
+                      </div>
+                      <div className="text-[11px] font-medium text-blue-100 truncate">
+                        {isKm ? 'អ្នកប្រើប្រាស់' : 'Learners'}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2.5 rounded-2xl bg-white/15 border border-white/15 px-3.5 py-2 sm:px-4 sm:py-2.5 min-w-0 flex-1 sm:flex-none">
+                    <span className="grid h-8 w-8 place-items-center rounded-xl bg-white/15 shrink-0">
+                      <BookOpen className="w-4 h-4 text-white" />
+                    </span>
+                    <div className="min-w-0 leading-tight">
+                      <div className="text-lg sm:text-xl font-extrabold tabular-nums text-white">
+                        <CountUpNumber target={lessonsAndToolsCount} />
+                      </div>
+                      <div className="text-[11px] font-medium text-blue-100 truncate">
+                        {isKm ? 'មេរៀន & ឧបករណ៍' : 'Resources'}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2.5 rounded-2xl bg-white/15 border border-white/15 px-3.5 py-2 sm:px-4 sm:py-2.5 min-w-0 flex-1 sm:flex-none">
+                    <span className="grid h-8 w-8 place-items-center rounded-xl bg-white/15 shrink-0">
+                      <Zap className="w-4 h-4 text-white" />
+                    </span>
+                    <div className="min-w-0 leading-tight">
+                      <div className="text-lg sm:text-xl font-extrabold tabular-nums text-white">
+                        24/7
+                      </div>
+                      <div className="text-[11px] font-medium text-blue-100 truncate">
+                        {isKm ? 'ជំនួយ AI' : 'AI Support'}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+      </section>
+
       {/* MOBILE FIRST APP HERO */}
       <section className="md:hidden section pt-3 pb-4 space-y-3.5">
         {/* Greeting Banner Card with subtle background image */}
@@ -859,72 +751,6 @@ export default function LandingPage() {
           iconMap={SUBJECT_ICON_MAP}
           extraItems={marqueePopularTools}
         />
-      </section>
-
-      {/* DESKTOP & TABLET HERO — Clean GoAgri-inspired strict EDU Blue layout */}
-      <section className="hidden md:block relative overflow-hidden pt-8 pb-8">
-        <div className="section relative z-10">
-          <div className="grid grid-cols-12 gap-6 lg:gap-8 items-stretch">
-            <DesktopHeroCard
-              isKm={isKm}
-              title={c('hero', 'title', t('hero.title'))}
-              highlight={c('hero', 'title.highlight', t('hero.title.highlight'))}
-              query={query}
-              setQuery={setQuery}
-              onSearch={handleSearch}
-              searchPlaceholder={c('hero', 'search.placeholder', t('hero.search.placeholder'))}
-              searchButtonLabel={c('hero', 'search.button', t('hero.search.button'))}
-              coursesLabel={t('nav.courses')}
-              aiTutorLabel={t('nav.aiTutor')}
-              mascotSrc={mascotAiTutorImg}
-            />
-
-            <div className="col-span-12 lg:col-span-6 animate-edu-reveal [animation-delay:90ms]">
-              <div className="h-full relative rounded-3xl overflow-hidden border border-slate-200/80 dark:border-slate-800 shadow-[0_1px_3px_rgba(15,23,42,0.04)] bg-brand-600 flex flex-col">
-                <div className="flex-1 bg-slate-900 overflow-hidden flex items-center">
-                  <DesktopHeroSlideshowSlot />
-                </div>
-                <div className="px-5 py-3.5 bg-brand-600 text-white flex items-center justify-between gap-4">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <img
-                      src={mascotAiTutorImg}
-                      alt={isKm ? 'AI Tutor របស់ EDU' : 'EDU AI Tutor'}
-                      className="w-9 h-9 rounded-xl object-cover shrink-0 ring-2 ring-white/30"
-                    />
-                    <div className="min-w-0">
-                      <div className="text-sm font-bold text-white truncate">
-                        {isKm ? 'ជំនួយការ AI ២៤/៧' : '24/7 AI Companion'}
-                      </div>
-                      <div className="text-xs text-blue-100 truncate">
-                        {isKm ? 'គណិត · អង់គ្លេស · កូដ · PDF' : 'Math · English · Code · PDF'}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div className="mt-8 lg:mt-10 animate-edu-reveal [animation-delay:160ms]">
-            <ProofBannerStrip
-              title={c('banner', 'title', isKm ? 'រៀនជាមួយ EDU អភិវឌ្ឍជំនាញជារៀងរាល់ថ្ងៃ' : 'Learn with EDU. Grow Every Day.')}
-              subtitle={c('banner', 'subtitle', t('hero.slogan'))}
-              learnersCount={Math.max(0, Number(stats.students ?? 0))}
-              lessonsAndToolsCount={
-                Math.max(Number(stats.tools ?? 0), allCatalogToolsMap.size) +
-                Math.max(
-                  Number(stats.lessons ?? 0),
-                  courses.reduce(
-                    (sum, item) => sum + (Array.isArray(item.lessons) ? item.lessons.length : 0),
-                    0
-                  )
-                ) +
-                Math.max(0, Number(stats.resources ?? 0))
-              }
-              isKm={isKm}
-            />
-          </div>
-        </div>
       </section>
 
       <section className="section py-8 md:py-10" aria-label={isKm ? 'ឧបករណ៍ AI' : 'AI tools'}>

@@ -17,10 +17,28 @@ import { useAuth } from '@/context/AuthContext';
 import { useLang } from '@/context/LanguageContext';
 import { isAdminRole } from '@/lib/rbac';
 import {
+  approveAdminManualCaseApi,
+  confirmAdminPaymentApi,
+  fetchAdminPayments,
   fetchUserTelegramNotifications,
   markUserTelegramNotificationsRead,
+  rejectAdminManualCaseApi,
+  rejectAdminPaymentApi,
+  type AdminManualCaseRow,
+  type AdminPaymentRow,
   type UserNotificationItem,
 } from '@/lib/walletApi';
+import {
+  buildAdminBotPaymentRequestMessages,
+  countPendingAdminBotRequests,
+  sortUserNotificationsChronological,
+  type AdminBotPaymentRequestMessage,
+  type AdminBotRequestFilter,
+} from '@/lib/botPaymentChat';
+import {
+  AdminPaymentRequestChatBubble,
+  UserPaymentChatBubble,
+} from '@/components/BotPaymentChatMessages';
 import { subscribePaymentEventsStream } from '@/lib/paymentRealtimeClient';
 import {
   DEFAULT_TELEGRAM_BOT_CONFIG,
@@ -84,6 +102,16 @@ export default function TelegramBotPage() {
   const [loadingNotifs, setLoadingNotifs] = useState(false);
   const [markingRead, setMarkingRead] = useState(false);
 
+  // Additive Admin payment request chat state (all user payment requests to confirm)
+  const [adminManualCases, setAdminManualCases] = useState<AdminManualCaseRow[]>([]);
+  const [adminPayments, setAdminPayments] = useState<AdminPaymentRow[]>([]);
+  const [adminFilter, setAdminFilter] = useState<AdminBotRequestFilter>('pending');
+  const [adminActionBusyId, setAdminActionBusyId] = useState<string | null>(null);
+  const [adminActionFeedback, setAdminActionFeedback] = useState<{
+    kind: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
   const loadUserNotifications = useCallback(async () => {
     if (!session?.access_token) {
       setBotNotifications([]);
@@ -106,9 +134,35 @@ export default function TelegramBotPage() {
     }
   }, [profile?.full_name, session?.access_token, session?.user?.email]);
 
+  const loadAdminPaymentRequests = useCallback(async () => {
+    if (!session?.access_token || !isAdmin) {
+      setAdminManualCases([]);
+      setAdminPayments([]);
+      return;
+    }
+    try {
+      const res = await fetchAdminPayments(
+        {
+          accessToken: session.access_token,
+          userName: profile?.full_name ?? null,
+          userEmail: session.user?.email ?? null,
+        },
+        { reconcile: false }
+      );
+      setAdminManualCases(Array.isArray(res.manualCases) ? res.manualCases : []);
+      setAdminPayments(Array.isArray(res.payments) ? res.payments : []);
+    } catch {
+      // Stay silent on transient network hiccups
+    }
+  }, [isAdmin, profile?.full_name, session?.access_token, session?.user?.email]);
+
   useEffect(() => {
     void loadUserNotifications();
   }, [loadUserNotifications]);
+
+  useEffect(() => {
+    void loadAdminPaymentRequests();
+  }, [loadAdminPaymentRequests]);
 
   useEffect(() => {
     if (!session?.access_token) return;
@@ -123,17 +177,102 @@ export default function TelegramBotPage() {
         ) {
           void loadUserNotifications();
         }
+        if (
+          isAdmin &&
+          (msg.type === 'manual_case_created' ||
+            msg.type === 'manual_case_resolved' ||
+            msg.type === 'payment_approved' ||
+            msg.type === 'payment_rejected')
+        ) {
+          void loadAdminPaymentRequests();
+        }
       },
     });
     const onUpdated = () => {
       void loadUserNotifications();
+      if (isAdmin) void loadAdminPaymentRequests();
     };
     window.addEventListener('edu:user-notifications-updated', onUpdated);
     return () => {
       stopSse();
       window.removeEventListener('edu:user-notifications-updated', onUpdated);
     };
-  }, [loadUserNotifications, session?.access_token, session?.user?.email]);
+  }, [isAdmin, loadAdminPaymentRequests, loadUserNotifications, session?.access_token, session?.user?.email]);
+
+  async function handleAdminApproveRequest(item: AdminBotPaymentRequestMessage) {
+    if (!session?.access_token || adminActionBusyId) return;
+    setAdminActionBusyId(item.id);
+    setAdminActionFeedback(null);
+    const auth = {
+      accessToken: session.access_token,
+      userName: profile?.full_name ?? null,
+      userEmail: session.user?.email ?? null,
+    };
+    try {
+      if (item.kind === 'manual_case' && item.caseId) {
+        await approveAdminManualCaseApi(auth, item.caseId);
+      } else {
+        await confirmAdminPaymentApi(auth, {
+          tranId: item.tranId,
+          expectedAmountUsd: item.currency === 'USD' ? item.amountUsd : undefined,
+          sendMessageToUser: true,
+        });
+      }
+      setAdminActionFeedback({
+        kind: 'success',
+        text: isKm
+          ? `បានបញ្ជាក់ និងបញ្ចូល +${item.credits} Credit ជូន ${item.userName} រួចរាល់!`
+          : `Confirmed & added +${item.credits} Credits for ${item.userName}.`,
+      });
+      await Promise.all([loadAdminPaymentRequests(), loadUserNotifications()]);
+      window.dispatchEvent(new Event('edu:user-notifications-updated'));
+      window.dispatchEvent(new Event('edu-wallet-updated'));
+    } catch (err) {
+      setAdminActionFeedback({
+        kind: 'error',
+        text: err instanceof Error ? err.message : isKm ? 'មិនអាចបញ្ជាក់បានទេ' : 'Failed to confirm payment',
+      });
+    } finally {
+      setAdminActionBusyId(null);
+    }
+  }
+
+  async function handleAdminRejectRequest(item: AdminBotPaymentRequestMessage, reason: string) {
+    if (!session?.access_token || adminActionBusyId) return;
+    setAdminActionBusyId(item.id);
+    setAdminActionFeedback(null);
+    const auth = {
+      accessToken: session.access_token,
+      userName: profile?.full_name ?? null,
+      userEmail: session.user?.email ?? null,
+    };
+    try {
+      if (item.kind === 'manual_case' && item.caseId) {
+        await rejectAdminManualCaseApi(auth, item.caseId, reason);
+      } else {
+        await rejectAdminPaymentApi(auth, {
+          tranId: item.tranId,
+          reason,
+          sendMessageToUser: true,
+        });
+      }
+      setAdminActionFeedback({
+        kind: 'success',
+        text: isKm
+          ? `បានបដិសេធសំណើ ${item.tranId} និងផ្ញើសារជូនអ្នកប្រើប្រាស់។`
+          : `Rejected ${item.tranId} and notified the user.`,
+      });
+      await Promise.all([loadAdminPaymentRequests(), loadUserNotifications()]);
+      window.dispatchEvent(new Event('edu:user-notifications-updated'));
+    } catch (err) {
+      setAdminActionFeedback({
+        kind: 'error',
+        text: err instanceof Error ? err.message : isKm ? 'មិនអាចបដិសេធបានទេ' : 'Failed to reject request',
+      });
+    } finally {
+      setAdminActionBusyId(null);
+    }
+  }
 
   async function handleMarkAllNotificationsRead() {
     if (!session?.access_token || markingRead) return;
@@ -199,7 +338,7 @@ export default function TelegramBotPage() {
     if (chatScrollRef.current) {
       chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
     }
-  }, [messages]);
+  }, [messages, botNotifications.length, adminManualCases.length, adminPayments.length, adminFilter]);
 
   async function sendToBot(payload: { text?: string; callbackData?: string; userEcho: string }) {
     const userMsg: SimChatMessage = {
@@ -275,6 +414,20 @@ export default function TelegramBotPage() {
   }
 
   const cleanUsername = config.botUsername.replace(/^@/, '') || 'edukh_ai_bot';
+  const chronologicalUserNotifications = sortUserNotificationsChronological(botNotifications);
+  const pendingAdminRequestCount = isAdmin
+    ? countPendingAdminBotRequests({
+        manualCases: adminManualCases,
+        payments: adminPayments,
+      })
+    : 0;
+  const adminRequestMessages = isAdmin
+    ? buildAdminBotPaymentRequestMessages({
+        manualCases: adminManualCases,
+        payments: adminPayments,
+        filter: adminFilter,
+      })
+    : [];
 
   return (
     <div
@@ -599,9 +752,65 @@ export default function TelegramBotPage() {
                 </button>
               </div>
 
+              {/* Additive Admin Filter Strip (only visible to Admin) */}
+              {session && isAdmin && (
+                <div
+                  data-testid="telegram-chat-admin-filter-bar"
+                  className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 bg-slate-50 px-3 py-2 text-[11px] dark:border-white/[0.08] dark:bg-[#131C26]"
+                >
+                  <div className="flex items-center gap-1.5 font-semibold text-slate-700 dark:text-zinc-200">
+                    <Shield className="h-3.5 w-3.5 text-[#229ED9]" />
+                    <span>
+                      {isKm ? 'សំណើទូទាត់ពីអ្នកប្រើប្រាស់៖' : 'Payment requests:'}
+                    </span>
+                    {pendingAdminRequestCount > 0 && (
+                      <span className="inline-flex min-w-[18px] items-center justify-center rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-extrabold text-white tabular-nums">
+                        {pendingAdminRequestCount}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1">
+                    {(
+                      [
+                        { id: 'pending', label: isKm ? 'រង់ចាំ' : 'Pending' },
+                        { id: 'all', label: isKm ? 'ទាំងអស់' : 'All' },
+                        { id: 'done', label: isKm ? 'បានពិនិត្យ' : 'Done' },
+                      ] as const
+                    ).map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        data-testid={`telegram-admin-filter-${tab.id}`}
+                        onClick={() => setAdminFilter(tab.id)}
+                        className={`rounded-md px-2 py-0.5 text-[11px] font-semibold transition ${
+                          adminFilter === tab.id
+                            ? 'bg-[#229ED9] text-white'
+                            : 'bg-white text-slate-600 hover:bg-slate-200/70 dark:bg-[#1E2A38] dark:text-zinc-300 dark:hover:bg-[#253546]'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {adminActionFeedback && (
+                <div
+                  className={`border-b px-3.5 py-2 text-[11px] font-semibold ${
+                    adminActionFeedback.kind === 'success'
+                      ? 'border-emerald-500/30 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                      : 'border-rose-500/30 bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                  }`}
+                >
+                  {adminActionFeedback.text}
+                </div>
+              )}
+
               {/* Messages Feed */}
               <div
                 ref={chatScrollRef}
+                data-testid="telegram-bot-chat-feed"
                 className="h-[430px] overflow-y-auto bg-[#EBF3FA] p-3.5 space-y-3 dark:bg-[#0E1621]"
               >
                 {messages.map((msg) => {
@@ -696,6 +905,56 @@ export default function TelegramBotPage() {
                     </div>
                   );
                 })}
+                {/* Additive Admin Payment Requests Feed inside Bot Chat */}
+                {session && isAdmin && adminRequestMessages.length > 0 && (
+                  <div
+                    data-testid="telegram-chat-admin-requests-thread"
+                    className="space-y-2.5 pt-2"
+                  >
+                    <div className="flex justify-center">
+                      <span className="rounded-full bg-slate-900/10 px-3 py-0.5 text-[10px] font-bold text-slate-600 dark:bg-white/10 dark:text-zinc-300">
+                        {isKm
+                          ? `សំណើទូទាត់ពីអ្នកប្រើប្រាស់ទាំងអស់ (${adminRequestMessages.length})`
+                          : `User Payment Requests (${adminRequestMessages.length})`}
+                      </span>
+                    </div>
+                    {adminRequestMessages.map((reqItem) => (
+                      <AdminPaymentRequestChatBubble
+                        key={reqItem.id}
+                        item={reqItem}
+                        isKm={isKm}
+                        accessToken={session.access_token}
+                        busyId={adminActionBusyId}
+                        onApprove={handleAdminApproveRequest}
+                        onReject={handleAdminRejectRequest}
+                      />
+                    ))}
+                  </div>
+                )}
+
+                {/* Additive User Credit & Payment Message Bubbles inside Bot Chat */}
+                {session && chronologicalUserNotifications.length > 0 && (
+                  <div
+                    data-testid="telegram-chat-user-payment-thread"
+                    className="space-y-2.5 pt-2"
+                  >
+                    <div className="flex justify-center">
+                      <span className="rounded-full bg-slate-900/10 px-3 py-0.5 text-[10px] font-bold text-slate-600 dark:bg-white/10 dark:text-zinc-300">
+                        {isKm
+                          ? `សារ Credit & ការទូទាត់របស់គណនីអ្នក (${chronologicalUserNotifications.length})`
+                          : `Your Credit & Payment Messages (${chronologicalUserNotifications.length})`}
+                      </span>
+                    </div>
+                    {chronologicalUserNotifications.map((notif) => (
+                      <UserPaymentChatBubble
+                        key={notif.id}
+                        item={notif}
+                        isKm={isKm}
+                      />
+                    ))}
+                  </div>
+                )}
+
                 {chatBusy && (
                   <div className="inline-flex items-center gap-1.5 rounded-xl bg-white px-3 py-1.5 text-[11px] text-slate-500 shadow-sm dark:bg-[#182533] dark:text-zinc-300">
                     <Loader2 className="h-3 w-3 animate-spin text-[#229ED9]" />

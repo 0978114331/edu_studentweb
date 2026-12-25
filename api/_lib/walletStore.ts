@@ -4326,6 +4326,34 @@ export async function submitManualVerificationForOwner(params: {
     };
     txStore.alerts.unshift(manualAlert);
     if (txStore.alerts.length > 200) txStore.alerts.length = 200;
+
+    const amountUsdValue =
+      targetPayment.currency === 'KHR'
+        ? Math.round((targetPayment.amountUsd / 4000) * 100) / 100
+        : targetPayment.amountUsd;
+    const amountText =
+      targetPayment.currency === 'KHR'
+        ? `${targetPayment.amountUsd.toLocaleString()} KHR`
+        : `$${targetPayment.amountUsd.toFixed(2)}`;
+    const submittedNotif: UserNotificationRecord = {
+      id: crypto.randomUUID(),
+      userId: targetPayment.userId,
+      userEmail: (targetPayment.userEmail || user.email || '').trim().toLowerCase(),
+      userName: targetPayment.userName || user.accountName || 'Student',
+      tranId: canonicalTranId,
+      status: 'info',
+      amountUsd: amountUsdValue,
+      currency: targetPayment.currency || 'USD',
+      credits: targetPayment.credits,
+      title: 'បានផ្ញើសំណើបញ្ជាក់ការទូទាត់ (Pending Admin)',
+      message: `សំណើបញ្ជាក់ការទូទាត់ ${amountText} (+${targetPayment.credits} Credit · ${canonicalTranId}) ត្រូវបានផ្ញើទៅ Admin ហើយ។${validation.referenceCode ? ` លេខយោង៖ ${validation.referenceCode}` : ''} សូមរង់ចាំការពិនិត្យបញ្ជាក់។`,
+      verifiedBy: null,
+      senderEmail: null,
+      isRead: false,
+      createdAt: now,
+    };
+    txStore.userNotifications = [submittedNotif, ...(txStore.userNotifications ?? [])].slice(0, 300);
+
     saveLedger(txStore);
     await mirrorPaymentToSupabase(targetPayment);
 
@@ -4335,6 +4363,7 @@ export async function submitManualVerificationForOwner(params: {
       payment: targetPayment,
       user,
       alert: manualAlert,
+      notification: submittedNotif,
     };
   });
 
@@ -4370,6 +4399,7 @@ export async function submitManualVerificationForOwner(params: {
     credits: created.user.credit,
     creditsAdded: 0,
     alert: created.alert,
+    notification: created.notification,
   };
 }
 
@@ -4396,7 +4426,20 @@ export async function approveManualVerificationCase(params: {
   actor: string;
   channel: 'admin_dashboard' | 'telegram_bot' | string;
 }): Promise<
-  | { ok: true; status: 200; caseId: string; tranId: string; creditsAdded: number; alreadyProcessed: boolean }
+  | {
+      ok: true;
+      status: 200;
+      caseId: string;
+      tranId: string;
+      userId: string;
+      amountUsd: number;
+      currency: 'USD' | 'KHR';
+      creditsAdded: number;
+      newBalance: number;
+      newCredit: number;
+      alreadyProcessed: boolean;
+      notification: UserNotificationRecord | null;
+    }
   | { ok: false; status: number; error: string }
 > {
   const store = loadLedger();
@@ -4405,13 +4448,24 @@ export async function approveManualVerificationCase(params: {
     return { ok: false, status: 404, error: 'Manual verification case not found.' };
   }
   if (mc.status === 'approved') {
+    const existingNotif =
+      (store.userNotifications ?? []).find(
+        (n) => n.tranId === mc.tranId && n.status === 'success'
+      ) ?? null;
+    const owner = store.users[mc.userId];
     return {
       ok: true,
       status: 200,
       caseId: mc.caseId,
       tranId: mc.tranId,
+      userId: mc.userId,
+      amountUsd: mc.amountUsd,
+      currency: mc.currency || 'USD',
       creditsAdded: 0,
+      newBalance: owner?.balance ?? 0,
+      newCredit: owner?.credit ?? 0,
       alreadyProcessed: true,
+      notification: existingNotif,
     };
   }
   if (mc.status === 'rejected') {
@@ -4435,7 +4489,7 @@ export async function approveManualVerificationCase(params: {
     return { ok: false, status: settleRes.status, error: settleRes.message };
   }
 
-  await withTxLock(async () => {
+  const approveMeta = await withTxLock(async () => {
     const latest = loadLedger();
     const targetCase = (latest.manualCases ?? []).find((item) => item.caseId === mc.caseId);
     const now = new Date().toISOString();
@@ -4455,7 +4509,44 @@ export async function approveManualVerificationCase(params: {
       createdAt: now,
     };
     latest.adminActionLogs = [log, ...(latest.adminActionLogs ?? [])].slice(0, 300);
+
+    latest.userNotifications = latest.userNotifications ?? [];
+    let notif =
+      latest.userNotifications.find((n) => n.tranId === mc.tranId && n.status === 'success') ??
+      null;
+    const creditsAdded = settleRes.creditsAdded ?? mc.credits;
+    if (!notif) {
+      const amountLabel =
+        mc.currency === 'KHR'
+          ? `${mc.amountUsd.toLocaleString()} KHR`
+          : `$${mc.amountUsd.toFixed(2)}`;
+      notif = {
+        id: crypto.randomUUID(),
+        userId: mc.userId,
+        userEmail: (mc.userEmail || latest.users[mc.userId]?.email || '').trim().toLowerCase(),
+        userName: mc.userName || latest.users[mc.userId]?.accountName || 'Student',
+        tranId: mc.tranId,
+        status: 'success',
+        amountUsd: toNormalizedUsd(mc.amountUsd, mc.currency),
+        currency: mc.currency || 'USD',
+        credits: creditsAdded,
+        title: 'Admin បានបញ្ជាក់ការទូទាត់ជោគជ័យ (Credit Added)',
+        message: `ការទូទាត់ចំនួន ${amountLabel} (${mc.tranId}) ត្រូវបានអនុម័តដោយ Admin! Credit +${creditsAdded} ត្រូវបានបញ្ចូលក្នុងគណនីរបស់អ្នករួចរាល់។`,
+        verifiedBy: params.actor,
+        senderEmail: params.actor.includes('@') ? params.actor.trim().toLowerCase() : null,
+        isRead: false,
+        createdAt: now,
+      };
+      latest.userNotifications = [notif, ...latest.userNotifications].slice(0, 300);
+    }
+
+    const owner = latest.users[mc.userId];
     saveLedger(latest);
+    return {
+      notification: notif,
+      newBalance: settleRes.balance ?? owner?.balance ?? 0,
+      newCredit: settleRes.credit ?? owner?.credit ?? 0,
+    };
   });
 
   return {
@@ -4463,8 +4554,14 @@ export async function approveManualVerificationCase(params: {
     status: 200,
     caseId: mc.caseId,
     tranId: mc.tranId,
+    userId: mc.userId,
+    amountUsd: mc.amountUsd,
+    currency: mc.currency || 'USD',
     creditsAdded: settleRes.creditsAdded ?? 0,
+    newBalance: approveMeta.newBalance,
+    newCredit: approveMeta.newCredit,
     alreadyProcessed: Boolean(settleRes.alreadyProcessed),
+    notification: approveMeta.notification,
   };
 }
 
@@ -4474,7 +4571,18 @@ export async function rejectManualVerificationCase(params: {
   channel: 'admin_dashboard' | 'telegram_bot' | string;
   reason: string;
 }): Promise<
-  | { ok: true; status: 200; caseId: string; tranId: string; reason: string }
+  | {
+      ok: true;
+      status: 200;
+      caseId: string;
+      tranId: string;
+      userId: string;
+      amountUsd: number;
+      currency: 'USD' | 'KHR';
+      credits: number;
+      reason: string;
+      notification: UserNotificationRecord;
+    }
   | { ok: false; status: number; error: string }
 > {
   const cleanReason = typeof params.reason === 'string' ? params.reason.trim() : '';
@@ -4551,7 +4659,7 @@ export async function rejectManualVerificationCase(params: {
       mc.currency === 'KHR'
         ? `${mc.amountUsd.toLocaleString()} KHR`
         : `$${mc.amountUsd.toFixed(2)}`;
-    store.userNotifications.unshift({
+    const rejectNotif: UserNotificationRecord = {
       id: crypto.randomUUID(),
       userId: mc.userId,
       userEmail: (mc.userEmail || payment?.userEmail || store.users[mc.userId]?.email || '')
@@ -4569,7 +4677,8 @@ export async function rejectManualVerificationCase(params: {
       senderEmail: params.actor.includes('@') ? params.actor.trim().toLowerCase() : null,
       isRead: false,
       createdAt: now,
-    });
+    };
+    store.userNotifications.unshift(rejectNotif);
     if (store.userNotifications.length > 300) store.userNotifications.length = 300;
 
     saveLedger(store);
@@ -4580,7 +4689,12 @@ export async function rejectManualVerificationCase(params: {
       status: 200,
       caseId: mc.caseId,
       tranId: mc.tranId,
+      userId: mc.userId,
+      amountUsd: mc.amountUsd,
+      currency: mc.currency || 'USD',
+      credits: mc.credits,
       reason: cleanReason,
+      notification: rejectNotif,
     };
   });
 }

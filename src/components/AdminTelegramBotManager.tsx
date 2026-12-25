@@ -31,6 +31,23 @@ import { useAuth } from '@/context/AuthContext';
 import { useLang } from '@/context/LanguageContext';
 import { useToast } from '@/components/ToastProvider';
 import {
+  approveAdminManualCaseApi,
+  confirmAdminPaymentApi,
+  fetchAdminPayments,
+  rejectAdminManualCaseApi,
+  rejectAdminPaymentApi,
+  type AdminManualCaseRow,
+  type AdminPaymentRow,
+} from '@/lib/walletApi';
+import {
+  buildAdminBotPaymentRequestMessages,
+  countPendingAdminBotRequests,
+  type AdminBotPaymentRequestMessage,
+  type AdminBotRequestFilter,
+} from '@/lib/botPaymentChat';
+import { AdminPaymentRequestChatBubble } from '@/components/BotPaymentChatMessages';
+import { subscribePaymentEventsStream } from '@/lib/paymentRealtimeClient';
+import {
   DEFAULT_TELEGRAM_BOT_CONFIG,
   buildTelegramReplyPayload,
   detectTelegramBotSelfChatWarning,
@@ -107,6 +124,129 @@ export default function AdminTelegramBotManager() {
   const [detectNote, setDetectNote] = useState<string | null>(null);
   const [testAlertStatus, setTestAlertStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [copiedWebhook, setCopiedWebhook] = useState(false);
+
+  // Additive: live user payment request messages inside Admin Telegram Manager
+  const [payManualCases, setPayManualCases] = useState<AdminManualCaseRow[]>([]);
+  const [payOrders, setPayOrders] = useState<AdminPaymentRow[]>([]);
+  const [payFilter, setPayFilter] = useState<AdminBotRequestFilter>('pending');
+  const [payBusyId, setPayBusyId] = useState<string | null>(null);
+
+  const loadPaymentRequestsFeed = async () => {
+    if (!session?.access_token) return;
+    try {
+      const res = await fetchAdminPayments(
+        { accessToken: session.access_token, userEmail: session.user?.email ?? null },
+        { reconcile: false }
+      );
+      setPayManualCases(Array.isArray(res.manualCases) ? res.manualCases : []);
+      setPayOrders(Array.isArray(res.payments) ? res.payments : []);
+    } catch {
+      // Keep quiet on transient hiccups
+    }
+  };
+
+  useEffect(() => {
+    if (!session?.access_token) return;
+    void loadPaymentRequestsFeed();
+    const stopSse = subscribePaymentEventsStream({
+      accessToken: session.access_token,
+      userEmail: session.user?.email ?? null,
+      onMessage: (msg) => {
+        if (
+          msg.type === 'manual_case_created' ||
+          msg.type === 'manual_case_resolved' ||
+          msg.type === 'payment_approved' ||
+          msg.type === 'payment_rejected'
+        ) {
+          void loadPaymentRequestsFeed();
+        }
+      },
+    });
+    const onUpdated = () => void loadPaymentRequestsFeed();
+    window.addEventListener('edu:user-notifications-updated', onUpdated);
+    return () => {
+      stopSse();
+      window.removeEventListener('edu:user-notifications-updated', onUpdated);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session?.access_token, session?.user?.email]);
+
+  const pendingPayReqCount = useMemo(
+    () => countPendingAdminBotRequests({ manualCases: payManualCases, payments: payOrders }),
+    [payManualCases, payOrders]
+  );
+
+  const filteredPayReqMessages = useMemo(
+    () =>
+      buildAdminBotPaymentRequestMessages({
+        manualCases: payManualCases,
+        payments: payOrders,
+        filter: payFilter,
+      }),
+    [payManualCases, payOrders, payFilter]
+  );
+
+  async function handleApprovePayReq(item: AdminBotPaymentRequestMessage) {
+    if (!session?.access_token || payBusyId) return;
+    setPayBusyId(item.id);
+    const auth = { accessToken: session.access_token, userEmail: session.user?.email ?? null };
+    try {
+      if (item.kind === 'manual_case' && item.caseId) {
+        await approveAdminManualCaseApi(auth, item.caseId);
+      } else {
+        await confirmAdminPaymentApi(auth, {
+          tranId: item.tranId,
+          expectedAmountUsd: item.currency === 'USD' ? item.amountUsd : undefined,
+          sendMessageToUser: true,
+        });
+      }
+      showToast({
+        title: isKm
+          ? `បានបញ្ជាក់ & បញ្ចូល +${item.credits} Credit ជូន ${item.userName}`
+          : `Confirmed & added +${item.credits} Credits for ${item.userName}`,
+        variant: 'success',
+      });
+      await loadPaymentRequestsFeed();
+      window.dispatchEvent(new Event('edu:user-notifications-updated'));
+    } catch (err) {
+      showToast({
+        title: err instanceof Error ? err.message : 'Failed to confirm payment',
+        variant: 'error',
+      });
+    } finally {
+      setPayBusyId(null);
+    }
+  }
+
+  async function handleRejectPayReq(item: AdminBotPaymentRequestMessage, reason: string) {
+    if (!session?.access_token || payBusyId) return;
+    setPayBusyId(item.id);
+    const auth = { accessToken: session.access_token, userEmail: session.user?.email ?? null };
+    try {
+      if (item.kind === 'manual_case' && item.caseId) {
+        await rejectAdminManualCaseApi(auth, item.caseId, reason);
+      } else {
+        await rejectAdminPaymentApi(auth, {
+          tranId: item.tranId,
+          reason,
+          sendMessageToUser: true,
+        });
+      }
+      showToast({
+        title: isKm ? `បានបដិសេធសំណើ ${item.tranId}` : `Rejected ${item.tranId}`,
+        variant: 'info',
+      });
+      await loadPaymentRequestsFeed();
+      window.dispatchEvent(new Event('edu:user-notifications-updated'));
+    } catch (err) {
+      showToast({
+        title: err instanceof Error ? err.message : 'Failed to reject request',
+        variant: 'error',
+      });
+    } finally {
+      setPayBusyId(null);
+    }
+  }
 
   const webhookSecretCheck = useMemo(
     () => validateTelegramWebhookSecret(webhookSecretInput),
@@ -1896,6 +2036,82 @@ export default function AdminTelegramBotManager() {
                 </button>
               </form>
             </div>
+          </div>
+
+          {/* Additive: All User Payment Request Messages Feed in Admin Telegram Bot Tab */}
+          <div
+            data-testid="admin-telegram-payment-requests-feed"
+            className="mt-5 overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 px-4 py-3 dark:border-slate-800">
+              <div className="flex items-center gap-2 min-w-0">
+                <BellRing className="h-4 w-4 shrink-0 text-[#229ED9]" />
+                <span className="truncate text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+                  {isKm ? 'សំណើទូទាត់ពីអ្នកប្រើប្រាស់ (Bot Feed)' : 'User Payment Requests (Bot Feed)'}
+                </span>
+                {pendingPayReqCount > 0 && (
+                  <span className="inline-flex min-w-[20px] items-center justify-center rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-extrabold text-white tabular-nums">
+                    {pendingPayReqCount}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-1">
+                {(
+                  [
+                    { id: 'pending', label: isKm ? 'រង់ចាំ' : 'Pending' },
+                    { id: 'all', label: isKm ? 'ទាំងអស់' : 'All' },
+                    { id: 'done', label: isKm ? 'បានពិនិត្យ' : 'Done' },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setPayFilter(tab.id)}
+                    className={`rounded-md px-2 py-0.5 text-[10px] font-semibold transition ${
+                      payFilter === tab.id
+                        ? 'bg-[#229ED9] text-white'
+                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-zinc-300'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => void loadPaymentRequestsFeed()}
+                  aria-label="Refresh payment requests"
+                  className="ml-1 grid h-6 w-6 place-items-center rounded-md border border-slate-200 text-slate-500 hover:text-[#229ED9] dark:border-slate-700"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                </button>
+              </div>
+            </div>
+
+            {filteredPayReqMessages.length === 0 ? (
+              <p className="px-4 py-6 text-center text-xs text-slate-500 dark:text-zinc-400">
+                {payFilter === 'pending'
+                  ? isKm
+                    ? 'មិនមានសំណើទូទាត់កំពុងរង់ចាំបញ្ជាក់ទេ។'
+                    : 'No pending payment requests right now.'
+                  : isKm
+                    ? 'មិនមានសារសំណើទូទាត់នៅឡើយទេ។'
+                    : 'No payment request messages yet.'}
+              </p>
+            ) : (
+              <div className="max-h-96 overflow-y-auto bg-[#EBF3FA] p-3 space-y-2.5 dark:bg-[#0E1621]">
+                {filteredPayReqMessages.map((reqItem) => (
+                  <AdminPaymentRequestChatBubble
+                    key={reqItem.id}
+                    item={reqItem}
+                    isKm={isKm}
+                    accessToken={session?.access_token || ''}
+                    busyId={payBusyId}
+                    onApprove={handleApprovePayReq}
+                    onReject={handleRejectPayReq}
+                  />
+                ))}
+              </div>
+            )}
           </div>
         </div>
       </div>

@@ -68,8 +68,11 @@ import {
   type PaymentMethod,
   type PendingPayment,
   type ServerToolItem,
+  type UserNotificationItem,
   type WalletTransaction,
 } from '@/lib/walletApi';
+import { sortUserNotificationsChronological } from '@/lib/botPaymentChat';
+import { UserPaymentChatBubble } from '@/components/BotPaymentChatMessages';
 import EverydayToolDialog, {
   type EverydayToolId,
 } from '@/components/everyday-tools/EverydayToolDialog';
@@ -432,6 +435,7 @@ export default function DashboardPage() {
   const [txTotalPages, setTxTotalPages] = useState(1);
   const [pendingPayments, setPendingPayments] = useState<PendingPayment[]>([]);
   const [unreadBotNotifs, setUnreadBotNotifs] = useState(0);
+  const [accountBotMessages, setAccountBotMessages] = useState<UserNotificationItem[]>([]);
 
   // Tool catalogs (server authoritative costs + Supabase metadata for icons/routes)
   const [serverTools, setServerTools] = useState<ServerToolItem[]>([]);
@@ -550,23 +554,25 @@ export default function DashboardPage() {
   useEffect(() => {
     if (!session?.access_token) {
       setUnreadBotNotifs(0);
+      setAccountBotMessages([]);
       return;
     }
     const syncNotifCount = async () => {
       try {
         const res = await fetchUserTelegramNotifications(authHeaders);
         setUnreadBotNotifs(Math.max(0, res.unreadCount ?? 0));
+        setAccountBotMessages(Array.isArray(res.notifications) ? res.notifications : []);
       } catch {
         // Keep current count silently
       }
     };
+    void syncNotifCount();
     const onNotifsUpdated = (evt: Event) => {
       const detail = (evt as CustomEvent<{ unreadCount?: number } | undefined>).detail;
       if (detail && typeof detail.unreadCount === 'number') {
         setUnreadBotNotifs(Math.max(0, detail.unreadCount));
-      } else {
-        void syncNotifCount();
       }
+      void syncNotifCount();
     };
     window.addEventListener('edu:user-notifications-updated', onNotifsUpdated);
     return () => window.removeEventListener('edu:user-notifications-updated', onNotifsUpdated);
@@ -1719,6 +1725,62 @@ export default function DashboardPage() {
                     <BarChart3 className="h-3.5 w-3.5 text-[#0088FF]" />
                     <span>{isKm ? 'វិភាគទិន្នន័យ (Analysis)' : 'Analytics'}</span>
                   </Link>
+                </div>
+
+                {/* Additive Bot Credit & Payment Message Chat Card in User Account */}
+                <div
+                  data-testid="account-bot-payment-messages-card"
+                  className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs dark:border-white/[0.08] dark:bg-[#1E1E1E]"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 px-4 py-3 dark:border-white/[0.08]">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-[#229ED9]/15 text-[#229ED9]">
+                        <TelegramPlaneIcon className="h-4 w-4" />
+                      </span>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
+                            {isKm ? 'សារ Credit & ការទូទាត់ពី Bot' : 'Bot Credit & Payment Messages'}
+                          </h3>
+                          {unreadBotNotifs > 0 && (
+                            <span className="inline-flex min-w-[18px] items-center justify-center rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-extrabold text-white tabular-nums">
+                              {unreadBotNotifs > 99 ? '99+' : unreadBotNotifs}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-zinc-400 truncate">
+                          {isKm
+                            ? 'សារបញ្ជាក់នៅពេល Admin អនុម័តការទូទាត់ & បញ្ចូល Credit'
+                            : 'Live credit approval and payment confirmation chat updates'}
+                        </p>
+                      </div>
+                    </div>
+                    <Link
+                      to="/telegram-bot"
+                      className="inline-flex items-center gap-1 rounded-lg bg-[#229ED9]/12 px-2.5 py-1.5 text-[11px] font-semibold text-[#229ED9] transition hover:bg-[#229ED9] hover:text-white"
+                    >
+                      <span>{isKm ? 'បើកឆាត Bot' : 'Open Bot Chat'}</span>
+                      <ArrowRight className="h-3 w-3" />
+                    </Link>
+                  </div>
+
+                  {accountBotMessages.length === 0 ? (
+                    <p className="px-4 py-5 text-center text-xs text-slate-500 dark:text-zinc-400">
+                      {isKm
+                        ? 'មិនទាន់មានសារបញ្ជាក់ Credit ឬការទូទាត់នៅឡើយទេ។'
+                        : 'No credit or payment chat messages yet.'}
+                    </p>
+                  ) : (
+                    <div className="max-h-72 overflow-y-auto bg-[#EBF3FA] p-3.5 space-y-2.5 dark:bg-[#0E1621]">
+                      {sortUserNotificationsChronological(accountBotMessages.slice(0, 12)).map((notif) => (
+                        <UserPaymentChatBubble
+                          key={notif.id}
+                          item={notif}
+                          isKm={isKm}
+                        />
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
 
