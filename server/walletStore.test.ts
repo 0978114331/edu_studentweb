@@ -17,6 +17,7 @@ import {
   recordUnmatchedPaymentReview,
   resetWalletStoreForTests,
   resolveServerToolEntitlement,
+  setAdminCreditPerUsd,
   signWebhookPayload,
   updateBankReceivingInfo,
   updateAdminPaymentByAdmin,
@@ -1432,93 +1433,98 @@ describe('walletStore', () => {
   });
 
   it('edits admin payments with atomic credit delta clamping and tracks buyer and admin emails in Bot notifications', async () => {
-    const created = await createPendingPayment({
-      userId: 'user-edit-1',
-      amountUsd: 10,
-      currency: 'USD',
-      method: 'KHQR',
-      email: 'student.edit@example.com',
-      accountName: 'Student Edit',
-    });
-    assert.equal(created.ok, true);
-    if (!created.ok) return;
+    await setAdminCreditPerUsd(100);
+    try {
+      const created = await createPendingPayment({
+        userId: 'user-edit-1',
+        amountUsd: 10,
+        currency: 'USD',
+        method: 'KHQR',
+        email: 'student.edit@example.com',
+        accountName: 'Student Edit',
+      });
+      assert.equal(created.ok, true);
+      if (!created.ok) return;
 
-    const settled = await verifyAndSettlePayment({
-      tranId: created.tran_id,
-      trustedWebhookStatus: 'paid',
-      trustedWebhookAmount: 10,
-      trustedWebhookCurrency: 'USD',
-      allowGatewayQuery: false,
-    });
-    assert.equal(settled.ok, true);
-    assert.equal(getWalletSummary({ userId: 'user-edit-1' }).user.credit, 1000);
+      const settled = await verifyAndSettlePayment({
+        tranId: created.tran_id,
+        trustedWebhookStatus: 'paid',
+        trustedWebhookAmount: 10,
+        trustedWebhookCurrency: 'USD',
+        allowGatewayQuery: false,
+      });
+      assert.equal(settled.ok, true);
+      assert.equal(getWalletSummary({ userId: 'user-edit-1' }).user.credit, 1000);
 
-    // Increase paid credits from 1000 -> 1500 (+500 delta)
-    const editedUp = await updateAdminPaymentByAdmin({
-      tranId: created.tran_id,
-      actor: 'admin@edutech.kh',
-      amountUsd: 15,
-      credits: 1500,
-      notes: 'Bonus topup adjustment',
-    });
-    assert.equal(editedUp.ok, true);
-    if (!editedUp.ok) return;
-    assert.equal(editedUp.creditDeltaApplied, 500);
-    assert.equal(editedUp.userCredit, 1500);
+      // Increase paid credits from 1000 -> 1500 (+500 delta)
+      const editedUp = await updateAdminPaymentByAdmin({
+        tranId: created.tran_id,
+        actor: 'admin@edutech.kh',
+        amountUsd: 15,
+        credits: 1500,
+        notes: 'Bonus topup adjustment',
+      });
+      assert.equal(editedUp.ok, true);
+      if (!editedUp.ok) return;
+      assert.equal(editedUp.creditDeltaApplied, 500);
+      assert.equal(editedUp.userCredit, 1500);
 
-    // Marking paid -> pending reverses credited balance cleanly, clamped at >= 0
-    const editedDown = await updateAdminPaymentByAdmin({
-      tranId: created.tran_id,
-      actor: 'admin@edutech.kh',
-      status: 'pending',
-    });
-    assert.equal(editedDown.ok, true);
-    if (!editedDown.ok) return;
-    assert.equal(editedDown.creditDeltaApplied, -1500);
-    assert.equal(editedDown.userCredit, 0);
+      // Marking paid -> pending reverses credited balance cleanly, clamped at >= 0
+      const editedDown = await updateAdminPaymentByAdmin({
+        tranId: created.tran_id,
+        actor: 'admin@edutech.kh',
+        status: 'pending',
+      });
+      assert.equal(editedDown.ok, true);
+      if (!editedDown.ok) return;
+      assert.equal(editedDown.creditDeltaApplied, -1500);
+      assert.equal(editedDown.userCredit, 0);
 
-    // Admin Bot notification attaches both buyer userEmail and admin senderEmail
-    const sent = await sendAdminUserNotification({
-      userId: 'user-edit-1',
-      userEmail: 'student.edit@example.com',
-      tranId: created.tran_id,
-      status: 'info',
-      amountUsd: 15,
-      credits: 1500,
-      message: 'Please recheck your KHQR receipt.',
-      actor: 'admin@edutech.kh',
-    });
-    assert.equal(sent.ok, true);
-    if (!sent.ok) return;
-    assert.equal(sent.notification.userEmail, 'student.edit@example.com');
-    assert.equal(sent.notification.senderEmail, 'admin@edutech.kh');
+      // Admin Bot notification attaches both buyer userEmail and admin senderEmail
+      const sent = await sendAdminUserNotification({
+        userId: 'user-edit-1',
+        userEmail: 'student.edit@example.com',
+        tranId: created.tran_id,
+        status: 'info',
+        amountUsd: 15,
+        credits: 1500,
+        message: 'Please recheck your KHQR receipt.',
+        actor: 'admin@edutech.kh',
+      });
+      assert.equal(sent.ok, true);
+      if (!sent.ok) return;
+      assert.equal(sent.notification.userEmail, 'student.edit@example.com');
+      assert.equal(sent.notification.senderEmail, 'admin@edutech.kh');
 
-    const inbox = getUserNotificationsForCaller({
-      userId: 'user-edit-1',
-      email: 'student.edit@example.com',
-    });
-    assert.equal(inbox.notifications.some((n) => n.id === sent.notification.id), true);
+      const inbox = getUserNotificationsForCaller({
+        userId: 'user-edit-1',
+        email: 'student.edit@example.com',
+      });
+      assert.equal(inbox.notifications.some((n) => n.id === sent.notification.id), true);
 
-    // Manual verification submission succeeds cleanly even if onCaseCreated throws
-    const created2 = await createPendingPayment({
-      userId: 'user-edit-1',
-      amountUsd: 5,
-      currency: 'USD',
-      method: 'KHQR',
-      email: 'student.edit@example.com',
-    });
-    assert.equal(created2.ok, true);
-    if (!created2.ok) return;
+      // Manual verification submission succeeds cleanly even if onCaseCreated throws
+      const created2 = await createPendingPayment({
+        userId: 'user-edit-1',
+        amountUsd: 5,
+        currency: 'USD',
+        method: 'KHQR',
+        email: 'student.edit@example.com',
+      });
+      assert.equal(created2.ok, true);
+      if (!created2.ok) return;
 
-    const manualRes = await submitManualVerificationForOwner({
-      userId: 'user-edit-1',
-      tranId: created2.tran_id,
-      referenceCode: 'ABA-REF-777',
-      onCaseCreated: () => {
-        throw new Error('Telegram network down');
-      },
-    });
-    assert.equal(manualRes.ok, true);
-    assert.equal(manualRes.code, 'VERIFYING_MANUAL');
+      const manualRes = await submitManualVerificationForOwner({
+        userId: 'user-edit-1',
+        tranId: created2.tran_id,
+        referenceCode: 'ABA-REF-777',
+        onCaseCreated: () => {
+          throw new Error('Telegram network down');
+        },
+      });
+      assert.equal(manualRes.ok, true);
+      assert.equal(manualRes.canonicalStatus, 'VERIFYING_MANUAL');
+    } finally {
+      await setAdminCreditPerUsd(null);
+    }
   });
 });

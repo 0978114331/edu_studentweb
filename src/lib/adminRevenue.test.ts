@@ -8,11 +8,13 @@ function makePurchase(overrides: Partial<Purchase>): Purchase {
   return {
     id: 'pur-1',
     user_id: 'user-1',
-    product_name: 'Pro Plan',
+    item_type: 'plan',
+    item_id: null,
     amount: 9,
     currency: 'USD',
     status: 'completed',
     payment_method: 'KHQR',
+    card_last4: null,
     invoice_number: 'INV-1',
     created_at: '2026-12-20T10:00:00.000Z',
     ...overrides,
@@ -22,13 +24,18 @@ function makePurchase(overrides: Partial<Purchase>): Purchase {
 function makePayment(overrides: Partial<AdminPaymentRow>): AdminPaymentRow {
   return {
     id: 'pay-1',
+    uniquePaymentId: 'TRAN-1',
     tran_id: 'TRAN-1',
     userId: 'user-1',
+    userName: 'Student One',
+    userEmail: 'student1@example.com',
     amountUsd: 9,
     currency: 'USD',
     credits: 900,
     method: 'KHQR',
     status: 'credited',
+    webhookStatus: 'paid',
+    webhookVerifiedAt: '2026-12-20T10:00:35.000Z',
     createdAt: '2026-12-20T10:00:30.000Z',
     ...overrides,
   };
@@ -90,7 +97,7 @@ test('mergePurchasesAndWalletPaymentsForRevenue applies invoice overrides and co
         status: 'completed',
         amount: 80000,
         currency: 'KHR',
-        updatedAt: '2026-12-20T12:00:00.000Z',
+        created_at: '2026-12-20T12:00:00.000Z',
       },
     },
   });

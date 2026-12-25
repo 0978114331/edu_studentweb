@@ -109,6 +109,7 @@ export interface InvoicePurchaseOverride {
   payment_method?: string;
   status?: 'pending' | 'completed' | 'failed';
   amount?: number;
+  currency?: string;
   created_at?: string;
   expires_at?: string | null;
   note?: string | null;
@@ -161,6 +162,9 @@ export function applyInvoicePurchaseOverride(
       : {}),
     ...(typeof override.amount === 'number' && Number.isFinite(override.amount) && override.amount >= 0
       ? { amount: override.amount }
+      : {}),
+    ...(typeof override.currency === 'string' && override.currency.trim()
+      ? { currency: override.currency.trim() }
       : {}),
     ...(typeof override.created_at === 'string' && override.created_at.trim()
       ? { created_at: override.created_at.trim() }

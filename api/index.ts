@@ -54,6 +54,7 @@ import {
   recheckPaymentByAdmin,
   rejectAdminPaymentByTranId,
   rejectManualVerificationCase,
+  sendAdminUserPaymentNotification,
   setAdminCreditPerUsd,
   submitManualVerificationForOwner,
   updateAdminPaymentOverride,
@@ -1348,6 +1349,31 @@ app.post('/api/admin/payments/reject', async (req, res) => {
       reason: result.reason,
     }).catch(() => undefined);
   }
+  res.status(result.status).json(result);
+});
+
+app.post('/api/admin/payments/notify-user', async (req, res) => {
+  const auth = await isCallerAuthorizedAdmin(req.headers);
+  if (!auth.ok) {
+    res.status(auth.status).json({ error: auth.error });
+    return;
+  }
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  const result = await sendAdminUserPaymentNotification({
+    userId: typeof body.userId === 'string' ? body.userId : null,
+    userEmail: typeof body.userEmail === 'string' ? body.userEmail : null,
+    tranId: typeof body.tranId === 'string' ? body.tranId : null,
+    status:
+      body.status === 'success' || body.status === 'failed' || body.status === 'info'
+        ? body.status
+        : 'info',
+    amountUsd: typeof body.amountUsd === 'number' ? body.amountUsd : null,
+    currency: body.currency === 'KHR' ? 'KHR' : 'USD',
+    credits: typeof body.credits === 'number' ? body.credits : 0,
+    title: typeof body.title === 'string' ? body.title : undefined,
+    message: typeof body.message === 'string' ? body.message : '',
+    senderEmail: auth.caller.email || 'admin',
+  });
   res.status(result.status).json(result);
 });
 

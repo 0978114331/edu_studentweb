@@ -1122,6 +1122,34 @@ export async function saveAdminPaymentOverrideApi(
   return data;
 }
 
+export async function notifyAdminPaymentUserApi(
+  auth: AuthHeadersInput,
+  payload: {
+    userId?: string;
+    userEmail?: string;
+    tranId?: string;
+    status?: 'success' | 'failed' | 'info';
+    amountUsd?: number | null;
+    currency?: 'USD' | 'KHR';
+    credits?: number;
+    title?: string;
+    message: string;
+  }
+): Promise<{ ok: true; notification: UserNotificationItem }> {
+  const { res, data, parseError } = await safeFetchJson<{
+    ok: true;
+    notification: UserNotificationItem;
+  }>('/api/admin/payments/notify-user', {
+    method: 'POST',
+    headers: buildHeaders(auth),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok || !data) {
+    throw new Error(extractApiError(data, parseError, 'Failed to send user notification'));
+  }
+  return data;
+}
+
 export interface UserNotificationItem {
   id: string;
   userId: string;

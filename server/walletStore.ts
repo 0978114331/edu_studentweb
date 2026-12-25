@@ -750,6 +750,105 @@ export async function markUserNotificationsReadForOwner(params: {
   });
 }
 
+export function getUserNotificationsForCaller(params: {
+  userId: string;
+  email?: string | null;
+  userEmail?: string | null;
+}) {
+  return listUserNotificationsForOwner({
+    userId: params.userId,
+    userEmail: params.email ?? params.userEmail ?? null,
+  });
+}
+
+export async function sendAdminUserNotification(params: {
+  userId?: string | null;
+  userEmail?: string | null;
+  tranId?: string | null;
+  status?: 'success' | 'failed' | 'info';
+  amountUsd?: number | null;
+  currency?: 'USD' | 'KHR';
+  credits?: number;
+  title?: string;
+  message: string;
+  senderEmail?: string | null;
+  actor?: string | null;
+}): Promise<
+  | { ok: true; status: number; notification: UserNotificationRecord }
+  | { ok: false; status: number; error: string }
+> {
+  const cleanMessage = sanitizeText(params.message, 600);
+  if (!cleanMessage) {
+    return { ok: false, status: 400, error: 'Message text is required.' };
+  }
+  const rawUserId = typeof params.userId === 'string' ? params.userId.trim() : '';
+  const rawEmail = typeof params.userEmail === 'string' ? params.userEmail.trim().toLowerCase() : '';
+  if (!rawUserId && !rawEmail) {
+    return { ok: false, status: 400, error: 'Target userId or userEmail is required.' };
+  }
+
+  return withTxLock(async () => {
+    const store = loadLedger();
+    let targetUserId = rawUserId;
+    let targetEmail = rawEmail;
+
+    if (!targetUserId && targetEmail) {
+      const matched = Object.values(store.users).find(
+        (u) => u.email && u.email.trim().toLowerCase() === targetEmail
+      );
+      if (matched) targetUserId = matched.userId;
+    }
+    if (targetUserId && !targetEmail && store.users[targetUserId]?.email) {
+      targetEmail = (store.users[targetUserId].email || '').trim().toLowerCase();
+    }
+    if (!targetUserId && targetEmail) {
+      targetUserId = `email:${targetEmail}`;
+    }
+
+    const cleanStatus: 'success' | 'failed' | 'info' =
+      params.status === 'success' || params.status === 'failed' ? params.status : 'info';
+    const cleanTitle = sanitizeText(params.title, 120) || 'Admin Notification';
+    const cleanTranId =
+      typeof params.tranId === 'string' && params.tranId.trim()
+        ? sanitizeText(params.tranId.trim(), 80)
+        : null;
+    const cleanAmount =
+      typeof params.amountUsd === 'number' && Number.isFinite(params.amountUsd) && params.amountUsd >= 0
+        ? Math.round(params.amountUsd * 100) / 100
+        : null;
+    const cleanCurrency: 'USD' | 'KHR' = params.currency === 'KHR' ? 'KHR' : 'USD';
+    const cleanCredits =
+      typeof params.credits === 'number' && Number.isFinite(params.credits)
+        ? Math.max(0, Math.round(params.credits))
+        : 0;
+    const rawSender =
+      typeof params.senderEmail === 'string' && params.senderEmail.trim()
+        ? params.senderEmail
+        : typeof params.actor === 'string' && params.actor.trim()
+          ? params.actor
+          : '';
+    const cleanSender = rawSender ? sanitizeText(rawSender.trim().toLowerCase(), 140) : null;
+
+    const notification = appendAndEmitUserNotification(store, {
+      userId: targetUserId,
+      userEmail: targetEmail,
+      tranId: cleanTranId,
+      status: cleanStatus,
+      amountUsd: cleanAmount,
+      currency: cleanCurrency,
+      credits: cleanCredits,
+      title: cleanTitle,
+      message: cleanMessage,
+      senderEmail: cleanSender,
+      createdAt: new Date().toISOString(),
+    });
+    saveLedger(store);
+    return { ok: true, status: 200, notification };
+  });
+}
+
+export const sendAdminUserPaymentNotification = sendAdminUserNotification;
+
 const EPHEMERAL_PREVIEW_WEBHOOK_SECRET = crypto.randomBytes(32).toString('hex');
 
 let cachedLedger: WalletLedgerStore | null = null;
@@ -6884,6 +6983,120 @@ export async function updateAdminPaymentOverride(input: {
     }
 
     return { ok: true, updatedLocal };
+  });
+}
+
+export async function updateAdminPaymentByAdmin(input: {
+  tranId: string;
+  actor?: string;
+  amountUsd?: number;
+  credits?: number;
+  status?: PaymentStatus;
+  notes?: string | null;
+  method?: PaymentMethod | string;
+}): Promise<
+  | {
+      ok: true;
+      status: number;
+      payment: PaymentRecord;
+      creditDeltaApplied: number;
+      userCredit: number;
+      userBalance: number;
+    }
+  | { ok: false; status: number; code: string; error: string }
+> {
+  const cleanTranId = String(input.tranId || '').trim();
+  if (!cleanTranId) {
+    return { ok: false, status: 400, code: 'TRAN_ID_REQUIRED', error: 'tranId is required.' };
+  }
+
+  return withTxLock(async () => {
+    const store = loadLedger();
+    const target = findPaymentById(store, cleanTranId);
+    if (!target) {
+      return {
+        ok: false,
+        status: 404,
+        code: 'PAYMENT_NOT_FOUND',
+        error: 'Payment record not found.',
+      };
+    }
+
+    const wasSettled = target.status === 'paid' || target.status === 'credited';
+    const prevEffectiveCredits = wasSettled ? Math.max(0, Math.round(Number(target.credits) || 0)) : 0;
+
+    if (typeof input.amountUsd === 'number' && Number.isFinite(input.amountUsd) && input.amountUsd >= 0) {
+      target.amountUsd = Math.round(input.amountUsd * 100) / 100;
+    }
+    if (typeof input.credits === 'number' && Number.isFinite(input.credits) && input.credits >= 0) {
+      target.credits = Math.round(input.credits);
+    }
+    if (
+      input.status === 'pending' ||
+      input.status === 'verifying_manual' ||
+      input.status === 'paid' ||
+      input.status === 'credited' ||
+      input.status === 'failed' ||
+      input.status === 'expired'
+    ) {
+      target.status = input.status;
+    }
+    if (typeof input.method === 'string' && input.method.trim()) {
+      const m = input.method.trim() as PaymentMethod;
+      if (ALLOWED_PAYMENT_METHODS.has(m)) {
+        target.method = m;
+      }
+    }
+    if (input.notes !== undefined) {
+      target.adminNote = input.notes === null ? null : sanitizeText(input.notes, 240) || null;
+    }
+
+    const now = new Date().toISOString();
+    target.updatedAt = now;
+    if (input.actor) {
+      target.verifiedBy = sanitizeText(input.actor, 100) || target.verifiedBy;
+    }
+
+    const isSettledNow = target.status === 'paid' || target.status === 'credited';
+    const nextEffectiveCredits = isSettledNow ? Math.max(0, Math.round(Number(target.credits) || 0)) : 0;
+    const rawDelta = nextEffectiveCredits - prevEffectiveCredits;
+
+    const user = ensureUserRecord(store, target.userId, {
+      email: target.userEmail || undefined,
+      accountName: target.userName || undefined,
+    });
+    const oldUserCredit = Math.max(0, Math.round(Number(user.credit) || 0));
+    const clampedNewCredit = Math.max(0, oldUserCredit + rawDelta);
+    const creditDeltaApplied = clampedNewCredit - oldUserCredit;
+    user.credit = clampedNewCredit;
+    user.balance = creditsToUsd(clampedNewCredit, getCreditPerUsd());
+    user.updatedAt = now;
+
+    if (creditDeltaApplied !== 0) {
+      store.transactions.unshift({
+        id: crypto.randomUUID(),
+        userId: user.userId,
+        type: 'admin_adjust',
+        description:
+          target.adminNote ||
+          `Admin updated payment #${target.tranId || target.uniquePaymentId} (${creditDeltaApplied > 0 ? `+${creditDeltaApplied}` : creditDeltaApplied} CR)`,
+        creditDelta: creditDeltaApplied,
+        amountUsd: creditsToUsd(creditDeltaApplied, getCreditPerUsd()),
+        createdAt: now,
+      });
+    }
+
+    saveLedger(store);
+    await Promise.allSettled([mirrorPaymentToSupabase(target), mirrorProfileToSupabase(user)]);
+
+    return {
+      ok: true,
+      status: 200,
+      payment: target,
+      creditDeltaApplied,
+      userCredit: user.credit,
+      userBalance: user.balance,
+    };
   });
 }
 
