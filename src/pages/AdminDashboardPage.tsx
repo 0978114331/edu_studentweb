@@ -57,6 +57,7 @@ import {
   rolloverMonthlyArchives,
   type MonthlyAnalyticsArchive,
 } from '@/lib/adminAnalytics';
+import { mergePurchasesAndWalletPaymentsForRevenue } from '@/lib/adminRevenue';
 import {
   analyzeUserCohorts,
   computeDaysRemaining,
@@ -123,6 +124,7 @@ import {
   updateAdminCreditRate,
   type AdminCreditGrantItem,
   type AdminManageUserResponse,
+  type AdminPaymentRow,
   type AdminUserWalletItem,
 } from '@/lib/walletApi';
 
@@ -215,9 +217,13 @@ export default function AdminDashboardPage() {
     }
   }, [searchParams]);
 
+  const [adminPayments, setAdminPayments] = useState<AdminPaymentRow[]>([]);
+  const [, setRevenueSyncTick] = useState(0);
+
   useEffect(() => {
     if (!session?.access_token) {
       setPurchasesBadgeCount(0);
+      setAdminPayments([]);
       return;
     }
     let active = true;
@@ -242,7 +248,10 @@ export default function AdminDashboardPage() {
           { accessToken: session.access_token },
           { reconcile: false }
         );
-        if (active) setPurchasesBadgeCount(computeBadge(res.summary));
+        if (active) {
+          setPurchasesBadgeCount(computeBadge(res.summary));
+          setAdminPayments(Array.isArray(res.payments) ? res.payments : []);
+        }
       } catch {
         // Keep current badge count silently
       }
@@ -262,15 +271,22 @@ export default function AdminDashboardPage() {
       } | undefined>).detail;
       if (detail) {
         setPurchasesBadgeCount(computeBadge(detail));
-      } else {
-        void refreshPurchasesBadge();
       }
+      void refreshPurchasesBadge();
+    };
+    const onPurchasesUpdated = () => {
+      setRevenueSyncTick((v) => v + 1);
+      void refreshPurchasesBadge();
     };
     window.addEventListener('edu:admin-payments-updated', onUpdated);
+    window.addEventListener('edu:admin-purchases-updated', onPurchasesUpdated);
+    window.addEventListener('edu-invoice-overrides-updated', onPurchasesUpdated);
     return () => {
       active = false;
       window.clearInterval(timer);
       window.removeEventListener('edu:admin-payments-updated', onUpdated);
+      window.removeEventListener('edu:admin-purchases-updated', onPurchasesUpdated);
+      window.removeEventListener('edu-invoice-overrides-updated', onPurchasesUpdated);
     };
   }, [session?.access_token]);
 
@@ -800,6 +816,11 @@ export default function AdminDashboardPage() {
     } catch {
       // Ignore storage cleanup errors
     }
+    try {
+      window.dispatchEvent(new CustomEvent('edu:admin-purchases-updated', { detail: { deletedIds: ids } }));
+    } catch {
+      // Ignore dispatch errors
+    }
   }
 
   useEffect(() => {
@@ -859,7 +880,11 @@ export default function AdminDashboardPage() {
 
     const rolled = rolloverMonthlyArchives({
       usageLogs,
-      purchases,
+      purchases: mergePurchasesAndWalletPaymentsForRevenue({
+        purchases,
+        adminPayments,
+        invoiceOverrides: loadLocalInvoiceOverrides(),
+      }),
       tools,
       existingArchives: seedArchives,
       currentMonthKey,
@@ -887,7 +912,7 @@ export default function AdminDashboardPage() {
         })();
       }
     }
-  }, [dataLoading, usageLogs, purchases, tools, content, currentMonthKey, profile?.role, codeVerified]);
+  }, [dataLoading, usageLogs, purchases, adminPayments, tools, content, currentMonthKey, profile?.role, codeVerified]);
 
   if (loading) {
     return (
@@ -1006,6 +1031,11 @@ export default function AdminDashboardPage() {
     );
   }
 
+  const mergedRevenuePurchases = mergePurchasesAndWalletPaymentsForRevenue({
+    purchases,
+    adminPayments,
+    invoiceOverrides: loadLocalInvoiceOverrides(),
+  });
   const overviewLogs =
     selectedMonth === 'all' ? usageLogs : filterLogsByMonth(usageLogs, selectedMonth);
   const overviewPurchases =
@@ -1031,14 +1061,14 @@ export default function AdminDashboardPage() {
       currentMonthKey,
       ...monthlyArchives.map((a) => a.monthKey),
       ...usageLogs.map((l) => getMonthKey(l.created_at)),
-      ...purchases.map((p) => getMonthKey(p.created_at)),
+      ...mergedRevenuePurchases.map((p) => getMonthKey(p.created_at)),
     ])
   ).sort((a, b) => b.localeCompare(a));
 
   async function archiveSelectedMonth() {
     const targetMonth = selectedMonth === 'all' ? currentMonthKey : selectedMonth;
     const monthLogs = filterLogsByMonth(usageLogs, targetMonth);
-    const monthPurchases = filterPurchasesByMonth(purchases, targetMonth).filter(
+    const monthPurchases = filterPurchasesByMonth(mergedRevenuePurchases, targetMonth).filter(
       (p) => p.status === 'completed'
     );
     const monthMetered = computeMeteredUsageBreakdown(monthLogs, tools);
@@ -1594,7 +1624,7 @@ export default function AdminDashboardPage() {
                   courses={courses}
                   allUsageLogs={usageLogs}
                   overviewLogs={overviewLogs}
-                  allPurchases={purchases}
+                  allPurchases={mergedRevenuePurchases}
                   analytics={analytics}
                   meteredBreakdown={meteredBreakdown}
                   selectedMonth={selectedMonth}

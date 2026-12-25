@@ -31,7 +31,7 @@ interface AdminOverviewAnalyticsProps {
   courses: CourseItem[];
   allUsageLogs: UsageLog[];
   overviewLogs: UsageLog[];
-  allPurchases: Purchase[];
+  allPurchases: Array<Pick<Purchase, 'user_id' | 'amount' | 'status' | 'created_at'>>;
   analytics: AdminAnalyticsSummary;
   meteredBreakdown: MeteredUsageBreakdown;
   selectedMonth: string;

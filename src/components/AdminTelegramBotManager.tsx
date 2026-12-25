@@ -34,6 +34,7 @@ import {
   approveAdminManualCaseApi,
   confirmAdminPaymentApi,
   fetchAdminPayments,
+  notifyAdminPaymentUserApi,
   rejectAdminManualCaseApi,
   rejectAdminPaymentApi,
   type AdminManualCaseRow,
@@ -153,6 +154,7 @@ export default function AdminTelegramBotManager() {
       userEmail: session.user?.email ?? null,
       onMessage: (msg) => {
         if (
+          msg.type === 'pending_purchase_created' ||
           msg.type === 'manual_case_created' ||
           msg.type === 'manual_case_resolved' ||
           msg.type === 'payment_approved' ||
@@ -241,6 +243,42 @@ export default function AdminTelegramBotManager() {
     } catch (err) {
       showToast({
         title: err instanceof Error ? err.message : 'Failed to reject request',
+        variant: 'error',
+      });
+    } finally {
+      setPayBusyId(null);
+    }
+  }
+
+  async function handleReplyPayReq(item: AdminBotPaymentRequestMessage, message: string) {
+    if (!session?.access_token || payBusyId) return;
+    setPayBusyId(item.id);
+    const auth = { accessToken: session.access_token, userEmail: session.user?.email ?? null };
+    try {
+      await notifyAdminPaymentUserApi(auth, {
+        userId: item.userId || undefined,
+        userEmail: item.userEmail || undefined,
+        tranId: item.tranId || undefined,
+        status: item.status === 'approved' ? 'success' : item.status === 'rejected' ? 'failed' : 'info',
+        amountUsd: item.amountUsd,
+        currency: item.currency,
+        credits: item.credits,
+        title: isKm
+          ? `សារឆ្លើយតបពី Admin (#${item.tranId})`
+          : `Admin Reply (#${item.tranId})`,
+        message,
+      });
+      showToast({
+        title: isKm
+          ? `បានឆ្លើយតបក្នុង Bot ជូន ${item.userEmail || item.userName}`
+          : `Sent Bot reply to ${item.userEmail || item.userName}`,
+        variant: 'success',
+      });
+      await loadPaymentRequestsFeed();
+      window.dispatchEvent(new Event('edu:user-notifications-updated'));
+    } catch (err) {
+      showToast({
+        title: err instanceof Error ? err.message : 'Failed to send reply',
         variant: 'error',
       });
     } finally {
@@ -2108,6 +2146,7 @@ export default function AdminTelegramBotManager() {
                     busyId={payBusyId}
                     onApprove={handleApprovePayReq}
                     onReject={handleRejectPayReq}
+                    onReply={handleReplyPayReq}
                   />
                 ))}
               </div>

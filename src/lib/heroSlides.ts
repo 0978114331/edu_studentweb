@@ -315,20 +315,53 @@ export function clampImageDurationSeconds(raw: unknown): number {
   );
 }
 
+export function sanitizeHeroMediaUrl(
+  rawUrl: string | null | undefined,
+  options: { allowDataImage?: boolean } = { allowDataImage: true }
+): string {
+  if (!rawUrl || typeof rawUrl !== 'string') return '';
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  // Explicitly block large raw data:video/* base64 strings from entering database/CMS state
+  if (/^data:video\//i.test(trimmed)) return '';
+  if (/^data:image\/(?:jpeg|jpg|png|webp);base64,/i.test(trimmed)) {
+    return options.allowDataImage !== false ? trimmed : '';
+  }
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    return '';
+  }
+  return '';
+}
+
+export function isExternalHttpMediaUrl(rawUrl: string | null | undefined): boolean {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  return /^https?:\/\//i.test(rawUrl.trim());
+}
+
 export function normalizeHeroSlide(raw: Partial<HeroSlideItem>, fallbackIndex = 0): HeroSlideItem | null {
-  const mediaUrl = typeof raw.mediaUrl === 'string' ? raw.mediaUrl.trim() : '';
+  const mediaUrl = sanitizeHeroMediaUrl(typeof raw.mediaUrl === 'string' ? raw.mediaUrl : '', {
+    allowDataImage: true,
+  });
   if (!mediaUrl) return null;
 
   const inferredVideo =
     raw.mediaType === 'video' ||
-    /\.mp4(?:[?#].*)?$/i.test(mediaUrl) ||
-    /^data:video\/mp4/i.test(mediaUrl);
+    /\.mp4(?:[?#].*)?$/i.test(mediaUrl);
 
   const mediaType: HeroSlideMediaType = raw.mediaType === 'image' ? 'image' : inferredVideo ? 'video' : 'image';
-  const posterUrl =
-    mediaType === 'video' && typeof raw.posterUrl === 'string' && raw.posterUrl.trim()
-      ? raw.posterUrl.trim()
-      : undefined;
+  const rawPoster =
+    mediaType === 'video' && typeof raw.posterUrl === 'string'
+      ? sanitizeHeroMediaUrl(raw.posterUrl, { allowDataImage: true })
+      : '';
+  const posterUrl = rawPoster || undefined;
 
   return {
     id:
@@ -509,3 +542,76 @@ export function computeHeroScrollTransform(params: {
   };
 }
 
+export const HERO_MEDIA_CACHE_NAME = 'edu-hero-media-v1';
+const HERO_CLIENT_CACHE_MAX_BYTES = 20 * 1024 * 1024;
+const inFlightCacheWarmups = new Map<string, Promise<void>>();
+
+export function isCacheableHeroMediaUrl(rawUrl: string | null | undefined): boolean {
+  const safe = sanitizeHeroMediaUrl(rawUrl, { allowDataImage: false });
+  if (!safe || safe.startsWith('data:') || safe.startsWith('blob:')) return false;
+  if (safe.startsWith('/')) return true;
+  if (typeof window !== 'undefined') {
+    try {
+      return new URL(safe, window.location.origin).origin === window.location.origin;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export async function warmHeroMediaCache(rawUrl: string | null | undefined): Promise<void> {
+  if (typeof window === 'undefined' || !('caches' in window)) return;
+  if (!isCacheableHeroMediaUrl(rawUrl)) return;
+  const targetUrl = sanitizeHeroMediaUrl(rawUrl, { allowDataImage: false });
+  if (!targetUrl) return;
+
+  const existingTask = inFlightCacheWarmups.get(targetUrl);
+  if (existingTask) return existingTask;
+
+  const task = (async () => {
+    try {
+      const cache = await window.caches.open(HERO_MEDIA_CACHE_NAME);
+      const cached = await cache.match(targetUrl);
+      if (cached) return;
+      const res = await fetch(targetUrl, { mode: 'cors', credentials: 'same-origin' });
+      if (!res.ok || res.type === 'opaque') return;
+      const len = Number(res.headers.get('content-length') || '0');
+      if (Number.isFinite(len) && len > HERO_CLIENT_CACHE_MAX_BYTES) return;
+      await cache.put(targetUrl, res.clone());
+    } catch {
+      // Cross-origin CDN without CORS headers or offline mode: skip silently and play directly
+    } finally {
+      inFlightCacheWarmups.delete(targetUrl);
+    }
+  })();
+
+  inFlightCacheWarmups.set(targetUrl, task);
+  return task;
+}
+
+export async function resolveCachedMediaSrc(
+  rawUrl: string | null | undefined
+): Promise<{ src: string; objectUrlToRevoke?: string }> {
+  const fallback = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  if (typeof window === 'undefined' || !('caches' in window) || !isCacheableHeroMediaUrl(fallback)) {
+    return { src: fallback };
+  }
+  const safeUrl = sanitizeHeroMediaUrl(fallback, { allowDataImage: false });
+  if (!safeUrl) return { src: fallback };
+
+  try {
+    const cache = await window.caches.open(HERO_MEDIA_CACHE_NAME);
+    const cached = await cache.match(safeUrl);
+    if (cached && cached.ok && cached.type !== 'opaque') {
+      const blob = await cached.blob();
+      if (blob.size > 0 && blob.size <= HERO_CLIENT_CACHE_MAX_BYTES) {
+        const objUrl = URL.createObjectURL(blob);
+        return { src: objUrl, objectUrlToRevoke: objUrl };
+      }
+    }
+  } catch {
+    // Fall back to direct media URL
+  }
+  return { src: fallback };
+}

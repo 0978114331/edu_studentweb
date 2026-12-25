@@ -7,6 +7,7 @@
 export interface PaymentSseMessage {
   type:
     | 'connected'
+    | 'pending_purchase_created'
     | 'manual_case_created'
     | 'manual_case_resolved'
     | 'payment_approved'

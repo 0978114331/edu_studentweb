@@ -99,6 +99,7 @@ export interface PaymentRecord {
   referenceCode?: string | null;
   manualCaseId?: string | null;
   rejectedReason?: string | null;
+  adminNote?: string | null;
   planId?: 'pro' | null;
   billingCycle?: BillingCycle | null;
   toolSlug?: string | null;
@@ -179,7 +180,7 @@ export interface AdminActionLogRecord {
   id: string;
   caseId?: string;
   tranId: string;
-  action: 'approve' | 'reject';
+  action: 'approve' | 'reject' | 'edit';
   actor: string;
   channel: 'admin_dashboard' | 'telegram_bot' | string;
   reason?: string | null;
@@ -2326,6 +2327,7 @@ export interface WebhookProcessResult {
   proExpiresAt?: string | null;
   unlockedToolSlug?: string | null;
   alert?: AdminAlertRecord;
+  notification?: UserNotificationRecord | null;
 }
 
 function findPaymentById(store: WalletLedgerStore, id: string): PaymentRecord | undefined {
@@ -4402,7 +4404,11 @@ export async function submitManualVerificationForOwner(params: {
     };
   }
 
-  await params.onCaseCreated?.(created.caseRecord, created.payment, validation.decodedImage);
+  try {
+    await params.onCaseCreated?.(created.caseRecord, created.payment, validation.decodedImage);
+  } catch {
+    // Notification hook is non-blocking once case is persisted
+  }
 
   return {
     ok: true,
@@ -4763,6 +4769,7 @@ export function getAdminPaymentsAndAlerts() {
         status: p.status,
         verifiedBy: p.verifiedBy ?? null,
         rejectedReason: p.rejectedReason ?? null,
+        adminNote: p.adminNote ?? null,
         manualCaseId: p.manualCaseId ?? null,
         referenceCode: p.referenceCode ?? null,
         webhookStatus: isExpired && p.webhookStatus === 'awaiting_webhook' ? 'expired' : p.webhookStatus,
@@ -5188,6 +5195,228 @@ export async function rejectPendingPaymentByAdmin(params: {
       credits: payment.credits,
       reason: cleanReason,
       notification,
+    };
+  });
+}
+
+export async function updateAdminPaymentByAdmin(params: {
+  tranId: string;
+  actor: string;
+  amountUsd?: number | null;
+  credits?: number | null;
+  status?: PaymentStatus | null;
+  method?: string | null;
+  userEmail?: string | null;
+  userName?: string | null;
+  notes?: string | null;
+}): Promise<
+  | {
+      ok: true;
+      status: 200;
+      tranId: string;
+      creditDeltaApplied: number;
+      userCredit: number | null;
+      userBalance: number | null;
+      payment: {
+        id: string;
+        uniquePaymentId: string;
+        tran_id: string;
+        userId: string;
+        userName: string;
+        userEmail: string;
+        amountUsd: number;
+        currency: 'USD' | 'KHR';
+        credits: number;
+        creditsExpected: number;
+        method: PaymentMethod;
+        status: PaymentStatus;
+        adminNote: string | null;
+        rejectedReason: string | null;
+        verifiedBy: string | null;
+        webhookStatus: string;
+        webhookVerifiedAt: string | null;
+        createdAt: string;
+      };
+    }
+  | { ok: false; status: number; error: string }
+> {
+  const cleanTranId = String(params.tranId || '').trim();
+  if (!cleanTranId) {
+    return { ok: false, status: 400, error: 'tranId is required.' };
+  }
+
+  return withTxLock(async () => {
+    const store = loadLedger();
+    let payment = findPaymentById(store, cleanTranId);
+    if (!payment) {
+      payment = (await hydratePaymentFromSupabase({ tranId: cleanTranId })) ?? undefined;
+    }
+    if (!payment) {
+      return { ok: false as const, status: 404, error: 'Payment record not found.' };
+    }
+
+    const now = new Date().toISOString();
+    const rate = getCreditPerUsd();
+    const wasPaid = payment.status === 'paid' || payment.status === 'credited';
+    const oldCredits = Math.max(0, Math.round(Number(payment.credits) || 0));
+
+    let nextAmount = payment.amountUsd;
+    if (params.amountUsd !== undefined && params.amountUsd !== null) {
+      const parsedAmount = Number(params.amountUsd);
+      if (!Number.isFinite(parsedAmount) || parsedAmount < 0) {
+        return { ok: false as const, status: 400, error: 'Invalid payment amount.' };
+      }
+      nextAmount =
+        payment.currency === 'KHR'
+          ? Math.round(parsedAmount)
+          : Math.round(parsedAmount * 100) / 100;
+    }
+
+    let nextCredits = oldCredits;
+    if (params.credits !== undefined && params.credits !== null) {
+      const parsedCredits = Number(params.credits);
+      if (!Number.isFinite(parsedCredits) || parsedCredits < 0) {
+        return { ok: false as const, status: 400, error: 'Invalid credits value.' };
+      }
+      nextCredits = Math.round(parsedCredits);
+    }
+
+    const allowedStatuses: ReadonlySet<PaymentStatus> = new Set([
+      'pending',
+      'verifying_manual',
+      'paid',
+      'credited',
+      'failed',
+      'expired',
+    ]);
+    const nextStatus: PaymentStatus =
+      params.status && allowedStatuses.has(params.status) ? params.status : payment.status;
+    const isNowPaid = nextStatus === 'paid' || nextStatus === 'credited';
+
+    if (typeof params.method === 'string' && params.method.trim()) {
+      const cleanMethod = params.method.trim() as PaymentMethod;
+      if (ALLOWED_PAYMENT_METHODS.has(cleanMethod)) {
+        payment.method = cleanMethod;
+      }
+    }
+
+    if (typeof params.userEmail === 'string') {
+      payment.userEmail = params.userEmail.trim().toLowerCase();
+    }
+    if (typeof params.userName === 'string' && params.userName.trim()) {
+      payment.userName = params.userName.trim().slice(0, 120);
+    }
+    if (params.notes !== undefined) {
+      const cleanNote = typeof params.notes === 'string' ? params.notes.trim().slice(0, 500) : '';
+      payment.adminNote = cleanNote || null;
+      if (nextStatus === 'failed' && cleanNote) {
+        payment.rejectedReason = cleanNote;
+      }
+    }
+
+    payment.amountUsd = nextAmount;
+    payment.credits = nextCredits;
+    payment.status = nextStatus;
+    payment.verifiedBy = params.actor;
+    payment.updatedAt = now;
+    if (isNowPaid) {
+      payment.webhookStatus = payment.webhookStatus === 'awaiting_webhook' ? 'admin_edited' : payment.webhookStatus;
+      payment.webhookVerifiedAt = payment.webhookVerifiedAt || now;
+    }
+
+    let creditDeltaApplied = 0;
+    if (!wasPaid && isNowPaid) {
+      creditDeltaApplied = nextCredits;
+    } else if (wasPaid && isNowPaid) {
+      creditDeltaApplied = nextCredits - oldCredits;
+    } else if (wasPaid && !isNowPaid) {
+      creditDeltaApplied = -oldCredits;
+    }
+
+    let user = store.users[payment.userId];
+    if (!user && creditDeltaApplied > 0 && payment.userId) {
+      user = ensureUserRecord(store, payment.userId, {
+        accountName: payment.userName || 'Student',
+        email: payment.userEmail || '',
+      });
+    }
+
+    let userCredit: number | null = user ? user.credit : null;
+    let userBalance: number | null = user ? user.balance : null;
+
+    if (user && creditDeltaApplied !== 0) {
+      const updatedCredit = Math.max(0, Math.round((Number(user.credit) || 0) + creditDeltaApplied));
+      const actualDelta = updatedCredit - (Number(user.credit) || 0);
+      user.credit = updatedCredit;
+      user.balance = Math.round((updatedCredit / rate) * 100) / 100;
+      user.updatedAt = now;
+      userCredit = user.credit;
+      userBalance = user.balance;
+
+      if (actualDelta !== 0) {
+        const canonicalTranId = payment.tranId || payment.uniquePaymentId;
+        const tx: WalletTransactionRecord = {
+          id: crypto.randomUUID(),
+          userId: user.userId,
+          type: 'admin_adjust',
+          description:
+            actualDelta > 0
+              ? `Admin payment edit +${actualDelta} CR (${canonicalTranId})`
+              : `Admin payment edit ${actualDelta} CR (${canonicalTranId})`,
+          creditDelta: actualDelta,
+          amountUsd: toNormalizedUsd(payment.amountUsd, payment.currency),
+          createdAt: now,
+        };
+        store.transactions = [tx, ...store.transactions].slice(0, 600);
+        creditDeltaApplied = actualDelta;
+      } else {
+        creditDeltaApplied = 0;
+      }
+    }
+
+    const canonicalTranId = payment.tranId || payment.uniquePaymentId;
+    const log: AdminActionLogRecord = {
+      id: crypto.randomUUID(),
+      ...(payment.manualCaseId ? { caseId: payment.manualCaseId } : {}),
+      tranId: canonicalTranId,
+      action: 'edit',
+      actor: params.actor,
+      channel: 'admin_dashboard',
+      reason: payment.adminNote || `status=${nextStatus}, amount=${nextAmount}, credits=${nextCredits}`,
+      createdAt: now,
+    };
+    store.adminActionLogs = [log, ...(store.adminActionLogs ?? [])].slice(0, 300);
+
+    saveLedger(store);
+    await mirrorPaymentToSupabase(payment);
+
+    return {
+      ok: true as const,
+      status: 200 as const,
+      tranId: canonicalTranId,
+      creditDeltaApplied,
+      userCredit,
+      userBalance,
+      payment: {
+        id: payment.id,
+        uniquePaymentId: payment.uniquePaymentId,
+        tran_id: canonicalTranId,
+        userId: payment.userId,
+        userName: payment.userName || user?.accountName || 'Student',
+        userEmail: payment.userEmail || user?.email || '',
+        amountUsd: payment.amountUsd,
+        currency: payment.currency || 'USD',
+        credits: payment.credits,
+        creditsExpected: payment.credits,
+        method: payment.method,
+        status: payment.status,
+        adminNote: payment.adminNote ?? null,
+        rejectedReason: payment.rejectedReason ?? null,
+        verifiedBy: payment.verifiedBy ?? null,
+        webhookStatus: payment.webhookStatus,
+        webhookVerifiedAt: payment.webhookVerifiedAt,
+        createdAt: payment.createdAt,
+      },
     };
   });
 }

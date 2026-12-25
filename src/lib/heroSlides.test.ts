@@ -11,6 +11,8 @@ import {
   validateHeroMediaDescriptor,
   validateHeroMediaMagicBytes,
   parseHeroSlidesJson,
+  sanitizeHeroMediaUrl,
+  isCacheableHeroMediaUrl,
 } from './heroSlides';
 
 test('validateHeroMediaDescriptor accepts valid JPG/PNG/WebP images up to 2 MB and rejects > 2 MB', () => {
@@ -237,4 +239,31 @@ test('computeHeroScrollTransform zooms, drifts, and fades smoothly from uncroppe
   assert.equal(end.opacity, 0.06);
   assert.equal(end.translateY, 252);
 });
+
+test('sanitizeHeroMediaUrl preserves lightweight external MP4 links and blocks data:video base64 bloat', () => {
+  assert.equal(
+    sanitizeHeroMediaUrl('https://cdn.example.com/hero-promo.mp4'),
+    'https://cdn.example.com/hero-promo.mp4'
+  );
+  assert.equal(
+    sanitizeHeroMediaUrl('/api/hero-media/hero-123.mp4'),
+    '/api/hero-media/hero-123.mp4'
+  );
+  assert.equal(
+    sanitizeHeroMediaUrl('data:video/mp4;base64,AAAAIGZ0eXA='),
+    ''
+  );
+  assert.equal(sanitizeHeroMediaUrl('javascript:alert(1)', { allowDataImage: true }), '');
+  assert.equal(
+    sanitizeHeroMediaUrl('data:image/png;base64,iVBORw0KGgo=', { allowDataImage: true }),
+    'data:image/png;base64,iVBORw0KGgo='
+  );
+
+  // External cross-origin CDNs stream directly via <video> (media-src) without violating connect-src CSP
+  assert.equal(isCacheableHeroMediaUrl('https://cdn.example.com/hero.mp4'), false);
+  // Same-origin /api/hero-media/* assets are cached via Cache API
+  assert.equal(isCacheableHeroMediaUrl('/api/hero-media/hero-1.mp4'), true);
+  assert.equal(isCacheableHeroMediaUrl('data:image/png;base64,abc'), false);
+});
+
 

@@ -28,6 +28,7 @@ import {
   formatMegabytes,
   loadLocalHeroSlides,
   parseHeroSlidesJson,
+  sanitizeHeroMediaUrl,
   saveLocalHeroSlides,
   validateHeroMediaDescriptor,
   validateHeroMediaMagicBytes,
@@ -401,8 +402,9 @@ export default function HeroSlidesManagerCard({
     setSaving(true);
     setSaveNotice(null);
 
-    saveLocalHeroSlides(nextSlides);
-    const json = JSON.stringify(nextSlides);
+    const sanitizedSlides = parseHeroSlidesJson(JSON.stringify(nextSlides));
+    saveLocalHeroSlides(sanitizedSlides);
+    const json = JSON.stringify(sanitizedSlides);
 
     let remoteNote: string | null = null;
     try {
@@ -431,7 +433,7 @@ export default function HeroSlidesManagerCard({
       // keep local + Supabase persistence
     }
 
-    setSlides(nextSlides);
+    setSlides(sanitizedSlides);
     setSaving(false);
     onSaved();
 
@@ -507,16 +509,49 @@ export default function HeroSlidesManagerCard({
     setSaving(true);
     try {
       const resolvedMediaType: HeroSlideMediaType = pendingMedia ? pendingMedia.mediaType : mediaType;
-      const finalMediaUrl = pendingMedia
+      let finalMediaUrl = pendingMedia
         ? await uploadSingleMediaFile(pendingMedia, resolvedMediaType)
         : mediaUrlInput.trim();
+
+      if (!pendingMedia) {
+        if (/^data:video\//i.test(finalMediaUrl)) {
+          setSaving(false);
+          setUploadError(
+            isKm
+              ? 'សូមកុំប្រើ base64 video ផ្ទាល់ចូល Database។ សូមបញ្ចូលតំណភ្ជាប់វីដេអូខាងក្រៅ (https://...mp4) ឬចុចផ្ទុកឯកសារ MP4។'
+              : 'Do not paste raw base64 videos. Use an external MP4 URL (https://...mp4) or the MP4 upload button.'
+          );
+          return;
+        }
+        const cleanedMediaUrl = sanitizeHeroMediaUrl(finalMediaUrl, { allowDataImage: true });
+        if (!cleanedMediaUrl) {
+          setSaving(false);
+          setUploadError(
+            isKm
+              ? 'តំណ URL មិនត្រឹមត្រូវទេ។ សូមប្រើតំណ https://...mp4 ឬផ្លូវឯកសារត្រឹមត្រូវ។'
+              : 'Invalid media URL. Please enter a valid https:// or relative media path.'
+          );
+          return;
+        }
+        finalMediaUrl = cleanedMediaUrl;
+      }
 
       let finalPosterUrl: string | undefined;
       if (resolvedMediaType === 'video') {
         if (pendingPoster) {
           finalPosterUrl = await uploadSingleMediaFile(pendingPoster, 'image');
         } else if (posterUrlInput.trim()) {
-          finalPosterUrl = posterUrlInput.trim();
+          const cleanPoster = sanitizeHeroMediaUrl(posterUrlInput.trim(), { allowDataImage: true });
+          if (!cleanPoster) {
+            setSaving(false);
+            setUploadError(
+              isKm
+                ? 'តំណ URL រូបភាព Poster មិនត្រឹមត្រូវទេ។'
+                : 'Invalid poster image URL.'
+            );
+            return;
+          }
+          finalPosterUrl = cleanPoster;
         }
       }
 
@@ -771,8 +806,8 @@ export default function HeroSlidesManagerCard({
             >
               {effectiveMediaType === 'video'
                 ? isKm
-                  ? 'តំណ URL វីដេអូ MP4 (ឬផ្ទុកពីម៉ាស៊ីនខាងលើ)'
-                  : 'Video MP4 URL (or Upload File above)'
+                  ? 'តំណភ្ជាប់វីដេអូខាងក្រៅ External MP4 Link (ណែនាំ · លឿន & មិនធ្ងន់ Database)'
+                  : 'External Video MP4 Link (Recommended · Fast & Lightweight DB)'
                 : isKm
                   ? 'តំណ URL រូបភាព (ឬផ្ទុកពីម៉ាស៊ីនខាងលើ)'
                   : 'Image URL (or Upload File above)'}
@@ -790,11 +825,18 @@ export default function HeroSlidesManagerCard({
               }}
               placeholder={
                 effectiveMediaType === 'video'
-                  ? 'https://.../hero-slide.mp4'
+                  ? 'https://cdn.example.com/promo-1180x560.mp4'
                   : 'https://.../hero-slide.jpg'
               }
               className="input text-xs sm:text-sm font-mono"
             />
+            {effectiveMediaType === 'video' && (
+              <p className="mt-1 text-[10px] text-slate-500 dark:text-slate-400">
+                {isKm
+                  ? 'រក្សាទុកតែតំណ URL និង Metadata ក្នុង Database ប៉ុណ្ណោះ — ឧបករណ៍អ្នកទស្សនានឹង Cache វីដេអូទុកសម្រាប់ចាក់លឿន។'
+                  : 'Only URL and metadata are stored in DB — visitor browsers cache the video locally for faster replay.'}
+              </p>
+            )}
           </div>
 
           {effectiveMediaType === 'image' ? (

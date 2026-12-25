@@ -178,6 +178,7 @@ export interface AdminPaymentRow {
   status: 'pending' | 'verifying_manual' | 'paid' | 'credited' | 'failed' | 'expired';
   verifiedBy?: string | null;
   rejectedReason?: string | null;
+  adminNote?: string | null;
   manualCaseId?: string | null;
   referenceCode?: string | null;
   webhookStatus: string;
@@ -868,6 +869,44 @@ export async function markUserTelegramNotificationsRead(
   );
   if (!res.ok || !data) {
     throw new Error(extractApiError(data, parseError, 'Failed to mark notifications read'));
+  }
+  return data;
+}
+
+export async function updateAdminPaymentApi(
+  auth: AuthHeadersInput,
+  payload: {
+    tranId: string;
+    amountUsd?: number;
+    credits?: number;
+    status?: AdminPaymentRow['status'];
+    method?: PaymentMethod;
+    userEmail?: string;
+    userName?: string;
+    notes?: string | null;
+  }
+): Promise<{
+  ok: true;
+  tranId: string;
+  creditDeltaApplied: number;
+  userCredit: number | null;
+  userBalance: number | null;
+  payment: AdminPaymentRow;
+}> {
+  const { res, data, parseError } = await safeFetchJson<{
+    ok: true;
+    tranId: string;
+    creditDeltaApplied: number;
+    userCredit: number | null;
+    userBalance: number | null;
+    payment: AdminPaymentRow;
+  }>('/api/admin/payments/update', {
+    method: 'POST',
+    headers: buildHeaders(auth),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok || !data) {
+    throw new Error(extractApiError(data, parseError, 'Failed to update payment record'));
   }
   return data;
 }

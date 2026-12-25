@@ -11,6 +11,7 @@ import {
   Eye,
   Loader2,
   MessageSquare,
+  Pencil,
   RefreshCw,
   Send,
   ShieldAlert,
@@ -33,11 +34,14 @@ import {
   recheckAdminPayment,
   rejectAdminManualCaseApi,
   rejectAdminPaymentApi,
+  updateAdminPaymentApi,
   type AdminAlertRow,
   type AdminManualCaseRow,
   type AdminPaymentRow,
   type AdminPaymentsResponse,
+  type PaymentMethod,
 } from '@/lib/walletApi';
+import { subscribePaymentEventsStream } from '@/lib/paymentRealtimeClient';
 import { dispatchWalletUpdated } from '@/lib/paymentSoundAlerts';
 import BankReceivingCard from '@/components/BankReceivingCard';
 
@@ -93,6 +97,7 @@ function playPaymentChime(audioCtxRef: React.MutableRefObject<AudioContext | nul
 
 interface UseAdminPaymentsOptions {
   enablePolling?: boolean;
+  enableRealtime?: boolean;
   onNewPaymentIds?: (newIds: string[]) => void;
 }
 
@@ -159,6 +164,25 @@ function useAdminPaymentsData(options?: UseAdminPaymentsOptions) {
     return () => window.clearInterval(timer);
   }, [load, options?.enablePolling, session?.access_token]);
 
+  useEffect(() => {
+    if (!options?.enableRealtime || !session?.access_token) return;
+    return subscribePaymentEventsStream({
+      accessToken: session.access_token,
+      userEmail: session.user?.email ?? null,
+      onMessage: (evt) => {
+        if (
+          evt.type === 'pending_purchase_created' ||
+          evt.type === 'manual_case_created' ||
+          evt.type === 'manual_case_resolved' ||
+          evt.type === 'payment_approved' ||
+          evt.type === 'payment_rejected'
+        ) {
+          void load({ silent: true, reconcile: false });
+        }
+      },
+    });
+  }, [load, options?.enableRealtime, session?.access_token, session?.user?.email]);
+
   const markAllRead = useCallback(async () => {
     if (!session?.access_token) return;
     try {
@@ -224,10 +248,14 @@ function formatPaymentAmount(payment: AdminPaymentRow): { primary: string; secon
 }
 
 export function AdminPaymentAlertsBell({ onOpenAudit }: { onOpenAudit?: () => void }) {
+  const { session } = useAuth();
   const { lang } = useLang();
   const dict = getDashboardDict(lang);
-  const { data, reload, markAllRead } = useAdminPaymentsData();
+  const isKm = lang === 'km';
+  const { data, reload, markAllRead } = useAdminPaymentsData({ enableRealtime: true });
   const [open, setOpen] = useState(false);
+  const [confirmingId, setConfirmingId] = useState<string | null>(null);
+  const [bellNotice, setBellNotice] = useState<string | null>(null);
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -248,6 +276,13 @@ export function AdminPaymentAlertsBell({ onOpenAudit }: { onOpenAudit?: () => vo
     };
   }, [open]);
 
+  const paymentById = new Map<string, AdminPaymentRow>();
+  for (const p of data?.payments ?? []) {
+    if (p.uniquePaymentId) paymentById.set(p.uniquePaymentId, p);
+    if (p.tran_id) paymentById.set(p.tran_id, p);
+    if (p.id) paymentById.set(p.id, p);
+  }
+
   const rawAlerts = data?.alerts ?? [];
   const seenAlertKeys = new Set<string>();
   const alerts: AdminAlertRow[] = [];
@@ -257,7 +292,55 @@ export function AdminPaymentAlertsBell({ onOpenAudit }: { onOpenAudit?: () => vo
     seenAlertKeys.add(key);
     alerts.push(item);
   }
-  const unreadCount = alerts.filter((a) => !a.isRead).length;
+
+  const actionablePending = (data?.payments ?? []).filter(
+    (p) => (p.status === 'pending' || p.status === 'verifying_manual') && !p.isExpired
+  );
+  const actionableCount = data?.summary?.actionableCount ?? actionablePending.length;
+  const unreadAlertsCount = alerts.filter((a) => !a.isRead).length;
+  const badgeCount = Math.max(actionableCount, unreadAlertsCount);
+
+  const handleQuickConfirm = async (payment: AdminPaymentRow) => {
+    if (!session?.access_token || confirmingId) return;
+    const tranId = payment.tran_id || payment.uniquePaymentId;
+    setConfirmingId(tranId);
+    setBellNotice(null);
+    try {
+      const res = await confirmAdminPaymentApi(
+        {
+          accessToken: session.access_token,
+          userEmail: session.user?.email ?? null,
+        },
+        {
+          tranId,
+          sendMessageToUser: true,
+        }
+      );
+      dispatchWalletUpdated({ balance: res.balance, credit: res.credit });
+      setBellNotice(
+        isKm
+          ? `បានបញ្ជាក់ ${tranId} (+${res.creditsAdded} CR)`
+          : `Confirmed ${tranId} (+${res.creditsAdded} CR)`
+      );
+      reload();
+    } catch (err) {
+      setBellNotice(err instanceof Error ? err.message : 'Confirm failed');
+    } finally {
+      setConfirmingId(null);
+    }
+  };
+
+  const inspectPayment = (paymentId: string) => {
+    if (onOpenAudit) {
+      onOpenAudit();
+    }
+    window.setTimeout(() => {
+      window.dispatchEvent(
+        new CustomEvent('edu:admin-inspect-payment', { detail: { tranId: paymentId } })
+      );
+    }, 60);
+    setOpen(false);
+  };
 
   return (
     <div ref={ref} className="relative">
@@ -269,13 +352,14 @@ export function AdminPaymentAlertsBell({ onOpenAudit }: { onOpenAudit?: () => vo
         }}
         aria-expanded={open}
         aria-label={dict.admin.alertsTitle}
+        data-testid="admin-alerts-bell-btn"
         className="btn-outline relative !py-2 !px-3 text-xs"
       >
         <Bell className="h-4 w-4 text-amber-500" />
         <span className="hidden sm:inline">{dict.admin.alertsTitle}</span>
-        {unreadCount > 0 && (
+        {badgeCount > 0 && (
           <span className="inline-flex min-w-[20px] items-center justify-center rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-extrabold text-white">
-            {unreadCount > 99 ? '99+' : unreadCount}
+            {badgeCount > 99 ? '99+' : badgeCount}
           </span>
         )}
       </button>
@@ -284,7 +368,7 @@ export function AdminPaymentAlertsBell({ onOpenAudit }: { onOpenAudit?: () => vo
         <div
           role="region"
           aria-label={dict.admin.alertsTitle}
-          className="absolute right-0 z-50 mt-2 w-80 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-[#111A2E] sm:w-96"
+          className="absolute right-0 z-50 mt-2 w-80 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-[#111A2E] sm:w-[400px]"
         >
           <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3 dark:border-slate-800">
             <div>
@@ -292,11 +376,15 @@ export function AdminPaymentAlertsBell({ onOpenAudit }: { onOpenAudit?: () => vo
                 {dict.admin.alertsTitle}
               </p>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {formatTemplate(dict.admin.unreadCount, { count: unreadCount })}
+                {actionableCount > 0
+                  ? isKm
+                    ? `រង់ចាំផ្ទៀងផ្ទាត់ ${actionableCount} · មិនទាន់អាន ${unreadAlertsCount}`
+                    : `${actionableCount} pending review · ${unreadAlertsCount} unread`
+                  : formatTemplate(dict.admin.unreadCount, { count: unreadAlertsCount })}
               </p>
             </div>
             <div className="flex items-center gap-2">
-              {unreadCount > 0 && (
+              {unreadAlertsCount > 0 && (
                 <button
                   type="button"
                   onClick={markAllRead}
@@ -309,15 +397,76 @@ export function AdminPaymentAlertsBell({ onOpenAudit }: { onOpenAudit?: () => vo
             </div>
           </div>
 
-          <div className="max-h-80 divide-y divide-slate-100 overflow-y-auto dark:divide-slate-800/70">
-            {alerts.length === 0 ? (
+          {bellNotice && (
+            <div className="border-b border-emerald-200 bg-emerald-50/80 px-4 py-2 text-[11px] font-semibold text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300">
+              {bellNotice}
+            </div>
+          )}
+
+          <div className="max-h-96 divide-y divide-slate-100 overflow-y-auto dark:divide-slate-800/70">
+            {actionablePending.slice(0, 4).map((pendingPay) => {
+              const tranId = pendingPay.tran_id || pendingPay.uniquePaymentId;
+              const isBusy = confirmingId === tranId;
+              return (
+                <div
+                  key={`pending-${tranId}`}
+                  className="bg-amber-50/55 px-4 py-3 text-xs dark:bg-amber-500/10"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300">
+                      <Clock className="h-3 w-3" />
+                      {pendingPay.status === 'verifying_manual'
+                        ? isKm
+                          ? 'វិក្កយបត្ររង់ចាំផ្ទៀងផ្ទាត់'
+                          : 'Manual Review'
+                        : isKm
+                          ? 'ការទិញថ្មីរង់ចាំបញ្ជាក់'
+                          : 'Pending Order'}
+                    </span>
+                    <span className="font-mono font-extrabold text-slate-900 dark:text-white">
+                      {formatPaymentAmount(pendingPay).primary}
+                    </span>
+                  </div>
+                  <p className="mt-1 font-semibold text-slate-800 dark:text-slate-100">
+                    {pendingPay.userName} · <span className="font-mono text-[11px] text-slate-500">{tranId}</span>
+                  </p>
+                  {pendingPay.userEmail && (
+                    <p className="mt-0.5 text-[11px] text-sky-700 dark:text-sky-300">
+                      Email: {pendingPay.userEmail}
+                    </p>
+                  )}
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => inspectPayment(tranId)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                    >
+                      <Eye className="h-3 w-3" />
+                      {isKm ? 'ពិនិត្យលម្អិត' : 'Inspect Details'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void handleQuickConfirm(pendingPay)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-500 disabled:opacity-60"
+                    >
+                      {isBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}
+                      {isKm ? 'បញ្ជាក់ភ្ញៀវ' : 'Confirm'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+
+            {alerts.length === 0 && actionablePending.length === 0 ? (
               <p className="px-4 py-8 text-center text-xs text-slate-500 dark:text-slate-400">
                 {dict.admin.noAlerts}
               </p>
             ) : (
-              alerts.slice(0, 12).map((alert) => {
+              alerts.slice(0, 10).map((alert) => {
                 const meta = alertBadgeMeta(alert.type, dict);
                 const Icon = meta.icon;
+                const linkedPayment = paymentById.get(alert.paymentId);
                 return (
                   <div
                     key={alert.id}
@@ -339,6 +488,34 @@ export function AdminPaymentAlertsBell({ onOpenAudit }: { onOpenAudit?: () => vo
                     <p className="mt-1.5 leading-relaxed text-slate-700 dark:text-slate-200">
                       {alert.message}
                     </p>
+                    {linkedPayment?.userEmail && (
+                      <p className="mt-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300">
+                        Email: {linkedPayment.userEmail}
+                      </p>
+                    )}
+                    {linkedPayment && (
+                      <div className="mt-1.5 flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => inspectPayment(linkedPayment.tran_id || linkedPayment.uniquePaymentId)}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                        >
+                          <Eye className="h-3 w-3" />
+                          {isKm ? 'ពិនិត្យលម្អិត' : 'Inspect Details'}
+                        </button>
+                        {(linkedPayment.status === 'pending' || linkedPayment.status === 'verifying_manual') && (
+                          <button
+                            type="button"
+                            disabled={confirmingId === (linkedPayment.tran_id || linkedPayment.uniquePaymentId)}
+                            onClick={() => void handleQuickConfirm(linkedPayment)}
+                            className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-emerald-500 disabled:opacity-60"
+                          >
+                            <Check className="h-3 w-3" />
+                            {isKm ? 'បញ្ជាក់' : 'Confirm'}
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 );
               })
@@ -407,6 +584,15 @@ export default function AdminPaymentsAuditPanel({
   const [actionSendToBot, setActionSendToBot] = useState(true);
   const [actionBusy, setActionBusy] = useState(false);
 
+  const [editingPayment, setEditingPayment] = useState<AdminPaymentRow | null>(null);
+  const [editAmountUsd, setEditAmountUsd] = useState('');
+  const [editCredits, setEditCredits] = useState('');
+  const [editStatus, setEditStatus] = useState<AdminPaymentRow['status']>('paid');
+  const [editMethod, setEditMethod] = useState<PaymentMethod>('KHQR');
+  const [editUserEmail, setEditUserEmail] = useState('');
+  const [editNotes, setEditNotes] = useState('');
+  const [editBusy, setEditBusy] = useState(false);
+
   const handleNewPaymentIds = useCallback((newIds: string[]) => {
     if (!chimeEnabledRef.current || newIds.length === 0) return;
     playPaymentChime(audioCtxRef);
@@ -414,8 +600,74 @@ export default function AdminPaymentsAuditPanel({
 
   const { data, loading, error, reload, markAllRead } = useAdminPaymentsData({
     enablePolling: true,
+    enableRealtime: true,
     onNewPaymentIds: handleNewPaymentIds,
   });
+
+  useEffect(() => {
+    const onInspect = (evt: Event) => {
+      const tranId = (evt as CustomEvent<{ tranId?: string } | undefined>).detail?.tranId;
+      if (!tranId || !data?.payments) return;
+      const found = data.payments.find(
+        (p) => p.uniquePaymentId === tranId || p.tran_id === tranId || p.id === tranId
+      );
+      if (found) setSelectedReceipt(found);
+    };
+    window.addEventListener('edu:admin-inspect-payment', onInspect);
+    return () => window.removeEventListener('edu:admin-inspect-payment', onInspect);
+  }, [data?.payments]);
+
+  const openEditPaymentModal = (payment: AdminPaymentRow) => {
+    setEditAmountUsd(String(payment.amountUsd ?? 0));
+    setEditCredits(String(payment.credits ?? 0));
+    setEditStatus(payment.status);
+    setEditMethod(payment.method || 'KHQR');
+    setEditUserEmail(payment.userEmail || '');
+    setEditNotes(payment.adminNote || payment.rejectedReason || '');
+    setEditingPayment(payment);
+  };
+
+  const handleSaveEditedPayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!session?.access_token || !editingPayment || editBusy) return;
+    setEditBusy(true);
+    try {
+      const res = await updateAdminPaymentApi(
+        {
+          accessToken: session.access_token,
+          userEmail: session.user?.email ?? null,
+        },
+        {
+          tranId: editingPayment.tran_id || editingPayment.uniquePaymentId,
+          amountUsd: Number(editAmountUsd),
+          credits: Number(editCredits),
+          status: editStatus,
+          method: editMethod,
+          userEmail: editUserEmail.trim() || undefined,
+          notes: editNotes.trim() || null,
+        }
+      );
+      setDiagnostic({
+        paymentId: editingPayment.uniquePaymentId,
+        code: 'UPDATED',
+        message: isKm
+          ? `បានកែប្រែប្រតិបត្តិការ ${editingPayment.uniquePaymentId} រួចរាល់${res.creditDeltaApplied !== 0 ? ` (${res.creditDeltaApplied > 0 ? '+' : ''}${res.creditDeltaApplied} CR)` : ''}។`
+          : `Updated ${editingPayment.uniquePaymentId}${res.creditDeltaApplied !== 0 ? ` (${res.creditDeltaApplied > 0 ? '+' : ''}${res.creditDeltaApplied} CR)` : ''}.`,
+        tone: 'emerald',
+      });
+      setEditingPayment(null);
+      reload();
+    } catch (err) {
+      setDiagnostic({
+        paymentId: editingPayment.uniquePaymentId,
+        code: 'ERROR',
+        message: err instanceof Error ? err.message : 'Unable to update payment.',
+        tone: 'rose',
+      });
+    } finally {
+      setEditBusy(false);
+    }
+  };
 
   const toggleChime = () => {
     setChimeEnabled((prev) => {
@@ -1221,6 +1473,16 @@ export default function AdminPaymentsAuditPanel({
                         )}
                         <button
                           type="button"
+                          data-testid={`admin-payment-edit-${rowKey}`}
+                          onClick={() => openEditPaymentModal(payment)}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 transition hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                          title={isKm ? 'កែប្រែទឹកប្រាក់ / ស្ថានភាព' : 'Edit amount / status'}
+                        >
+                          <Pencil className="h-3 w-3" />
+                          {isKm ? 'កែ' : 'Edit'}
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => setConfirmDeleteIds([rowKey])}
                           className="inline-flex items-center gap-1 rounded-md border border-rose-200 px-1.5 py-0.5 text-[10px] font-semibold text-rose-600 transition hover:bg-rose-50 dark:border-rose-500/30 dark:text-rose-400 dark:hover:bg-rose-500/10"
                           title={isKm ? 'លុបប្រតិបត្តិការនេះ' : 'Delete payment record'}
@@ -1823,6 +2085,154 @@ export default function AdminPaymentsAuditPanel({
                 </span>
               </button>
             </div>
+          </div>
+        </div>
+      )}
+      {/* Edit Payment Modal */}
+      {editingPayment && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
+          onClick={() => !editBusy && setEditingPayment(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            data-testid="admin-payment-edit-modal"
+            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-700 dark:bg-[#111A2E]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-3 dark:border-slate-800">
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                  {isKm ? 'កែប្រែទិន្នន័យទូទាត់' : 'Edit Payment Record'}
+                </h3>
+                <p className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                  {editingPayment.uniquePaymentId} · {editingPayment.userName}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={editBusy}
+                onClick={() => setEditingPayment(null)}
+                aria-label="Close"
+                className="rounded-lg p-1 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleSaveEditedPayment(e)} className="mt-4 space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-700 dark:text-slate-200">
+                    {isKm ? `ចំនួន (${editingPayment.currency || 'USD'})` : `Amount (${editingPayment.currency || 'USD'})`}
+                  </label>
+                  <input
+                    type="number"
+                    step={editingPayment.currency === 'KHR' ? '1' : '0.01'}
+                    min="0"
+                    required
+                    value={editAmountUsd}
+                    onChange={(e) => setEditAmountUsd(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs font-bold text-slate-900 outline-none focus:border-brand-500 dark:border-slate-700 dark:bg-[#0B1220] dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-700 dark:text-slate-200">
+                    Credits
+                  </label>
+                  <input
+                    type="number"
+                    step="1"
+                    min="0"
+                    required
+                    value={editCredits}
+                    onChange={(e) => setEditCredits(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs font-bold text-slate-900 outline-none focus:border-brand-500 dark:border-slate-700 dark:bg-[#0B1220] dark:text-white"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-700 dark:text-slate-200">
+                    {isKm ? 'ស្ថានភាព' : 'Status'}
+                  </label>
+                  <select
+                    value={editStatus}
+                    onChange={(e) => setEditStatus(e.target.value as AdminPaymentRow['status'])}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-900 outline-none focus:border-brand-500 dark:border-slate-700 dark:bg-[#0B1220] dark:text-white"
+                  >
+                    <option value="paid">{isKm ? 'បានទូទាត់ (Paid)' : 'Paid'}</option>
+                    <option value="credited">{isKm ? 'បញ្ចូល Credit (Credited)' : 'Credited'}</option>
+                    <option value="pending">{isKm ? 'កំពុងរង់ចាំ (Pending)' : 'Pending'}</option>
+                    <option value="verifying_manual">{isKm ? 'ផ្ទៀងផ្ទាត់វិក្កយបត្រ' : 'Manual Review'}</option>
+                    <option value="failed">{isKm ? 'បរាជ័យ (Failed)' : 'Failed'}</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-700 dark:text-slate-200">
+                    {isKm ? 'វិធីបង់ប្រាក់' : 'Method'}
+                  </label>
+                  <select
+                    value={editMethod}
+                    onChange={(e) => setEditMethod(e.target.value as PaymentMethod)}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-900 outline-none focus:border-brand-500 dark:border-slate-700 dark:bg-[#0B1220] dark:text-white"
+                  >
+                    <option value="KHQR">KHQR</option>
+                    <option value="ABA Pay">ABA Pay</option>
+                    <option value="Wing">Wing</option>
+                    <option value="Visa">Visa</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block font-semibold text-slate-700 dark:text-slate-200">
+                  {isKm ? 'Email អ្នកទិញ' : 'Buyer Email'}
+                </label>
+                <input
+                  type="email"
+                  value={editUserEmail}
+                  onChange={(e) => setEditUserEmail(e.target.value)}
+                  placeholder="student@example.com"
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 outline-none focus:border-brand-500 dark:border-slate-700 dark:bg-[#0B1220] dark:text-white"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block font-semibold text-slate-700 dark:text-slate-200">
+                  {isKm ? 'កំណត់ចំណាំ (Note)' : 'Admin Note'}
+                </label>
+                <textarea
+                  rows={2}
+                  value={editNotes}
+                  onChange={(e) => setEditNotes(e.target.value)}
+                  placeholder={isKm ? 'បញ្ចូលកំណត់ចំណាំ...' : 'Optional adjustment note...'}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 outline-none focus:border-brand-500 dark:border-slate-700 dark:bg-[#0B1220] dark:text-white"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={editBusy}
+                  onClick={() => setEditingPayment(null)}
+                  className="rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  {isKm ? 'បោះបង់' : 'Cancel'}
+                </button>
+                <button
+                  type="submit"
+                  disabled={editBusy}
+                  data-testid="admin-payment-edit-submit"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-brand-600 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-brand-700 disabled:opacity-60"
+                >
+                  {editBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
+                  {isKm ? 'រក្សាទុក' : 'Save Changes'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

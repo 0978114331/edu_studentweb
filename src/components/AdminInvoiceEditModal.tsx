@@ -120,6 +120,12 @@ export default function AdminInvoiceEditModal({
       note: cleanNote,
     };
 
+    try {
+      window.dispatchEvent(new CustomEvent('edu:admin-purchases-updated', { detail: updated }));
+    } catch {
+      // Ignore event dispatch failure
+    }
+
     setSaving(false);
     onSaved(updated);
   }

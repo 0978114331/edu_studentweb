@@ -22,6 +22,7 @@ import {
   fetchAdminPayments,
   fetchUserTelegramNotifications,
   markUserTelegramNotificationsRead,
+  notifyAdminPaymentUserApi,
   rejectAdminManualCaseApi,
   rejectAdminPaymentApi,
   type AdminManualCaseRow,
@@ -179,7 +180,8 @@ export default function TelegramBotPage() {
         }
         if (
           isAdmin &&
-          (msg.type === 'manual_case_created' ||
+          (msg.type === 'pending_purchase_created' ||
+            msg.type === 'manual_case_created' ||
             msg.type === 'manual_case_resolved' ||
             msg.type === 'payment_approved' ||
             msg.type === 'payment_rejected')
@@ -268,6 +270,47 @@ export default function TelegramBotPage() {
       setAdminActionFeedback({
         kind: 'error',
         text: err instanceof Error ? err.message : isKm ? 'មិនអាចបដិសេធបានទេ' : 'Failed to reject request',
+      });
+    } finally {
+      setAdminActionBusyId(null);
+    }
+  }
+
+  async function handleAdminReplyRequest(item: AdminBotPaymentRequestMessage, message: string) {
+    if (!session?.access_token || adminActionBusyId) return;
+    setAdminActionBusyId(item.id);
+    setAdminActionFeedback(null);
+    const auth = {
+      accessToken: session.access_token,
+      userName: profile?.full_name ?? null,
+      userEmail: session.user?.email ?? null,
+    };
+    try {
+      await notifyAdminPaymentUserApi(auth, {
+        userId: item.userId || undefined,
+        userEmail: item.userEmail || undefined,
+        tranId: item.tranId || undefined,
+        status: item.status === 'approved' ? 'success' : item.status === 'rejected' ? 'failed' : 'info',
+        amountUsd: item.amountUsd,
+        currency: item.currency,
+        credits: item.credits,
+        title: isKm
+          ? `សារឆ្លើយតបពី Admin (#${item.tranId})`
+          : `Admin Reply (#${item.tranId})`,
+        message,
+      });
+      setAdminActionFeedback({
+        kind: 'success',
+        text: isKm
+          ? `បានឆ្លើយតបក្នុង Bot ជូន ${item.userEmail || item.userName} រួចរាល់!`
+          : `Sent Bot reply to ${item.userEmail || item.userName}.`,
+      });
+      await Promise.all([loadAdminPaymentRequests(), loadUserNotifications()]);
+      window.dispatchEvent(new Event('edu:user-notifications-updated'));
+    } catch (err) {
+      setAdminActionFeedback({
+        kind: 'error',
+        text: err instanceof Error ? err.message : isKm ? 'មិនអាចផ្ញើសារឆ្លើយតបបានទេ' : 'Failed to send reply',
       });
     } finally {
       setAdminActionBusyId(null);
@@ -643,6 +686,22 @@ export default function TelegramBotPage() {
                       <p className="mt-0.5 whitespace-pre-line leading-relaxed text-slate-600 dark:text-zinc-300">
                         {item.message}
                       </p>
+                      {(item.userEmail || item.senderEmail || item.verifiedBy) && (
+                        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500 dark:text-zinc-400">
+                          {item.userEmail && (
+                            <span className="truncate">
+                              {isKm ? `អ៊ីមែល៖ ${item.userEmail}` : `Email: ${item.userEmail}`}
+                            </span>
+                          )}
+                          {(item.senderEmail || item.verifiedBy) && (
+                            <span className="truncate">
+                              {isKm
+                                ? `ដោយ៖ ${item.senderEmail || item.verifiedBy}`
+                                : `By: ${item.senderEmail || item.verifiedBy}`}
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -927,6 +986,7 @@ export default function TelegramBotPage() {
                         busyId={adminActionBusyId}
                         onApprove={handleAdminApproveRequest}
                         onReject={handleAdminRejectRequest}
+                        onReply={handleAdminReplyRequest}
                       />
                     ))}
                   </div>

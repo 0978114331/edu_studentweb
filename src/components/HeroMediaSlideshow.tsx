@@ -8,7 +8,9 @@ import {
   computeVideoProgress,
   getNextSlideIndexSkippingFailed,
   resolveActiveHomepageSlides,
+  resolveCachedMediaSrc,
   shouldLoadVideoForSlide,
+  warmHeroMediaCache,
   type HeroSlideItem,
 } from '@/lib/heroSlides';
 import { useSiteContent } from '@/context/SiteContentContext';
@@ -42,6 +44,18 @@ export default function HeroMediaSlideshow({
 
   const activeVideoRef = useRef<HTMLVideoElement | null>(null);
   const imageElapsedMsRef = useRef<number>(0);
+  const [cachedSrcMap, setCachedSrcMap] = useState<Record<string, string>>({});
+  const cachedObjectUrlsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    const objectUrls = cachedObjectUrlsRef.current;
+    return () => {
+      for (const u of objectUrls) {
+        URL.revokeObjectURL(u);
+      }
+      objectUrls.clear();
+    };
+  }, []);
 
   // Respect prefers-reduced-motion dynamically
   useEffect(() => {
@@ -102,6 +116,38 @@ export default function HeroMediaSlideshow({
   }, [activeIndex, slides.length]);
 
   const activeSlide = slides[activeIndex] ?? slides[0];
+
+  // Client Cache API: resolve cached blob URLs & warm active + about-to-play slides cleanly
+  useEffect(() => {
+    let active = true;
+    const candidates: HeroSlideItem[] = [];
+    if (activeSlide) candidates.push(activeSlide);
+    if (slides.length > 1) {
+      const nextIdx = (activeIndex + 1) % slides.length;
+      if (slides[nextIdx]) candidates.push(slides[nextIdx]);
+    }
+
+    for (const slide of candidates) {
+      const url = slide.mediaUrl;
+      if (!url || cachedSrcMap[url]) continue;
+      void resolveCachedMediaSrc(url).then((resolved) => {
+        if (!active) {
+          if (resolved.objectUrlToRevoke) URL.revokeObjectURL(resolved.objectUrlToRevoke);
+          return;
+        }
+        if (resolved.objectUrlToRevoke) {
+          cachedObjectUrlsRef.current.add(resolved.objectUrlToRevoke);
+          setCachedSrcMap((prev) => (prev[url] ? prev : { ...prev, [url]: resolved.src }));
+        } else if (slide.mediaType === 'image' || !reducedMotion) {
+          void warmHeroMediaCache(url);
+        }
+      });
+    }
+
+    return () => {
+      active = false;
+    };
+  }, [activeIndex, activeSlide, cachedSrcMap, reducedMotion, slides]);
 
   const advanceToStep = useCallback(
     (step: 1 | -1) => {
@@ -305,7 +351,7 @@ export default function HeroMediaSlideshow({
                 <video
                   ref={isCurrent ? activeVideoRef : undefined}
                   data-testid={isCurrent ? 'hero-slideshow-active-video' : `hero-slideshow-video-${idx}`}
-                  src={slide.mediaUrl}
+                  src={cachedSrcMap[slide.mediaUrl] || slide.mediaUrl}
                   poster={slide.posterUrl || undefined}
                   muted
                   autoPlay={isCurrent && !reducedMotion && !isPaused}
@@ -358,7 +404,7 @@ export default function HeroMediaSlideshow({
             ) : (
               <img
                 data-testid={isCurrent ? 'hero-slideshow-active-image' : undefined}
-                src={slide.mediaUrl}
+                src={cachedSrcMap[slide.mediaUrl] || slide.mediaUrl}
                 alt={
                   (isKm ? slide.titleKm : slide.titleEn) ||
                   slide.titleEn ||

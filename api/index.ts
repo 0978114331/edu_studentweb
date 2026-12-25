@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import express from 'express';
 import healthHandler from './health';
 import statsHandler from './stats';
@@ -27,7 +29,6 @@ import {
   getManualCaseReceiptImage,
   getManualGrantAuditLogs,
   getPaymentStatusForOwner,
-  
   getPublicToolCatalog,
   getUserNotificationsForCaller,
   getWalletSummaryAsync,
@@ -40,6 +41,7 @@ import {
   sendAdminUserNotification,
   setAdminCreditPerUsd,
   submitManualVerificationForOwner,
+  updateAdminPaymentByAdmin,
   updateBankReceivingInfo,
   updateUserPreferences,
   verifyAndSettlePayment,
@@ -84,9 +86,24 @@ import {
   pushSystemAndTelegramAlert,
   type SystemAlertCategory,
 } from './_lib/systemAlertsStore';
+import {
+  inspectMediaLink,
+  proxyMediaThumbnail,
+  streamMediaDownload,
+} from './_lib/mediaDownloaderService';
+import {
+  parseHeroSlidesJson,
+  validateHeroMediaDescriptor,
+  validateHeroMediaMagicBytes,
+} from './_lib/heroSlidesServer';
 
 const app = express();
 const isProd = process.env.NODE_ENV === 'production';
+
+function safeHttpStatus(code: unknown, fallback = 400): number {
+  const num = Number(code);
+  return Number.isInteger(num) && num >= 100 && num <= 599 ? num : fallback;
+}
 
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
@@ -99,6 +116,7 @@ const cspDirectives = [
   "img-src 'self' data: blob: https:",
   "media-src 'self' data: blob: https:",
   "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://api.openai.com https://generativelanguage.googleapis.com https://api.anthropic.com https://api-bakong.nbc.gov.kh https://checkout-sandbox.payway.com.kh https://checkout.payway.com.kh https://api.telegram.org",
+  "frame-src 'self' https://www.youtube-nocookie.com https://www.youtube.com https://www.tiktok.com https://www.facebook.com https://www.instagram.com https://open.spotify.com",
   "worker-src 'self' blob:",
   "object-src 'none'",
   "base-uri 'self'",
@@ -270,10 +288,6 @@ app.post('/api/admin/tool-settings', async (req, res) => {
       body.userDailyLimits && typeof body.userDailyLimits === 'object'
         ? body.userDailyLimits
         : current.userDailyLimits,
-    toolPlanOverrides:
-      body.toolPlanOverrides && typeof body.toolPlanOverrides === 'object'
-        ? body.toolPlanOverrides
-        : current.toolPlanOverrides,
     enabledEngines:
       body.enabledEngines && typeof body.enabledEngines === 'object'
         ? body.enabledEngines
@@ -300,77 +314,110 @@ app.post('/api/admin/tool-settings', async (req, res) => {
 // Credit Wallet, Payments (Bakong KHQR / ABA PayWay), Webhooks & Admin Alerts
 // ---------------------------------------------------------------------------
 
-app.get('/api/wallet/tools', async (_req, res) => {
-  const settings = await getAuthoritativeAdminSettings();
-  res.json(getPublicToolCatalog(settings));
+app.get('/api/wallet/tools', (_req, res) => {
+  res.json(getPublicToolCatalog());
 });
 
 app.get('/api/wallet/me', async (req, res) => {
-  const caller = await verifyCallerIdentity(req.headers);
-  if (!caller.authenticated || !caller.userId) {
-    res.status(401).json({ error: 'Authentication required.' });
-    return;
+  try {
+    const caller = await verifyCallerIdentity(req.headers);
+    if (!caller.authenticated || !caller.userId) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const page = Number(req.query.page) || 1;
+    const pageSize = Number(req.query.pageSize) || 10;
+    const accountNameHeader = req.headers['x-user-name'];
+    const emailHeader = req.headers['x-user-email'];
+    const summary = await getWalletSummaryAsync({
+      userId: caller.userId,
+      page,
+      pageSize,
+      accountName: Array.isArray(accountNameHeader) ? accountNameHeader[0] : accountNameHeader,
+      email: Array.isArray(emailHeader) ? emailHeader[0] : emailHeader,
+    });
+    res.json(summary);
+  } catch (err) {
+    res.status(503).json({
+      ok: false,
+      code: 'WALLET_UNAVAILABLE',
+      error: isProd
+        ? 'Unable to load wallet right now.'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to load wallet right now.',
+    });
   }
-  const page = Number(req.query.page) || 1;
-  const pageSize = Number(req.query.pageSize) || 10;
-  const accountNameHeader = req.headers['x-user-name'];
-  const emailHeader = req.headers['x-user-email'];
-  const summary = await getWalletSummaryAsync({
-    userId: caller.userId,
-    page,
-    pageSize,
-    accountName: Array.isArray(accountNameHeader) ? accountNameHeader[0] : accountNameHeader,
-    email: Array.isArray(emailHeader) ? emailHeader[0] : emailHeader,
-  });
-  res.json(summary);
 });
 
 app.patch('/api/wallet/settings', async (req, res) => {
-  const caller = await verifyCallerIdentity(req.headers);
-  if (!caller.authenticated || !caller.userId) {
-    res.status(401).json({ error: 'Authentication required.' });
-    return;
+  try {
+    const caller = await verifyCallerIdentity(req.headers);
+    if (!caller.authenticated || !caller.userId) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const result = await updateUserPreferences({
+      userId: caller.userId,
+      accountName: typeof body.accountName === 'string' ? body.accountName : undefined,
+      language: typeof body.language === 'string' ? body.language : undefined,
+      theme: typeof body.theme === 'string' ? body.theme : undefined,
+      notificationsEnabled:
+        typeof body.notificationsEnabled === 'boolean' ? body.notificationsEnabled : undefined,
+    });
+    if (!result.ok) {
+      res.status(safeHttpStatus(result.status, 400)).json({ error: result.error });
+      return;
+    }
+    res.json({
+      ok: true,
+      user: result.user,
+      balance: result.user.balance,
+      credit: result.user.credit,
+    });
+  } catch (err) {
+    res.status(503).json({
+      ok: false,
+      error: isProd
+        ? 'Unable to update wallet settings.'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to update wallet settings.',
+    });
   }
-  const body = (req.body ?? {}) as Record<string, unknown>;
-  const result = await updateUserPreferences({
-    userId: caller.userId,
-    accountName: typeof body.accountName === 'string' ? body.accountName : undefined,
-    language: typeof body.language === 'string' ? body.language : undefined,
-    theme: typeof body.theme === 'string' ? body.theme : undefined,
-    notificationsEnabled:
-      typeof body.notificationsEnabled === 'boolean' ? body.notificationsEnabled : undefined,
-  });
-  if (!result.ok) {
-    res.status(result.status).json({ error: result.error });
-    return;
-  }
-  res.json({
-    ok: true,
-    user: result.user,
-    balance: result.user.balance,
-    credit: result.user.credit,
-  });
 });
 
 app.post('/api/wallet/change-password', async (req, res) => {
-  const caller = await verifyCallerIdentity(req.headers);
-  if (!caller.authenticated || !caller.userId) {
-    res.status(401).json({ error: 'Authentication required.' });
-    return;
+  try {
+    const caller = await verifyCallerIdentity(req.headers);
+    if (!caller.authenticated || !caller.userId) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const result = await changeUserPasswordInStore({
+      userId: caller.userId,
+      currentPassword: typeof body.currentPassword === 'string' ? body.currentPassword : '',
+      newPassword: typeof body.newPassword === 'string' ? body.newPassword : '',
+      confirmPassword: typeof body.confirmPassword === 'string' ? body.confirmPassword : '',
+      bearerToken: caller.bearerToken,
+    });
+    if (!result.ok) {
+      res.status(safeHttpStatus(result.status, 400)).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(503).json({
+      ok: false,
+      error: isProd
+        ? 'Unable to change password right now.'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to change password right now.',
+    });
   }
-  const body = (req.body ?? {}) as Record<string, unknown>;
-  const result = await changeUserPasswordInStore({
-    userId: caller.userId,
-    currentPassword: typeof body.currentPassword === 'string' ? body.currentPassword : '',
-    newPassword: typeof body.newPassword === 'string' ? body.newPassword : '',
-    confirmPassword: typeof body.confirmPassword === 'string' ? body.confirmPassword : '',
-    bearerToken: caller.bearerToken,
-  });
-  if (!result.ok) {
-    res.status(result.status).json({ error: result.error });
-    return;
-  }
-  res.json({ ok: true });
 });
 
 async function handleInitiatePayment(req: express.Request, res: express.Response) {
@@ -386,6 +433,10 @@ async function handleInitiatePayment(req: express.Request, res: express.Response
     >;
     const accountNameHeader = req.headers['x-user-name'];
     const emailHeader = req.headers['x-user-email'];
+    const resolvedName =
+      (Array.isArray(accountNameHeader) ? accountNameHeader[0] : accountNameHeader) || 'Student';
+    const resolvedEmail =
+      caller.email || (Array.isArray(emailHeader) ? emailHeader[0] : emailHeader) || '';
     const result = await createPendingPayment({
       userId: caller.userId,
       amountUsd: body.amount ?? body.amountUsd ?? body.amount_usd,
@@ -394,24 +445,40 @@ async function handleInitiatePayment(req: express.Request, res: express.Response
       planId: body.planId,
       billingCycle: body.billingCycle,
       toolSlug: body.toolSlug,
-      accountName: Array.isArray(accountNameHeader) ? accountNameHeader[0] : accountNameHeader,
-      email: Array.isArray(emailHeader) ? emailHeader[0] : emailHeader,
+      accountName: resolvedName,
+      email: resolvedEmail,
     });
     if (!result.ok) {
-      res.status(result.status).json({
+      res.status(safeHttpStatus(result.status, 400)).json({
         ok: false,
         code: result.code,
         error: result.error,
       });
       return;
     }
+    try {
+      publishPaymentEvent({
+        type: 'pending_purchase_created',
+        tranId: result.tran_id,
+        userId: caller.userId,
+        userName: String(resolvedName),
+        userEmail: String(resolvedEmail).trim().toLowerCase(),
+        amountUsd: result.amount,
+        currency: result.currency,
+        credits: result.payment.credits,
+        method: result.payment.method,
+        createdAt: result.payment.createdAt,
+      });
+    } catch {
+      // Non-blocking SSE broadcast
+    }
     res.status(201).json(result);
   } catch (err) {
-    res.status(500).json({
+    res.status(503).json({
       ok: false,
       code: 'PAYMENT_INITIATE_FAILED',
       error: isProd
-        ? 'Unable to initiate payment.'
+        ? 'Unable to initiate payment right now. Please try again.'
         : err instanceof Error
           ? err.message
           : 'Unable to initiate payment.',
@@ -476,7 +543,10 @@ async function handleGetPaymentStatus(req: express.Request, res: express.Respons
     }
     const normalizedPaymentStatus = result.paymentStatus ?? 'PENDING';
     const isPaid = normalizedPaymentStatus === 'PAID';
-    const httpStatus = result.status >= 400 && result.status !== 404 ? result.status : 200;
+    const httpStatus = safeHttpStatus(
+      result.status >= 400 && result.status !== 404 ? result.status : 200,
+      200
+    );
     res.status(httpStatus).json({
       ...result,
       status: normalizedPaymentStatus,
@@ -488,11 +558,17 @@ async function handleGetPaymentStatus(req: express.Request, res: express.Respons
       credits: result.credits ?? result.credit,
     });
   } catch (err) {
-    res.status(500).json({
-      ok: false,
-      code: 'PAYMENT_STATUS_ERROR',
-      error: isProd
-        ? 'Unable to check payment status.'
+    res.status(200).json({
+      ok: true,
+      code: 'PENDING',
+      status: 'PENDING',
+      paymentStatus: 'PENDING',
+      diagnosticCode: 'PENDING',
+      retryOrManual: true,
+      credited: false,
+      alreadyProcessed: false,
+      verificationError: isProd
+        ? 'Unable to reach verification gateway right now. Please retry or submit receipt manually.'
         : err instanceof Error
           ? err.message
           : 'Unable to check payment status.',
@@ -575,7 +651,10 @@ async function handleBakongStatusCheck(req: express.Request, res: express.Respon
     }
     const normalizedPaymentStatus = result.paymentStatus ?? 'PENDING';
     const isPaid = normalizedPaymentStatus === 'PAID';
-    const httpStatus = result.status >= 400 && result.status !== 404 ? result.status : 200;
+    const httpStatus = safeHttpStatus(
+      result.status >= 400 && result.status !== 404 ? result.status : 200,
+      200
+    );
     res.status(httpStatus).json({
       ...result,
       status: normalizedPaymentStatus,
@@ -587,11 +666,17 @@ async function handleBakongStatusCheck(req: express.Request, res: express.Respon
       credits: result.credits ?? result.credit,
     });
   } catch (err) {
-    res.status(500).json({
-      ok: false,
-      code: 'BAKONG_STATUS_ERROR',
-      error: isProd
-        ? 'Unable to verify Bakong KHQR payment.'
+    res.status(200).json({
+      ok: true,
+      code: 'PENDING',
+      status: 'PENDING',
+      paymentStatus: 'PENDING',
+      diagnosticCode: 'PENDING',
+      retryOrManual: true,
+      credited: false,
+      alreadyProcessed: false,
+      verificationError: isProd
+        ? 'Unable to verify Bakong KHQR right now. Please retry or upload receipt manually.'
         : err instanceof Error
           ? err.message
           : 'Unable to verify Bakong KHQR payment.',
@@ -608,14 +693,26 @@ app.post(
   express.urlencoded({ extended: false, limit: '1mb', verify: captureWebhookRawBody }),
   async (req, res) => {
     setNoCacheHeaders(res);
-    const result = await handleStatelessPaymentWebhook({
-      eventType: 'payment_webhook',
-      headers: req.headers,
-      body: (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>,
-      query: (req.query && typeof req.query === 'object' ? req.query : {}) as Record<string, unknown>,
-      rawBody: (req as express.Request & { rawBody?: Buffer }).rawBody,
-    });
-    res.status(result.status).json(result.body);
+    try {
+      const result = await handleStatelessPaymentWebhook({
+        eventType: 'payment_webhook',
+        headers: req.headers,
+        body: (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>,
+        query: (req.query && typeof req.query === 'object' ? req.query : {}) as Record<string, unknown>,
+        rawBody: (req as express.Request & { rawBody?: Buffer }).rawBody,
+      });
+      res.status(safeHttpStatus(result.status, 200)).json(result.body);
+    } catch (err) {
+      res.status(503).json({
+        ok: false,
+        code: 'WEBHOOK_UNAVAILABLE',
+        error: isProd
+          ? 'Unable to process payment webhook.'
+          : err instanceof Error
+            ? err.message
+            : 'Unable to process payment webhook.',
+      });
+    }
   }
 );
 
@@ -699,7 +796,7 @@ async function handlePayWayCallback(req: express.Request, res: express.Response)
       }
     }
 
-    res.status(result.status).json({
+    res.status(safeHttpStatus(result.status, 200)).json({
       ...result,
       alreadyProcessed: Boolean(result.alreadyProcessed),
     });
@@ -709,14 +806,14 @@ async function handlePayWayCallback(req: express.Request, res: express.Response)
       tranId: null,
       eventType: 'payway_callback',
       outcome: 'error',
-      httpStatus: 500,
+      httpStatus: 503,
       errorMessage: err instanceof Error ? err.message : 'Unable to process PayWay callback.',
-    });
-    res.status(500).json({
+    }).catch(() => {});
+    res.status(503).json({
       ok: false,
       code: 'PAYWAY_CALLBACK_ERROR',
       error: isProd
-        ? 'Unable to process PayWay callback.'
+        ? 'Unable to process PayWay callback right now.'
         : err instanceof Error
           ? err.message
           : 'Unable to process PayWay callback.',
@@ -738,15 +835,27 @@ app.post(
   express.urlencoded({ extended: false, limit: '1mb', verify: captureWebhookRawBody }),
   async (req, res) => {
     setNoCacheHeaders(res);
-    const result = await handleStatelessPayWayWebhook({
-      provider: 'payway',
-      eventType: 'payway_webhook',
-      headers: req.headers,
-      body: (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>,
-      query: (req.query && typeof req.query === 'object' ? req.query : {}) as Record<string, unknown>,
-      rawBody: (req as express.Request & { rawBody?: Buffer }).rawBody,
-    });
-    res.status(result.status).json(result.body);
+    try {
+      const result = await handleStatelessPayWayWebhook({
+        provider: 'payway',
+        eventType: 'payway_webhook',
+        headers: req.headers,
+        body: (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>,
+        query: (req.query && typeof req.query === 'object' ? req.query : {}) as Record<string, unknown>,
+        rawBody: (req as express.Request & { rawBody?: Buffer }).rawBody,
+      });
+      res.status(safeHttpStatus(result.status, 200)).json(result.body);
+    } catch (err) {
+      res.status(503).json({
+        ok: false,
+        code: 'PAYWAY_WEBHOOK_UNAVAILABLE',
+        error: isProd
+          ? 'Unable to process PayWay webhook right now.'
+          : err instanceof Error
+            ? err.message
+            : 'Unable to process PayWay webhook right now.',
+      });
+    }
   }
 );
 
@@ -757,293 +866,813 @@ app.post(
   express.urlencoded({ extended: false, limit: '1mb', verify: captureWebhookRawBody }),
   async (req, res) => {
     setNoCacheHeaders(res);
-    const result = await handleStatelessBakongWebhook({
-      provider: 'bakong',
-      eventType: 'bakong_webhook',
-      headers: req.headers,
-      body: (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>,
-      query: (req.query && typeof req.query === 'object' ? req.query : {}) as Record<string, unknown>,
-      rawBody: (req as express.Request & { rawBody?: Buffer }).rawBody,
-    });
-    res.status(result.status).json(result.body);
+    try {
+      const result = await handleStatelessBakongWebhook({
+        provider: 'bakong',
+        eventType: 'bakong_webhook',
+        headers: req.headers,
+        body: (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>,
+        query: (req.query && typeof req.query === 'object' ? req.query : {}) as Record<string, unknown>,
+        rawBody: (req as express.Request & { rawBody?: Buffer }).rawBody,
+      });
+      res.status(safeHttpStatus(result.status, 200)).json(result.body);
+    } catch (err) {
+      res.status(503).json({
+        ok: false,
+        code: 'BAKONG_WEBHOOK_UNAVAILABLE',
+        error: isProd
+          ? 'Unable to process Bakong webhook right now.'
+          : err instanceof Error
+            ? err.message
+            : 'Unable to process Bakong webhook right now.',
+      });
+    }
   }
 );
 
 app.post('/api/payments/:uniquePaymentId/verify-sandbox', async (req, res) => {
-  const caller = await verifyCallerIdentity(req.headers);
-  if (!caller.authenticated || !caller.userId) {
-    res.status(401).json({ error: 'Authentication required.' });
-    return;
+  try {
+    const caller = await verifyCallerIdentity(req.headers);
+    if (!caller.authenticated || !caller.userId) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const result = await verifySandboxPaymentForOwner({
+      userId: caller.userId,
+      uniquePaymentId: String(req.params.uniquePaymentId || '').trim(),
+    });
+    res.status(safeHttpStatus(result.status, 200)).json(result);
+  } catch (err) {
+    res.status(503).json({
+      ok: false,
+      code: 'SANDBOX_VERIFY_FAILED',
+      error: isProd
+        ? 'Unable to verify sandbox payment right now.'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to verify sandbox payment right now.',
+    });
   }
-  const result = await verifySandboxPaymentForOwner({
-    userId: caller.userId,
-    uniquePaymentId: String(req.params.uniquePaymentId || '').trim(),
-  });
-  res.status(result.status).json(result);
 });
 
 app.post('/api/payments/:tranId/verify-now', async (req, res) => {
   setNoCacheHeaders(res);
-  const caller = await verifyCallerIdentity(req.headers);
-  if (!caller.authenticated || !caller.userId) {
-    res.status(401).json({ ok: false, error: 'Authentication required.' });
-    return;
+  try {
+    const caller = await verifyCallerIdentity(req.headers);
+    if (!caller.authenticated || !caller.userId) {
+      res.status(401).json({ ok: false, error: 'Authentication required.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const md5 = typeof body.md5 === 'string' ? body.md5.trim() : undefined;
+    const result = await verifyPaymentActiveForOwner({
+      userId: caller.userId,
+      tranId: String(req.params.tranId || '').trim(),
+      md5,
+    });
+    res.status(safeHttpStatus(result.status, 200)).json(result);
+  } catch (err) {
+    res.status(200).json({
+      ok: true,
+      code: 'PENDING',
+      status: 'PENDING',
+      paymentStatus: 'PENDING',
+      diagnosticCode: 'PENDING',
+      retryOrManual: true,
+      verificationError: isProd
+        ? 'Unable to verify with payment gateway right now. Please try again or submit receipt.'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to verify payment.',
+    });
   }
-  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-  const md5 = typeof body.md5 === 'string' ? body.md5.trim() : undefined;
-  const result = await verifyPaymentActiveForOwner({
-    userId: caller.userId,
-    tranId: String(req.params.tranId || '').trim(),
-    md5,
-  });
-  res.status(result.status).json(result);
 });
 
 app.post('/api/payments/:tranId/manual-verify', async (req, res) => {
   setNoCacheHeaders(res);
-  const caller = await verifyCallerIdentity(req.headers);
-  if (!caller.authenticated || !caller.userId) {
-    res.status(401).json({ ok: false, error: 'Authentication required.' });
-    return;
+  try {
+    const caller = await verifyCallerIdentity(req.headers);
+    if (!caller.authenticated || !caller.userId) {
+      res.status(401).json({ ok: false, error: 'Authentication required.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const result = await submitManualVerificationForOwner({
+      userId: caller.userId,
+      tranId: String(req.params.tranId || '').trim(),
+      referenceCode: typeof body.reference_code === 'string' ? body.reference_code : typeof body.referenceCode === 'string' ? body.referenceCode : undefined,
+      receiptUrl: typeof body.receipt_url === 'string' ? body.receipt_url : typeof body.receiptUrl === 'string' ? body.receiptUrl : undefined,
+      receiptImageData: typeof body.receipt_image_data === 'string' ? body.receipt_image_data : typeof body.receiptImageData === 'string' ? body.receiptImageData : undefined,
+      receiptFileName: typeof body.receipt_file_name === 'string' ? body.receipt_file_name : typeof body.receiptFileName === 'string' ? body.receiptFileName : undefined,
+      receiptMimeType: typeof body.receipt_mime === 'string' ? body.receipt_mime : typeof body.receiptMimeType === 'string' ? body.receiptMimeType : undefined,
+      receiptSizeBytes: typeof body.receipt_size === 'number' ? body.receipt_size : typeof body.receiptSizeBytes === 'number' ? body.receiptSizeBytes : undefined,
+      notes: typeof body.notes === 'string' ? body.notes : undefined,
+      onCaseCreated: async (mc, _payment, receiptImage) => {
+        publishPaymentEvent({
+          type: 'manual_case_created',
+          caseId: mc.caseId,
+          tranId: mc.tranId,
+          userId: mc.userId,
+          userName: mc.userName,
+          userEmail: mc.userEmail,
+          amountUsd: mc.amountUsd,
+          currency: mc.currency,
+          credits: mc.credits,
+          hasReceiptImage: mc.hasReceiptImage,
+          referenceCode: mc.referenceCode,
+          notes: mc.notes,
+          createdAt: mc.createdAt,
+        });
+        const caption = [
+          `🧾 Manual Payment Verification (${mc.caseId})`,
+          `• Order: ${mc.tranId}`,
+          `• User: ${mc.userName} (${mc.userEmail || mc.userId})`,
+          `• Amount: $${mc.amountUsd.toFixed(2)} (${mc.credits} Cr)`,
+          mc.referenceCode ? `• Bank Ref: ${mc.referenceCode}` : null,
+          mc.notes ? `• Note: ${mc.notes}` : null,
+        ]
+          .filter(Boolean)
+          .join('\n');
+        const keyboard = buildPaymentReviewKeyboard(mc.caseId, 'km');
+        if (receiptImage) {
+          await sendAdminTelegramPhoto({
+            buffer: receiptImage.buffer,
+            fileName: receiptImage.fileName,
+            mime: receiptImage.mime,
+            caption,
+            replyMarkup: keyboard,
+          }).catch(() => null);
+        } else {
+          await sendAdminTelegramAlertWithMarkup({
+            text: caption,
+            replyMarkup: keyboard,
+          }).catch(() => null);
+        }
+      },
+    });
+    if (result.ok && result.notification) {
+      emitUserNotificationEvent(result.notification);
+    }
+    res.status(safeHttpStatus(result.status, 200)).json(result);
+  } catch (err) {
+    res.status(503).json({
+      ok: false,
+      code: 'MANUAL_VERIFY_UNAVAILABLE',
+      error: isProd
+        ? 'Unable to submit manual verification right now. Please try again.'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to submit manual verification.',
+    });
   }
-  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-  const result = await submitManualVerificationForOwner({
-    userId: caller.userId,
-    tranId: String(req.params.tranId || '').trim(),
-    referenceCode: typeof body.reference_code === 'string' ? body.reference_code : typeof body.referenceCode === 'string' ? body.referenceCode : undefined,
-    receiptUrl: typeof body.receipt_url === 'string' ? body.receipt_url : typeof body.receiptUrl === 'string' ? body.receiptUrl : undefined,
-    receiptImageData: typeof body.receipt_image_data === 'string' ? body.receipt_image_data : typeof body.receiptImageData === 'string' ? body.receiptImageData : undefined,
-    receiptFileName: typeof body.receipt_file_name === 'string' ? body.receipt_file_name : typeof body.receiptFileName === 'string' ? body.receiptFileName : undefined,
-    receiptMimeType: typeof body.receipt_mime === 'string' ? body.receipt_mime : typeof body.receiptMimeType === 'string' ? body.receiptMimeType : undefined,
-    receiptSizeBytes: typeof body.receipt_size === 'number' ? body.receipt_size : typeof body.receiptSizeBytes === 'number' ? body.receiptSizeBytes : undefined,
-    notes: typeof body.notes === 'string' ? body.notes : undefined,
-    onCaseCreated: async (mc, _payment, receiptImage) => {
-      publishPaymentEvent({
-        type: 'manual_case_created',
-        caseId: mc.caseId,
-        tranId: mc.tranId,
-        userId: mc.userId,
-        userName: mc.userName,
-        userEmail: mc.userEmail,
-        amountUsd: mc.amountUsd,
-        currency: mc.currency,
-        credits: mc.credits,
-        hasReceiptImage: mc.hasReceiptImage,
-        referenceCode: mc.referenceCode,
-        notes: mc.notes,
-        createdAt: mc.createdAt,
-      });
-      const caption = [
-        `🧾 Manual Payment Verification (${mc.caseId})`,
-        `• Order: ${mc.tranId}`,
-        `• User: ${mc.userName} (${mc.userEmail || mc.userId})`,
-        `• Amount: $${mc.amountUsd.toFixed(2)} (${mc.credits} Cr)`,
-        mc.referenceCode ? `• Bank Ref: ${mc.referenceCode}` : null,
-        mc.notes ? `• Note: ${mc.notes}` : null,
-      ]
-        .filter(Boolean)
-        .join('\n');
-      const keyboard = buildPaymentReviewKeyboard(mc.caseId, 'km');
-      if (receiptImage) {
-        await sendAdminTelegramPhoto({
-          buffer: receiptImage.buffer,
-          fileName: receiptImage.fileName,
-          mime: receiptImage.mime,
-          caption,
-          replyMarkup: keyboard,
-        }).catch(() => null);
-      } else {
-        await sendAdminTelegramAlertWithMarkup({
-          text: caption,
-          replyMarkup: keyboard,
-        }).catch(() => null);
-      }
-    },
-  });
-  if (result.ok && result.notification) {
-    emitUserNotificationEvent(result.notification);
-  }
-  res.status(result.status).json(result);
 });
 
 function emitUserNotificationEvent(notif: UserNotificationRecord | null) {
   if (!notif) return;
-  publishPaymentEvent({
-    type: 'user_notification',
-    id: notif.id,
-    userId: notif.userId,
-    userEmail: notif.userEmail,
-    tranId: notif.tranId,
-    status: notif.status,
-    amountUsd: notif.amountUsd,
-    currency: notif.currency,
-    credits: notif.credits,
-    title: notif.title,
-    message: notif.message,
-    senderEmail: notif.senderEmail,
-    createdAt: notif.createdAt,
-  });
+  try {
+    publishPaymentEvent({
+      type: 'user_notification',
+      id: notif.id,
+      userId: notif.userId,
+      userEmail: notif.userEmail,
+      tranId: notif.tranId,
+      status: notif.status,
+      amountUsd: notif.amountUsd,
+      currency: notif.currency,
+      credits: notif.credits,
+      title: notif.title,
+      message: notif.message,
+      senderEmail: notif.senderEmail,
+      createdAt: notif.createdAt,
+    });
+  } catch {
+    // Non-blocking SSE emit
+  }
 }
 
 app.get('/api/payments/events', async (req, res) => {
-  const caller = await verifyCallerIdentity(req.headers);
-  if (!caller.authenticated || !caller.userId) {
-    res.status(401).json({ ok: false, error: 'Authentication required.' });
-    return;
-  }
-  const emailHeader = req.headers['x-user-email'];
-  const callerEmail = caller.email || (Array.isArray(emailHeader) ? emailHeader[0] : emailHeader) || null;
-  res.setHeader('Content-Type', 'text/event-stream');
-  res.setHeader('Cache-Control', 'no-cache, no-transform');
-  res.setHeader('Connection', 'keep-alive');
-  res.setHeader('X-Accel-Buffering', 'no');
-  res.flushHeaders?.();
-  res.write(`data: ${JSON.stringify({ type: 'connected' })}\n\n`);
-
-  const unsubscribe = subscribePaymentEvents({
-    userId: caller.userId,
-    userEmail: callerEmail,
-    isAdmin: caller.role === 'admin',
-    send: (event) => {
-      if (!res.writableEnded) {
-        res.write(`data: ${JSON.stringify(event)}\n\n`);
-      }
-    },
-  });
-  const heartbeat = setInterval(() => {
-    if (!res.writableEnded) {
-      res.write(': ping\n\n');
+  try {
+    const caller = await verifyCallerIdentity(req.headers);
+    if (!caller.authenticated || !caller.userId) {
+      res.status(401).json({ ok: false, error: 'Authentication required.' });
+      return;
     }
-  }, 25_000);
+    const emailHeader = req.headers['x-user-email'];
+    const callerEmail = caller.email || (Array.isArray(emailHeader) ? emailHeader[0] : emailHeader) || null;
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+    res.write(`data: ${JSON.stringify({ type: 'connected' })}\n\n`);
 
-  req.on('close', () => {
-    clearInterval(heartbeat);
-    unsubscribe();
-  });
+    const unsubscribe = subscribePaymentEvents({
+      userId: caller.userId,
+      userEmail: callerEmail,
+      isAdmin: caller.role === 'admin',
+      send: (event) => {
+        if (!res.writableEnded) {
+          res.write(`data: ${JSON.stringify(event)}\n\n`);
+        }
+      },
+    });
+    const heartbeat = setInterval(() => {
+      if (!res.writableEnded) {
+        res.write(': ping\n\n');
+      }
+    }, 25_000);
+
+    req.on('close', () => {
+      clearInterval(heartbeat);
+      unsubscribe();
+    });
+  } catch {
+    if (!res.headersSent) {
+      res.status(503).json({ ok: false, error: 'Event stream unavailable.' });
+    }
+  }
 });
 
 app.post('/api/tools/use', async (req, res) => {
-  const caller = await verifyCallerIdentity(req.headers);
-  if (!caller.authenticated || !caller.userId) {
-    res.status(401).json({ error: 'Authentication required.' });
-    return;
+  try {
+    const caller = await verifyCallerIdentity(req.headers);
+    if (!caller.authenticated || !caller.userId) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const toolSlug = String(body.toolSlug ?? body.tool_slug ?? '').trim();
+    if (!toolSlug) {
+      res.status(400).json({ error: 'toolSlug is required.' });
+      return;
+    }
+    const accountNameHeader = req.headers['x-user-name'];
+    const emailHeader = req.headers['x-user-email'];
+    const result = await consumeProToolAtomically({
+      userId: caller.userId,
+      toolSlug,
+      accountName: Array.isArray(accountNameHeader) ? accountNameHeader[0] : accountNameHeader,
+      email: Array.isArray(emailHeader) ? emailHeader[0] : emailHeader,
+    });
+    if (!result.ok) {
+      res.status(safeHttpStatus(result.status, 400)).json(result);
+      return;
+    }
+    res.json(result);
+  } catch (err) {
+    res.status(503).json({
+      ok: false,
+      error: isProd
+        ? 'Unable to process tool usage right now.'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to process tool usage.',
+    });
   }
-  const body = (req.body ?? {}) as Record<string, unknown>;
-  const toolSlug = String(body.toolSlug ?? body.tool_slug ?? '').trim();
-  if (!toolSlug) {
-    res.status(400).json({ error: 'toolSlug is required.' });
-    return;
-  }
-  const accountNameHeader = req.headers['x-user-name'];
-  const emailHeader = req.headers['x-user-email'];
-  const settings = await getAuthoritativeAdminSettings();
-  const result = await consumeProToolAtomically({
-    userId: caller.userId,
-    toolSlug,
-    accountName: Array.isArray(accountNameHeader) ? accountNameHeader[0] : accountNameHeader,
-    email: Array.isArray(emailHeader) ? emailHeader[0] : emailHeader,
-    settings,
-  });
-  if (!result.ok) {
-    res.status(result.status).json(result);
-    return;
-  }
-  res.json(result);
 });
 
 app.get('/api/admin/payments', async (req, res) => {
-  const auth = await isCallerAuthorizedAdmin(req.headers);
-  if (!auth.ok) {
-    res.status(auth.status).json({ error: auth.error });
-    return;
+  try {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(safeHttpStatus(auth.status, 403)).json({ error: auth.error });
+      return;
+    }
+    const reconcile = String(req.query.reconcile ?? 'true').toLowerCase() !== 'false';
+    const data = await getAdminPaymentsAndAlertsAsync({ reconcile });
+    res.json(data);
+  } catch (err) {
+    res.status(503).json({
+      ok: false,
+      error: isProd
+        ? 'Unable to load admin payments right now.'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to load admin payments.',
+    });
   }
-  const reconcile = String(req.query.reconcile ?? 'true').toLowerCase() !== 'false';
-  const data = await getAdminPaymentsAndAlertsAsync({ reconcile });
-  res.json(data);
 });
 
 app.post('/api/admin/payments/recheck', async (req, res) => {
-  const auth = await isCallerAuthorizedAdmin(req.headers);
-  if (!auth.ok) {
-    res.status(auth.status).json({ error: auth.error });
-    return;
-  }
-  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-  const tranId = typeof body.tranId === 'string' ? body.tranId.trim() : typeof body.tran_id === 'string' ? body.tran_id.trim() : '';
-  const md5 = typeof body.md5 === 'string' ? body.md5.trim() : '';
-  const result = await recheckPaymentByAdmin({ tranId, md5 });
-  if (result.ok && result.code === 'CREDITED' && !result.alreadyProcessed && result.payment) {
-    publishPaymentEvent({
-      type: 'payment_approved',
-      userId: result.payment.userId,
-      tranId: result.tran_id || result.payment.tranId || result.payment.uniquePaymentId,
-      caseId: result.payment.manualCaseId ?? null,
-      amountUsd: result.payment.amountUsd,
-      currency: result.payment.currency || 'USD',
-      credits: result.payment.credits,
-      creditsAdded: result.creditsAdded ?? result.payment.credits,
-      newBalance: result.balance ?? 0,
-      newCredit: result.credit ?? 0,
-      verifiedBy: result.verifiedBy ?? 'ADMIN_RECHECK',
-      updatedAt: new Date().toISOString(),
+  try {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(safeHttpStatus(auth.status, 403)).json({ error: auth.error });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const tranId = typeof body.tranId === 'string' ? body.tranId.trim() : typeof body.tran_id === 'string' ? body.tran_id.trim() : '';
+    const md5 = typeof body.md5 === 'string' ? body.md5.trim() : '';
+    const result = await recheckPaymentByAdmin({ tranId, md5 });
+    if (result.ok && result.code === 'CREDITED' && !result.alreadyProcessed && result.payment) {
+      publishPaymentEvent({
+        type: 'payment_approved',
+        userId: result.payment.userId,
+        tranId: result.tran_id || result.payment.tranId || result.payment.uniquePaymentId,
+        caseId: result.payment.manualCaseId ?? null,
+        amountUsd: result.payment.amountUsd,
+        currency: result.payment.currency || 'USD',
+        credits: result.payment.credits,
+        creditsAdded: result.creditsAdded ?? result.payment.credits,
+        newBalance: result.balance ?? 0,
+        newCredit: result.credit ?? 0,
+        verifiedBy: result.verifiedBy ?? 'ADMIN_RECHECK',
+        updatedAt: new Date().toISOString(),
+      });
+    }
+    res.status(safeHttpStatus(result.status, 200)).json(result);
+  } catch (err) {
+    res.status(503).json({
+      ok: false,
+      error: isProd
+        ? 'Unable to re-check payment right now.'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to re-check payment.',
     });
   }
-  res.status(result.status).json(result);
 });
 
 app.post('/api/admin/payments/confirm', async (req, res) => {
-  const auth = await isCallerAuthorizedAdmin(req.headers);
-  if (!auth.ok) {
-    res.status(auth.status).json({ ok: false, error: auth.error });
-    return;
-  }
-  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-  const tranId =
-    typeof body.tranId === 'string'
-      ? body.tranId.trim()
-      : typeof body.tran_id === 'string'
-        ? body.tran_id.trim()
-        : '';
-  const expectedAmountUsd =
-    body.expectedAmountUsd !== undefined && body.expectedAmountUsd !== null && body.expectedAmountUsd !== ''
-      ? Number(body.expectedAmountUsd)
-      : null;
-  const adminMessage =
-    typeof body.adminMessage === 'string'
-      ? body.adminMessage
-      : typeof body.message === 'string'
-        ? body.message
+  try {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(safeHttpStatus(auth.status, 403)).json({ ok: false, error: auth.error });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const tranId =
+      typeof body.tranId === 'string'
+        ? body.tranId.trim()
+        : typeof body.tran_id === 'string'
+          ? body.tran_id.trim()
+          : '';
+    const expectedAmountUsd =
+      body.expectedAmountUsd !== undefined && body.expectedAmountUsd !== null && body.expectedAmountUsd !== ''
+        ? Number(body.expectedAmountUsd)
         : null;
-  const sendMessageToUser = body.sendMessageToUser !== false;
-  const actor = auth.caller.email || auth.caller.userId || 'admin';
+    const adminMessage =
+      typeof body.adminMessage === 'string'
+        ? body.adminMessage
+        : typeof body.message === 'string'
+          ? body.message
+          : null;
+    const sendMessageToUser = body.sendMessageToUser !== false;
+    const actor = auth.caller.email || auth.caller.userId || 'admin';
 
-  const result = await confirmPendingPaymentByAdmin({
-    tranId,
-    actor,
-    expectedAmountUsd,
-    adminMessage,
-    sendMessageToUser,
-  });
-  if (!result.ok) {
-    res.status(result.status).json({ ok: false, error: result.error });
-    return;
+    const result = await confirmPendingPaymentByAdmin({
+      tranId,
+      actor,
+      expectedAmountUsd,
+      adminMessage,
+      sendMessageToUser,
+    });
+    if (!result.ok) {
+      res.status(safeHttpStatus(result.status, 400)).json({ ok: false, error: result.error });
+      return;
+    }
+    const now = new Date().toISOString();
+    publishPaymentEvent({
+      type: 'payment_approved',
+      userId: result.userId,
+      tranId: result.tranId,
+      caseId: result.caseId,
+      amountUsd: result.amountUsd,
+      currency: result.currency,
+      credits: result.creditsAdded,
+      creditsAdded: result.creditsAdded,
+      newBalance: result.newBalance,
+      newCredit: result.newCredit,
+      verifiedBy: actor,
+      updatedAt: now,
+    });
+    if (result.caseId) {
+      publishPaymentEvent({
+        type: 'manual_case_resolved',
+        caseId: result.caseId,
+        tranId: result.tranId,
+        status: 'approved',
+        actor,
+        channel: 'admin_dashboard',
+        creditsAdded: result.creditsAdded,
+        reason: null,
+        resolvedAt: now,
+      });
+    }
+    emitUserNotificationEvent(result.notification);
+    res.json(result);
+  } catch (err) {
+    res.status(503).json({
+      ok: false,
+      error: isProd
+        ? 'Unable to confirm payment right now.'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to confirm payment.',
+    });
   }
-  const now = new Date().toISOString();
-  publishPaymentEvent({
-    type: 'payment_approved',
-    userId: result.userId,
-    tranId: result.tranId,
-    caseId: result.caseId,
-    amountUsd: result.amountUsd,
-    currency: result.currency,
-    credits: result.creditsAdded,
-    creditsAdded: result.creditsAdded,
-    newBalance: result.newBalance,
-    newCredit: result.newCredit,
-    verifiedBy: actor,
-    updatedAt: now,
-  });
-  if (result.caseId) {
+});
+
+app.post('/api/admin/payments/reject', async (req, res) => {
+  try {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(safeHttpStatus(auth.status, 403)).json({ ok: false, error: auth.error });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const tranId =
+      typeof body.tranId === 'string'
+        ? body.tranId.trim()
+        : typeof body.tran_id === 'string'
+          ? body.tran_id.trim()
+          : '';
+    const reason = typeof body.reason === 'string' ? body.reason : '';
+    const adminMessage =
+      typeof body.adminMessage === 'string'
+        ? body.adminMessage
+        : typeof body.message === 'string'
+          ? body.message
+          : null;
+    const sendMessageToUser = body.sendMessageToUser !== false;
+    const actor = auth.caller.email || auth.caller.userId || 'admin';
+
+    const result = await rejectPendingPaymentByAdmin({
+      tranId,
+      actor,
+      reason,
+      adminMessage,
+      sendMessageToUser,
+    });
+    if (!result.ok) {
+      res.status(safeHttpStatus(result.status, 400)).json({ ok: false, error: result.error });
+      return;
+    }
+    const now = new Date().toISOString();
+    publishPaymentEvent({
+      type: 'payment_rejected',
+      userId: result.userId,
+      tranId: result.tranId,
+      caseId: result.caseId,
+      amountUsd: result.amountUsd,
+      currency: result.currency,
+      credits: result.credits,
+      rejectedReason: result.reason,
+      verifiedBy: actor,
+      updatedAt: now,
+    });
+    if (result.caseId) {
+      publishPaymentEvent({
+        type: 'manual_case_resolved',
+        caseId: result.caseId,
+        tranId: result.tranId,
+        status: 'rejected',
+        actor,
+        channel: 'admin_dashboard',
+        creditsAdded: 0,
+        reason: result.reason,
+        resolvedAt: now,
+      });
+    }
+    emitUserNotificationEvent(result.notification);
+    res.json(result);
+  } catch (err) {
+    res.status(503).json({
+      ok: false,
+      error: isProd
+        ? 'Unable to reject payment right now.'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to reject payment.',
+    });
+  }
+});
+
+app.post('/api/admin/payments/notify-user', async (req, res) => {
+  try {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(safeHttpStatus(auth.status, 403)).json({ ok: false, error: auth.error });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const result = await sendAdminUserNotification({
+      userId: typeof body.userId === 'string' ? body.userId : null,
+      userEmail: typeof body.userEmail === 'string' ? body.userEmail : null,
+      tranId: typeof body.tranId === 'string' ? body.tranId : null,
+      status: body.status === 'success' || body.status === 'failed' ? body.status : 'info',
+      amountUsd: body.amountUsd !== undefined && body.amountUsd !== null ? Number(body.amountUsd) : null,
+      currency: body.currency === 'KHR' ? 'KHR' : 'USD',
+      credits: body.credits !== undefined && body.credits !== null ? Number(body.credits) : undefined,
+      title: typeof body.title === 'string' ? body.title : null,
+      message: typeof body.message === 'string' ? body.message : '',
+      actor: auth.caller.email || auth.caller.userId || 'admin',
+    });
+    if (!result.ok) {
+      res.status(safeHttpStatus(result.status, 400)).json({ ok: false, error: result.error });
+      return;
+    }
+    emitUserNotificationEvent(result.notification);
+    res.json(result);
+  } catch (err) {
+    res.status(503).json({
+      ok: false,
+      error: isProd
+        ? 'Unable to send notification right now.'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to send notification.',
+    });
+  }
+});
+
+async function handleAdminUpdatePayment(req: express.Request, res: express.Response) {
+  try {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(safeHttpStatus(auth.status, 403)).json({ ok: false, error: auth.error });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const tranId =
+      (typeof req.params?.tranId === 'string' && req.params.tranId.trim()) ||
+      (typeof body.tranId === 'string' && body.tranId.trim()) ||
+      (typeof body.tran_id === 'string' && body.tran_id.trim()) ||
+      '';
+    const actor = auth.caller.email || auth.caller.userId || 'admin';
+    const result = await updateAdminPaymentByAdmin({
+      tranId,
+      actor,
+      amountUsd:
+        body.amountUsd !== undefined && body.amountUsd !== null && body.amountUsd !== ''
+          ? Number(body.amountUsd)
+          : undefined,
+      credits:
+        body.credits !== undefined && body.credits !== null && body.credits !== ''
+          ? Number(body.credits)
+          : undefined,
+      status:
+        typeof body.status === 'string'
+          ? (body.status as 'pending' | 'verifying_manual' | 'paid' | 'credited' | 'failed' | 'expired')
+          : undefined,
+      method: typeof body.method === 'string' ? body.method : undefined,
+      userEmail: typeof body.userEmail === 'string' ? body.userEmail : undefined,
+      userName: typeof body.userName === 'string' ? body.userName : undefined,
+      notes: body.notes === null ? null : typeof body.notes === 'string' ? body.notes : undefined,
+    });
+    if (!result.ok) {
+      res.status(safeHttpStatus(result.status, 400)).json({ ok: false, error: result.error });
+      return;
+    }
+    const now = new Date().toISOString();
+    if (result.payment.status === 'paid' || result.payment.status === 'credited') {
+      publishPaymentEvent({
+        type: 'payment_approved',
+        userId: result.payment.userId,
+        tranId: result.tranId,
+        caseId: null,
+        amountUsd: result.payment.amountUsd,
+        currency: result.payment.currency,
+        credits: result.payment.credits,
+        creditsAdded: Math.max(0, result.creditDeltaApplied),
+        newBalance: result.userBalance ?? 0,
+        newCredit: result.userCredit ?? 0,
+        verifiedBy: actor,
+        updatedAt: now,
+      });
+    } else if (result.payment.status === 'failed') {
+      publishPaymentEvent({
+        type: 'payment_rejected',
+        userId: result.payment.userId,
+        tranId: result.tranId,
+        caseId: null,
+        amountUsd: result.payment.amountUsd,
+        currency: result.payment.currency,
+        credits: result.payment.credits,
+        rejectedReason: result.payment.rejectedReason || result.payment.adminNote || 'Updated by admin',
+        verifiedBy: actor,
+        updatedAt: now,
+      });
+    }
+    res.json(result);
+  } catch (err) {
+    res.status(503).json({
+      ok: false,
+      error: isProd
+        ? 'Unable to update payment record right now.'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to update payment record.',
+    });
+  }
+}
+
+app.patch('/api/admin/payments/:tranId', handleAdminUpdatePayment);
+app.post('/api/admin/payments/update', handleAdminUpdatePayment);
+
+app.post('/api/admin/payments/delete', async (req, res) => {
+  try {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(safeHttpStatus(auth.status, 403)).json({ ok: false, error: auth.error });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const ids = Array.isArray(body.ids) ? body.ids.filter((id): id is string => typeof id === 'string') : [];
+    const result = await deleteAdminPayments(ids);
+    res.json(result);
+  } catch (err) {
+    res.status(503).json({
+      ok: false,
+      error: isProd
+        ? 'Unable to delete payment records right now.'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to delete payment records.',
+    });
+  }
+});
+
+app.post('/api/admin/purchases/delete', async (req, res) => {
+  try {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(safeHttpStatus(auth.status, 403)).json({ ok: false, error: auth.error });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const ids = Array.isArray(body.ids)
+      ? body.ids.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+      : [];
+    const supaUrl = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+    const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+    if (supaUrl && serviceKey && ids.length > 0) {
+      try {
+        const quoted = ids.map((id) => encodeURIComponent(id.trim())).join(',');
+        await fetch(`${supaUrl}/rest/v1/purchases?id=in.(${quoted})`, {
+          method: 'DELETE',
+          headers: {
+            apikey: serviceKey,
+            Authorization: `Bearer ${serviceKey}`,
+            Prefer: 'return=minimal',
+          },
+          signal: AbortSignal.timeout(3500),
+        });
+      } catch {
+        // Non-blocking remote cleanup
+      }
+    }
+    res.json({ ok: true, deletedCount: ids.length, deletedIds: ids });
+  } catch (err) {
+    res.status(503).json({
+      ok: false,
+      error: isProd
+        ? 'Unable to delete purchase records right now.'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to delete purchase records.',
+    });
+  }
+});
+
+app.post('/api/admin/alerts/read', async (req, res) => {
+  try {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(safeHttpStatus(auth.status, 403)).json({ error: auth.error });
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const alertIds = Array.isArray(body.alertIds)
+      ? body.alertIds.filter((id): id is string => typeof id === 'string')
+      : undefined;
+    const result = await markAdminAlertsRead(alertIds);
+    res.json(result);
+  } catch (err) {
+    res.status(503).json({
+      ok: false,
+      error: isProd
+        ? 'Unable to mark alerts read right now.'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to mark alerts read.',
+    });
+  }
+});
+
+app.get('/api/admin/manual-grant', async (req, res) => {
+  try {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(safeHttpStatus(auth.status, 403)).json({ ok: false, error: auth.error });
+      return;
+    }
+    res.json({ ok: true, grants: getManualGrantAuditLogs() });
+  } catch (err) {
+    res.status(503).json({
+      ok: false,
+      error: isProd
+        ? 'Unable to load manual grants right now.'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to load manual grants.',
+    });
+  }
+});
+
+app.post('/api/admin/manual-grant', async (req, res) => {
+  try {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(safeHttpStatus(auth.status, 403)).json({ ok: false, error: auth.error });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const result = await grantManualEntitlement({
+      adminId: auth.caller.userId || 'admin',
+      userId: typeof body.userId === 'string' ? body.userId : '',
+      plan: body.plan === 'pro' ? 'pro' : body.plan === 'free' ? 'free' : undefined,
+      proExpiresAt: typeof body.proExpiresAt === 'string' ? body.proExpiresAt : null,
+      toolSlug: typeof body.toolSlug === 'string' ? body.toolSlug : null,
+      note: typeof body.note === 'string' ? body.note : undefined,
+    });
+    if (!result.ok) {
+      res.status(safeHttpStatus(result.status, 400)).json({ ok: false, error: result.error });
+      return;
+    }
+    res.json(result);
+  } catch (err) {
+    res.status(503).json({
+      ok: false,
+      error: isProd
+        ? 'Unable to grant manual entitlement right now.'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to grant manual entitlement.',
+    });
+  }
+});
+
+app.get('/api/admin/manual-cases/:caseId/receipt', async (req, res) => {
+  try {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(safeHttpStatus(auth.status, 403)).json({ ok: false, error: auth.error });
+      return;
+    }
+    const caseId = String(req.params.caseId || '').trim();
+    const img = getManualCaseReceiptImage(caseId);
+    if (!img) {
+      res.status(404).json({ ok: false, error: 'Receipt image not found.' });
+      return;
+    }
+    res.setHeader('Content-Type', img.mime);
+    res.setHeader('Cache-Control', 'private, max-age=60');
+    res.send(img.buffer);
+  } catch (err) {
+    res.status(503).json({
+      ok: false,
+      error: isProd
+        ? 'Unable to load receipt image right now.'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to load receipt image.',
+    });
+  }
+});
+
+app.post('/api/admin/manual-cases/:caseId/approve', async (req, res) => {
+  try {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(safeHttpStatus(auth.status, 403)).json({ ok: false, error: auth.error });
+      return;
+    }
+    const actor = auth.caller.email || auth.caller.userId || 'admin';
+    const result = await approveManualVerificationCase({
+      caseId: String(req.params.caseId || '').trim(),
+      actor,
+      channel: 'admin_dashboard',
+    });
+    if (!result.ok) {
+      res.status(safeHttpStatus(result.status, 400)).json({ ok: false, error: result.error });
+      return;
+    }
+    const now = new Date().toISOString();
+    publishPaymentEvent({
+      type: 'payment_approved',
+      userId: result.userId,
+      tranId: result.tranId,
+      caseId: result.caseId,
+      amountUsd: result.amountUsd,
+      currency: result.currency,
+      credits: result.creditsAdded,
+      creditsAdded: result.creditsAdded,
+      newBalance: result.newBalance,
+      newCredit: result.newCredit,
+      verifiedBy: actor,
+      updatedAt: now,
+    });
     publishPaymentEvent({
       type: 'manual_case_resolved',
       caseId: result.caseId,
@@ -1055,59 +1684,53 @@ app.post('/api/admin/payments/confirm', async (req, res) => {
       reason: null,
       resolvedAt: now,
     });
+    emitUserNotificationEvent(result.notification);
+    res.json(result);
+  } catch (err) {
+    res.status(503).json({
+      ok: false,
+      error: isProd
+        ? 'Unable to approve case right now.'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to approve case.',
+    });
   }
-  emitUserNotificationEvent(result.notification);
-  res.json(result);
 });
 
-app.post('/api/admin/payments/reject', async (req, res) => {
-  const auth = await isCallerAuthorizedAdmin(req.headers);
-  if (!auth.ok) {
-    res.status(auth.status).json({ ok: false, error: auth.error });
-    return;
-  }
-  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-  const tranId =
-    typeof body.tranId === 'string'
-      ? body.tranId.trim()
-      : typeof body.tran_id === 'string'
-        ? body.tran_id.trim()
-        : '';
-  const reason = typeof body.reason === 'string' ? body.reason : '';
-  const adminMessage =
-    typeof body.adminMessage === 'string'
-      ? body.adminMessage
-      : typeof body.message === 'string'
-        ? body.message
-        : null;
-  const sendMessageToUser = body.sendMessageToUser !== false;
-  const actor = auth.caller.email || auth.caller.userId || 'admin';
-
-  const result = await rejectPendingPaymentByAdmin({
-    tranId,
-    actor,
-    reason,
-    adminMessage,
-    sendMessageToUser,
-  });
-  if (!result.ok) {
-    res.status(result.status).json({ ok: false, error: result.error });
-    return;
-  }
-  const now = new Date().toISOString();
-  publishPaymentEvent({
-    type: 'payment_rejected',
-    userId: result.userId,
-    tranId: result.tranId,
-    caseId: result.caseId,
-    amountUsd: result.amountUsd,
-    currency: result.currency,
-    credits: result.credits,
-    rejectedReason: result.reason,
-    verifiedBy: actor,
-    updatedAt: now,
-  });
-  if (result.caseId) {
+app.post('/api/admin/manual-cases/:caseId/reject', async (req, res) => {
+  try {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(safeHttpStatus(auth.status, 403)).json({ ok: false, error: auth.error });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const reason = typeof body.reason === 'string' ? body.reason : '';
+    const actor = auth.caller.email || auth.caller.userId || 'admin';
+    const result = await rejectManualVerificationCase({
+      caseId: String(req.params.caseId || '').trim(),
+      actor,
+      channel: 'admin_dashboard',
+      reason,
+    });
+    if (!result.ok) {
+      res.status(safeHttpStatus(result.status, 400)).json({ ok: false, error: result.error });
+      return;
+    }
+    const now = new Date().toISOString();
+    publishPaymentEvent({
+      type: 'payment_rejected',
+      userId: result.userId,
+      tranId: result.tranId,
+      caseId: result.caseId,
+      amountUsd: result.amountUsd,
+      currency: result.currency,
+      credits: result.credits,
+      rejectedReason: result.reason,
+      verifiedBy: actor,
+      updatedAt: now,
+    });
     publishPaymentEvent({
       type: 'manual_case_resolved',
       caseId: result.caseId,
@@ -1119,394 +1742,454 @@ app.post('/api/admin/payments/reject', async (req, res) => {
       reason: result.reason,
       resolvedAt: now,
     });
+    emitUserNotificationEvent(result.notification);
+    res.json(result);
+  } catch (err) {
+    res.status(503).json({
+      ok: false,
+      error: isProd
+        ? 'Unable to reject case right now.'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to reject case.',
+    });
   }
-  emitUserNotificationEvent(result.notification);
-  res.json(result);
-});
-
-app.post('/api/admin/payments/notify-user', async (req, res) => {
-  const auth = await isCallerAuthorizedAdmin(req.headers);
-  if (!auth.ok) {
-    res.status(auth.status).json({ ok: false, error: auth.error });
-    return;
-  }
-  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-  const result = await sendAdminUserNotification({
-    userId: typeof body.userId === 'string' ? body.userId : null,
-    userEmail: typeof body.userEmail === 'string' ? body.userEmail : null,
-    tranId: typeof body.tranId === 'string' ? body.tranId : null,
-    status: body.status === 'success' || body.status === 'failed' ? body.status : 'info',
-    amountUsd: body.amountUsd !== undefined && body.amountUsd !== null ? Number(body.amountUsd) : null,
-    currency: body.currency === 'KHR' ? 'KHR' : 'USD',
-    credits: body.credits !== undefined && body.credits !== null ? Number(body.credits) : undefined,
-    title: typeof body.title === 'string' ? body.title : null,
-    message: typeof body.message === 'string' ? body.message : '',
-    actor: auth.caller.email || auth.caller.userId || 'admin',
-  });
-  if (!result.ok) {
-    res.status(result.status).json({ ok: false, error: result.error });
-    return;
-  }
-  emitUserNotificationEvent(result.notification);
-  res.json(result);
-});
-
-app.post('/api/admin/payments/delete', async (req, res) => {
-  const auth = await isCallerAuthorizedAdmin(req.headers);
-  if (!auth.ok) {
-    res.status(auth.status).json({ ok: false, error: auth.error });
-    return;
-  }
-  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-  const ids = Array.isArray(body.ids) ? body.ids.filter((id): id is string => typeof id === 'string') : [];
-  const result = await deleteAdminPayments(ids);
-  res.json(result);
-});
-
-app.post('/api/admin/purchases/delete', async (req, res) => {
-  const auth = await isCallerAuthorizedAdmin(req.headers);
-  if (!auth.ok) {
-    res.status(auth.status).json({ ok: false, error: auth.error });
-    return;
-  }
-  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-  const ids = Array.isArray(body.ids)
-    ? body.ids.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
-    : [];
-  const supaUrl = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
-  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
-  if (supaUrl && serviceKey && ids.length > 0) {
-    try {
-      const quoted = ids.map((id) => encodeURIComponent(id.trim())).join(',');
-      await fetch(`${supaUrl}/rest/v1/purchases?id=in.(${quoted})`, {
-        method: 'DELETE',
-        headers: {
-          apikey: serviceKey,
-          Authorization: `Bearer ${serviceKey}`,
-          Prefer: 'return=minimal',
-        },
-        signal: AbortSignal.timeout(3500),
-      });
-    } catch {
-      // Non-blocking remote cleanup
-    }
-  }
-  res.json({ ok: true, deletedCount: ids.length, deletedIds: ids });
-});
-
-app.post('/api/admin/alerts/read', async (req, res) => {
-  const auth = await isCallerAuthorizedAdmin(req.headers);
-  if (!auth.ok) {
-    res.status(auth.status).json({ error: auth.error });
-    return;
-  }
-  const body = (req.body ?? {}) as Record<string, unknown>;
-  const alertIds = Array.isArray(body.alertIds)
-    ? body.alertIds.filter((id): id is string => typeof id === 'string')
-    : undefined;
-  const result = await markAdminAlertsRead(alertIds);
-  res.json(result);
-});
-
-app.get('/api/admin/manual-grant', async (req, res) => {
-  const auth = await isCallerAuthorizedAdmin(req.headers);
-  if (!auth.ok) {
-    res.status(auth.status).json({ ok: false, error: auth.error });
-    return;
-  }
-  res.json({ ok: true, grants: getManualGrantAuditLogs() });
-});
-
-app.post('/api/admin/manual-grant', async (req, res) => {
-  const auth = await isCallerAuthorizedAdmin(req.headers);
-  if (!auth.ok) {
-    res.status(auth.status).json({ ok: false, error: auth.error });
-    return;
-  }
-  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-  const result = await grantManualEntitlement({
-    adminId: auth.caller.userId || 'admin',
-    userId: typeof body.userId === 'string' ? body.userId : '',
-    plan: body.plan === 'pro' ? 'pro' : body.plan === 'free' ? 'free' : undefined,
-    proExpiresAt: typeof body.proExpiresAt === 'string' ? body.proExpiresAt : null,
-    toolSlug: typeof body.toolSlug === 'string' ? body.toolSlug : null,
-    note: typeof body.note === 'string' ? body.note : undefined,
-  });
-  if (!result.ok) {
-    res.status(result.status).json({ ok: false, error: result.error });
-    return;
-  }
-  res.json(result);
-});
-
-app.get('/api/admin/manual-cases/:caseId/receipt', async (req, res) => {
-  const auth = await isCallerAuthorizedAdmin(req.headers);
-  if (!auth.ok) {
-    res.status(auth.status).json({ ok: false, error: auth.error });
-    return;
-  }
-  const caseId = String(req.params.caseId || '').trim();
-  const img = getManualCaseReceiptImage(caseId);
-  if (!img) {
-    res.status(404).json({ ok: false, error: 'Receipt image not found.' });
-    return;
-  }
-  res.setHeader('Content-Type', img.mime);
-  res.setHeader('Cache-Control', 'private, max-age=60');
-  res.send(img.buffer);
-});
-
-app.post('/api/admin/manual-cases/:caseId/approve', async (req, res) => {
-  const auth = await isCallerAuthorizedAdmin(req.headers);
-  if (!auth.ok) {
-    res.status(auth.status).json({ ok: false, error: auth.error });
-    return;
-  }
-  const actor = auth.caller.email || auth.caller.userId || 'admin';
-  const result = await approveManualVerificationCase({
-    caseId: String(req.params.caseId || '').trim(),
-    actor,
-    channel: 'admin_dashboard',
-  });
-  if (!result.ok) {
-    res.status(result.status).json({ ok: false, error: result.error });
-    return;
-  }
-  const now = new Date().toISOString();
-  publishPaymentEvent({
-    type: 'payment_approved',
-    userId: result.userId,
-    tranId: result.tranId,
-    caseId: result.caseId,
-    amountUsd: result.amountUsd,
-    currency: result.currency,
-    credits: result.creditsAdded,
-    creditsAdded: result.creditsAdded,
-    newBalance: result.newBalance,
-    newCredit: result.newCredit,
-    verifiedBy: actor,
-    updatedAt: now,
-  });
-  publishPaymentEvent({
-    type: 'manual_case_resolved',
-    caseId: result.caseId,
-    tranId: result.tranId,
-    status: 'approved',
-    actor,
-    channel: 'admin_dashboard',
-    creditsAdded: result.creditsAdded,
-    reason: null,
-    resolvedAt: now,
-  });
-  emitUserNotificationEvent(result.notification);
-  res.json(result);
-});
-
-app.post('/api/admin/manual-cases/:caseId/reject', async (req, res) => {
-  const auth = await isCallerAuthorizedAdmin(req.headers);
-  if (!auth.ok) {
-    res.status(auth.status).json({ ok: false, error: auth.error });
-    return;
-  }
-  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-  const reason = typeof body.reason === 'string' ? body.reason : '';
-  const actor = auth.caller.email || auth.caller.userId || 'admin';
-  const result = await rejectManualVerificationCase({
-    caseId: String(req.params.caseId || '').trim(),
-    actor,
-    channel: 'admin_dashboard',
-    reason,
-  });
-  if (!result.ok) {
-    res.status(result.status).json({ ok: false, error: result.error });
-    return;
-  }
-  const now = new Date().toISOString();
-  publishPaymentEvent({
-    type: 'payment_rejected',
-    userId: result.userId,
-    tranId: result.tranId,
-    caseId: result.caseId,
-    amountUsd: result.amountUsd,
-    currency: result.currency,
-    credits: result.credits,
-    rejectedReason: result.reason,
-    verifiedBy: actor,
-    updatedAt: now,
-  });
-  publishPaymentEvent({
-    type: 'manual_case_resolved',
-    caseId: result.caseId,
-    tranId: result.tranId,
-    status: 'rejected',
-    actor,
-    channel: 'admin_dashboard',
-    creditsAdded: 0,
-    reason: result.reason,
-    resolvedAt: now,
-  });
-  emitUserNotificationEvent(result.notification);
-  res.json(result);
 });
 
 async function handleAdminCreditRate(req: express.Request, res: express.Response) {
-  const auth = await isCallerAuthorizedAdmin(req.headers);
-  if (!auth.ok) {
-    res.status(auth.status).json({ ok: false, error: auth.error });
-    return;
+  try {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(safeHttpStatus(auth.status, 403)).json({ ok: false, error: auth.error });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const rawRate = body.creditPerUsd;
+    const parsedRate =
+      body.reset === true || rawRate === null || rawRate === undefined || rawRate === ''
+        ? null
+        : Number(rawRate);
+    const result = await setAdminCreditPerUsd(parsedRate);
+    if (!result.ok) {
+      res.status(safeHttpStatus(result.status, 400)).json({ ok: false, error: result.error });
+      return;
+    }
+    res.json({
+      ...result,
+      isCustomRate: result.creditPerUsd !== result.defaultCreditPerUsd,
+    });
+  } catch (err) {
+    res.status(503).json({
+      ok: false,
+      error: isProd
+        ? 'Unable to update credit rate right now.'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to update credit rate.',
+    });
   }
-  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-  const rawRate = body.creditPerUsd;
-  const parsedRate =
-    body.reset === true || rawRate === null || rawRate === undefined || rawRate === ''
-      ? null
-      : Number(rawRate);
-  const result = await setAdminCreditPerUsd(parsedRate);
-  if (!result.ok) {
-    res.status(result.status).json({ ok: false, error: result.error });
-    return;
-  }
-  res.json({
-    ...result,
-    isCustomRate: result.creditPerUsd !== result.defaultCreditPerUsd,
-  });
 }
 
 app.post('/api/admin/credit-rate', handleAdminCreditRate);
 app.post('/api/admin/wallet/rate', handleAdminCreditRate);
 
 app.get('/api/wallet/bank-info', (_req, res) => {
-  res.json({ ok: true, bankInfo: getBankReceivingInfo() });
+  try {
+    res.json({ ok: true, bankInfo: getBankReceivingInfo() });
+  } catch {
+    res.status(503).json({ ok: false, error: 'Unable to load bank details.' });
+  }
 });
 
 async function handleSaveBankInfo(req: express.Request, res: express.Response) {
-  const auth = await isCallerAuthorizedAdmin(req.headers);
-  if (!auth.ok) {
-    res.status(auth.status).json({
-      ok: false,
-      code: auth.status === 401 ? 'UNAUTHORIZED' : 'FORBIDDEN',
-      error: auth.error,
+  try {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(safeHttpStatus(auth.status, 403)).json({
+        ok: false,
+        code: auth.status === 401 ? 'UNAUTHORIZED' : 'FORBIDDEN',
+        error: auth.error,
+      });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const result = await updateBankReceivingInfo({
+      bankName: body.bankName,
+      accountNumber: body.accountNumber,
+      accountHolder: body.accountHolder,
+      bakongAccountId: body.bakongAccountId,
+      note: body.note,
     });
-    return;
+    if (!result.ok) {
+      res.status(safeHttpStatus(result.status, 400)).json({ ok: false, code: 'VALIDATION_ERROR', error: result.error });
+      return;
+    }
+    res.json({ ok: true, bankInfo: result.bankInfo });
+  } catch (err) {
+    res.status(503).json({
+      ok: false,
+      error: isProd
+        ? 'Unable to save bank details right now.'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to save bank details.',
+    });
   }
-  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
-    string,
-    unknown
-  >;
-  const result = await updateBankReceivingInfo({
-    bankName: body.bankName,
-    accountNumber: body.accountNumber,
-    accountHolder: body.accountHolder,
-    bakongAccountId: body.bakongAccountId,
-    note: body.note,
-  });
-  if (!result.ok) {
-    res.status(result.status).json({ ok: false, code: 'VALIDATION_ERROR', error: result.error });
-    return;
-  }
-  res.json({ ok: true, bankInfo: result.bankInfo });
 }
 
 app.post('/api/admin/bank-info', handleSaveBankInfo);
 app.patch('/api/admin/bank-info', handleSaveBankInfo);
 
 // ---------------------------------------------------------------------------
+// Homepage Hero Slides Metadata & Media Upload / Range Streaming (Vercel)
+// ---------------------------------------------------------------------------
+
+const heroDataRoot = process.env.VERCEL
+  ? '/tmp/edu-data'
+  : path.join(process.cwd(), '.data');
+const heroSlidesFilePath = path.join(heroDataRoot, 'hero-slides.json');
+const heroMediaDir = path.join(heroDataRoot, 'hero-media');
+
+app.get('/api/hero-slides', (_req, res) => {
+  try {
+    let slides: ReturnType<typeof parseHeroSlidesJson> = [];
+    if (fs.existsSync(heroSlidesFilePath)) {
+      const raw = fs.readFileSync(heroSlidesFilePath, 'utf8');
+      slides = parseHeroSlidesJson(raw);
+    }
+    res.setHeader('Cache-Control', 'public, max-age=30, stale-while-revalidate=120');
+    res.json({ ok: true, slides });
+  } catch {
+    res.json({ ok: true, slides: [] });
+  }
+});
+
+app.post('/api/admin/hero-slides', async (req, res) => {
+  try {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(safeHttpStatus(auth.status, 403)).json({
+        ok: false,
+        code: auth.status === 401 ? 'UNAUTHORIZED' : 'FORBIDDEN',
+        error: auth.error,
+      });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const rawSlides = Array.isArray(body.slides) ? body.slides : [];
+    const slides = parseHeroSlidesJson(JSON.stringify(rawSlides));
+    fs.mkdirSync(heroDataRoot, { recursive: true });
+    fs.writeFileSync(heroSlidesFilePath, JSON.stringify(slides, null, 2), 'utf8');
+    res.json({ ok: true, slides });
+  } catch (err) {
+    res.status(503).json({
+      ok: false,
+      error: isProd
+        ? 'Unable to save hero slides right now.'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to save hero slides.',
+    });
+  }
+});
+
+app.post(
+  '/api/admin/hero-slides/upload',
+  express.raw({ type: ['video/*', 'image/*', 'application/octet-stream'], limit: '21mb' }),
+  async (req, res) => {
+    try {
+      const auth = await isCallerAuthorizedAdmin(req.headers);
+      if (!auth.ok) {
+        res.status(safeHttpStatus(auth.status, 403)).json({
+          ok: false,
+          code: auth.status === 401 ? 'UNAUTHORIZED' : 'FORBIDDEN',
+          error: auth.error,
+        });
+        return;
+      }
+
+      const headerFileName = String(req.headers['x-file-name'] || '').trim();
+      let fileName = 'hero-media';
+      try {
+        fileName = headerFileName ? decodeURIComponent(headerFileName) : fileName;
+      } catch {
+        fileName = headerFileName || fileName;
+      }
+      const mimeType = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+      const kindHeader = String(req.headers['x-media-kind'] || '').trim();
+      const expectedKind = kindHeader === 'video' ? 'video' : kindHeader === 'image' ? 'image' : 'any';
+
+      let fileBuffer: Buffer | null = null;
+      if (Buffer.isBuffer(req.body)) {
+        fileBuffer = req.body;
+      } else if (req.body && typeof req.body === 'object') {
+        const obj = req.body as Record<string, unknown>;
+        if (typeof obj.base64 === 'string') {
+          const rawB64 = obj.base64.includes(',') ? obj.base64.split(',').pop() || '' : obj.base64;
+          fileBuffer = Buffer.from(rawB64, 'base64');
+          if (typeof obj.fileName === 'string' && obj.fileName.trim()) {
+            fileName = obj.fileName.trim();
+          }
+        }
+      }
+
+      if (!fileBuffer || fileBuffer.length === 0) {
+        res.status(400).json({
+          ok: false,
+          error: 'Empty media upload.',
+          errorKm: 'ឯកសារទទេ ឬមិនអាចអានបានទេ។',
+        });
+        return;
+      }
+
+      const descCheck = validateHeroMediaDescriptor({
+        fileName,
+        mimeType,
+        sizeBytes: fileBuffer.length,
+        expectedKind,
+      });
+      if (!descCheck.ok || !descCheck.mediaType) {
+        res.status(400).json({
+          ok: false,
+          error: descCheck.errorEn || 'Invalid hero media file.',
+          errorKm: descCheck.errorKm || descCheck.errorEn,
+        });
+        return;
+      }
+
+      const magicCheck = validateHeroMediaMagicBytes(
+        new Uint8Array(fileBuffer.subarray(0, Math.min(fileBuffer.length, 65536))),
+        descCheck.mediaType
+      );
+      if (!magicCheck.ok) {
+        res.status(400).json({
+          ok: false,
+          error: magicCheck.errorEn || 'Invalid file signature.',
+          errorKm: magicCheck.errorKm || magicCheck.errorEn,
+        });
+        return;
+      }
+
+      const safeExt =
+        descCheck.mediaType === 'video'
+          ? '.mp4'
+          : mimeType === 'image/png' || fileName.toLowerCase().endsWith('.png')
+            ? '.png'
+            : mimeType === 'image/webp' || fileName.toLowerCase().endsWith('.webp')
+              ? '.webp'
+              : '.jpg';
+      const storedName = `hero-${Date.now()}-${Math.random().toString(36).slice(2, 8)}${safeExt}`;
+      fs.mkdirSync(heroMediaDir, { recursive: true });
+      fs.writeFileSync(path.join(heroMediaDir, storedName), fileBuffer);
+
+      res.json({
+        ok: true,
+        mediaType: descCheck.mediaType,
+        url: `/api/hero-slides/media/${storedName}`,
+      });
+    } catch (err) {
+      res.status(503).json({
+        ok: false,
+        error: isProd
+          ? 'Unable to upload hero media right now.'
+          : err instanceof Error
+            ? err.message
+            : 'Unable to upload hero media.',
+        errorKm: 'ការផ្ទុកឯកសារឡើង Server បរាជ័យ។ សូមព្យាយាមម្តងទៀត ឬប្រើ External MP4 Link។',
+      });
+    }
+  }
+);
+
+function handleServeHeroMedia(req: express.Request, res: express.Response) {
+  try {
+    const requested = path.basename(String(req.params.fileName || ''));
+    if (!/^[a-zA-Z0-9._-]+\.(?:jpg|jpeg|png|webp|mp4)$/i.test(requested)) {
+      res.status(404).end();
+      return;
+    }
+    const targetPath = path.join(heroMediaDir, requested);
+    if (!fs.existsSync(targetPath)) {
+      res.status(404).end();
+      return;
+    }
+    const stat = fs.statSync(targetPath);
+    const ext = path.extname(requested).toLowerCase();
+    const contentType =
+      ext === '.mp4'
+        ? 'video/mp4'
+        : ext === '.png'
+          ? 'image/png'
+          : ext === '.webp'
+            ? 'image/webp'
+            : 'image/jpeg';
+
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
+
+    const range = req.headers.range;
+    if (range && ext === '.mp4') {
+      const match = /^bytes=(\d+)-(\d*)$/.exec(range.trim());
+      if (match) {
+        const start = Number(match[1]);
+        const end = match[2] ? Math.min(stat.size - 1, Number(match[2])) : stat.size - 1;
+        if (start >= 0 && end >= start && end < stat.size) {
+          res.status(206);
+          res.setHeader('Content-Range', `bytes ${start}-${end}/${stat.size}`);
+          res.setHeader('Content-Length', String(end - start + 1));
+          fs.createReadStream(targetPath, { start, end }).pipe(res);
+          return;
+        }
+      }
+    }
+
+    res.setHeader('Content-Length', String(stat.size));
+    fs.createReadStream(targetPath).pipe(res);
+  } catch {
+    if (!res.headersSent) res.status(404).end();
+  }
+}
+
+app.get('/api/hero-slides/media/:fileName', handleServeHeroMedia);
+app.get('/api/hero-media/:fileName', handleServeHeroMedia);
+
+// ---------------------------------------------------------------------------
 // Telegram Bot Configuration, Sync, Simulator & Webhook (Vercel)
 // ---------------------------------------------------------------------------
 
 app.get('/api/telegram/config', async (req, res) => {
-  await hydrateTelegramConfigFromSupabase();
-  const auth = await isCallerAuthorizedAdmin(req.headers);
-  const snapshot = getSafeTelegramBotSnapshot();
-  if (!auth.ok) {
+  try {
+    await hydrateTelegramConfigFromSupabase();
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    const snapshot = getSafeTelegramBotSnapshot();
+    if (!auth.ok) {
+      res.json({
+        ok: true,
+        canEditServer: false,
+        config: {
+          ...snapshot.config,
+          autoReplies: [],
+          adminAlerts: {
+            ...snapshot.config.adminAlerts,
+            adminChatId: '',
+          },
+        },
+        tokenConfigured: snapshot.tokenConfigured,
+        webhookSecretConfigured: snapshot.webhookSecretConfigured,
+        webhookSecretValid: snapshot.webhookSecretValid,
+        adminChatIdConfigured: snapshot.adminChatIdConfigured,
+        activeAdminChatId: '',
+        tokenPreview: null,
+        recentLogs: [],
+        recentChats: [],
+      });
+      return;
+    }
     res.json({
       ok: true,
-      canEditServer: false,
-      config: {
-        ...snapshot.config,
-        autoReplies: [],
-        adminAlerts: {
-          ...snapshot.config.adminAlerts,
-          adminChatId: '',
-        },
-      },
-      tokenConfigured: snapshot.tokenConfigured,
-      webhookSecretConfigured: snapshot.webhookSecretConfigured,
-      webhookSecretValid: snapshot.webhookSecretValid,
-      adminChatIdConfigured: snapshot.adminChatIdConfigured,
-      activeAdminChatId: '',
-      tokenPreview: null,
-      recentLogs: [],
-      recentChats: [],
+      canEditServer: true,
+      ...snapshot,
     });
-    return;
+  } catch (err) {
+    res.status(503).json({
+      ok: false,
+      error: isProd
+        ? 'Unable to load Telegram configuration right now.'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to load Telegram configuration.',
+    });
   }
-  res.json({
-    ok: true,
-    canEditServer: true,
-    ...snapshot,
-  });
 });
 
 app.get('/api/telegram/user-notifications', async (req, res) => {
   setNoCacheHeaders(res);
-  const caller = await verifyCallerIdentity(req.headers);
-  if (!caller.authenticated || !caller.userId) {
-    res.status(401).json({ ok: false, error: 'Authentication required.' });
-    return;
+  try {
+    const caller = await verifyCallerIdentity(req.headers);
+    if (!caller.authenticated || !caller.userId) {
+      res.status(401).json({ ok: false, error: 'Authentication required.' });
+      return;
+    }
+    const emailHeader = req.headers['x-user-email'];
+    const callerEmail = caller.email || (Array.isArray(emailHeader) ? emailHeader[0] : emailHeader) || null;
+    res.json(getUserNotificationsForCaller({ userId: caller.userId, email: callerEmail }));
+  } catch (err) {
+    res.status(503).json({
+      ok: false,
+      notifications: [],
+      unreadCount: 0,
+      error: isProd
+        ? 'Unable to load notifications right now.'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to load notifications.',
+    });
   }
-  const emailHeader = req.headers['x-user-email'];
-  const callerEmail = caller.email || (Array.isArray(emailHeader) ? emailHeader[0] : emailHeader) || null;
-  res.json(getUserNotificationsForCaller({ userId: caller.userId, email: callerEmail }));
 });
 
 app.post('/api/telegram/user-notifications/read', async (req, res) => {
-  const caller = await verifyCallerIdentity(req.headers);
-  if (!caller.authenticated || !caller.userId) {
-    res.status(401).json({ ok: false, error: 'Authentication required.' });
-    return;
+  try {
+    const caller = await verifyCallerIdentity(req.headers);
+    if (!caller.authenticated || !caller.userId) {
+      res.status(401).json({ ok: false, error: 'Authentication required.' });
+      return;
+    }
+    const emailHeader = req.headers['x-user-email'];
+    const callerEmail = caller.email || (Array.isArray(emailHeader) ? emailHeader[0] : emailHeader) || null;
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const notificationIds = Array.isArray(body.notificationIds)
+      ? body.notificationIds.filter((id): id is string => typeof id === 'string')
+      : undefined;
+    const result = await markUserNotificationsRead({
+      userId: caller.userId,
+      email: callerEmail,
+      notificationIds,
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(503).json({
+      ok: false,
+      error: isProd
+        ? 'Unable to mark notifications read right now.'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to mark notifications read.',
+    });
   }
-  const emailHeader = req.headers['x-user-email'];
-  const callerEmail = caller.email || (Array.isArray(emailHeader) ? emailHeader[0] : emailHeader) || null;
-  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-  const notificationIds = Array.isArray(body.notificationIds)
-    ? body.notificationIds.filter((id): id is string => typeof id === 'string')
-    : undefined;
-  const result = await markUserNotificationsRead({
-    userId: caller.userId,
-    email: callerEmail,
-    notificationIds,
-  });
-  res.json(result);
 });
 
 app.post('/api/telegram/config', async (req, res) => {
-  const auth = await isCallerAuthorizedAdmin(req.headers);
-  if (!auth.ok) {
-    res.status(auth.status).json({
-      ok: false,
-      code: auth.status === 401 ? 'UNAUTHORIZED' : 'FORBIDDEN',
-      error: auth.error,
-    });
-    return;
-  }
-  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
-    string,
-    unknown
-  >;
-  const rawSecret = typeof body.webhookSecret === 'string' ? body.webhookSecret : undefined;
-  if (rawSecret && rawSecret.trim()) {
-    const secretCheck = validateTelegramWebhookSecret(rawSecret);
-    if (!secretCheck.valid) {
-      res.status(400).json({
+  try {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(safeHttpStatus(auth.status, 403)).json({
         ok: false,
-        code: 'INVALID_WEBHOOK_SECRET',
-        error: secretCheck.reasonKm || secretCheck.reasonEn,
+        code: auth.status === 401 ? 'UNAUTHORIZED' : 'FORBIDDEN',
+        error: auth.error,
       });
       return;
     }
-  }
-  try {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const rawSecret = typeof body.webhookSecret === 'string' ? body.webhookSecret : undefined;
+    if (rawSecret && rawSecret.trim()) {
+      const secretCheck = validateTelegramWebhookSecret(rawSecret);
+      if (!secretCheck.valid) {
+        res.status(400).json({
+          ok: false,
+          code: 'INVALID_WEBHOOK_SECRET',
+          error: secretCheck.reasonKm || secretCheck.reasonEn,
+        });
+        return;
+      }
+    }
     const saved = saveTelegramBotSettings({
       config: body.config,
       botToken: typeof body.botToken === 'string' ? body.botToken : undefined,
@@ -1528,70 +2211,103 @@ app.post('/api/telegram/config', async (req, res) => {
 });
 
 app.post('/api/telegram/sync-commands', async (req, res) => {
-  const auth = await isCallerAuthorizedAdmin(req.headers);
-  if (!auth.ok) {
-    res.status(auth.status).json({
+  try {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(safeHttpStatus(auth.status, 403)).json({
+        ok: false,
+        code: auth.status === 401 ? 'UNAUTHORIZED' : 'FORBIDDEN',
+        error: auth.error,
+      });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const webhookUrl = typeof body.webhookUrl === 'string' ? body.webhookUrl.trim() : undefined;
+    const syncResult = await syncTelegramCommandsAndWebhook({ webhookUrl });
+    res.status(syncResult.ok ? 200 : 400).json(syncResult);
+  } catch (err) {
+    res.status(503).json({
       ok: false,
-      code: auth.status === 401 ? 'UNAUTHORIZED' : 'FORBIDDEN',
-      error: auth.error,
+      error: isProd
+        ? 'Unable to sync Telegram commands right now.'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to sync Telegram commands.',
     });
-    return;
   }
-  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
-    string,
-    unknown
-  >;
-  const webhookUrl = typeof body.webhookUrl === 'string' ? body.webhookUrl.trim() : undefined;
-  const syncResult = await syncTelegramCommandsAndWebhook({ webhookUrl });
-  res.status(syncResult.ok ? 200 : 400).json(syncResult);
 });
 
 app.post('/api/telegram/detect-chat', async (req, res) => {
-  const auth = await isCallerAuthorizedAdmin(req.headers);
-  if (!auth.ok) {
-    res.status(auth.status).json({ ok: false, error: auth.error });
-    return;
+  try {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(safeHttpStatus(auth.status, 403)).json({ ok: false, error: auth.error });
+      return;
+    }
+    const result = await detectRecentTelegramChats();
+    res.status(result.ok ? 200 : 400).json(result);
+  } catch (err) {
+    res.status(503).json({
+      ok: false,
+      error: isProd
+        ? 'Unable to detect Telegram chats right now.'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to detect Telegram chats.',
+    });
   }
-  const result = await detectRecentTelegramChats();
-  res.status(result.ok ? 200 : 400).json(result);
 });
 
 app.post('/api/telegram/test-alert', async (req, res) => {
-  const auth = await isCallerAuthorizedAdmin(req.headers);
-  if (!auth.ok) {
-    res.status(auth.status).json({ ok: false, error: auth.error });
-    return;
-  }
-  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-  const overrideChatId = typeof body.chatId === 'string' ? body.chatId.trim() : undefined;
-  const lang = body.lang === 'en' ? 'en' : 'km';
-  const testMsg =
-    lang === 'km'
-      ? '✅ ការតភ្ជាប់ Telegram Alert របស់ EDU ដំណើរការជោគជ័យ! រាល់សមាជិកថ្មី មតិ User និងបញ្ហា System នឹងផ្ញើមកទីនេះដោយស្វ័យប្រវត្តិ។'
-      : '✅ EDU Telegram Admin Alerts are active! New users, feedback, and system issues will arrive here.';
+  try {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(safeHttpStatus(auth.status, 403)).json({ ok: false, error: auth.error });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const overrideChatId = typeof body.chatId === 'string' ? body.chatId.trim() : undefined;
+    const lang = body.lang === 'en' ? 'en' : 'km';
+    const testMsg =
+      lang === 'km'
+        ? '✅ ការតភ្ជាប់ Telegram Alert របស់ EDU ដំណើរការជោគជ័យ! រាល់សមាជិកថ្មី មតិ User និងបញ្ហា System នឹងផ្ញើមកទីនេះដោយស្វ័យប្រវត្តិ។'
+        : '✅ EDU Telegram Admin Alerts are active! New users, feedback, and system issues will arrive here.';
 
-  if (overrideChatId) {
-    const directRes = await sendAdminTelegramAlert({ text: testMsg, chatId: overrideChatId });
-    res.status(directRes.ok ? 200 : 400).json({ ...directRes, recorded: false });
-    return;
-  }
+    if (overrideChatId) {
+      const directRes = await sendAdminTelegramAlert({ text: testMsg, chatId: overrideChatId });
+      res.status(directRes.ok ? 200 : 400).json({ ...directRes, recorded: false });
+      return;
+    }
 
-  const pushed = await pushSystemAndTelegramAlert({
-    category: 'user_activity',
-    severity: 'info',
-    title: lang === 'km' ? 'សាកល្បងប្រព័ន្ធ Telegram Alert' : 'Telegram Alert System Test',
-    message: testMsg,
-    source: 'Admin Telegram Studio',
-    bypassCategoryToggle: true,
-  });
-  res.status(pushed.telegramDelivered ? 200 : 400).json({
-    ok: pushed.telegramDelivered,
-    delivered: pushed.telegramDelivered,
-    entry: pushed.entry,
-    error: pushed.telegramDelivered
-      ? undefined
-      : 'សូមបញ្ចូល Bot Token និង Admin Chat ID ឱ្យបានត្រឹមត្រូវជាមុនសិន។',
-  });
+    const pushed = await pushSystemAndTelegramAlert({
+      category: 'user_activity',
+      severity: 'info',
+      title: lang === 'km' ? 'សាកល្បងប្រព័ន្ធ Telegram Alert' : 'Telegram Alert System Test',
+      message: testMsg,
+      source: 'Admin Telegram Studio',
+      bypassCategoryToggle: true,
+    });
+    res.status(pushed.telegramDelivered ? 200 : 400).json({
+      ok: pushed.telegramDelivered,
+      delivered: pushed.telegramDelivered,
+      entry: pushed.entry,
+      error: pushed.telegramDelivered
+        ? undefined
+        : 'សូមបញ្ចូល Bot Token និង Admin Chat ID ឱ្យបានត្រឹមត្រូវជាមុនសិន។',
+    });
+  } catch (err) {
+    res.status(503).json({
+      ok: false,
+      error: isProd
+        ? 'Unable to send Telegram test alert right now.'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to send Telegram test alert.',
+    });
+  }
 });
 
 const publicAlertLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 25 });
@@ -1722,38 +2438,50 @@ app.post('/api/admin/system-alerts/clear', async (req, res) => {
 });
 
 app.post('/api/telegram/test', async (req, res) => {
-  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
-    string,
-    unknown
-  >;
-  const auth = body.config ? await isCallerAuthorizedAdmin(req.headers) : { ok: false };
-  const snapshot = getSafeTelegramBotSnapshot();
-  const effectiveConfig =
-    auth.ok && body.config ? normalizeTelegramBotConfig(body.config) : snapshot.config;
-  const text = typeof body.text === 'string' ? body.text : undefined;
-  const callbackData = typeof body.callbackData === 'string' ? body.callbackData : undefined;
-  const lang = body.lang === 'en' ? 'en' : body.lang === 'km' ? 'km' : effectiveConfig.defaultLang;
-  const baseUrl = (process.env.APP_URL || '').trim() || undefined;
-  const reply = buildTelegramReplyPayload(effectiveConfig, {
-    text,
-    callbackData,
-    baseUrl,
-    lang,
-  });
-  res.json({ ok: true, reply });
+  try {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const auth = body.config ? await isCallerAuthorizedAdmin(req.headers) : { ok: false };
+    const snapshot = getSafeTelegramBotSnapshot();
+    const effectiveConfig =
+      auth.ok && body.config ? normalizeTelegramBotConfig(body.config) : snapshot.config;
+    const text = typeof body.text === 'string' ? body.text : undefined;
+    const callbackData = typeof body.callbackData === 'string' ? body.callbackData : undefined;
+    const lang = body.lang === 'en' ? 'en' : body.lang === 'km' ? 'km' : effectiveConfig.defaultLang;
+    const baseUrl = (process.env.APP_URL || '').trim() || undefined;
+    const reply = buildTelegramReplyPayload(effectiveConfig, {
+      text,
+      callbackData,
+      baseUrl,
+      lang,
+    });
+    res.json({ ok: true, reply });
+  } catch (err) {
+    res.status(503).json({
+      ok: false,
+      error: isProd
+        ? 'Unable to process Telegram bot test right now.'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to process Telegram bot test.',
+    });
+  }
 });
 
 app.post('/api/telegram/webhook', async (req, res) => {
-  if (!verifyTelegramWebhookSecretHeader(req.headers['x-telegram-bot-api-secret-token'])) {
-    res.status(401).json({ ok: false, code: 'INVALID_TELEGRAM_SECRET', error: 'Invalid webhook secret.' });
-    return;
-  }
-  const update = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
-    string,
-    unknown
-  >;
-  const baseUrl = (process.env.APP_URL || '').trim() || undefined;
-  const outcome = await processTelegramWebhookUpdate(update, {
+  try {
+    if (!verifyTelegramWebhookSecretHeader(req.headers['x-telegram-bot-api-secret-token'])) {
+      res.status(401).json({ ok: false, code: 'INVALID_TELEGRAM_SECRET', error: 'Invalid webhook secret.' });
+      return;
+    }
+    const update = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const baseUrl = (process.env.APP_URL || '').trim() || undefined;
+    const outcome = await processTelegramWebhookUpdate(update, {
     baseUrl,
     onPaymentReviewAction: async ({ action, caseId, actor, reason }) => {
       if (action === 'approve') {
@@ -1839,7 +2567,68 @@ app.post('/api/telegram/webhook', async (req, res) => {
       };
     },
   });
-  res.json(outcome);
+    res.json(outcome);
+  } catch (err) {
+    res.status(503).json({
+      ok: false,
+      error: isProd
+        ? 'Unable to process Telegram webhook right now.'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to process Telegram webhook.',
+    });
+  }
+});
+
+const mediaInspectLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 30 });
+const mediaDownloadLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 15 });
+
+app.post('/api/media/inspect', async (req, res) => {
+  const ip = extractClientIp(req.headers, req.socket.remoteAddress);
+  if (!mediaInspectLimiter.check(ip).allowed) {
+    res.status(429).json({ ok: false, error: 'Too many requests. Please wait a moment.' });
+    return;
+  }
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  const rawUrl = typeof body.url === 'string' ? body.url.trim() : '';
+  const result = await inspectMediaLink(rawUrl);
+  if (!result.ok) {
+    res.status(result.status).json(result);
+    return;
+  }
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(result);
+});
+
+app.get('/api/media/download', async (req, res) => {
+  const ip = extractClientIp(req.headers, req.socket.remoteAddress);
+  if (!mediaDownloadLimiter.check(ip).allowed) {
+    res.status(429).json({ error: 'Too many download requests. Please wait a moment.' });
+    return;
+  }
+  await streamMediaDownload(
+    {
+      rawUrl: typeof req.query.url === 'string' ? req.query.url : '',
+      mode: typeof req.query.mode === 'string' ? req.query.mode : undefined,
+      quality: typeof req.query.quality === 'string' ? req.query.quality : undefined,
+      audioFormat: typeof req.query.audioFormat === 'string' ? req.query.audioFormat : undefined,
+      title: typeof req.query.title === 'string' ? req.query.title : undefined,
+    },
+    res
+  );
+});
+
+app.get('/api/media/thumbnail', async (req, res) => {
+  const ip = extractClientIp(req.headers, req.socket.remoteAddress);
+  if (!mediaInspectLimiter.check(ip).allowed) {
+    res.status(429).json({ error: 'Too many thumbnail requests. Please wait a moment.' });
+    return;
+  }
+  await proxyMediaThumbnail(
+    typeof req.query.url === 'string' ? req.query.url : '',
+    typeof req.query.title === 'string' ? req.query.title : undefined,
+    res
+  );
 });
 
 // Scoped JSON-only 404 handler for unknown /api/* routes (never returns HTML)

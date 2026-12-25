@@ -70,9 +70,23 @@ export interface UserNotificationEventPayload {
   createdAt: string;
 }
 
+export interface PendingPurchaseCreatedEventPayload {
+  type: 'pending_purchase_created';
+  tranId: string;
+  userId: string;
+  userName: string;
+  userEmail: string;
+  amountUsd: number;
+  currency: 'USD' | 'KHR';
+  credits: number;
+  method: string;
+  createdAt: string;
+}
+
 export type PaymentRealtimeEvent =
   | ManualCaseCreatedEventPayload
   | ManualCaseResolvedEventPayload
+  | PendingPurchaseCreatedEventPayload
   | PaymentApprovedEventPayload
   | PaymentRejectedEventPayload
   | UserNotificationEventPayload;
@@ -110,7 +124,11 @@ export function subscribePaymentEvents(params: {
 export function publishPaymentEvent(event: PaymentRealtimeEvent): void {
   for (const sub of subscribers.values()) {
     try {
-      if (event.type === 'manual_case_created' || event.type === 'manual_case_resolved') {
+      if (
+        event.type === 'manual_case_created' ||
+        event.type === 'manual_case_resolved' ||
+        event.type === 'pending_purchase_created'
+      ) {
         if (sub.isAdmin) {
           sub.send(event);
         }

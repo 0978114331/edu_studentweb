@@ -775,6 +775,14 @@ export async function initiateGatewayPayment(params: {
   const cfg = getGatewayConfig();
   const readiness = getGatewayReadiness();
 
+  const safeGenerateKhqr = (khqrParams: Parameters<typeof generateDynamicKhqr>[0]) => {
+    try {
+      return generateDynamicKhqr(khqrParams);
+    } catch {
+      return null;
+    }
+  };
+
   // Explicit Bakong mode without valid credentials: never invent a Bakong account ID or emit an invalid QR.
   if (cfg.provider === 'bakong' && !readiness.configured) {
     const validAccountId =
@@ -782,7 +790,7 @@ export async function initiateGatewayPayment(params: {
         ? cfg.bakongAccountId
         : null;
     const partialQr = validAccountId
-      ? generateDynamicKhqr({
+      ? safeGenerateKhqr({
           tranId: params.tranId,
           amount: params.amount,
           currency: params.currency,
@@ -824,7 +832,7 @@ export async function initiateGatewayPayment(params: {
   const fallbackKhqr =
     (cfg.bakongAccountId && isValidBakongAccountId(cfg.bakongAccountId).valid) ||
     cfg.provider === 'sandbox'
-      ? generateDynamicKhqr({
+      ? safeGenerateKhqr({
           tranId: params.tranId,
           amount: params.amount,
           currency: params.currency,

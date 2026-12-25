@@ -6,8 +6,10 @@ import {
   ExternalLink,
   Image as ImageIcon,
   Loader2,
+  Mail,
   MessageSquareText,
   ReceiptText,
+  Send,
   X,
   XCircle,
 } from 'lucide-react';
@@ -103,6 +105,13 @@ export function UserPaymentChatBubble({
           )}
         </div>
 
+        {item.userEmail && (
+          <div className="mt-1 inline-flex max-w-full items-center gap-1 rounded-md bg-slate-900/5 px-1.5 py-0.5 text-[10px] font-medium text-slate-700 dark:bg-white/10 dark:text-zinc-200">
+            <Mail className="h-2.5 w-2.5 shrink-0 text-[#229ED9]" />
+            <span className="truncate">{item.userEmail}</span>
+          </div>
+        )}
+
         <p className="mt-1.5 font-bold text-slate-900 dark:text-white">{item.title}</p>
         <p className="mt-0.5 whitespace-pre-line leading-relaxed text-slate-700 dark:text-zinc-200">
           {item.message}
@@ -112,10 +121,10 @@ export function UserPaymentChatBubble({
           <span className="inline-flex items-center gap-1 truncate">
             <MessageSquareText className="h-2.5 w-2.5 shrink-0" />
             <span className="truncate">
-              {item.verifiedBy
+              {item.senderEmail || item.verifiedBy
                 ? isKm
-                  ? `ពិនិត្យដោយ៖ ${item.verifiedBy}`
-                  : `By: ${item.verifiedBy}`
+                  ? `ដោយ៖ ${item.senderEmail && item.verifiedBy && item.senderEmail !== item.verifiedBy ? `${item.verifiedBy} (${item.senderEmail})` : item.senderEmail || item.verifiedBy}`
+                  : `By: ${item.senderEmail && item.verifiedBy && item.senderEmail !== item.verifiedBy ? `${item.verifiedBy} (${item.senderEmail})` : item.senderEmail || item.verifiedBy}`
                 : isKm
                   ? 'សារប្រព័ន្ធ Bot'
                   : 'Bot System Update'}
@@ -233,6 +242,7 @@ export function AdminPaymentRequestChatBubble({
   busyId,
   onApprove,
   onReject,
+  onReply,
 }: {
   item: AdminBotPaymentRequestMessage;
   isKm: boolean;
@@ -240,9 +250,12 @@ export function AdminPaymentRequestChatBubble({
   busyId: string | null;
   onApprove: (item: AdminBotPaymentRequestMessage) => Promise<void>;
   onReject: (item: AdminBotPaymentRequestMessage, reason: string) => Promise<void>;
+  onReply?: (item: AdminBotPaymentRequestMessage, message: string) => Promise<void>;
 }) {
   const [showRejectBox, setShowRejectBox] = useState(false);
   const [rejectReason, setRejectReason] = useState('');
+  const [showReplyBox, setShowReplyBox] = useState(false);
+  const [replyText, setReplyText] = useState('');
   const isBusy = busyId === item.id;
   const isPending = item.status === 'pending';
   const isApproved = item.status === 'approved';
@@ -320,8 +333,9 @@ export function AdminPaymentRequestChatBubble({
             {item.userName}
           </p>
           {item.userEmail && (
-            <p className="truncate text-[11px] text-slate-600 dark:text-zinc-300">
-              {item.userEmail}
+            <p className="inline-flex max-w-full items-center gap-1 rounded-md bg-slate-900/5 px-1.5 py-0.5 text-[11px] font-medium text-slate-700 dark:bg-white/10 dark:text-zinc-200">
+              <Mail className="h-3 w-3 shrink-0 text-[#229ED9]" />
+              <span className="truncate">{item.userEmail}</span>
             </p>
           )}
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 pt-0.5 text-[11px] text-slate-600 dark:text-zinc-300">
@@ -434,6 +448,65 @@ export function AdminPaymentRequestChatBubble({
           <div className="mt-1.5 text-[10px] text-slate-500 dark:text-zinc-400">
             {isKm ? 'ពិនិត្យដោយ៖ ' : 'Reviewed by: '}
             {item.reviewedBy}
+          </div>
+        )}
+
+        {/* Direct Admin Reply inside Bot Chat Column (attaches customer & admin Email) */}
+        {onReply && (
+          <div className="mt-2 border-t border-slate-900/10 pt-2 dark:border-white/10">
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                data-testid={`bot-admin-reply-toggle-${item.tranId || item.id}`}
+                disabled={isBusy}
+                onClick={() => setShowReplyBox((v) => !v)}
+                className="inline-flex items-center gap-1 rounded-lg border border-[#229ED9]/35 bg-[#229ED9]/10 px-2.5 py-1 text-[10px] font-bold text-[#0088FF] transition hover:bg-[#229ED9]/20 disabled:opacity-50 dark:text-sky-300"
+              >
+                <MessageSquareText className="h-3 w-3" />
+                <span>{isKm ? 'ឆ្លើយតបក្នុង Bot (ភ្ជាប់ Email)' : 'Reply in Bot (with Email)'}</span>
+              </button>
+              {item.userEmail && (
+                <span className="truncate text-[10px] text-slate-500 dark:text-zinc-400">
+                  {item.userEmail}
+                </span>
+              )}
+            </div>
+
+            {showReplyBox && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const clean = replyText.trim();
+                  if (!clean || isBusy) return;
+                  await onReply(item, clean);
+                  setReplyText('');
+                  setShowReplyBox(false);
+                }}
+                className="mt-2 flex items-center gap-1.5"
+              >
+                <input
+                  type="text"
+                  data-testid={`bot-admin-reply-input-${item.tranId || item.id}`}
+                  value={replyText}
+                  onChange={(e) => setReplyText(e.target.value)}
+                  placeholder={
+                    isKm
+                      ? `ឆ្លើយតបជូន ${item.userEmail || item.userName}...`
+                      : `Reply to ${item.userEmail || item.userName}...`
+                  }
+                  className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] text-slate-900 focus:border-[#229ED9] focus:outline-none dark:border-white/15 dark:bg-slate-900 dark:text-white"
+                />
+                <button
+                  type="submit"
+                  data-testid={`bot-admin-reply-send-${item.tranId || item.id}`}
+                  disabled={isBusy || !replyText.trim()}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#229ED9] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#1c8cc2] disabled:opacity-40"
+                >
+                  {isBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Send className="h-3 w-3" />}
+                  <span>{isKm ? 'ផ្ញើ' : 'Send'}</span>
+                </button>
+              </form>
+            )}
           </div>
         )}
       </div>
