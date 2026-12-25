@@ -109,6 +109,11 @@ import {
   saveHeroSlidesOnServer,
   validateAndStoreHeroMedia,
 } from './server/mediaUpload.ts';
+import {
+  inspectMediaLink,
+  proxyMediaThumbnail,
+  streamMediaDownload,
+} from './server/mediaDownloaderService.ts';
 import { parseHeroSlidesJson } from './src/lib/heroSlides.ts';
 import { subscribePaymentEvents } from './server/paymentEvents.ts';
 import {
@@ -3281,6 +3286,35 @@ async function startServer() {
       },
     });
     res.json(outcome);
+  });
+
+  app.post('/api/media/inspect', async (req, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const url = typeof body.url === 'string' ? body.url : '';
+    try {
+      const outcome = await inspectMediaLink(url);
+      res.status(outcome.ok ? 200 : outcome.status).json(outcome);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: sanitizeClientError(err, 'Unable to inspect media link.'),
+      });
+    }
+  });
+
+  app.get('/api/media/download', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
+    const mode = typeof req.query.mode === 'string' ? req.query.mode : undefined;
+    const quality = typeof req.query.quality === 'string' ? req.query.quality : undefined;
+    const audioFormat = typeof req.query.audioFormat === 'string' ? req.query.audioFormat : undefined;
+    const title = typeof req.query.title === 'string' ? req.query.title : undefined;
+    await streamMediaDownload({ rawUrl, mode, quality, audioFormat, title }, res);
+  });
+
+  app.get('/api/media/thumbnail', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
+    const title = typeof req.query.title === 'string' ? req.query.title : undefined;
+    await proxyMediaThumbnail(rawUrl, title, res);
   });
 
   const httpServer = createServer(app);

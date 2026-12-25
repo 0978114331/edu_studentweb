@@ -34,6 +34,7 @@ import DashboardPage from '@/pages/DashboardPage';
 import AdminDashboardPage from '@/pages/AdminDashboardPage';
 import AnalyticsPage from '@/pages/AnalyticsPage';
 import TelegramBotPage from '@/pages/TelegramBotPage';
+import VideoDownloaderPage from '@/pages/VideoDownloaderPage';
 
 function ScrollToTop() {
   const { pathname, search, hash } = useLocation();
@@ -119,6 +120,7 @@ function AppShell() {
           <Route path="/dashboard" element={<DashboardPage />} />
           <Route path="/analytics" element={<AnalyticsPage />} />
           <Route path="/telegram-bot" element={<TelegramBotPage />} />
+          <Route path="/video-downloader" element={<VideoDownloaderPage />} />
           <Route path="/admin" element={<AdminDashboardPage />} />
         </Routes>
       </main>

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowUpRight,
+  Download,
   FileImage,
   Files,
   Image,
@@ -14,7 +15,7 @@ import EverydayToolDialog, { type EverydayToolId } from '@/components/everyday-t
 import MoreEverydayTools from '@/components/everyday-tools/MoreEverydayTools';
 
 type EverydayTool = {
-  id: EverydayToolId | 'qr-code';
+  id: EverydayToolId | 'qr-code' | 'video-downloader';
   titleEn: string;
   titleKm: string;
   descriptionEn: string;
@@ -25,6 +26,16 @@ type EverydayTool = {
 };
 
 const EVERYDAY_TOOLS: EverydayTool[] = [
+  {
+    id: 'video-downloader',
+    titleEn: 'Video & Audio Downloader',
+    titleKm: 'ទាញយកវីដេអូ & ចម្រៀង',
+    descriptionEn: 'Save study clips, music, or cover artwork from YouTube, Facebook, TikTok, Instagram & Spotify.',
+    descriptionKm: 'ទាញយកវីដេអូមេរៀន ចម្រៀង ឬរូបភាព Cover ពី YouTube, Facebook, TikTok, Instagram និង Spotify។',
+    icon: Download,
+    tone: 'bg-sky-50 text-sky-600 dark:bg-sky-950/50 dark:text-sky-400',
+    to: '/video-downloader',
+  },
   {
     id: 'qr-code',
     titleEn: 'QR Code Maker',
@@ -144,7 +155,7 @@ export default function HomeEverydayTools() {
               key={tool.titleEn}
               type="button"
               onClick={() => {
-                if (tool.id !== 'qr-code') setActiveTool(tool.id);
+                if (tool.id !== 'qr-code' && tool.id !== 'video-downloader') setActiveTool(tool.id);
               }}
               className={`${className} text-left`}
             >
