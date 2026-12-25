@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   Search,
@@ -35,6 +35,7 @@ import {
 import mascotAiTutorImg from '@/assets/images/mascot_ai_tutor_1796999803142.jpg';
 import HeroAiTutorCard from '@/components/HeroAiTutorCard';
 import HeroMediaSlideshow from '@/components/HeroMediaSlideshow';
+import { computeHeroScrollTransform } from '@/lib/heroSlides';
 import CountUpNumber from '@/components/CountUpNumber';
 import SubjectMarqueeStrip, { type MarqueeExtraItem } from '@/components/SubjectMarqueeStrip';
 import UserAvatar from '@/components/UserAvatar';
@@ -99,6 +100,8 @@ function HeroSlideshowBanner() {
     if (typeof window === 'undefined' || !window.matchMedia) return true;
     return window.matchMedia('(min-width: 768px)').matches;
   });
+  const clipRef = useRef<HTMLDivElement | null>(null);
+  const motionRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return;
@@ -109,14 +112,73 @@ function HeroSlideshowBanner() {
     return () => mq.removeEventListener?.('change', sync);
   }, []);
 
+  // Scroll-linked zoom / scale / parallax / opacity effect (compositor-only, 0 React re-renders)
+  useEffect(() => {
+    if (!isDesktop || typeof window === 'undefined') return;
+    const motionEl = motionRef.current;
+    const clipEl = clipRef.current;
+    if (!motionEl || !clipEl) return;
+
+    const reduceMq = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    let rafId = 0;
+
+    const apply = () => {
+      rafId = 0;
+      if (reduceMq?.matches) {
+        motionEl.style.transform = 'none';
+        motionEl.style.opacity = '1';
+        return;
+      }
+      const heroHeight = clipEl.offsetHeight || 580;
+      const { scale, opacity, translateY } = computeHeroScrollTransform({
+        scrollY: window.scrollY || window.pageYOffset || 0,
+        heroHeight,
+        maxScale: 1.2,
+        minOpacity: 0.06,
+        parallaxFactor: 0.42,
+      });
+      motionEl.style.transform = `translate3d(0, ${translateY}px, 0) scale(${scale})`;
+      motionEl.style.opacity = String(opacity);
+    };
+
+    const schedule = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(apply);
+    };
+
+    apply();
+    window.addEventListener('scroll', schedule, { passive: true });
+    window.addEventListener('resize', schedule, { passive: true });
+    reduceMq?.addEventListener?.('change', schedule);
+
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      window.removeEventListener('scroll', schedule);
+      window.removeEventListener('resize', schedule);
+      reduceMq?.removeEventListener?.('change', schedule);
+    };
+  }, [isDesktop]);
+
   if (!isDesktop) return null;
 
   return (
-    <HeroMediaSlideshow
-      hideControls
-      hideProgress
-      className="w-full md:max-h-[580px] xl:max-h-[640px]"
-    />
+    <div
+      ref={clipRef}
+      data-testid="hero-scroll-stage"
+      className="relative w-full overflow-hidden bg-transparent"
+    >
+      <div
+        ref={motionRef}
+        data-testid="hero-scroll-motion"
+        className="w-full origin-center will-change-[transform,opacity]"
+      >
+        <HeroMediaSlideshow
+          hideControls
+          hideProgress
+          className="w-full md:max-h-[580px] xl:max-h-[640px]"
+        />
+      </div>
+    </div>
   );
 }
 
@@ -593,7 +655,7 @@ export default function LandingPage() {
         data-testid="desktop-hero-full-video-card"
         className="hidden md:block relative w-full overflow-hidden"
       >
-        <div className="w-full bg-slate-900 overflow-hidden">
+        <div className="w-full bg-transparent overflow-hidden">
           <HeroSlideshowBanner />
         </div>
 
@@ -614,7 +676,7 @@ export default function LandingPage() {
           return (
             <div
               data-testid="hero-video-footer-stats"
-              className="hidden md:block w-full bg-brand-600 text-white relative z-10 shadow-[0_10px_30px_rgba(15,23,42,0.12)] dark:shadow-black/35"
+              className="hidden md:block w-full bg-brand-600 text-white relative z-20 shadow-[0_10px_30px_rgba(15,23,42,0.12)] dark:shadow-black/35"
             >
               <div
                 data-testid="hero-video-footer-content"

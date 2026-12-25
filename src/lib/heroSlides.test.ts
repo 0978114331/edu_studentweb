@@ -4,6 +4,7 @@ import {
   HERO_SLIDE_IMAGE_MAX_BYTES,
   HERO_SLIDE_VIDEO_MAX_BYTES,
   HERO_SLIDE_VIDEO_MAX_SECONDS,
+  computeHeroScrollTransform,
   computeVideoProgress,
   getNextSlideIndexSkippingFailed,
   shouldLoadVideoForSlide,
@@ -216,3 +217,24 @@ test('parseHeroSlidesJson normalizes posterUrl and video vs image durations', ()
   assert.equal(parsed[0].posterUrl, '/api/hero-media/poster.jpg');
   assert.equal(parsed[1].durationSeconds, 8);
 });
+
+test('computeHeroScrollTransform zooms, drifts, and fades smoothly from uncropped rest state', () => {
+  const rest = computeHeroScrollTransform({ scrollY: 0, heroHeight: 600 });
+  assert.deepEqual(rest, { progress: 0, scale: 1, opacity: 1, translateY: 0 });
+
+  const neg = computeHeroScrollTransform({ scrollY: -120, heroHeight: 600 });
+  assert.deepEqual(neg, { progress: 0, scale: 1, opacity: 1, translateY: 0 });
+
+  const mid = computeHeroScrollTransform({ scrollY: 300, heroHeight: 600 });
+  assert.equal(mid.progress, 0.5);
+  assert.equal(mid.scale, 1.1);
+  assert.ok(mid.opacity > 0.4 && mid.opacity < 0.6);
+  assert.equal(mid.translateY, 126);
+
+  const end = computeHeroScrollTransform({ scrollY: 1200, heroHeight: 600 });
+  assert.equal(end.progress, 1);
+  assert.equal(end.scale, 1.2);
+  assert.equal(end.opacity, 0.06);
+  assert.equal(end.translateY, 252);
+});
+

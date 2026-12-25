@@ -471,3 +471,41 @@ export function getNextSlideIndexSkippingFailed(params: {
   }
   return null;
 }
+
+export interface HeroScrollTransform {
+  progress: number;
+  scale: number;
+  opacity: number;
+  translateY: number;
+}
+
+/**
+ * Computes smooth scroll-driven zoom/scale, parallax drift, and opacity fade for the homepage hero video.
+ * Starts at exact scale 1 / opacity 1 when scrollY <= 0 so no hero text is cropped on initial load.
+ */
+export function computeHeroScrollTransform(params: {
+  scrollY: number;
+  heroHeight: number;
+  maxScale?: number;
+  minOpacity?: number;
+  parallaxFactor?: number;
+}): HeroScrollTransform {
+  const safeHeight = Math.max(1, Number.isFinite(params.heroHeight) ? params.heroHeight : 1);
+  const safeScrollY = Math.max(0, Number.isFinite(params.scrollY) ? params.scrollY : 0);
+  const maxScale = params.maxScale ?? 1.2;
+  const minOpacity = params.minOpacity ?? 0.06;
+  const parallaxFactor = params.parallaxFactor ?? 0.42;
+
+  const progress = Math.min(1, safeScrollY / safeHeight);
+  const scale = 1 + (maxScale - 1) * progress;
+  const opacity = Math.max(minOpacity, 1 - Math.pow(progress, 0.92) * (1 - minOpacity));
+  const translateY = progress * safeHeight * parallaxFactor;
+
+  return {
+    progress,
+    scale: Number(scale.toFixed(4)),
+    opacity: Number(opacity.toFixed(4)),
+    translateY: Number(translateY.toFixed(2)),
+  };
+}
+
