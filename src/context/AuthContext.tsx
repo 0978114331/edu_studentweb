@@ -10,6 +10,7 @@ import type { Session, User } from '@supabase/supabase-js';
 import { supabase, type Profile } from '@/lib/supabase';
 import { isSubscriptionExpired } from '@/lib/subscriptionEngine';
 import { getOAuthRedirectUrl } from '@/lib/authRedirect';
+import { WALLET_UPDATED_EVENT, type WalletUpdatedEventDetail } from '@/lib/paymentSoundAlerts';
 
 interface AuthContextValue {
   session: Session | null;
@@ -176,6 +177,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const refreshProfile = useCallback(async () => {
     if (session?.user) await loadProfile(session.user);
+  }, [session?.user, loadProfile]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !session?.user) return;
+    const handleWalletUpdated = (evt: Event) => {
+      const detail = (evt as CustomEvent<WalletUpdatedEventDetail | undefined>).detail;
+      if (detail && (detail.plan || detail.proExpiresAt !== undefined)) {
+        setProfile((prev) =>
+          prev
+            ? {
+                ...prev,
+                ...(detail.plan ? { plan: detail.plan } : {}),
+                ...(detail.proExpiresAt !== undefined
+                  ? { pro_expires_at: detail.proExpiresAt }
+                  : {}),
+              }
+            : prev
+        );
+      }
+      void loadProfile(session.user);
+    };
+    window.addEventListener(WALLET_UPDATED_EVENT, handleWalletUpdated);
+    return () => window.removeEventListener(WALLET_UPDATED_EVENT, handleWalletUpdated);
   }, [session?.user, loadProfile]);
 
   const clearPasswordRecovery = useCallback(() => {

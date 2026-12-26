@@ -12,7 +12,8 @@ export interface PaymentSseMessage {
     | 'manual_case_resolved'
     | 'payment_approved'
     | 'payment_rejected'
-    | 'user_notification';
+    | 'user_notification'
+    | 'wallet_updated';
   [key: string]: unknown;
 }
 

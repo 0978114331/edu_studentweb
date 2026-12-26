@@ -41,7 +41,7 @@ export default function Navbar() {
   const [profileOpen, setProfileOpen] = useState(false);
   const [dropdownNotifOpen, setDropdownNotifOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
-  const { scrolled, headerVisible: mobileHeaderVisible } = useMobileScrollChrome(profileOpen, pathname);
+  const { scrolled } = useMobileScrollChrome(profileOpen, pathname);
 
   const isKm = lang === 'km';
   const isAdmin = isAdminRole(profile?.role);
@@ -196,29 +196,25 @@ export default function Navbar() {
   return (
     <header
       data-testid="top-navbar"
-      data-mobile-visible={mobileHeaderVisible ? 'true' : 'false'}
+      data-mobile-visible="true"
       style={{
-        paddingLeft: 'env(safe-area-inset-left, 0px)',
-        paddingRight: 'env(safe-area-inset-right, 0px)',
+        paddingLeft: 'max(0px, env(safe-area-inset-left, 0px))',
+        paddingRight: 'max(0px, env(safe-area-inset-right, 0px))',
       }}
-      className={`fixed top-0 inset-x-0 z-50 w-full max-w-full pwa-safe-top transition-[transform,opacity,background-color,box-shadow] duration-200 ease-out ${
-        mobileHeaderVisible
-          ? 'opacity-100'
-          : 'max-md:-translate-y-full max-md:opacity-0 max-md:pointer-events-none'
-      } ${
+      className={`fixed top-0 inset-x-0 z-50 w-full max-w-full pwa-safe-top transition-[background-color,box-shadow] duration-200 ease-out ${
         scrolled
           ? 'bg-white dark:bg-[#040711] md:bg-white/90 md:dark:bg-[#040711]/85 md:backdrop-blur-xl border-b border-slate-200/80 dark:border-slate-800/75 shadow-soft'
           : 'bg-white dark:bg-[#040711] md:bg-white/80 md:dark:bg-[#040711]/60 md:backdrop-blur-md border-b border-slate-200/50 dark:border-white/[0.06]'
       }`}
     >
       <nav className="w-full min-w-0 px-3 sm:px-5 lg:px-8 flex items-center justify-between gap-1.5 sm:gap-2.5 lg:gap-4 h-14 md:h-16">
-        <Link to="/" className="flex items-center gap-1.5 sm:gap-2.5 font-extrabold whitespace-nowrap shrink-0 min-w-0">
+        <Link to="/" className="flex items-center gap-1.5 sm:gap-2.5 font-extrabold leading-none whitespace-nowrap shrink-0 min-w-0">
           <img
             src="/assets/aistudio/c27be6ea-8cd8-4d42-82c5-7d46549d0957_0d84879e.png"
             alt={isKm ? 'និមិត្តសញ្ញា EDU' : 'EDU Logo'}
-            className="w-9 h-9 sm:w-10 sm:h-10 md:w-11 md:h-11 object-contain shrink-0"
+            className="w-8 h-8 sm:w-9 sm:h-9 md:w-11 md:h-11 object-contain shrink-0"
           />
-          <span className="text-brand-600 dark:text-brand-400 tracking-tight text-base sm:text-lg">
+          <span className="text-brand-600 dark:text-brand-400 tracking-tight text-base sm:text-lg leading-none">
             EDU
           </span>
         </Link>

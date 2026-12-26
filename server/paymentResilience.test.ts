@@ -9,6 +9,7 @@ import {
   creditOnce,
   getAdminPaymentsAndAlerts,
   getManualCaseReceiptImage,
+  getManualCaseReceiptImageAsync,
   getWalletSummary,
   listAdminUserWallets,
   listManualVerificationCases,
@@ -760,4 +761,132 @@ describe('payment resilience & fallback flow', () => {
       )
     );
   });
+
+  it('persists manualCase snapshot inside payment webhookPayload without auto-crediting on submit or inspect', async () => {
+    const validPngBuffer = Buffer.from(
+      '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+      'hex'
+    );
+    const validPngDataUrl = `data:image/png;base64,${validPngBuffer.toString('base64')}`;
+
+    const created = await createPendingPayment({
+      userId: 'durable-manual-user',
+      amountUsd: 10,
+      method: 'KHQR',
+      accountName: 'Sophea',
+      email: 'sophea@example.com',
+    });
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
+
+    const tranId = created.payment.tranId || created.payment.uniquePaymentId;
+    const sub = await submitManualVerificationForOwner({
+      userId: 'durable-manual-user',
+      tranId,
+      referenceCode: 'ABA-DURABLE-777',
+      receiptImageData: validPngDataUrl,
+      receiptFileName: 'aba-slip.png',
+      notes: 'Large payment awaiting manual inspection',
+      providerChecker: async () => ({ verified: false, status: 'PENDING' }),
+    });
+    assert.equal(sub.ok, true);
+    assert.equal(sub.creditsAdded, 0);
+    assert.equal(getWalletSummary({ userId: 'durable-manual-user' }).credit, 0);
+
+    // Snapshot is embedded inside payment webhookPayload for durable recovery across restarts
+    const snapshotPayload = sub.payment?.webhookPayload as { manualCase?: Record<string, unknown> } | undefined;
+    assert.ok(snapshotPayload?.manualCase);
+    assert.equal(snapshotPayload?.manualCase?.caseId, sub.case_id);
+    assert.equal(snapshotPayload?.manualCase?.referenceCode, 'ABA-DURABLE-777');
+    assert.equal(snapshotPayload?.manualCase?.status, 'open');
+
+    // Inspecting audit queue, cases, and receipt image NEVER auto-credits or approves
+    const auditBefore = getAdminPaymentsAndAlerts();
+    const casesBefore = listManualVerificationCases();
+    const imgBefore = await getManualCaseReceiptImageAsync(sub.case_id!);
+    assert.ok(imgBefore);
+    assert.equal(imgBefore.buffer.length, validPngBuffer.length);
+    assert.equal(auditBefore.payments.find((p) => p.uniquePaymentId === tranId)?.status, 'verifying_manual');
+    assert.equal(casesBefore.find((c) => c.caseId === sub.case_id)?.status, 'open');
+    assert.equal(getWalletSummary({ userId: 'durable-manual-user' }).credit, 0);
+
+    // Explicit Admin confirmation credits exactly once
+    const approved = await approveManualVerificationCase({
+      caseId: sub.case_id!,
+      actor: 'admin@example.com',
+      channel: 'admin_dashboard',
+    });
+    assert.equal(approved.ok, true);
+    if (!approved.ok) return;
+    assert.equal(approved.creditsAdded, created.payment.credits);
+    assert.equal(getWalletSummary({ userId: 'durable-manual-user' }).credit, created.payment.credits);
+  });
+
+  it('updates credits on add/set/deduct (never negative) and broadcasts wallet_updated SSE immediately', async () => {
+    const userEvents: PaymentRealtimeEvent[] = [];
+    const adminEvents: PaymentRealtimeEvent[] = [];
+    const unsubUser = subscribePaymentEvents({
+      userId: 'live-sync-user',
+      userEmail: 'livesync@example.com',
+      isAdmin: false,
+      send: (ev) => userEvents.push(ev),
+    });
+    const unsubAdmin = subscribePaymentEvents({
+      userId: 'admin-watcher',
+      isAdmin: true,
+      send: (ev) => adminEvents.push(ev),
+    });
+
+    try {
+      const added = await adminManageUserProAndCredits({
+        adminId: 'admin@example.com',
+        userId: 'live-sync-user',
+        email: 'livesync@example.com',
+        fullName: 'Live Sync Student',
+        creditMode: 'add',
+        creditAmount: 50,
+      });
+      assert.equal(added.ok, true);
+      if (!added.ok) return;
+      assert.equal(added.user.credit, 50);
+      assert.equal(added.creditDelta, 50);
+
+      const deducted = await adminManageUserProAndCredits({
+        adminId: 'admin@example.com',
+        userId: 'live-sync-user',
+        email: 'livesync@example.com',
+        creditMode: 'add',
+        creditAmount: -80, // Exceeds current 50 -> clamped at 0
+      });
+      assert.equal(deducted.ok, true);
+      if (!deducted.ok) return;
+      assert.equal(deducted.user.credit, 0);
+      assert.equal(deducted.creditDelta, -50);
+
+      const setExact = await adminManageUserProAndCredits({
+        adminId: 'admin@example.com',
+        userId: 'live-sync-user',
+        email: 'livesync@example.com',
+        creditMode: 'set',
+        creditAmount: 120,
+      });
+      assert.equal(setExact.ok, true);
+      if (!setExact.ok) return;
+      assert.equal(setExact.user.credit, 120);
+
+      const walletUserEvents = userEvents.filter((e) => e.type === 'wallet_updated');
+      const walletAdminEvents = adminEvents.filter((e) => e.type === 'wallet_updated');
+      assert.equal(walletUserEvents.length, 3);
+      assert.equal(walletAdminEvents.length, 3);
+      const lastEvent = walletUserEvents[walletUserEvents.length - 1];
+      if (lastEvent?.type === 'wallet_updated') {
+        assert.equal(lastEvent.credit, 120);
+        assert.equal(lastEvent.userId, 'live-sync-user');
+      }
+    } finally {
+      unsubUser();
+      unsubAdmin();
+    }
+  });
 });
+

@@ -490,6 +490,7 @@ export default function AdminPaymentsAuditPanel({
   const [busyActionId, setBusyActionId] = useState<string | null>(null);
   const [diagnostic, setDiagnostic] = useState<DiagnosticNotice | null>(null);
   const [selectedReceipt, setSelectedReceipt] = useState<AdminPaymentRow | null>(null);
+  const [selectedManualCase, setSelectedManualCase] = useState<AdminManualCaseItem | null>(null);
 
   // Manual cases queue filter + reject/notify/delete UI states
   const [caseFilter, setCaseFilter] = useState<'open' | 'approved' | 'rejected' | 'all'>('open');
@@ -601,6 +602,7 @@ export default function AdminPaymentsAuditPanel({
       });
       reload({ notifyParent: true });
       window.dispatchEvent(new Event('edu-wallet-updated'));
+      window.dispatchEvent(new Event('edu-admin-wallets-updated'));
     } catch (err) {
       setDiagnostic({
         paymentId: caseItem.tranId,
@@ -634,6 +636,7 @@ export default function AdminPaymentsAuditPanel({
       });
       reload({ notifyParent: true });
       window.dispatchEvent(new Event('edu-wallet-updated'));
+      window.dispatchEvent(new Event('edu-admin-wallets-updated'));
     } catch (err) {
       setDiagnostic({
         paymentId: payment.uniquePaymentId,
@@ -681,6 +684,7 @@ export default function AdminPaymentsAuditPanel({
       setRejectTarget(null);
       setRejectReason('');
       reload({ notifyParent: true });
+      window.dispatchEvent(new Event('edu-admin-wallets-updated'));
     } catch (err) {
       setDiagnostic({
         paymentId: rejectTarget.label,
@@ -757,16 +761,19 @@ export default function AdminPaymentsAuditPanel({
   };
 
   useEffect(() => {
-    if (!selectedReceipt && !zoomedReceipt) return;
+    if (!selectedReceipt && !selectedManualCase && !zoomedReceipt) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (zoomedReceipt) setZoomedReceipt(null);
-        else setSelectedReceipt(null);
+        else {
+          setSelectedReceipt(null);
+          setSelectedManualCase(null);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedReceipt, zoomedReceipt]);
+  }, [selectedReceipt, selectedManualCase, zoomedReceipt]);
 
   const summary = data?.summary;
   const payments = data?.payments ?? [];
@@ -775,14 +782,36 @@ export default function AdminPaymentsAuditPanel({
   const filteredCases =
     caseFilter === 'all' ? manualCases : manualCases.filter((c) => c.status === caseFilter);
 
-  const selectedCaseForReceipt = selectedReceipt
-    ? manualCases.find(
-        (c) =>
-          (selectedReceipt.manualCaseId && c.caseId === selectedReceipt.manualCaseId) ||
-          c.tranId === selectedReceipt.uniquePaymentId ||
-          c.tranId === selectedReceipt.tran_id
-      ) ?? null
-    : null;
+  const selectedCaseForReceipt = selectedManualCase
+    ? manualCases.find((c) => c.caseId === selectedManualCase.caseId) ?? selectedManualCase
+    : selectedReceipt
+      ? manualCases.find(
+          (c) =>
+            (selectedReceipt.manualCaseId && c.caseId === selectedReceipt.manualCaseId) ||
+            c.tranId === selectedReceipt.uniquePaymentId ||
+            c.tranId === selectedReceipt.tran_id
+        ) ?? null
+      : null;
+
+  const selectedPaymentForDetails = selectedReceipt
+    ? payments.find(
+        (p) =>
+          p.id === selectedReceipt.id || p.uniquePaymentId === selectedReceipt.uniquePaymentId
+      ) ?? selectedReceipt
+    : selectedCaseForReceipt
+      ? payments.find(
+          (p) =>
+            (selectedCaseForReceipt.caseId && p.manualCaseId === selectedCaseForReceipt.caseId) ||
+            p.uniquePaymentId === selectedCaseForReceipt.tranId ||
+            p.tran_id === selectedCaseForReceipt.tranId
+        ) ?? null
+      : null;
+
+  const isDetailsOpen = Boolean(selectedReceipt || selectedManualCase);
+  const closeDetailsModal = () => {
+    setSelectedReceipt(null);
+    setSelectedManualCase(null);
+  };
 
   const diagToneClasses: Record<DiagnosticNotice['tone'], string> = {
     emerald:
@@ -1031,7 +1060,16 @@ export default function AdminPaymentsAuditPanel({
                     </div>
 
                     {caseItem.status === 'open' ? (
-                      <div className="flex items-center justify-end gap-2 border-t border-slate-100 pt-2.5 dark:border-slate-800">
+                      <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 pt-2.5 dark:border-slate-800">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedManualCase(caseItem)}
+                          data-testid={`manual-case-view-details-${caseItem.caseId}`}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-bold text-slate-700 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0B1220] dark:text-slate-200 dark:hover:bg-slate-800"
+                        >
+                          <Eye className="h-3.5 w-3.5" />
+                          {isKm ? 'មើលព័ត៌មានលម្អិត' : 'View Details'}
+                        </button>
                         <button
                           type="button"
                           disabled={isBusy}
@@ -1063,11 +1101,22 @@ export default function AdminPaymentsAuditPanel({
                         </button>
                       </div>
                     ) : (
-                      caseItem.reviewedBy && (
-                        <p className="border-t border-slate-100 pt-2 text-[10px] text-slate-400 dark:border-slate-800">
-                          {caseItem.reviewedBy} · {caseItem.reviewedAt?.replace('T', ' ').slice(0, 16)}
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2 dark:border-slate-800">
+                        <p className="text-[10px] text-slate-400">
+                          {caseItem.reviewedBy
+                            ? `${caseItem.reviewedBy} · ${caseItem.reviewedAt?.replace('T', ' ').slice(0, 16) || ''}`
+                            : caseItem.createdAt.replace('T', ' ').slice(0, 16)}
                         </p>
-                      )
+                        <button
+                          type="button"
+                          onClick={() => setSelectedManualCase(caseItem)}
+                          data-testid={`manual-case-view-details-${caseItem.caseId}`}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[10px] font-bold text-slate-700 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-[#0B1220] dark:text-slate-200 dark:hover:bg-slate-800"
+                        >
+                          <Eye className="h-3 w-3" />
+                          {isKm ? 'មើលព័ត៌មានលម្អិត' : 'View Details'}
+                        </button>
+                      </div>
                     )}
                   </div>
                 );
@@ -1430,31 +1479,34 @@ export default function AdminPaymentsAuditPanel({
         </div>
       )}
 
-      {/* Receipt / Diagnostic Details Modal */}
-      {selectedReceipt && (
+      {/* Manual Receipt & Payment View Details Modal */}
+      {isDetailsOpen && (selectedPaymentForDetails || selectedCaseForReceipt) && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
-          onClick={() => setSelectedReceipt(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-3 sm:p-5 backdrop-blur-sm"
+          onClick={closeDetailsModal}
         >
           <div
             role="dialog"
             aria-modal="true"
-            aria-label={isKm ? 'ព័ត៌មានវិក្កយបត្រទូទាត់' : 'Payment receipt details'}
-            className="w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-700 dark:bg-[#111A2E]"
+            aria-label={isKm ? 'ព័ត៌មានលម្អិតវិក្កយបត្រទូទាត់' : 'Payment Receipt View Details'}
+            data-testid="manual-receipt-details-modal"
+            className="w-full max-w-lg max-h-[90dvh] flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-[#111A2E]"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between border-b border-slate-200 pb-3 dark:border-slate-800">
-              <div>
+            {/* Fixed Modal Header */}
+            <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
+              <div className="min-w-0">
                 <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
-                  {isKm ? 'ព័ត៌មានវិក្កយបត្រទូទាត់' : 'Payment Receipt Details'}
+                  {isKm ? 'ព័ត៌មានលម្អិតវិក្កយបត្រទូទាត់' : 'Receipt & Payment Details'}
                 </h3>
-                <p className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                  {selectedReceipt.uniquePaymentId}
+                <p className="truncate font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                  {selectedPaymentForDetails?.uniquePaymentId || selectedCaseForReceipt?.tranId}
+                  {selectedCaseForReceipt?.caseId ? ` · ${selectedCaseForReceipt.caseId}` : ''}
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setSelectedReceipt(null)}
+                onClick={closeDetailsModal}
                 aria-label="Close"
                 className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
               >
@@ -1462,180 +1514,340 @@ export default function AdminPaymentsAuditPanel({
               </button>
             </div>
 
-            {selectedCaseForReceipt && (
-              <div className="mt-4 flex items-start gap-3 rounded-xl border border-amber-400/35 bg-amber-50/70 p-3 dark:bg-amber-500/10">
-                <ManualReceiptThumbnail
-                  caseItem={selectedCaseForReceipt}
-                  accessToken={session?.access_token ?? ''}
-                  isKm={isKm}
-                  sizeClass="h-20 w-20"
-                  onZoom={(src, title) => setZoomedReceipt({ src, title })}
-                />
-                <div className="min-w-0 flex-1 text-xs space-y-1">
-                  <p className="font-mono font-bold text-amber-800 dark:text-amber-300">
-                    {selectedCaseForReceipt.caseId}
-                  </p>
-                  {selectedCaseForReceipt.referenceCode && (
-                    <p className="font-mono text-[11px] text-slate-700 dark:text-slate-200">
-                      Ref: {selectedCaseForReceipt.referenceCode}
-                    </p>
-                  )}
-                  {selectedCaseForReceipt.notes && (
-                    <p className="text-[11px] text-slate-600 dark:text-slate-300">
-                      {selectedCaseForReceipt.notes}
-                    </p>
-                  )}
-                </div>
-              </div>
-            )}
+            {/* Vertically Scrollable Inspection Body */}
+            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+              {(() => {
+                const detailCase = selectedCaseForReceipt;
+                const detailPay = selectedPaymentForDetails;
+                const amountInfo = formatPaymentAmount({
+                  amountUsd: detailPay?.amountUsd ?? detailCase?.amountUsd ?? 0,
+                  currency: detailPay?.currency ?? detailCase?.currency ?? 'USD',
+                });
+                const requestedCredits =
+                  detailPay?.creditsExpected ??
+                  detailCase?.credits ??
+                  detailPay?.credits ??
+                  0;
+                const isPaid =
+                  detailPay?.status === 'paid' ||
+                  detailPay?.status === 'credited' ||
+                  detailCase?.status === 'approved';
+                const isRejected =
+                  detailPay?.status === 'failed' || detailCase?.status === 'rejected';
+                const statusLabel = isPaid
+                  ? dict.admin.statusPaid
+                  : isRejected
+                    ? isKm
+                      ? 'បានបដិសេធ'
+                      : 'Rejected'
+                    : detailCase?.status === 'open' || detailPay?.status === 'verifying_manual'
+                      ? isKm
+                        ? 'រង់ចាំ Admin ផ្ទៀងផ្ទាត់'
+                        : 'Pending Manual Verification'
+                      : dict.admin.statusPending;
+                const statusClass = isPaid
+                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                  : isRejected
+                    ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                    : 'bg-amber-500/15 text-amber-700 dark:text-amber-300';
+                const displayName = detailPay?.userName || detailCase?.userName || 'Student';
+                const displayEmail = detailPay?.userEmail || detailCase?.userEmail || '';
+                const displayUserId = detailPay?.userId || detailCase?.userId || '';
+                const createdAtStr = (detailCase?.createdAt || detailPay?.createdAt || '')
+                  .replace('T', ' ')
+                  .slice(0, 19);
 
-            <dl className="mt-4 space-y-2.5 text-xs">
-              <div className="flex justify-between gap-3">
-                <dt className="text-slate-500 dark:text-slate-400">{dict.admin.colUser}</dt>
-                <dd className="text-right font-semibold text-slate-900 dark:text-white">
-                  {selectedReceipt.userName}
-                  {selectedReceipt.userEmail ? ` (${selectedReceipt.userEmail})` : ''}
-                </dd>
-              </div>
-              <div className="flex justify-between gap-3">
-                <dt className="text-slate-500 dark:text-slate-400">{dict.admin.colAmount}</dt>
-                <dd className="font-bold text-slate-900 dark:text-white">
-                  {formatPaymentAmount(selectedReceipt).primary}
-                </dd>
-              </div>
-              <div className="flex justify-between gap-3">
-                <dt className="text-slate-500 dark:text-slate-400">
-                  {isKm ? 'Credit រំពឹងទុក / បានផ្តល់' : 'Expected / Issued Credit'}
-                </dt>
-                <dd className="font-bold text-amber-600 dark:text-amber-300">
-                  {(selectedReceipt.creditsExpected ?? selectedReceipt.credits).toLocaleString()}
-                  {' / '}
-                  {selectedReceipt.status === 'paid' || selectedReceipt.status === 'credited'
-                    ? `+${selectedReceipt.credits.toLocaleString()}`
-                    : '0'}
-                </dd>
-              </div>
-              <div className="flex justify-between gap-3">
-                <dt className="text-slate-500 dark:text-slate-400">{dict.admin.colMethod}</dt>
-                <dd className="font-medium text-slate-800 dark:text-slate-200">
-                  {selectedReceipt.method} ({selectedReceipt.provider || 'sandbox'})
-                </dd>
-              </div>
-              <div className="flex justify-between gap-3">
-                <dt className="text-slate-500 dark:text-slate-400">{dict.admin.colStatus}</dt>
-                <dd className="font-mono font-semibold text-slate-800 dark:text-slate-200">
-                  {selectedReceipt.status.toUpperCase()} · {selectedReceipt.webhookStatus}
-                </dd>
-              </div>
-              {selectedReceipt.qrMd5 && (
-                <div className="flex flex-col gap-0.5 rounded-lg bg-slate-50 p-2.5 dark:bg-[#0B1220]">
-                  <dt className="text-[10px] font-semibold uppercase text-slate-400">MD5</dt>
-                  <dd className="break-all font-mono text-[11px] text-slate-700 dark:text-slate-200">
-                    {selectedReceipt.qrMd5}
-                  </dd>
-                </div>
-              )}
-              {selectedReceipt.gatewayRef && (
-                <div className="flex flex-col gap-0.5 rounded-lg bg-slate-50 p-2.5 dark:bg-[#0B1220]">
-                  <dt className="text-[10px] font-semibold uppercase text-slate-400">
-                    Gateway Reference / Hash
-                  </dt>
-                  <dd className="break-all font-mono text-[11px] text-slate-700 dark:text-slate-200">
-                    {selectedReceipt.gatewayRef}
-                  </dd>
-                </div>
-              )}
-              <div className="flex justify-between gap-3">
-                <dt className="text-slate-500 dark:text-slate-400">{dict.admin.colTime}</dt>
-                <dd className="text-slate-700 dark:text-slate-200">
-                  {selectedReceipt.createdAt.replace('T', ' ').slice(0, 19)}
-                </dd>
-              </div>
-              {selectedReceipt.expiresAt && (
-                <div className="flex justify-between gap-3">
-                  <dt className="text-slate-500 dark:text-slate-400">
-                    {isKm ? 'ផុតកំណត់នៅ' : 'Expires at'}
-                  </dt>
-                  <dd className="text-slate-700 dark:text-slate-200">
-                    {selectedReceipt.expiresAt.replace('T', ' ').slice(0, 19)}
-                  </dd>
-                </div>
-              )}
-              {selectedReceipt.webhookVerifiedAt && (
-                <div className="flex justify-between gap-3">
-                  <dt className="text-slate-500 dark:text-slate-400">
-                    {isKm ? 'បានបញ្ជាក់នៅ' : 'Verified at'}
-                  </dt>
-                  <dd className="text-emerald-600 dark:text-emerald-400">
-                    {selectedReceipt.webhookVerifiedAt.replace('T', ' ').slice(0, 19)}
-                  </dd>
-                </div>
-              )}
-            </dl>
-
-            <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
-              {selectedReceipt.status !== 'paid' &&
-                selectedReceipt.status !== 'credited' &&
-                selectedReceipt.status !== 'failed' && (
+                return (
                   <>
-                    <button
-                      type="button"
-                      disabled={Boolean(busyActionId)}
-                      onClick={() => {
-                        const target = selectedReceipt;
-                        setSelectedReceipt(null);
-                        void handleConfirmPaymentRow(target);
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-emerald-500 disabled:opacity-60"
-                    >
-                      <Check className="h-3.5 w-3.5" />
-                      {isKm ? 'អនុម័ត & បញ្ចូល Credit' : 'Approve & Credit'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const target = selectedReceipt;
-                        setSelectedReceipt(null);
-                        setRejectReason('');
-                        setRejectTarget({
-                          kind: 'payment',
-                          id: target.tran_id || target.uniquePaymentId,
-                          label: `${target.userName} · ${target.uniquePaymentId}`,
-                        });
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-rose-500"
-                    >
-                      <XCircle className="h-3.5 w-3.5" />
-                      {isKm ? 'បដិសេធ' : 'Reject'}
-                    </button>
+                    {/* Summary Highlight Banner */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 dark:border-slate-800 dark:bg-[#0B1220]">
+                      <div>
+                        <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                          {isKm ? 'ចំនួនទឹកប្រាក់ & Credit ស្នើសុំ' : 'Payment & Requested Credits'}
+                        </p>
+                        <p className="mt-0.5 text-base font-extrabold text-slate-900 dark:text-white tabular-nums">
+                          {amountInfo.primary}
+                          {amountInfo.secondary ? (
+                            <span className="ml-1.5 text-xs font-semibold text-slate-400">
+                              ({amountInfo.secondary})
+                            </span>
+                          ) : null}
+                          <span className="ml-2 text-sm text-emerald-600 dark:text-emerald-300">
+                            +{requestedCredits.toLocaleString()} {dict.header.creditUnit}
+                          </span>
+                        </p>
+                      </div>
+                      <span className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${statusClass}`}>
+                        {statusLabel}
+                      </span>
+                    </div>
+
+                    {/* Receipt Image & Case Details */}
+                    {detailCase && (
+                      <div className="rounded-xl border border-amber-400/35 bg-amber-50/60 p-3.5 space-y-2.5 dark:bg-amber-500/10">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-amber-800 dark:text-amber-300">
+                            {isKm ? 'រូបភាពវិក្កយបត្រ' : 'Uploaded Receipt'}
+                          </span>
+                          <span className="font-mono text-[11px] font-bold text-amber-700 dark:text-amber-200">
+                            {detailCase.caseId}
+                          </span>
+                        </div>
+                        <div className="flex items-start gap-3">
+                          <ManualReceiptThumbnail
+                            caseItem={detailCase}
+                            accessToken={session?.access_token ?? ''}
+                            isKm={isKm}
+                            sizeClass="h-28 w-28"
+                            onZoom={(src, title) => setZoomedReceipt({ src, title })}
+                          />
+                          <div className="min-w-0 flex-1 space-y-1.5 text-xs">
+                            {detailCase.hasReceiptImage || detailCase.receiptImageData ? (
+                              <p className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                                {isKm ? 'ចុចលើរូបភាពដើម្បីពង្រីកមើលច្បាស់' : 'Click the receipt image to zoom'}
+                              </p>
+                            ) : (
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                {isKm ? 'មិនមានរូបភាពភ្ជាប់មកជាមួយទេ' : 'No receipt image attached'}
+                              </p>
+                            )}
+                            {detailCase.referenceCode && (
+                              <p className="break-all font-mono text-[11px] text-slate-800 dark:text-slate-200">
+                                Ref Code: {detailCase.referenceCode}
+                              </p>
+                            )}
+                            {detailCase.receiptFileName && (
+                              <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                                {detailCase.receiptFileName}
+                              </p>
+                            )}
+                            {detailCase.notes && (
+                              <p className="rounded-lg bg-white/80 px-2.5 py-1.5 text-[11px] text-slate-700 dark:bg-[#0B1220] dark:text-slate-200">
+                                {detailCase.notes}
+                              </p>
+                            )}
+                            {detailCase.rejectedReason && (
+                              <p className="rounded-lg bg-rose-500/10 px-2.5 py-1.5 text-[11px] font-semibold text-rose-600 dark:text-rose-300">
+                                {detailCase.rejectedReason}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* User Information Section */}
+                    <div className="rounded-xl border border-slate-200 p-3.5 space-y-2 dark:border-slate-800">
+                      <h4 className="text-[11px] font-bold uppercase tracking-wide text-slate-400">
+                        {isKm ? 'ព័ត៌មានអ្នកប្រើប្រាស់' : 'User Information'}
+                      </h4>
+                      <dl className="space-y-1.5 text-xs">
+                        <div className="flex justify-between gap-3">
+                          <dt className="text-slate-500 dark:text-slate-400">{dict.admin.colUser}</dt>
+                          <dd className="text-right font-semibold text-slate-900 dark:text-white">
+                            {displayName}
+                          </dd>
+                        </div>
+                        {displayEmail && (
+                          <div className="flex justify-between gap-3">
+                            <dt className="text-slate-500 dark:text-slate-400">Email</dt>
+                            <dd className="text-right font-mono text-[11px] text-slate-700 dark:text-slate-200 break-all">
+                              {displayEmail}
+                            </dd>
+                          </div>
+                        )}
+                        {displayUserId && (
+                          <div className="flex justify-between gap-3">
+                            <dt className="text-slate-500 dark:text-slate-400">User ID</dt>
+                            <dd className="text-right font-mono text-[11px] text-slate-500 dark:text-slate-400 break-all">
+                              {displayUserId}
+                            </dd>
+                          </div>
+                        )}
+                      </dl>
+                    </div>
+
+                    {/* Transaction Information Section */}
+                    <div className="rounded-xl border border-slate-200 p-3.5 space-y-2 dark:border-slate-800">
+                      <h4 className="text-[11px] font-bold uppercase tracking-wide text-slate-400">
+                        {isKm ? 'ព័ត៌មានប្រតិបត្តិការ' : 'Transaction Details'}
+                      </h4>
+                      <dl className="space-y-1.5 text-xs">
+                        <div className="flex justify-between gap-3">
+                          <dt className="text-slate-500 dark:text-slate-400">
+                            {isKm ? 'លេខប្រតិបត្តិការ' : 'Transaction ID'}
+                          </dt>
+                          <dd className="font-mono font-semibold text-slate-800 dark:text-slate-200 break-all text-right">
+                            {detailPay?.uniquePaymentId || detailCase?.tranId}
+                          </dd>
+                        </div>
+                        <div className="flex justify-between gap-3">
+                          <dt className="text-slate-500 dark:text-slate-400">{dict.admin.colMethod}</dt>
+                          <dd className="font-medium text-slate-800 dark:text-slate-200">
+                            {detailPay?.method || 'KHQR'} ({detailPay?.provider || detailCase?.provider || 'bakong'})
+                          </dd>
+                        </div>
+                        <div className="flex justify-between gap-3">
+                          <dt className="text-slate-500 dark:text-slate-400">
+                            {isKm ? 'Credit ស្នើសុំ / បានបញ្ចូល' : 'Requested / Credited'}
+                          </dt>
+                          <dd className="font-bold text-amber-600 dark:text-amber-300 tabular-nums">
+                            {requestedCredits.toLocaleString()} /{' '}
+                            {isPaid ? `+${(detailPay?.credits ?? detailCase?.credits ?? 0).toLocaleString()}` : '0'}
+                          </dd>
+                        </div>
+                        {createdAtStr && (
+                          <div className="flex justify-between gap-3">
+                            <dt className="text-slate-500 dark:text-slate-400">{dict.admin.colTime}</dt>
+                            <dd className="text-slate-700 dark:text-slate-200 tabular-nums">{createdAtStr}</dd>
+                          </div>
+                        )}
+                        {detailPay?.expiresAt && (
+                          <div className="flex justify-between gap-3">
+                            <dt className="text-slate-500 dark:text-slate-400">
+                              {isKm ? 'ផុតកំណត់នៅ' : 'Expires at'}
+                            </dt>
+                            <dd className="text-slate-700 dark:text-slate-200 tabular-nums">
+                              {detailPay.expiresAt.replace('T', ' ').slice(0, 19)}
+                            </dd>
+                          </div>
+                        )}
+                        {(detailPay?.webhookVerifiedAt || detailCase?.reviewedAt) && (
+                          <div className="flex justify-between gap-3">
+                            <dt className="text-slate-500 dark:text-slate-400">
+                              {isKm ? 'ពេលវេលាបញ្ជាក់' : 'Reviewed / Verified at'}
+                            </dt>
+                            <dd className="text-emerald-600 dark:text-emerald-400 tabular-nums">
+                              {(detailPay?.webhookVerifiedAt || detailCase?.reviewedAt || '')
+                                .replace('T', ' ')
+                                .slice(0, 19)}
+                            </dd>
+                          </div>
+                        )}
+                        {detailPay?.qrMd5 && (
+                          <div className="flex flex-col gap-0.5 rounded-lg bg-slate-50 p-2.5 dark:bg-[#0B1220]">
+                            <dt className="text-[10px] font-semibold uppercase text-slate-400">MD5</dt>
+                            <dd className="break-all font-mono text-[11px] text-slate-700 dark:text-slate-200">
+                              {detailPay.qrMd5}
+                            </dd>
+                          </div>
+                        )}
+                        {detailPay?.gatewayRef && (
+                          <div className="flex flex-col gap-0.5 rounded-lg bg-slate-50 p-2.5 dark:bg-[#0B1220]">
+                            <dt className="text-[10px] font-semibold uppercase text-slate-400">
+                              Gateway Reference / Hash
+                            </dt>
+                            <dd className="break-all font-mono text-[11px] text-slate-700 dark:text-slate-200">
+                              {detailPay.gatewayRef}
+                            </dd>
+                          </div>
+                        )}
+                      </dl>
+                    </div>
                   </>
-                )}
-              {(selectedReceipt.status === 'pending' ||
-                selectedReceipt.status === 'verifying_manual') && (
-                <button
-                  type="button"
-                  disabled={recheckingId === (selectedReceipt.uniquePaymentId || selectedReceipt.id)}
-                  onClick={() => void handleRecheck(selectedReceipt)}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#0088FF] px-3.5 py-2 text-xs font-bold text-white transition hover:bg-[#0286F9] disabled:opacity-60"
-                >
-                  <RefreshCw
-                    className={`h-3.5 w-3.5 ${
-                      recheckingId === (selectedReceipt.uniquePaymentId || selectedReceipt.id)
-                        ? 'animate-spin'
-                        : ''
-                    }`}
-                  />
-                  {isKm ? 'ពិនិត្យ MD5 ឡើងវិញ' : 'Re-check MD5'}
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setSelectedReceipt(null)}
-                className="rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-              >
-                {isKm ? 'បិទ' : 'Close'}
-              </button>
+                );
+              })()}
             </div>
+
+            {/* Sticky Action Footer: Confirm / Approve, Reject, Close */}
+            {(() => {
+              const detailCase = selectedCaseForReceipt;
+              const detailPay = selectedPaymentForDetails;
+              const isOpenForApproval = detailCase
+                ? detailCase.status === 'open' &&
+                  detailPay?.status !== 'paid' &&
+                  detailPay?.status !== 'credited'
+                : Boolean(
+                    detailPay &&
+                      detailPay.status !== 'paid' &&
+                      detailPay.status !== 'credited' &&
+                      detailPay.status !== 'failed'
+                  );
+              const actionBusy = Boolean(busyActionId);
+              return (
+                <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-slate-200 bg-slate-50/70 px-5 py-3.5 dark:border-slate-800 dark:bg-[#0B1220]/80">
+                  {isOpenForApproval && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={actionBusy}
+                        data-testid="details-modal-approve-btn"
+                        onClick={async () => {
+                          if (detailCase && detailCase.status === 'open') {
+                            await handleApproveCase(detailCase);
+                          } else if (detailPay) {
+                            await handleConfirmPaymentRow(detailPay);
+                          }
+                          closeDetailsModal();
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-emerald-500 disabled:opacity-60"
+                      >
+                        {actionBusy ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Check className="h-3.5 w-3.5" />
+                        )}
+                        {isKm ? 'អនុម័ត & បញ្ចូល Credit' : 'Confirm / Approve'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={actionBusy}
+                        data-testid="details-modal-reject-btn"
+                        onClick={() => {
+                          if (detailCase && detailCase.status === 'open') {
+                            closeDetailsModal();
+                            setRejectReason('');
+                            setRejectTarget({
+                              kind: 'case',
+                              id: detailCase.caseId,
+                              label: `${detailCase.userName} · ${detailCase.caseId}`,
+                            });
+                          } else if (detailPay) {
+                            closeDetailsModal();
+                            setRejectReason('');
+                            setRejectTarget({
+                              kind: 'payment',
+                              id: detailPay.tran_id || detailPay.uniquePaymentId,
+                              label: `${detailPay.userName} · ${detailPay.uniquePaymentId}`,
+                            });
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-rose-500 disabled:opacity-60"
+                      >
+                        <XCircle className="h-3.5 w-3.5" />
+                        {isKm ? 'បដិសេធ' : 'Reject'}
+                      </button>
+                    </>
+                  )}
+                  {detailPay &&
+                    (detailPay.status === 'pending' || detailPay.status === 'verifying_manual') && (
+                      <button
+                        type="button"
+                        disabled={recheckingId === (detailPay.uniquePaymentId || detailPay.id)}
+                        onClick={() => void handleRecheck(detailPay)}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#0088FF] px-3.5 py-2 text-xs font-bold text-white transition hover:bg-[#0286F9] disabled:opacity-60"
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${
+                            recheckingId === (detailPay.uniquePaymentId || detailPay.id)
+                              ? 'animate-spin'
+                              : ''
+                          }`}
+                        />
+                        {isKm ? 'ពិនិត្យ MD5 ឡើងវិញ' : 'Re-check MD5'}
+                      </button>
+                    )}
+                  <button
+                    type="button"
+                    data-testid="details-modal-close-btn"
+                    onClick={closeDetailsModal}
+                    className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-[#111A2E] dark:text-slate-200 dark:hover:bg-slate-800"
+                  >
+                    {isKm ? 'បិទ' : 'Close'}
+                  </button>
+                </div>
+              );
+            })()}
           </div>
         </div>
       )}

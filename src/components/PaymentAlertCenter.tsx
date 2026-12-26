@@ -444,6 +444,21 @@ export function UserPaymentAlertWatcher() {
               updatedAt: typeof msg.updatedAt === 'string' ? msg.updatedAt : null,
             },
           ]);
+        } else if (msg.type === 'wallet_updated') {
+          dispatchWalletUpdated({
+            balance: typeof msg.balance === 'number' ? msg.balance : undefined,
+            credit: typeof msg.credit === 'number' ? msg.credit : undefined,
+            plan: msg.plan === 'pro' || msg.plan === 'free' ? msg.plan : undefined,
+            proExpiresAt:
+              typeof msg.proExpiresAt === 'string'
+                ? msg.proExpiresAt
+                : msg.proExpiresAt === null
+                  ? null
+                  : undefined,
+          });
+          window.dispatchEvent(new CustomEvent('edu:user-notifications-updated', { detail: msg }));
+          void refreshProfile();
+          void checkUpdates();
         }
       },
     });
@@ -460,7 +475,7 @@ export function UserPaymentAlertWatcher() {
       if (pollTimerRef.current !== null) window.clearTimeout(pollTimerRef.current);
       window.removeEventListener(USER_PAYMENT_SUBMITTED_EVENT, onSubmitted);
     };
-  }, [activeUserId, checkUpdates, presentUserEvents, session?.access_token, session?.user?.email]);
+  }, [activeUserId, checkUpdates, presentUserEvents, refreshProfile, session?.access_token, session?.user?.email]);
 
   if (alerts.length === 0) return null;
 
@@ -705,6 +720,7 @@ export function AdminReviewAlertWatcher({
             `${incomingCase.userName || incomingCase.userEmail || 'Student'} · ${formatAlertAmount(incomingCase.amountUsd, incomingCase.currency)} (+${Number(incomingCase.credits ?? 0).toLocaleString()} Credits)`
           );
           void syncOpenCases();
+          window.dispatchEvent(new Event('edu-admin-wallets-updated'));
         } else if (msg.type === 'manual_case_resolved') {
           const caseId = String(msg.caseId || '');
           if (!caseId) return;
@@ -715,6 +731,13 @@ export function AdminReviewAlertWatcher({
             return next;
           });
           setRejectingCaseId((curr) => (curr === caseId ? null : curr));
+          window.dispatchEvent(new Event('edu-admin-wallets-updated'));
+        } else if (
+          msg.type === 'wallet_updated' ||
+          msg.type === 'payment_approved' ||
+          msg.type === 'payment_rejected'
+        ) {
+          window.dispatchEvent(new Event('edu-admin-wallets-updated'));
         }
       },
     });
@@ -770,6 +793,7 @@ export function AdminReviewAlertWatcher({
       });
       setRejectingCaseId((curr) => (curr === caseItem.caseId ? null : curr));
       dispatchWalletUpdated();
+      window.dispatchEvent(new Event('edu-admin-wallets-updated'));
     } catch (err) {
       setActionErrors((prev) => ({
         ...prev,
@@ -799,6 +823,7 @@ export function AdminReviewAlertWatcher({
       });
       setRejectingCaseId(null);
       setRejectReason('');
+      window.dispatchEvent(new Event('edu-admin-wallets-updated'));
     } catch (err) {
       setActionErrors((prev) => ({
         ...prev,

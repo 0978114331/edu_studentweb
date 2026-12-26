@@ -60,7 +60,7 @@ export default function PullToRefresh() {
       const dx = Math.abs(e.touches[0].clientX - startXRef.current);
 
       if (!activeRef.current) {
-        if (dy < 18 || dx > dy * 0.75) {
+        if (dy < 44 || dx > dy * 0.65) {
           if (dy < -8) {
             startYRef.current = null;
             startXRef.current = null;
@@ -115,7 +115,7 @@ export default function PullToRefresh() {
     };
   }, []);
 
-  if (!refreshing && pullPx < 24) return null;
+  if (!refreshing && pullPx < 56) return null;
 
   const { pullDistance, progress, shouldTrigger } = computePullProgress(pullPx, true);
   const translateY = refreshing ? 10 : Math.max(0, Math.round(pullDistance * 0.55) - 6);

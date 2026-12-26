@@ -30,7 +30,7 @@ import {
   setAdminCreditExpiryDays,
   getCreditPerUsd,
   getDefaultCreditPerUsd,
-  getManualCaseReceiptImage,
+  getManualCaseReceiptImageAsync,
   getPaymentStatusForOwner,
   getPublicToolCatalog,
   getUserNotificationsForCaller,
@@ -1159,7 +1159,7 @@ app.get('/api/admin/manual-cases/:caseId/receipt', async (req, res) => {
     res.status(auth.status).json({ error: auth.error });
     return;
   }
-  const receipt = getManualCaseReceiptImage(String(req.params.caseId || ''));
+  const receipt = await getManualCaseReceiptImageAsync(String(req.params.caseId || ''));
   if (!receipt) {
     res.status(404).json({ ok: false, error: 'Receipt image not found.' });
     return;
@@ -1187,8 +1187,9 @@ app.post('/api/admin/manual-cases/:caseId/approve', async (req, res) => {
     res.status(result.status).json(result);
     return;
   }
+  await hydrateTelegramConfigFromSupabase();
   if (result.caseRecord.telegramChatId && result.caseRecord.telegramMessageId) {
-    void updateTelegramPaymentReviewMessage({
+    await updateTelegramPaymentReviewMessage({
       chatId: result.caseRecord.telegramChatId,
       messageId: result.caseRecord.telegramMessageId,
       hasPhoto: result.caseRecord.telegramHasPhoto,
@@ -1200,9 +1201,23 @@ app.post('/api/admin/manual-cases/:caseId/approve', async (req, res) => {
       channel: 'admin_dashboard',
       creditsAdded: result.creditsAdded,
     });
+  } else if (!result.alreadyProcessed) {
+    const amtLabel =
+      result.caseRecord.currency === 'KHR'
+        ? `${result.caseRecord.amountUsd.toLocaleString()} KHR`
+        : `$${result.caseRecord.amountUsd.toFixed(2)}`;
+    await sendAdminTelegramAlert({
+      text: [
+        `✅ បានអនុម័តការទូទាត់ (${result.caseRecord.caseId})`,
+        `👤 សមាជិក: ${result.caseRecord.userName}${result.caseRecord.userEmail ? ` (${result.caseRecord.userEmail})` : ''}`,
+        `💳 ទឹកប្រាក់: ${amtLabel} (+${result.creditsAdded.toLocaleString()} Credits)`,
+        `🆔 Order: ${result.caseRecord.tranId}`,
+        `🛡 ដោយ: ${actor} (Admin Dashboard)`,
+      ].join('\n'),
+    });
   }
   if (!result.alreadyProcessed) {
-    void sendUserTelegramNotification({
+    await sendUserTelegramNotification({
       userId: result.caseRecord.userId,
       email: result.caseRecord.userEmail,
       text: `✅ ការទូទាត់របស់អ្នក (${result.caseRecord.tranId}) ត្រូវបានអនុម័ត (+${result.creditsAdded.toLocaleString()} Credits)។`,
@@ -1239,8 +1254,9 @@ app.post('/api/admin/manual-cases/:caseId/reject', async (req, res) => {
     res.status(result.status).json(result);
     return;
   }
+  await hydrateTelegramConfigFromSupabase();
   if (result.caseRecord.telegramChatId && result.caseRecord.telegramMessageId) {
-    void updateTelegramPaymentReviewMessage({
+    await updateTelegramPaymentReviewMessage({
       chatId: result.caseRecord.telegramChatId,
       messageId: result.caseRecord.telegramMessageId,
       hasPhoto: result.caseRecord.telegramHasPhoto,
@@ -1252,9 +1268,24 @@ app.post('/api/admin/manual-cases/:caseId/reject', async (req, res) => {
       channel: 'admin_dashboard',
       reason: result.caseRecord.rejectedReason,
     });
+  } else if (!result.alreadyProcessed) {
+    const amtLabel =
+      result.caseRecord.currency === 'KHR'
+        ? `${result.caseRecord.amountUsd.toLocaleString()} KHR`
+        : `$${result.caseRecord.amountUsd.toFixed(2)}`;
+    await sendAdminTelegramAlert({
+      text: [
+        `❌ បានបដិសេធការទូទាត់ (${result.caseRecord.caseId})`,
+        `👤 សមាជិក: ${result.caseRecord.userName}${result.caseRecord.userEmail ? ` (${result.caseRecord.userEmail})` : ''}`,
+        `💳 ទឹកប្រាក់: ${amtLabel}`,
+        `🆔 Order: ${result.caseRecord.tranId}`,
+        `📝 មូលហេតុ: ${result.caseRecord.rejectedReason || reason}`,
+        `🛡 ដោយ: ${actor} (Admin Dashboard)`,
+      ].join('\n'),
+    });
   }
   if (!result.alreadyProcessed) {
-    void sendUserTelegramNotification({
+    await sendUserTelegramNotification({
       userId: result.caseRecord.userId,
       email: result.caseRecord.userEmail,
       text: `❌ ការទូទាត់របស់អ្នក (${result.caseRecord.tranId}) មិនត្រូវបានអនុម័តទេ៖ ${result.caseRecord.rejectedReason || reason}`,
@@ -1288,8 +1319,36 @@ app.post('/api/admin/payments/confirm', async (req, res) => {
     res.status(result.status).json(result);
     return;
   }
+  await hydrateTelegramConfigFromSupabase();
+  if (result.caseRecord?.telegramChatId && result.caseRecord?.telegramMessageId) {
+    await updateTelegramPaymentReviewMessage({
+      chatId: result.caseRecord.telegramChatId,
+      messageId: result.caseRecord.telegramMessageId,
+      hasPhoto: result.caseRecord.telegramHasPhoto,
+      originalCaption: result.caseRecord.telegramCaption,
+      status: 'approved',
+      caseId: result.caseRecord.caseId,
+      tranId: result.caseRecord.tranId,
+      actor,
+      channel: 'admin_dashboard',
+      creditsAdded: result.creditsAdded,
+    });
+  } else if (!result.alreadyProcessed) {
+    const amtLabel =
+      result.currency === 'KHR'
+        ? `${result.amountUsd.toLocaleString()} KHR`
+        : `$${result.amountUsd.toFixed(2)}`;
+    await sendAdminTelegramAlert({
+      text: [
+        `✅ បានអនុម័តការទូទាត់ (${tranId})`,
+        `👤 សមាជិក: ${result.userName}${result.userEmail ? ` (${result.userEmail})` : ''}`,
+        `💳 ទឹកប្រាក់: ${amtLabel} (+${result.creditsAdded.toLocaleString()} Credits)`,
+        `🛡 ដោយ: ${actor} (Admin Dashboard)`,
+      ].join('\n'),
+    });
+  }
   if (result.notification) {
-    void sendUserTelegramNotification({
+    await sendUserTelegramNotification({
       userId: result.notification.userId,
       email: result.notification.userEmail,
       text: `✅ ${result.notification.title}\n${result.notification.message}`,
@@ -1327,8 +1386,37 @@ app.post('/api/admin/payments/reject', async (req, res) => {
     res.status(result.status).json(result);
     return;
   }
+  await hydrateTelegramConfigFromSupabase();
+  if (result.caseRecord?.telegramChatId && result.caseRecord?.telegramMessageId) {
+    await updateTelegramPaymentReviewMessage({
+      chatId: result.caseRecord.telegramChatId,
+      messageId: result.caseRecord.telegramMessageId,
+      hasPhoto: result.caseRecord.telegramHasPhoto,
+      originalCaption: result.caseRecord.telegramCaption,
+      status: 'rejected',
+      caseId: result.caseRecord.caseId,
+      tranId: result.caseRecord.tranId,
+      actor,
+      channel: 'admin_dashboard',
+      reason: result.caseRecord.rejectedReason || reason,
+    });
+  } else {
+    const amtLabel =
+      result.currency === 'KHR'
+        ? `${result.amountUsd.toLocaleString()} KHR`
+        : `$${result.amountUsd.toFixed(2)}`;
+    await sendAdminTelegramAlert({
+      text: [
+        `❌ បានបដិសេធការទូទាត់ (${tranId})`,
+        `👤 សមាជិក: ${result.userName}${result.userEmail ? ` (${result.userEmail})` : ''}`,
+        `💳 ទឹកប្រាក់: ${amtLabel}`,
+        `📝 មូលហេតុ: ${reason}`,
+        `🛡 ដោយ: ${actor} (Admin Dashboard)`,
+      ].join('\n'),
+    });
+  }
   if (result.notification) {
-    void sendUserTelegramNotification({
+    await sendUserTelegramNotification({
       userId: result.notification.userId,
       email: result.notification.userEmail,
       text: `❌ ${result.notification.title}\n${result.notification.message}`,
@@ -2009,6 +2097,7 @@ app.post('/api/telegram/link', async (req, res) => {
 });
 
 app.post('/api/telegram/webhook', async (req, res) => {
+  await hydrateTelegramConfigFromSupabase();
   if (!verifyTelegramWebhookSecretHeader(req.headers['x-telegram-bot-api-secret-token'])) {
     const ip = extractClientIp(req.headers, req.socket.remoteAddress);
     trackAuthOrAbuseStatus({

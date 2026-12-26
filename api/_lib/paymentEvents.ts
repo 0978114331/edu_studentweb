@@ -85,13 +85,27 @@ export interface PendingPurchaseCreatedEventPayload {
   createdAt: string;
 }
 
+export interface WalletUpdatedEventPayload {
+  type: 'wallet_updated';
+  userId: string;
+  userEmail: string;
+  credit: number;
+  balance: number;
+  creditDelta: number;
+  plan?: 'free' | 'pro';
+  proExpiresAt?: string | null;
+  creditExpiresAt?: string | null;
+  updatedAt: string;
+}
+
 export type PaymentRealtimeEvent =
   | ManualCaseCreatedEventPayload
   | ManualCaseResolvedEventPayload
   | PendingPurchaseCreatedEventPayload
   | PaymentApprovedEventPayload
   | PaymentRejectedEventPayload
-  | UserNotificationEventPayload;
+  | UserNotificationEventPayload
+  | WalletUpdatedEventPayload;
 
 interface Subscriber {
   id: number;
@@ -132,6 +146,15 @@ export function publishPaymentEvent(event: PaymentRealtimeEvent): void {
         event.type === 'pending_purchase_created'
       ) {
         if (sub.isAdmin) {
+          sub.send(event);
+        }
+      } else if (event.type === 'wallet_updated') {
+        const targetEmail = (event.userEmail || '').trim().toLowerCase();
+        if (
+          sub.isAdmin ||
+          (event.userId && sub.userId === event.userId) ||
+          (targetEmail && sub.userEmail && sub.userEmail === targetEmail)
+        ) {
           sub.send(event);
         }
       } else if (event.type === 'user_notification') {

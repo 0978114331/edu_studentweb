@@ -112,6 +112,7 @@ import {
   translateTool,
 } from '@/lib/i18nCatalog';
 import { DEFAULT_CREDITS_PER_USD } from '@/lib/pricingConfig';
+import { dispatchWalletUpdated } from '@/lib/paymentSoundAlerts';
 import {
   adminManageUserProAndCredits,
   deleteAdminPurchasesApi,
@@ -168,7 +169,7 @@ type PurchasesSubTab =
 type UsersSubTab = 'directory' | 'topup' | 'rules';
 
 export default function AdminDashboardPage() {
-  const { session, profile, loading } = useAuth();
+  const { session, profile, loading, refreshProfile } = useAuth();
   const { t, lang } = useLang();
   const [searchParams] = useSearchParams();
   const {
@@ -259,6 +260,7 @@ export default function AdminDashboardPage() {
   const [adminPreserveUsd, setAdminPreserveUsd] = useState(false);
   const [adminManageSaving, setAdminManageSaving] = useState(false);
   const [adminManageStatus, setAdminManageStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busyUserIds, setBusyUserIds] = useState<Record<string, boolean>>({});
   const [custEmailInput, setCustEmailInput] = useState('');
   const [custCreditMode, setCustCreditMode] = useState<'none' | 'add' | 'deduct' | 'set'>('none');
   const [custCreditAmount, setCustCreditAmount] = useState('20');
@@ -501,10 +503,34 @@ export default function AdminDashboardPage() {
         setAdminExpiryInput(String(res.defaultCreditExpiryDays));
       }
       const nextMap: Record<string, AdminUserWalletItem> = {};
+      const byEmail = new Map<string, AdminUserWalletItem>();
       for (const item of res.users) {
         nextMap[item.userId] = item;
+        if (item.email) {
+          byEmail.set(item.email.trim().toLowerCase(), item);
+        }
       }
       setUserWallets(nextMap);
+      setUsers((prev) =>
+        prev.map((u) => {
+          const matched =
+            nextMap[u.id] ??
+            (u.email ? byEmail.get(u.email.trim().toLowerCase()) : undefined);
+          if (!matched) return u;
+          return {
+            ...u,
+            full_name: matched.accountName || u.full_name,
+            plan: matched.plan ?? u.plan,
+            pro_expires_at:
+              matched.pro_expires_at !== undefined ? matched.pro_expires_at : u.pro_expires_at,
+            pro_daily_limit:
+              matched.pro_daily_limit !== undefined
+                ? matched.pro_daily_limit
+                : u.pro_daily_limit,
+            role: matched.role ?? u.role,
+          };
+        })
+      );
     }
 
     if (paymentsRes.status === 'fulfilled') {
@@ -636,6 +662,13 @@ export default function AdminDashboardPage() {
   useEffect(() => {
     if (!session?.user || profile?.role !== 'admin' || !codeVerified) return;
     void refreshUserWallets();
+    const onAdminWalletsUpdated = () => {
+      void refreshUserWallets();
+    };
+    window.addEventListener('edu-admin-wallets-updated', onAdminWalletsUpdated);
+    return () => {
+      window.removeEventListener('edu-admin-wallets-updated', onAdminWalletsUpdated);
+    };
   }, [session?.access_token, session?.user?.id, profile?.role, codeVerified, verifiedAdminCode]);
 
   function applyManagedUserResult(result: AdminManageUserResponse) {
@@ -669,6 +702,19 @@ export default function AdminDashboardPage() {
         };
       })
     );
+    const adminEmail = (profile?.email || '').trim().toLowerCase();
+    if (
+      result.user.userId === profile?.id ||
+      (targetEmail.length > 0 && adminEmail.length > 0 && targetEmail === adminEmail)
+    ) {
+      dispatchWalletUpdated({
+        balance: result.user.balance,
+        credit: result.user.credit,
+        plan: result.user.plan,
+        proExpiresAt: result.user.pro_expires_at ?? null,
+      });
+      void refreshProfile();
+    }
   }
 
   // Sync archived months from site_content and auto-rollover past months
@@ -973,77 +1019,97 @@ export default function AdminDashboardPage() {
   }
 
   async function updateUserPlan(uid: string, plan: 'free' | 'pro') {
-    const patch =
-      plan === 'free' ? { plan, pro_expires_at: null } : { plan };
-    const { error } = await supabase.from('profiles').update(patch).eq('id', uid);
-    if (error) {
-      await supabase.from('profiles').update({ plan }).eq('id', uid);
-    }
-    setUsers((prev) =>
-      prev.map((u) =>
-        u.id === uid
-          ? { ...u, plan, ...(plan === 'free' ? { pro_expires_at: null } : {}) }
-          : u
-      )
-    );
+    if (busyUserIds[uid]) return;
+    setBusyUserIds((prev) => ({ ...prev, [uid]: true }));
     try {
-      const targetUser = users.find((u) => u.id === uid);
-      const managed = await adminManageUserProAndCredits(
-        {
-          accessToken: session?.access_token,
-          userEmail: profile?.email,
-          userName: profile?.full_name,
-          adminCode: verifiedAdminCode,
-        },
-        {
-          userId: uid,
-          email: targetUser?.email || undefined,
-          creditMode: 'none',
-          plan,
-          proDuration: plan === 'free' ? 'clear' : 'none',
-        }
+      const patch =
+        plan === 'free' ? { plan, pro_expires_at: null } : { plan };
+      const { error } = await supabase.from('profiles').update(patch).eq('id', uid);
+      if (error) {
+        await supabase.from('profiles').update({ plan }).eq('id', uid);
+      }
+      setUsers((prev) =>
+        prev.map((u) =>
+          u.id === uid
+            ? { ...u, plan, ...(plan === 'free' ? { pro_expires_at: null } : {}) }
+            : u
+        )
       );
-      applyManagedUserResult(managed);
-      void refreshUserWallets();
-    } catch {
-      // ignore if offline/local
+      try {
+        const targetUser = users.find((u) => u.id === uid);
+        const managed = await adminManageUserProAndCredits(
+          {
+            accessToken: session?.access_token,
+            userEmail: profile?.email,
+            userName: profile?.full_name,
+            adminCode: verifiedAdminCode,
+          },
+          {
+            userId: uid,
+            email: targetUser?.email || undefined,
+            creditMode: 'none',
+            plan,
+            proDuration: plan === 'free' ? 'clear' : 'none',
+          }
+        );
+        applyManagedUserResult(managed);
+        void refreshUserWallets();
+      } catch {
+        // ignore if offline/local
+      }
+    } finally {
+      setBusyUserIds((prev) => {
+        const next = { ...prev };
+        delete next[uid];
+        return next;
+      });
     }
   }
 
   async function extendUserPro(user: Profile, cycle: '1m' | '1y') {
-    const nextExpiry = computeProExpiryIso(cycle, new Date(), user.pro_expires_at);
-    const { error } = await supabase
-      .from('profiles')
-      .update({ plan: 'pro', pro_expires_at: nextExpiry })
-      .eq('id', user.id);
-    if (error) {
-      await supabase.from('profiles').update({ plan: 'pro' }).eq('id', user.id);
-    }
-    setUsers((prev) =>
-      prev.map((u) =>
-        u.id === user.id ? { ...u, plan: 'pro', pro_expires_at: nextExpiry } : u
-      )
-    );
+    if (busyUserIds[user.id]) return;
+    setBusyUserIds((prev) => ({ ...prev, [user.id]: true }));
     try {
-      const managed = await adminManageUserProAndCredits(
-        {
-          accessToken: session?.access_token,
-          userEmail: profile?.email,
-          userName: profile?.full_name,
-          adminCode: verifiedAdminCode,
-        },
-        {
-          userId: user.id,
-          email: user.email || undefined,
-          creditMode: 'none',
-          plan: 'pro',
-          proDuration: cycle,
-        }
+      const nextExpiry = computeProExpiryIso(cycle, new Date(), user.pro_expires_at);
+      const { error } = await supabase
+        .from('profiles')
+        .update({ plan: 'pro', pro_expires_at: nextExpiry })
+        .eq('id', user.id);
+      if (error) {
+        await supabase.from('profiles').update({ plan: 'pro' }).eq('id', user.id);
+      }
+      setUsers((prev) =>
+        prev.map((u) =>
+          u.id === user.id ? { ...u, plan: 'pro', pro_expires_at: nextExpiry } : u
+        )
       );
-      applyManagedUserResult(managed);
-      void refreshUserWallets();
-    } catch {
-      // ignore if offline/local
+      try {
+        const managed = await adminManageUserProAndCredits(
+          {
+            accessToken: session?.access_token,
+            userEmail: profile?.email,
+            userName: profile?.full_name,
+            adminCode: verifiedAdminCode,
+          },
+          {
+            userId: user.id,
+            email: user.email || undefined,
+            creditMode: 'none',
+            plan: 'pro',
+            proDuration: cycle,
+          }
+        );
+        applyManagedUserResult(managed);
+        void refreshUserWallets();
+      } catch {
+        // ignore if offline/local
+      }
+    } finally {
+      setBusyUserIds((prev) => {
+        const next = { ...prev };
+        delete next[user.id];
+        return next;
+      });
     }
   }
 
@@ -3422,26 +3488,38 @@ export default function AdminDashboardPage() {
                                           <Pencil className="w-4 h-4" />
                                         </button>
                                         {u.plan === 'free' ? (
-                                          <button onClick={() => updateUserPlan(u.id, 'pro')} className="btn-ghost !py-1 !px-2 text-xs whitespace-nowrap">
+                                          <button
+                                            type="button"
+                                            disabled={Boolean(busyUserIds[u.id])}
+                                            onClick={() => updateUserPlan(u.id, 'pro')}
+                                            className="btn-ghost !py-1 !px-2 text-xs whitespace-nowrap disabled:opacity-50"
+                                          >
                                             {t('admin.makePro')}
                                           </button>
                                         ) : (
-                                          <button onClick={() => updateUserPlan(u.id, 'free')} className="btn-ghost !py-1 !px-2 text-xs whitespace-nowrap">
+                                          <button
+                                            type="button"
+                                            disabled={Boolean(busyUserIds[u.id])}
+                                            onClick={() => updateUserPlan(u.id, 'free')}
+                                            className="btn-ghost !py-1 !px-2 text-xs whitespace-nowrap disabled:opacity-50"
+                                          >
                                             {t('admin.makeFree')}
                                           </button>
                                         )}
                                         <button
                                           type="button"
+                                          disabled={Boolean(busyUserIds[u.id])}
                                           onClick={() => extendUserPro(u, '1m')}
-                                          className="btn-outline !py-1 !px-2 text-[11px] whitespace-nowrap"
+                                          className="btn-outline !py-1 !px-2 text-[11px] whitespace-nowrap disabled:opacity-50"
                                           title={lang === 'km' ? 'បន្ថែម ១ ខែ Pro' : 'Grant or extend +1 Month Pro'}
                                         >
                                           +1M
                                         </button>
                                         <button
                                           type="button"
+                                          disabled={Boolean(busyUserIds[u.id])}
                                           onClick={() => extendUserPro(u, '1y')}
-                                          className="btn-outline !py-1 !px-2 text-[11px] whitespace-nowrap"
+                                          className="btn-outline !py-1 !px-2 text-[11px] whitespace-nowrap disabled:opacity-50"
                                           title={lang === 'km' ? 'បន្ថែម ១ ឆ្នាំ Pro' : 'Grant or extend +1 Year Pro'}
                                         >
                                           +1Y
@@ -3549,15 +3627,17 @@ export default function AdminDashboardPage() {
                                     </button>
                                     <button
                                       type="button"
+                                      disabled={Boolean(busyUserIds[u.id])}
                                       onClick={() => extendUserPro(u, '1m')}
-                                      className="btn-outline !py-1.5 !px-2.5 text-xs"
+                                      className="btn-outline !py-1.5 !px-2.5 text-xs disabled:opacity-50"
                                     >
                                       +1M
                                     </button>
                                     <button
                                       type="button"
+                                      disabled={Boolean(busyUserIds[u.id])}
                                       onClick={() => extendUserPro(u, '1y')}
-                                      className="btn-outline !py-1.5 !px-2.5 text-xs"
+                                      className="btn-outline !py-1.5 !px-2.5 text-xs disabled:opacity-50"
                                     >
                                       +1Y
                                     </button>
@@ -4878,6 +4958,7 @@ export default function AdminDashboardPage() {
               });
             }
             setShowUserModal(false);
+            void refreshUserWallets();
           }}
         />
       )}
