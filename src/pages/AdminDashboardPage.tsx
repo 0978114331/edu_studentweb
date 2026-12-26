@@ -116,6 +116,7 @@ import {
   adminManageUserProAndCredits,
   deleteAdminCreditGrantApi,
   deleteAdminPurchasesApi,
+  deleteAdminUserApi,
   fetchAdminCreditGrants,
   fetchAdminPayments,
   fetchAdminUserWallets,
@@ -357,6 +358,9 @@ export default function AdminDashboardPage() {
   const [confirmDeleteGrantId, setConfirmDeleteGrantId] = useState<string | null>(null);
   const [deletingGrantId, setDeletingGrantId] = useState<string | null>(null);
   const [creditGrantNotice, setCreditGrantNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [confirmDeleteUser, setConfirmDeleteUser] = useState<Profile | null>(null);
+  const [deletingUserId, setDeletingUserId] = useState<string | null>(null);
+  const [userActionNotice, setUserActionNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Analytics rollover, hover tooltips, and invoices
   const currentMonthKey = getMonthKey();
@@ -613,6 +617,40 @@ export default function AdminDashboardPage() {
     }
   }
 
+  async function refreshAdminPurchasesAndProfiles() {
+    if (!session?.user || profile?.role !== 'admin') return;
+    try {
+      const [usersRes, adminUsersRpcRes, purRes] = await Promise.all([
+        supabase.from('profiles').select('*').order('created_at', { ascending: false }),
+        supabase.rpc('get_admin_users'),
+        supabase.from('purchases').select('*').order('created_at', { ascending: false }),
+      ]);
+      const loadedUsers =
+        !adminUsersRpcRes.error && Array.isArray(adminUsersRpcRes.data) && adminUsersRpcRes.data.length > 0
+          ? (adminUsersRpcRes.data as Profile[])
+          : ((usersRes.data as Profile[]) ?? []);
+      if (loadedUsers.length > 0) {
+        setUsers((prev) => {
+          const map = new Map<string, Profile>();
+          for (const u of loadedUsers) {
+            map.set(u.id, u);
+          }
+          for (const prevU of prev) {
+            if (!map.has(prevU.id)) {
+              map.set(prevU.id, prevU);
+            }
+          }
+          return Array.from(map.values());
+        });
+      }
+      if (!purRes.error && Array.isArray(purRes.data)) {
+        setPurchases(purRes.data as Purchase[]);
+      }
+    } catch {
+      // Non-blocking cloud refresh
+    }
+  }
+
   async function refreshUserWallets() {
     if (!session?.user || profile?.role !== 'admin') return;
     const authPayload = {
@@ -640,6 +678,52 @@ export default function AdminDashboardPage() {
         nextMap[item.userId] = item;
       }
       setUserWallets(nextMap);
+
+      // Synchronize authoritative server user fields & any users missing from client RLS query
+      setUsers((prev) => {
+        const byId = new Map<string, Profile>();
+        const emailToId = new Map<string, string>();
+        for (const u of prev) {
+          byId.set(u.id, u);
+          const cleanEmail = (u.email || '').trim().toLowerCase();
+          if (cleanEmail) emailToId.set(cleanEmail, u.id);
+        }
+        for (const w of res.users) {
+          const cleanEmail = (w.email || '').trim().toLowerCase();
+          const matchedId = byId.has(w.userId)
+            ? w.userId
+            : cleanEmail
+              ? emailToId.get(cleanEmail)
+              : undefined;
+          const existing = matchedId ? byId.get(matchedId) : undefined;
+          if (existing) {
+            byId.set(existing.id, {
+              ...existing,
+              email: existing.email || w.email || null,
+              full_name: w.accountName && w.accountName !== 'Student' ? w.accountName : existing.full_name,
+              plan: w.plan ?? existing.plan,
+              role: w.role ?? existing.role,
+              pro_expires_at:
+                w.pro_expires_at !== undefined ? w.pro_expires_at : existing.pro_expires_at,
+              pro_daily_limit:
+                w.pro_daily_limit !== undefined ? w.pro_daily_limit : existing.pro_daily_limit,
+            });
+          } else {
+            byId.set(w.userId, {
+              id: w.userId,
+              email: w.email || null,
+              full_name: w.accountName || null,
+              avatar_url: null,
+              plan: w.plan ?? 'free',
+              role: w.role ?? 'user',
+              pro_expires_at: w.pro_expires_at ?? null,
+              pro_daily_limit: w.pro_daily_limit ?? null,
+              created_at: w.updatedAt || new Date().toISOString(),
+            });
+          }
+        }
+        return Array.from(byId.values());
+      });
     }
     if (paymentsRes.status === 'fulfilled') {
       setAdminPayments(Array.isArray(paymentsRes.value.payments) ? paymentsRes.value.payments : []);
@@ -819,6 +903,14 @@ export default function AdminDashboardPage() {
   useEffect(() => {
     if (!session?.user || profile?.role !== 'admin' || !codeVerified) return;
     void refreshUserWallets();
+    const onWalletUpdated = () => {
+      void refreshUserWallets();
+      void refreshAdminPurchasesAndProfiles();
+    };
+    window.addEventListener('edu-wallet-updated', onWalletUpdated);
+    return () => {
+      window.removeEventListener('edu-wallet-updated', onWalletUpdated);
+    };
   }, [session?.access_token, session?.user?.id, profile?.role, codeVerified, verifiedAdminCode]);
 
   function applyManagedUserResult(result: AdminManageUserResponse) {
@@ -1247,21 +1339,11 @@ export default function AdminDashboardPage() {
   }
 
   async function updateUserPlan(uid: string, plan: 'free' | 'pro') {
-    const patch =
-      plan === 'free' ? { plan, pro_expires_at: null } : { plan };
-    const { error } = await supabase.from('profiles').update(patch).eq('id', uid);
-    if (error) {
-      await supabase.from('profiles').update({ plan }).eq('id', uid);
-    }
-    setUsers((prev) =>
-      prev.map((u) =>
-        u.id === uid
-          ? { ...u, plan, ...(plan === 'free' ? { pro_expires_at: null } : {}) }
-          : u
-      )
-    );
+    setUserActionNotice(null);
+    const targetUser = users.find((u) => u.id === uid);
+    let backendUpdated = false;
+    let backendErrMsg: string | null = null;
     try {
-      const targetUser = users.find((u) => u.id === uid);
       const managed = await adminManageUserProAndCredits(
         {
           accessToken: session?.access_token,
@@ -1278,25 +1360,46 @@ export default function AdminDashboardPage() {
         }
       );
       applyManagedUserResult(managed);
-    } catch {
-      // ignore if offline/local
+      backendUpdated = true;
+    } catch (err) {
+      backendErrMsg = err instanceof Error ? err.message : null;
     }
+
+    if (!uid.startsWith('email:')) {
+      const patch = plan === 'free' ? { plan, pro_expires_at: null } : { plan };
+      const { error } = await supabase.from('profiles').update(patch).eq('id', uid);
+      if (error) {
+        const fallback = await supabase.from('profiles').update({ plan }).eq('id', uid);
+        if (fallback.error && !backendUpdated) {
+          setUserActionNotice({
+            ok: false,
+            text: backendErrMsg || fallback.error.message,
+          });
+          return;
+        }
+      }
+    } else if (!backendUpdated) {
+      setUserActionNotice({
+        ok: false,
+        text: backendErrMsg || 'Unable to update user plan.',
+      });
+      return;
+    }
+
+    setUsers((prev) =>
+      prev.map((u) =>
+        u.id === uid
+          ? { ...u, plan, ...(plan === 'free' ? { pro_expires_at: null } : {}) }
+          : u
+      )
+    );
   }
 
   async function extendUserPro(user: Profile, cycle: '1m' | '1y') {
+    setUserActionNotice(null);
     const nextExpiry = computeProExpiryIso(cycle, new Date(), user.pro_expires_at);
-    const { error } = await supabase
-      .from('profiles')
-      .update({ plan: 'pro', pro_expires_at: nextExpiry })
-      .eq('id', user.id);
-    if (error) {
-      await supabase.from('profiles').update({ plan: 'pro' }).eq('id', user.id);
-    }
-    setUsers((prev) =>
-      prev.map((u) =>
-        u.id === user.id ? { ...u, plan: 'pro', pro_expires_at: nextExpiry } : u
-      )
-    );
+    let backendUpdated = false;
+    let backendErrMsg: string | null = null;
     try {
       const managed = await adminManageUserProAndCredits(
         {
@@ -1314,14 +1417,155 @@ export default function AdminDashboardPage() {
         }
       );
       applyManagedUserResult(managed);
-    } catch {
-      // ignore if offline/local
+      backendUpdated = true;
+    } catch (err) {
+      backendErrMsg = err instanceof Error ? err.message : null;
+    }
+
+    if (!user.id.startsWith('email:')) {
+      const { error } = await supabase
+        .from('profiles')
+        .update({ plan: 'pro', pro_expires_at: nextExpiry })
+        .eq('id', user.id);
+      if (error) {
+        const fallback = await supabase
+          .from('profiles')
+          .update({ plan: 'pro' })
+          .eq('id', user.id);
+        if (fallback.error && !backendUpdated) {
+          setUserActionNotice({
+            ok: false,
+            text: backendErrMsg || fallback.error.message,
+          });
+          return;
+        }
+      }
+    } else if (!backendUpdated) {
+      setUserActionNotice({
+        ok: false,
+        text: backendErrMsg || 'Unable to extend user Pro plan.',
+      });
+      return;
+    }
+
+    if (!backendUpdated) {
+      setUsers((prev) =>
+        prev.map((u) =>
+          u.id === user.id ? { ...u, plan: 'pro', pro_expires_at: nextExpiry } : u
+        )
+      );
     }
   }
 
   async function updateUserRole(uid: string, role: Role) {
-    await supabase.from('profiles').update({ role }).eq('id', uid);
+    setUserActionNotice(null);
+    const targetUser = users.find((u) => u.id === uid);
+    let backendUpdated = false;
+    let backendErrMsg: string | null = null;
+    try {
+      const managed = await adminManageUserProAndCredits(
+        {
+          accessToken: session?.access_token,
+          userEmail: profile?.email,
+          userName: profile?.full_name,
+          adminCode: verifiedAdminCode,
+        },
+        {
+          userId: uid,
+          email: targetUser?.email || undefined,
+          creditMode: 'none',
+          role,
+        }
+      );
+      applyManagedUserResult(managed);
+      backendUpdated = true;
+    } catch (err) {
+      backendErrMsg = err instanceof Error ? err.message : null;
+    }
+
+    if (!uid.startsWith('email:')) {
+      const { error } = await supabase.from('profiles').update({ role }).eq('id', uid);
+      if (error && !backendUpdated) {
+        setUserActionNotice({
+          ok: false,
+          text: backendErrMsg || error.message,
+        });
+        return;
+      }
+    } else if (!backendUpdated) {
+      setUserActionNotice({
+        ok: false,
+        text: backendErrMsg || 'Unable to update user role.',
+      });
+      return;
+    }
+
     setUsers((prev) => prev.map((u) => (u.id === uid ? { ...u, role } : u)));
+  }
+
+  async function handleConfirmDeleteUser() {
+    if (!confirmDeleteUser) return;
+    const target = confirmDeleteUser;
+    setDeletingUserId(target.id);
+    setUserActionNotice(null);
+    try {
+      const res = await deleteAdminUserApi(
+        {
+          accessToken: session?.access_token,
+          userEmail: profile?.email,
+          userName: profile?.full_name,
+          adminCode: verifiedAdminCode,
+        },
+        { userId: target.id, email: target.email }
+      );
+      const removedEmail = (res.deletedEmail || target.email || '').trim().toLowerCase();
+      setUsers((prev) =>
+        prev.filter((u) => {
+          if (u.id === target.id || u.id === res.deletedUserId) return false;
+          if (removedEmail && (u.email || '').trim().toLowerCase() === removedEmail) return false;
+          return true;
+        })
+      );
+      setUserWallets((prev) => {
+        const next = { ...prev };
+        delete next[target.id];
+        delete next[res.deletedUserId];
+        return next;
+      });
+      setCreditGrants((prev) =>
+        prev.filter(
+          (g) =>
+            g.userId !== target.id &&
+            g.userId !== res.deletedUserId &&
+            (!removedEmail || (g.email || '').trim().toLowerCase() !== removedEmail)
+        )
+      );
+      if (editingUser && editingUser.id === target.id) {
+        setShowUserModal(false);
+        setEditingUser(null);
+      }
+      setConfirmDeleteUser(null);
+      setUserActionNotice({
+        ok: true,
+        text:
+          lang === 'km'
+            ? `បានលុបគណនី ${target.email || target.full_name || target.id} រួចរាល់។`
+            : `Deleted user account ${target.email || target.full_name || target.id}.`,
+      });
+    } catch (err) {
+      setUserActionNotice({
+        ok: false,
+        text:
+          err instanceof Error
+            ? err.message
+            : lang === 'km'
+              ? 'មិនអាចលុបគណនីអ្នកប្រើបានទេ។'
+              : 'Failed to delete user account.',
+      });
+      setConfirmDeleteUser(null);
+    } finally {
+      setDeletingUserId(null);
+    }
   }
 
   async function handleQuickEmailManage(e: React.FormEvent) {
@@ -1611,7 +1855,7 @@ export default function AdminDashboardPage() {
       {/* Left-Edge Pinned Admin Sidebar (Desktop, iPad, Large Phones >=600px, Zoom-In & Zoom-Out Proof) */}
       <aside
         data-testid="admin-desktop-sidebar"
-        className="hidden min-[600px]:block fixed left-0 top-14 md:top-16 bottom-0 z-30 w-52 lg:w-64 overflow-y-auto border-r border-slate-200/80 bg-white/80 backdrop-blur-xl dark:border-slate-800/75 dark:bg-[#060b18]/80"
+        className="hidden min-[600px]:block fixed left-0 edu-admin-sidebar-top bottom-0 z-30 w-52 lg:w-64 overflow-y-auto border-r border-slate-200/80 bg-white/80 backdrop-blur-xl dark:border-slate-800/75 dark:bg-[#060b18]/80"
       >
         {renderSidebarNavigation()}
       </aside>
@@ -1625,7 +1869,7 @@ export default function AdminDashboardPage() {
           />
           <aside
             data-testid="admin-mobile-drawer"
-            className="relative z-10 w-72 max-w-[82vw] h-full overflow-y-auto bg-slate-50 dark:bg-[#0B1120] border-r border-slate-200 dark:border-slate-800"
+            className="relative z-10 w-72 max-w-[82vw] h-full overflow-y-auto edu-safe-drawer-top bg-slate-50 dark:bg-[#0B1120] border-r border-slate-200 dark:border-slate-800"
           >
             <div className="flex items-center justify-end px-3 pt-3">
               <button
@@ -3021,7 +3265,7 @@ export default function AdminDashboardPage() {
                           </div>
                         ) : (
                           <>
-                            <table className="hidden md:table edu-excel-table">
+                            <table className="hidden md:table w-full min-w-[820px] edu-excel-table">
                               <thead>
                                 <tr>
                                   <th className="w-11 text-center">#</th>
@@ -3585,6 +3829,25 @@ export default function AdminDashboardPage() {
                   });
                   return (
                     <div className="card overflow-hidden">
+                      {userActionNotice && (
+                        <div
+                          className={`mx-3.5 mt-3 rounded-xl px-3 py-2 text-xs font-semibold flex items-center justify-between gap-2 ${
+                            userActionNotice.ok
+                              ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20'
+                              : 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20'
+                          }`}
+                        >
+                          <span>{userActionNotice.text}</span>
+                          <button
+                            type="button"
+                            onClick={() => setUserActionNotice(null)}
+                            className="p-0.5 rounded hover:bg-black/5 dark:hover:bg-white/10"
+                            aria-label={t('common.close')}
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
                       <div className="px-3.5 py-2 bg-slate-50/70 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs text-slate-500">
                         <span>
                           {lang === 'km'
@@ -3599,9 +3862,9 @@ export default function AdminDashboardPage() {
                       </div>
                       <div
                         data-testid="admin-users-scrollbox"
-                        className="max-h-[460px] overflow-y-auto overflow-x-auto"
+                        className="max-h-[480px] overflow-y-auto overflow-x-auto"
                       >
-                        <table className="hidden md:table edu-excel-table">
+                        <table className="hidden md:table w-full min-w-[960px] edu-excel-table">
                           <thead>
                             <tr>
                               <th className="w-11 text-center">#</th>
@@ -3781,6 +4044,18 @@ export default function AdminDashboardPage() {
                                           <option value="teacher">{translateRoleLabel('teacher', lang)}</option>
                                           <option value="admin">{translateRoleLabel('admin', lang)}</option>
                                         </select>
+                                        {u.id !== session.user.id && (
+                                          <button
+                                            type="button"
+                                            data-testid={`delete-user-${u.id}`}
+                                            onClick={() => setConfirmDeleteUser(u)}
+                                            className="btn-ghost !p-2 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                                            aria-label={`${lang === 'km' ? 'លុបគណនី' : 'Delete user'} ${u.full_name || u.email || u.id}`}
+                                            title={lang === 'km' ? 'លុបអ្នកប្រើ' : 'Delete user'}
+                                          >
+                                            <Trash2 className="w-4 h-4" />
+                                          </button>
+                                        )}
                                       </div>
                                     </td>
                                   </tr>
@@ -3909,6 +4184,17 @@ export default function AdminDashboardPage() {
                                       <option value="teacher">{translateRoleLabel('teacher', lang)}</option>
                                       <option value="admin">{translateRoleLabel('admin', lang)}</option>
                                     </select>
+                                    {u.id !== session.user.id && (
+                                      <button
+                                        type="button"
+                                        data-testid={`mobile-delete-user-${u.id}`}
+                                        onClick={() => setConfirmDeleteUser(u)}
+                                        className="btn-outline !py-1.5 !px-2.5 text-xs border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                        {t('common.delete')}
+                                      </button>
+                                    )}
                                   </div>
                                 </div>
                               );
@@ -3994,7 +4280,13 @@ export default function AdminDashboardPage() {
                 </div>
 
                 {purchasesSubTab === 'audit' && (
-                  <AdminPaymentsAuditPanel showBankCard={false} />
+                  <AdminPaymentsAuditPanel
+                    showBankCard={false}
+                    onPaymentsChanged={() => {
+                      void refreshUserWallets();
+                      void refreshAdminPurchasesAndProfiles();
+                    }}
+                  />
                 )}
 
                 {purchasesSubTab === 'invoices' && (
@@ -5049,6 +5341,60 @@ export default function AdminDashboardPage() {
             setShowUserModal(false);
           }}
         />
+      )}
+
+      {confirmDeleteUser && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+          onClick={() => !deletingUserId && setConfirmDeleteUser(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="confirm-delete-user-title"
+            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-100 text-rose-600 dark:bg-rose-500/20 dark:text-rose-400">
+                <Trash2 className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h4
+                  id="confirm-delete-user-title"
+                  className="text-base font-extrabold text-slate-900 dark:text-slate-100"
+                >
+                  {lang === 'km' ? 'បញ្ជាក់ការលុបគណនីអ្នកប្រើ' : 'Confirm Delete User Account'}
+                </h4>
+                <p className="mt-1 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  {lang === 'km'
+                    ? `តើអ្នកប្រាកដជាចង់លុបគណនី "${confirmDeleteUser.email || confirmDeleteUser.full_name || confirmDeleteUser.id}" ឬ? ប្រតិបត្តិការទូទាត់ដែលបានបញ្ចប់នឹងត្រូវរក្សាទុកសម្រាប់របាយការណ៍ហិរញ្ញវត្ថុ។`
+                    : `Are you sure you want to delete "${confirmDeleteUser.email || confirmDeleteUser.full_name || confirmDeleteUser.id}"? Completed payment records remain intact for revenue reporting.`}
+                </p>
+              </div>
+            </div>
+            <div className="mt-4 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={Boolean(deletingUserId)}
+                onClick={() => setConfirmDeleteUser(null)}
+                className="btn-outline !py-2 !px-3.5 text-xs"
+              >
+                {t('common.cancel')}
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(deletingUserId)}
+                data-testid="confirm-delete-user-btn"
+                onClick={() => void handleConfirmDeleteUser()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-rose-700 disabled:opacity-60"
+              >
+                {deletingUserId ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+                {lang === 'km' ? 'លុបអ្នកប្រើ' : 'Delete User'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Invoice Modal */}
@@ -6868,30 +7214,6 @@ function EditUserModal({
       pro_daily_limit: plan === 'pro' ? parsedLimit : null,
     };
 
-    let { data, error: err } = await supabase
-      .from('profiles')
-      .update(fullPayload)
-      .eq('id', user.id)
-      .select()
-      .maybeSingle();
-
-    if (err && /column|schema|pro_expires_at|pro_daily_limit/i.test(err.message)) {
-      const fallback = await supabase
-        .from('profiles')
-        .update({ full_name: fullName.trim() || null, plan, role })
-        .eq('id', user.id)
-        .select()
-        .maybeSingle();
-      data = fallback.data;
-      err = fallback.error;
-    }
-
-    if (err) {
-      setSaving(false);
-      setError(err.message);
-      return;
-    }
-
     const serverCreditMode: 'none' | 'add' | 'set' =
       creditAction === 'none' ? 'none' : creditAction === 'set' ? 'set' : 'add';
     const serverCreditAmount =
@@ -6901,8 +7223,10 @@ function EditUserModal({
           ? 0
           : numericCreditInput;
 
+    let managedResult: AdminManageUserResponse | null = null;
+    let backendError: string | null = null;
     try {
-      const managed = await adminManageUserProAndCredits(authHeaders, {
+      managedResult = await adminManageUserProAndCredits(authHeaders, {
         userId: user.id,
         email: user.email || undefined,
         fullName: fullName.trim() || undefined,
@@ -6922,26 +7246,88 @@ function EditUserModal({
         proDailyLimit: plan === 'pro' ? parsedLimit : null,
         role,
       });
-      onWalletManaged(managed);
+      onWalletManaged(managedResult);
     } catch (walletErr) {
+      backendError =
+        walletErr instanceof Error
+          ? walletErr.message
+          : 'Unable to update user profile & credits.';
       if (creditAction !== 'none') {
         setSaving(false);
-        setError(
-          walletErr instanceof Error
-            ? walletErr.message
-            : 'Unable to update user credits.'
-        );
+        setError(backendError);
         return;
       }
     }
 
-    await onSave(
-      (data as Profile) ?? {
-        ...user,
-        ...fullPayload,
-      },
-      parsedLimit
-    );
+    let supaData: Profile | null = null;
+    let supaErr: string | null = null;
+    if (!user.id.startsWith('email:')) {
+      let { data, error: err } = await supabase
+        .from('profiles')
+        .update(fullPayload)
+        .eq('id', user.id)
+        .select()
+        .maybeSingle();
+
+      if (err && /column|schema|pro_expires_at|pro_daily_limit/i.test(err.message)) {
+        const fallback = await supabase
+          .from('profiles')
+          .update({ full_name: fullName.trim() || null, plan, role })
+          .eq('id', user.id)
+          .select()
+          .maybeSingle();
+        data = fallback.data;
+        err = fallback.error;
+      }
+      if (err) {
+        supaErr = err.message;
+      } else if (data) {
+        supaData = data as Profile;
+      }
+    }
+
+    if (!managedResult && supaErr) {
+      setSaving(false);
+      setError(backendError || supaErr);
+      return;
+    }
+
+    const updatedProfile: Profile = supaData
+      ? {
+          ...supaData,
+          full_name: managedResult?.user.accountName ?? supaData.full_name ?? fullPayload.full_name,
+          plan: managedResult?.user.plan ?? supaData.plan ?? fullPayload.plan,
+          role: managedResult?.user.role ?? supaData.role ?? fullPayload.role,
+          pro_expires_at:
+            managedResult?.user.pro_expires_at !== undefined
+              ? managedResult.user.pro_expires_at
+              : (supaData.pro_expires_at ?? fullPayload.pro_expires_at),
+          pro_daily_limit:
+            managedResult?.user.pro_daily_limit !== undefined
+              ? managedResult.user.pro_daily_limit
+              : (supaData.pro_daily_limit ?? fullPayload.pro_daily_limit),
+        }
+      : {
+          ...user,
+          ...fullPayload,
+          ...(managedResult
+            ? {
+                full_name: managedResult.user.accountName || fullPayload.full_name,
+                plan: managedResult.user.plan ?? fullPayload.plan,
+                role: managedResult.user.role ?? fullPayload.role,
+                pro_expires_at:
+                  managedResult.user.pro_expires_at !== undefined
+                    ? managedResult.user.pro_expires_at
+                    : fullPayload.pro_expires_at,
+                pro_daily_limit:
+                  managedResult.user.pro_daily_limit !== undefined
+                    ? managedResult.user.pro_daily_limit
+                    : fullPayload.pro_daily_limit,
+              }
+            : {}),
+        };
+
+    await onSave(updatedProfile, parsedLimit);
     setSaving(false);
   }
 

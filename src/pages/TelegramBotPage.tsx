@@ -18,13 +18,16 @@ import {
   approveAdminManualCaseApi,
   confirmAdminPaymentApi,
   fetchAdminPayments,
+  fetchUserTelegramLinkStatus,
   fetchUserTelegramNotifications,
   markUserTelegramNotificationsRead,
   rejectAdminManualCaseApi,
   rejectAdminPaymentApi,
+  saveUserTelegramLink,
   type AdminManualCaseRow,
   type AdminPaymentRow,
   type UserNotificationItem,
+  type UserTelegramLinkStatus,
 } from '@/lib/walletApi';
 import {
   buildAdminBotPaymentRequestMessages,
@@ -109,6 +112,28 @@ export default function TelegramBotPage() {
     text: string;
   } | null>(null);
 
+  const [telegramLink, setTelegramLink] = useState<UserTelegramLinkStatus | null>(null);
+  const [linkChatInput, setLinkChatInput] = useState('');
+  const [linkingChat, setLinkingChat] = useState(false);
+  const [linkNotice, setLinkNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+
+  const loadTelegramLinkStatus = useCallback(async () => {
+    if (!session?.access_token) {
+      setTelegramLink(null);
+      return;
+    }
+    try {
+      const res = await fetchUserTelegramLinkStatus({
+        accessToken: session.access_token,
+        userName: profile?.full_name ?? null,
+        userEmail: session.user?.email ?? null,
+      });
+      setTelegramLink(res);
+    } catch {
+      // Non-fatal
+    }
+  }, [profile?.full_name, session?.access_token, session?.user?.email]);
+
   const loadUserNotifications = useCallback(async () => {
     if (!session?.access_token) {
       setBotNotifications([]);
@@ -152,11 +177,54 @@ export default function TelegramBotPage() {
 
   useEffect(() => {
     void loadUserNotifications();
-  }, [loadUserNotifications]);
+    void loadTelegramLinkStatus();
+  }, [loadTelegramLinkStatus, loadUserNotifications]);
 
   useEffect(() => {
     void loadAdminPaymentRequests();
   }, [loadAdminPaymentRequests]);
+
+  async function handleBindTelegramChatId(e: React.FormEvent) {
+    e.preventDefault();
+    if (!session?.access_token || !linkChatInput.trim() || linkingChat) return;
+    setLinkingChat(true);
+    setLinkNotice(null);
+    try {
+      const res = await saveUserTelegramLink(
+        {
+          accessToken: session.access_token,
+          userName: profile?.full_name ?? null,
+          userEmail: session.user?.email ?? null,
+        },
+        linkChatInput.trim()
+      );
+      setLinkChatInput('');
+      setTelegramLink((prev) =>
+        prev
+          ? { ...prev, linked: res.linked, chatIdMask: res.chatIdMask }
+          : {
+              ok: true,
+              linked: res.linked,
+              chatIdMask: res.chatIdMask,
+              botUsername: config.botUsername.replace(/^@/, '') || 'edukh_ai_bot',
+              deepLink: `https://t.me/${config.botUsername.replace(/^@/, '') || 'edukh_ai_bot'}`,
+            }
+      );
+      setLinkNotice({
+        kind: 'success',
+        text: isKm
+          ? 'ភ្ជាប់គណនី Telegram ជោគជ័យ! រាល់ការអនុម័តការទូទាត់នឹងផ្ញើទៅ Telegram អ្នក។'
+          : 'Telegram linked! Payment approvals and rejections will be sent to your Telegram.',
+      });
+    } catch (err) {
+      setLinkNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : isKm ? 'មិនអាចភ្ជាប់ Chat ID បានទេ' : 'Failed to link Chat ID',
+      });
+    } finally {
+      setLinkingChat(false);
+    }
+  }
 
   useEffect(() => {
     if (!session?.access_token) return;
@@ -485,6 +553,74 @@ export default function TelegramBotPage() {
           </div>
         </div>
 
+        {/* User Telegram Alert Link Strip */}
+        {session && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#229ED9]/25 bg-sky-50/70 px-4 py-3 dark:border-[#229ED9]/25 dark:bg-[#14202E]">
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-bold text-slate-900 dark:text-white">
+                  {isKm ? 'ទទួលការជូនដំណឹងការទូទាត់តាម Telegram' : 'Receive Payment Alerts on Telegram'}
+                </span>
+                {telegramLink?.linked ? (
+                  <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
+                    <CheckCircle2 className="h-3 w-3" />
+                    {isKm
+                      ? `បានភ្ជាប់ (${telegramLink.chatIdMask ?? 'Bot'})`
+                      : `Linked (${telegramLink.chatIdMask ?? 'Bot'})`}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center rounded-md bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-700 dark:text-amber-300">
+                    {isKm ? 'មិនទាន់ភ្ជាប់ Telegram DM' : 'Telegram DM not linked'}
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-600 dark:text-zinc-300">
+                {isKm
+                  ? `ចុចប៊ូតុង "ភ្ជាប់ Telegram" ដើម្បីផ្ញើ /start ដោយស្វ័យប្រវត្តិ ឬបញ្ចូល Chat ID ផ្ទាល់។`
+                  : `Tap "Connect Telegram" to auto-link via /start, or bind your Telegram Chat ID directly.`}
+              </p>
+              {linkNotice && (
+                <p
+                  className={`text-[11px] font-semibold ${
+                    linkNotice.kind === 'success'
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-rose-600 dark:text-rose-400'
+                  }`}
+                >
+                  {linkNotice.text}
+                </p>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <a
+                href={telegramLink?.deepLink || `https://t.me/${cleanUsername}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#229ED9] px-3 py-1.5 text-xs font-bold text-white transition hover:bg-[#1c8cc2]"
+              >
+                <TelegramPlaneIcon className="h-3.5 w-3.5" />
+                <span>{isKm ? 'ភ្ជាប់ Telegram' : 'Connect Telegram'}</span>
+                <ExternalLink className="h-3 w-3 opacity-80" />
+              </a>
+              <form onSubmit={handleBindTelegramChatId} className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={linkChatInput}
+                  onChange={(e) => setLinkChatInput(e.target.value)}
+                  placeholder={isKm ? 'Chat ID (ឧ. 123456789)' : 'Chat ID (e.g. 123456789)'}
+                  className="w-36 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-[#229ED9] focus:outline-none dark:border-white/[0.1] dark:bg-[#0E1621] dark:text-zinc-100"
+                />
+                <button
+                  type="submit"
+                  disabled={!linkChatInput.trim() || linkingChat}
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:border-[#229ED9] hover:text-[#229ED9] disabled:opacity-50 dark:border-white/[0.1] dark:bg-[#1E2A38] dark:text-zinc-200"
+                >
+                  {linkingChat ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : isKm ? 'ភ្ជាប់' : 'Save'}
+                </button>
+              </form>
+            </div>
+          </div>
+        )}
 
         {/* User View: Quick Buttons + Interactive Bot Chat */}
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-start">

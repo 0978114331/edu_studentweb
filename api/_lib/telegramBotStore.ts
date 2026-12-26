@@ -47,6 +47,7 @@ interface StoredTelegramBotState {
   recentLogs: TelegramActivityEntry[];
   recentChats?: TelegramDetectedChat[];
   dailyChatUsage?: Record<string, TelegramDailyUsageEntry>;
+  userChatLinks?: Record<string, string>;
 }
 
 export interface SafeTelegramBotSnapshot {
@@ -89,6 +90,14 @@ function loadState(): StoredTelegramBotState {
   try {
     if (fs.existsSync(BOT_FILE_PATH)) {
       const raw = JSON.parse(fs.readFileSync(BOT_FILE_PATH, 'utf8')) as Partial<StoredTelegramBotState>;
+      const rawLinks =
+        raw.userChatLinks && typeof raw.userChatLinks === 'object' ? raw.userChatLinks : {};
+      const cleanLinks: Record<string, string> = {};
+      for (const [k, v] of Object.entries(rawLinks)) {
+        if (typeof v === 'string' && v.trim()) {
+          cleanLinks[k.trim().toLowerCase()] = v.trim();
+        }
+      }
       cachedState = {
         config: normalizeTelegramBotConfig(raw.config),
         botTokenOverride: typeof raw.botTokenOverride === 'string' ? raw.botTokenOverride.trim() : undefined,
@@ -98,6 +107,7 @@ function loadState(): StoredTelegramBotState {
         recentChats: Array.isArray(raw.recentChats) ? raw.recentChats.slice(0, 10) : [],
         dailyChatUsage:
           raw.dailyChatUsage && typeof raw.dailyChatUsage === 'object' ? raw.dailyChatUsage : {},
+        userChatLinks: cleanLinks,
       };
       return cachedState;
     }
@@ -108,6 +118,7 @@ function loadState(): StoredTelegramBotState {
     config: normalizeTelegramBotConfig(DEFAULT_TELEGRAM_BOT_CONFIG),
     recentLogs: [],
     recentChats: [],
+    userChatLinks: {},
   };
   return cachedState;
 }
@@ -274,9 +285,84 @@ export function saveTelegramBotSettings(input: {
     recentLogs: current.recentLogs,
     recentChats: current.recentChats ?? [],
     dailyChatUsage: current.dailyChatUsage ?? {},
+    userChatLinks: current.userChatLinks ?? {},
   };
   persistState(nextState);
   return getSafeTelegramBotSnapshot();
+}
+
+export function linkUserTelegramChat(params: {
+  chatId: string;
+  email?: string | null;
+  userId?: string | null;
+}): { ok: boolean; chatId: string; keys: string[] } {
+  const cleanChatId = normalizeTelegramAdminChatId(params.chatId);
+  if (!cleanChatId) return { ok: false, chatId: '', keys: [] };
+  const state = loadState();
+  const nextLinks = { ...(state.userChatLinks ?? {}) };
+  const keys: string[] = [];
+  const cleanEmail = typeof params.email === 'string' ? params.email.trim().toLowerCase() : '';
+  const cleanUserId = typeof params.userId === 'string' ? params.userId.trim() : '';
+  if (cleanEmail && cleanEmail.includes('@')) {
+    nextLinks[cleanEmail] = cleanChatId;
+    keys.push(cleanEmail);
+  }
+  if (cleanUserId) {
+    const uidKey = `uid:${cleanUserId.toLowerCase()}`;
+    nextLinks[uidKey] = cleanChatId;
+    keys.push(uidKey);
+  }
+  if (keys.length === 0) return { ok: false, chatId: '', keys: [] };
+  persistState({ ...state, userChatLinks: nextLinks });
+  return { ok: true, chatId: cleanChatId, keys };
+}
+
+export function getLinkedUserTelegramChatId(params: {
+  email?: string | null;
+  userId?: string | null;
+}): string | null {
+  const state = loadState();
+  const links = state.userChatLinks ?? {};
+  const cleanUserId = typeof params.userId === 'string' ? params.userId.trim().toLowerCase() : '';
+  if (cleanUserId && links[`uid:${cleanUserId}`]) {
+    return links[`uid:${cleanUserId}`];
+  }
+  const cleanEmail = typeof params.email === 'string' ? params.email.trim().toLowerCase() : '';
+  if (cleanEmail && links[cleanEmail]) {
+    return links[cleanEmail];
+  }
+  return null;
+}
+
+export async function sendUserTelegramNotification(options: {
+  userId?: string | null;
+  email?: string | null;
+  chatId?: string | null;
+  text: string;
+}): Promise<{ ok: boolean; delivered: boolean; chatId?: string; reason?: string }> {
+  const token = resolveActiveTelegramToken();
+  if (!token) {
+    return { ok: false, delivered: false, reason: 'bot_token_missing' };
+  }
+  const targetChatId =
+    normalizeTelegramAdminChatId(options.chatId || '') ||
+    getLinkedUserTelegramChatId({ userId: options.userId, email: options.email });
+  if (!targetChatId) {
+    return { ok: false, delivered: false, reason: 'user_chat_not_linked' };
+  }
+  if (detectTelegramBotSelfChatWarning(token, targetChatId, false)) {
+    return { ok: false, delivered: false, reason: 'self_chat' };
+  }
+  const res = await callTelegramBotApi(token, 'sendMessage', {
+    chat_id: targetChatId,
+    text: options.text.slice(0, 4000),
+    disable_web_page_preview: true,
+  }).catch(() => ({ ok: false }));
+  return {
+    ok: Boolean(res.ok),
+    delivered: Boolean(res.ok),
+    chatId: targetChatId,
+  };
 }
 
 export function verifyTelegramWebhookSecretHeader(headerVal: unknown): boolean {
@@ -1191,6 +1277,58 @@ export async function processTelegramWebhookUpdate(
       delivered,
       matchedType: isApprove ? 'payment_approve' : 'payment_reject',
     };
+  }
+
+  if (
+    incomingText &&
+    (/^\/link\s+/i.test(incomingText.trim()) ||
+      /^\/start\s+link_/i.test(incomingText.trim()) ||
+      /^\/start\s+\S+@\S+\.\S+/i.test(incomingText.trim()))
+  ) {
+    const trimmedCmd = incomingText.trim();
+    let rawEmail = '';
+    if (/^\/start\s+link_/i.test(trimmedCmd)) {
+      const encoded = trimmedCmd.replace(/^\/start\s+link_/i, '').trim();
+      try {
+        const decoded = Buffer.from(encoded, 'base64url').toString('utf8').trim();
+        if (decoded.includes('@')) rawEmail = decoded.toLowerCase();
+      } catch {
+        if (encoded.includes('@')) rawEmail = encoded.toLowerCase();
+      }
+    } else if (/^\/link\s+/i.test(trimmedCmd)) {
+      rawEmail = trimmedCmd.replace(/^\/link\s+/i, '').trim().toLowerCase();
+    } else {
+      rawEmail = trimmedCmd.replace(/^\/start\s+/i, '').trim().toLowerCase();
+    }
+
+    const isKm = snapshot.config.defaultLang !== 'en';
+    const token = resolveActiveTelegramToken();
+    const chatStr = String(chatId);
+    const chatIdMask = chatStr.length > 4 ? `••${chatStr.slice(-4)}` : chatStr;
+    const looksLikeEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail);
+
+    if (looksLikeEmail) {
+      linkUserTelegramChat({ chatId: chatStr, email: rawEmail });
+      let delivered = false;
+      if (token) {
+        const replyText = isKm
+          ? `✅ ភ្ជាប់គណនី Telegram ជោគជ័យ!\nអ៊ីមែល៖ ${rawEmail}\nChat ID៖ ${chatStr}\n\nរាល់ការអនុម័ត ឬបដិសេធការបញ្ចូល Credit របស់អ្នក នឹងផ្ញើជូនដំណឹងមកទីនេះដោយស្វ័យប្រវត្តិ។`
+          : `✅ Telegram account linked successfully!\nEmail: ${rawEmail}\nChat ID: ${chatStr}\n\nYou will automatically receive payment & Credit approval notifications here.`;
+        const sendRes = await callTelegramBotApi(token, 'sendMessage', {
+          chat_id: chatId,
+          text: replyText,
+        }).catch(() => ({ ok: false }));
+        delivered = Boolean(sendRes.ok);
+      }
+      recordTelegramActivity({
+        chatIdMask,
+        senderLabel: senderLabel.slice(0, 40),
+        incomingPreview: `/link ${rawEmail}`.slice(0, 80),
+        matchedType: 'user_link',
+        delivered,
+      });
+      return { ok: true, handled: true, delivered, matchedType: 'user_link' };
+    }
   }
 
   if (!snapshot.config.enabled) {

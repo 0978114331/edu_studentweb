@@ -118,14 +118,17 @@ export default function PullToRefresh() {
   if (!refreshing && pullPx < 24) return null;
 
   const { pullDistance, progress, shouldTrigger } = computePullProgress(pullPx, true);
-  const translateY = refreshing ? 18 : Math.round(pullDistance * 0.65) - 24;
+  const translateY = refreshing ? 10 : Math.max(0, Math.round(pullDistance * 0.55) - 6);
   const ready = shouldTrigger || progress >= 1;
 
   return (
     <div
       aria-hidden="true"
-      className="fixed left-1/2 top-14 z-[120] -translate-x-1/2 pointer-events-none transition-transform duration-150 ease-out"
-      style={{ transform: `translate3d(-50%, ${translateY}px, 0)` }}
+      className="fixed left-1/2 z-[45] -translate-x-1/2 pointer-events-none transition-transform duration-150 ease-out"
+      style={{
+        top: 'calc(var(--edu-safe-top, 0px) + 4.1rem)',
+        transform: `translate3d(-50%, ${translateY}px, 0)`,
+      }}
     >
       <div
         className={`grid place-items-center w-10 h-10 rounded-full border shadow-lg backdrop-blur-md transition-colors ${

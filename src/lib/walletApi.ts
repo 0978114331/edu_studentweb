@@ -800,6 +800,28 @@ export async function adminManageUserProAndCredits(
   return data;
 }
 
+export async function deleteAdminUserApi(
+  auth: AuthHeadersInput,
+  payload: { userId: string; email?: string | null }
+): Promise<{ ok: true; deletedUserId: string; deletedEmail?: string }> {
+  const { res, data, parseError } = await safeFetchJson<{
+    ok: true;
+    deletedUserId: string;
+    deletedEmail?: string;
+  }>('/api/admin/users/delete', {
+    method: 'POST',
+    headers: buildHeaders(auth),
+    body: JSON.stringify({
+      userId: payload.userId,
+      email: payload.email ?? undefined,
+    }),
+  });
+  if (!res.ok || !data) {
+    throw new Error(extractApiError(data, parseError, 'Failed to delete user'));
+  }
+  return data;
+}
+
 export interface AdminCreditRateResponse {
   ok: true;
   creditPerUsd: number;
@@ -1203,5 +1225,45 @@ export async function markUserTelegramNotificationsRead(
   return data;
 }
 
+export interface UserTelegramLinkStatus {
+  ok: boolean;
+  linked: boolean;
+  chatIdMask: string | null;
+  botUsername: string;
+  deepLink: string;
+}
 
+export async function fetchUserTelegramLinkStatus(
+  auth: AuthHeadersInput
+): Promise<UserTelegramLinkStatus> {
+  const { res, data, parseError } = await safeFetchJson<UserTelegramLinkStatus>(
+    '/api/telegram/user-link',
+    {
+      method: 'GET',
+      headers: buildHeaders(auth),
+    }
+  );
+  if (!res.ok || !data) {
+    throw new Error(extractApiError(data, parseError, 'Failed to check Telegram link status'));
+  }
+  return data;
+}
 
+export async function saveUserTelegramLink(
+  auth: AuthHeadersInput,
+  chatId: string
+): Promise<{ ok: boolean; linked: boolean; chatIdMask: string | null }> {
+  const { res, data, parseError } = await safeFetchJson<{
+    ok: boolean;
+    linked: boolean;
+    chatIdMask: string | null;
+  }>('/api/telegram/user-link', {
+    method: 'POST',
+    headers: buildHeaders(auth),
+    body: JSON.stringify({ chatId }),
+  });
+  if (!res.ok || !data) {
+    throw new Error(extractApiError(data, parseError, 'Failed to link Telegram Chat ID'));
+  }
+  return data;
+}

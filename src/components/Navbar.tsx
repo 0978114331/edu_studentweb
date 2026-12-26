@@ -197,29 +197,33 @@ export default function Navbar() {
     <header
       data-testid="top-navbar"
       data-mobile-visible={mobileHeaderVisible ? 'true' : 'false'}
-      className={`fixed top-0 inset-x-0 z-50 pwa-safe-top transition-all duration-300 ease-out will-change-transform ${
+      style={{
+        paddingLeft: 'env(safe-area-inset-left, 0px)',
+        paddingRight: 'env(safe-area-inset-right, 0px)',
+      }}
+      className={`fixed top-0 inset-x-0 z-50 w-full max-w-full pwa-safe-top transition-[transform,opacity,background-color,box-shadow] duration-200 ease-out ${
         mobileHeaderVisible
-          ? 'translate-y-0 opacity-100'
-          : '-translate-y-full opacity-0 pointer-events-none md:translate-y-0 md:opacity-100 md:pointer-events-auto'
+          ? 'opacity-100'
+          : 'max-md:-translate-y-full max-md:opacity-0 max-md:pointer-events-none'
       } ${
         scrolled
-          ? 'bg-white dark:bg-[#040711] md:bg-white/90 md:dark:bg-[#040711]/80 md:backdrop-blur-xl border-b border-slate-200/80 dark:border-slate-800/75 shadow-soft'
-          : 'bg-white dark:bg-[#040711] md:bg-white/75 md:dark:bg-[#040711]/55 md:backdrop-blur-md border-b border-slate-200/50 dark:border-white/[0.06]'
+          ? 'bg-white dark:bg-[#040711] md:bg-white/90 md:dark:bg-[#040711]/85 md:backdrop-blur-xl border-b border-slate-200/80 dark:border-slate-800/75 shadow-soft'
+          : 'bg-white dark:bg-[#040711] md:bg-white/80 md:dark:bg-[#040711]/60 md:backdrop-blur-md border-b border-slate-200/50 dark:border-white/[0.06]'
       }`}
     >
-      <nav className="w-full px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-1.5 sm:gap-4 h-14 md:h-16">
-        <Link to="/" className="flex items-center gap-2 sm:gap-2.5 font-extrabold whitespace-nowrap shrink-0 min-w-0">
+      <nav className="w-full min-w-0 px-3 sm:px-5 lg:px-8 flex items-center justify-between gap-1.5 sm:gap-2.5 lg:gap-4 h-14 md:h-16">
+        <Link to="/" className="flex items-center gap-1.5 sm:gap-2.5 font-extrabold whitespace-nowrap shrink-0 min-w-0">
           <img
             src="/assets/aistudio/c27be6ea-8cd8-4d42-82c5-7d46549d0957_0d84879e.png"
             alt={isKm ? 'និមិត្តសញ្ញា EDU' : 'EDU Logo'}
-            className="w-10 h-10 md:w-11 md:h-11 object-contain shrink-0"
+            className="w-9 h-9 sm:w-10 sm:h-10 md:w-11 md:h-11 object-contain shrink-0"
           />
           <span className="text-brand-600 dark:text-brand-400 tracking-tight text-base sm:text-lg">
             EDU
           </span>
         </Link>
 
-        <ul className="hidden md:flex items-center gap-1 min-w-0">
+        <ul className="hidden md:flex items-center gap-0.5 lg:gap-1 min-w-0">
           {navLinks.map((l) => {
             const Icon = l.icon;
             const active =
@@ -230,13 +234,13 @@ export default function Navbar() {
               <li key={l.to} className="shrink-0">
                 <Link
                   to={l.to}
-                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-[13px] lg:text-sm font-semibold whitespace-nowrap shrink-0 transition-all duration-150 ${
+                  className={`inline-flex items-center gap-1 lg:gap-1.5 px-2 lg:px-3 py-1.5 lg:py-2 rounded-xl text-xs lg:text-sm font-semibold whitespace-nowrap shrink-0 transition-all duration-150 ${
                     active
                       ? 'text-white bg-brand-600 shadow-sm shadow-brand-600/25'
                       : 'text-slate-600 dark:text-slate-300 hover:text-brand-600 dark:hover:text-brand-400 hover:bg-brand-50 dark:hover:bg-slate-800/70'
                   }`}
                 >
-                  <Icon className="w-4 h-4 shrink-0" />
+                  <Icon className="w-3.5 h-3.5 lg:w-4 lg:h-4 shrink-0" />
                   <span>{l.label}</span>
                 </Link>
               </li>
@@ -244,7 +248,7 @@ export default function Navbar() {
           })}
         </ul>
 
-        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0 pr-0.5 sm:pr-0">
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0 min-w-0">
           <div className="hidden lg:block">
             <PWAInstallButton compact />
           </div>

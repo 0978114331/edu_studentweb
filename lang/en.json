@@ -67,7 +67,21 @@
     "modalReviewBody": "Received ${paid} USD for a ${expected} USD invoice (+${excess} USD excess). Your payment is saved and queued for Admin review.",
     "modalTimeoutNotice": "Bank verification timed out or is temporarily unreachable. We will keep retrying automatically.",
     "modalCheckNow": "Refresh Status",
-    "modalCheckingNow": "Checking..."
+    "modalCheckingNow": "Checking...",
+    "modalSubmitReceipt": "Send Receipt / Ref",
+    "modalCloseReceiptForm": "Hide Form",
+    "modalUploadReceipt": "Upload Payment Screenshot",
+    "modalReceiptPreview": "Receipt preview",
+    "modalRemoveReceipt": "Remove",
+    "modalRefCodePlaceholder": "Bank reference / Trx ID (optional)",
+    "modalNotesPlaceholder": "Additional note (optional)",
+    "modalSendToAdmin": "Submit for Admin Review",
+    "modalSendingReceipt": "Sending...",
+    "modalReceiptRequired": "Please upload a receipt screenshot or enter a bank reference.",
+    "modalVerifyingTitle": "Receipt Sent for Admin Review",
+    "modalVerifyingBody": "Your payment proof has been sent to Admin & Telegram Bot. Credits will be added automatically once verified.",
+    "modalCaseId": "Case ID",
+    "modalManualBankHint": "Already paid? Send your transfer screenshot or reference ID for verification."
   },
   "bankInfo": {
     "title": "Bank & Account Number",

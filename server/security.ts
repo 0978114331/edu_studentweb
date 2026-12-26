@@ -97,7 +97,7 @@ export const CONTENT_SECURITY_POLICY_DIRECTIVES = [
   "default-src 'self'",
   "base-uri 'self'",
   "object-src 'none'",
-  "frame-ancestors 'self' https://aistudio.google.com https://*.aistudio.google.com",
+  "frame-ancestors 'self' https://aistudio.google.com https://*.aistudio.google.com https://*.googleusercontent.com",
   "form-action 'self' https://checkout-sandbox.payway.com.kh https://checkout.payway.com.kh",
   "script-src 'self' https://accounts.google.com https://apis.google.com",
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com",
@@ -115,7 +115,6 @@ export function applySecurityHeaders(
 ): void {
   const isProd = options?.isProd ?? process.env.NODE_ENV === 'production';
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=()');
   res.setHeader('X-DNS-Prefetch-Control', 'off');

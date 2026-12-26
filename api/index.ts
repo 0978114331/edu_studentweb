@@ -51,6 +51,7 @@ import {
   markUserNotificationsReadForOwner,
   deleteAdminPaymentsByIds,
   deleteAdminPurchasesByIds,
+  deleteAdminUser,
   recheckPaymentByAdmin,
   rejectAdminPaymentByTranId,
   rejectManualVerificationCase,
@@ -94,13 +95,17 @@ import {
 import {
   buildPaymentReviewKeyboard,
   detectRecentTelegramChats,
+  getLinkedUserTelegramChatId,
   getSafeTelegramBotSnapshot,
   hydrateTelegramConfigFromSupabase,
+  linkUserTelegramChat,
+  maskSecretToken,
   processTelegramWebhookUpdate,
   saveTelegramBotSettings,
   sendAdminTelegramAlert,
   sendAdminTelegramAlertWithMarkup,
   sendAdminTelegramPhoto,
+  sendUserTelegramNotification,
   syncTelegramCommandsAndWebhook,
   syncTelegramConfigToSupabase,
   updateTelegramPaymentReviewMessage,
@@ -120,6 +125,62 @@ import {
 } from './_lib/securityMonitor';
 
 const app = express();
+
+async function notifyUserPaymentTelegram(params: {
+  userId?: string | null;
+  userEmail?: string | null;
+  tranId?: string | null;
+  caseId?: string | null;
+  status: 'approved' | 'rejected' | 'info';
+  amountUsd?: number | null;
+  currency?: 'USD' | 'KHR';
+  credits?: number;
+  newCredit?: number | null;
+  reason?: string | null;
+  title?: string | null;
+  customText?: string | null;
+}): Promise<void> {
+  try {
+    const amountLabel =
+      typeof params.amountUsd === 'number' && Number.isFinite(params.amountUsd)
+        ? params.currency === 'KHR'
+          ? `${params.amountUsd.toLocaleString()} KHR`
+          : `$${params.amountUsd.toFixed(2)}`
+        : null;
+    const lines: string[] = [];
+    if (params.status === 'approved') {
+      lines.push('✅ ការទូទាត់ត្រូវបានអនុម័ត · Payment Approved');
+      if (params.tranId) lines.push(`Order: ${params.tranId}`);
+      if (params.caseId) lines.push(`Case: ${params.caseId}`);
+      if (amountLabel) lines.push(`Amount: ${amountLabel}`);
+      if (typeof params.credits === 'number' && params.credits > 0) {
+        lines.push(`Credits Added: +${params.credits.toLocaleString()} Credit`);
+      }
+      if (typeof params.newCredit === 'number' && Number.isFinite(params.newCredit)) {
+        lines.push(`New Balance: ${params.newCredit.toLocaleString()} Credit`);
+      }
+      lines.push('សូមអរគុណ! Credit ត្រូវបានបញ្ចូលក្នុងគណនីរបស់អ្នករួចរាល់។');
+    } else if (params.status === 'rejected') {
+      lines.push('❌ ការទូទាត់មិនត្រូវបានអនុម័ត · Payment Not Approved');
+      if (params.tranId) lines.push(`Order: ${params.tranId}`);
+      if (params.caseId) lines.push(`Case: ${params.caseId}`);
+      if (amountLabel) lines.push(`Amount: ${amountLabel}`);
+      if (params.reason) lines.push(`មូលហេតុ / Reason: ${params.reason}`);
+      lines.push('សូមពិនិត្យវិក្កយបត្ររបស់អ្នក ឬទាក់ទងមក Admin។');
+    } else {
+      lines.push(params.title || '🔔 សារពី Admin · EDU Payment Update');
+      if (params.tranId) lines.push(`Order: ${params.tranId}`);
+      if (params.customText) lines.push(params.customText);
+    }
+    await sendUserTelegramNotification({
+      userId: params.userId,
+      email: params.userEmail,
+      text: lines.join('\n'),
+    });
+  } catch {
+    // Non-blocking user Telegram DM
+  }
+}
 
 // Normalize Vercel rewrite path (/api/index.ts?__vercel_path=payments/initiate -> /api/payments/initiate)
 app.use((req, _res, next) => {
@@ -962,7 +1023,7 @@ app.post('/api/payments/:tranId/manual-verify', async (req, res) => {
         if (record.notes) lines.push(`Note: ${record.notes}`);
         const caption = lines.join('\n');
         const kb = buildPaymentReviewKeyboard(record.caseId, 'km');
-        const tgRes = receiptImage?.buffer
+        let tgRes = receiptImage?.buffer
           ? await sendAdminTelegramPhoto({
               buffer: receiptImage.buffer,
               mime: receiptImage.mime,
@@ -974,6 +1035,12 @@ app.post('/api/payments/:tranId/manual-verify', async (req, res) => {
               text: caption,
               replyMarkup: kb,
             });
+        if (!tgRes.ok && receiptImage?.buffer) {
+          tgRes = await sendAdminTelegramAlertWithMarkup({
+            text: `${caption}\n(Receipt uploaded — review in Admin Dashboard)`,
+            replyMarkup: kb,
+          });
+        }
         if (tgRes.ok && (tgRes.chatId || tgRes.messageId)) {
           await attachTelegramMessageMetaToCase(record.caseId, {
             chatId: tgRes.chatId ?? null,
@@ -1192,6 +1259,18 @@ app.post('/api/admin/manual-cases/:caseId/approve', async (req, res) => {
       creditsAdded: result.creditsAdded,
     }).catch(() => undefined);
   }
+  if (result.ok && !result.alreadyProcessed) {
+    void notifyUserPaymentTelegram({
+      userId: result.case.userId,
+      userEmail: result.case.userEmail,
+      tranId: result.tranId,
+      caseId: result.caseId,
+      status: 'approved',
+      amountUsd: result.case.amountUsd,
+      currency: result.case.currency,
+      credits: result.creditsAdded,
+    });
+  }
   res.status(result.status).json(result);
 });
 
@@ -1224,6 +1303,18 @@ app.post('/api/admin/manual-cases/:caseId/reject', async (req, res) => {
       channel: 'admin_dashboard',
       reason: result.reason,
     }).catch(() => undefined);
+  }
+  if (result.ok && !result.alreadyProcessed) {
+    void notifyUserPaymentTelegram({
+      userId: result.case.userId,
+      userEmail: result.case.userEmail,
+      tranId: result.tranId,
+      caseId: result.caseId,
+      status: 'rejected',
+      amountUsd: result.case.amountUsd,
+      currency: result.case.currency,
+      reason: result.reason,
+    });
   }
   res.status(result.status).json(result);
 });
@@ -1319,6 +1410,19 @@ app.post('/api/admin/payments/confirm', async (req, res) => {
       creditsAdded: result.creditsAdded,
     }).catch(() => undefined);
   }
+  if (result.ok && !result.alreadyProcessed && sendMessageToUser) {
+    void notifyUserPaymentTelegram({
+      userId: result.userId,
+      userEmail: result.userEmail,
+      tranId: result.tranId,
+      caseId: result.caseId,
+      status: 'approved',
+      amountUsd: result.amountUsd,
+      currency: result.currency,
+      credits: result.creditsAdded,
+      newCredit: result.newCredit,
+    });
+  }
   res.status(result.status).json(result);
 });
 
@@ -1354,6 +1458,18 @@ app.post('/api/admin/payments/reject', async (req, res) => {
       reason: result.reason,
     }).catch(() => undefined);
   }
+  if (result.ok && !result.alreadyProcessed && sendMessageToUser) {
+    void notifyUserPaymentTelegram({
+      userId: result.userId,
+      userEmail: result.userEmail,
+      tranId: result.tranId,
+      caseId: result.caseId,
+      status: 'rejected',
+      amountUsd: result.amountUsd,
+      currency: result.currency,
+      reason: result.reason,
+    });
+  }
   res.status(result.status).json(result);
 });
 
@@ -1379,6 +1495,25 @@ app.post('/api/admin/payments/notify-user', async (req, res) => {
     message: typeof body.message === 'string' ? body.message : '',
     senderEmail: auth.caller.email || 'admin',
   });
+  if (result.ok) {
+    void notifyUserPaymentTelegram({
+      userId: result.notification.userId,
+      userEmail: result.notification.userEmail,
+      tranId: result.notification.tranId,
+      status:
+        result.notification.status === 'success'
+          ? 'approved'
+          : result.notification.status === 'failed'
+            ? 'rejected'
+            : 'info',
+      amountUsd: result.notification.amountUsd,
+      currency: result.notification.currency,
+      credits: result.notification.credits,
+      title: result.notification.title,
+      reason: result.notification.status === 'failed' ? result.notification.message : null,
+      customText: result.notification.message,
+    });
+  }
   res.status(result.status).json(result);
 });
 
@@ -1511,6 +1646,35 @@ app.post('/api/admin/users/manage', async (req, res) => {
     proDailyLimit: body.proDailyLimit,
     role: body.role,
     note: body.note,
+  });
+  res.status(result.status).json(result);
+});
+
+app.post('/api/admin/users/delete', async (req, res) => {
+  const auth = await isCallerAuthorizedAdmin(req.headers);
+  if (!auth.ok) {
+    res.status(auth.status).json({ error: auth.error });
+    return;
+  }
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  const result = await deleteAdminUser({
+    adminId: auth.caller.userId,
+    userId: body.userId,
+    email: body.email,
+  });
+  res.status(result.status).json(result);
+});
+
+app.delete('/api/admin/users/:userId', async (req, res) => {
+  const auth = await isCallerAuthorizedAdmin(req.headers);
+  if (!auth.ok) {
+    res.status(auth.status).json({ error: auth.error });
+    return;
+  }
+  const result = await deleteAdminUser({
+    adminId: auth.caller.userId,
+    userId: req.params.userId,
+    email: typeof req.query.email === 'string' ? req.query.email : undefined,
   });
   res.status(result.status).json(result);
 });
@@ -1803,6 +1967,66 @@ app.post('/api/telegram/test-alert', async (req, res) => {
       : lang === 'km'
         ? 'សូមបញ្ចូល Bot Token និង Admin Chat ID ឱ្យបានត្រឹមត្រូវ រួចចុច /start ក្នុង Bot ជាមុនសិន។'
         : 'Please verify your Bot Token, Admin Chat ID, and send /start to the bot first.',
+  });
+});
+
+app.get('/api/telegram/user-link', async (req, res) => {
+  const caller = await verifyCallerIdentity(req.headers);
+  if (!caller.authenticated || !caller.userId) {
+    res.status(401).json({ ok: false, error: 'Authentication required.' });
+    return;
+  }
+  const headerEmailRaw = req.headers['x-user-email'];
+  const headerEmail = Array.isArray(headerEmailRaw) ? headerEmailRaw[0] : headerEmailRaw;
+  const resolvedEmail =
+    (caller.email || (typeof headerEmail === 'string' ? headerEmail : '')).trim().toLowerCase() || null;
+  const chatId = getLinkedUserTelegramChatId({ userId: caller.userId, email: resolvedEmail });
+  const snap = getSafeTelegramBotSnapshot();
+  const botUsername = snap.config.botUsername.replace(/^@/, '') || 'edukh_ai_bot';
+  const encodedEmail = resolvedEmail ? Buffer.from(resolvedEmail, 'utf8').toString('base64url') : '';
+  const deepLink = encodedEmail
+    ? `https://t.me/${botUsername}?start=link_${encodedEmail}`
+    : `https://t.me/${botUsername}`;
+  res.json({
+    ok: true,
+    linked: Boolean(chatId),
+    chatIdMask: chatId ? maskSecretToken(chatId) : null,
+    botUsername,
+    deepLink,
+  });
+});
+
+app.post('/api/telegram/user-link', async (req, res) => {
+  const caller = await verifyCallerIdentity(req.headers);
+  if (!caller.authenticated || !caller.userId) {
+    res.status(401).json({ ok: false, error: 'Authentication required.' });
+    return;
+  }
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  const rawChatId = typeof body.chatId === 'string' ? body.chatId.trim() : '';
+  const headerEmailRaw = req.headers['x-user-email'];
+  const headerEmail = Array.isArray(headerEmailRaw) ? headerEmailRaw[0] : headerEmailRaw;
+  const resolvedEmail =
+    (caller.email || (typeof headerEmail === 'string' ? headerEmail : '')).trim().toLowerCase() || null;
+  const linked = linkUserTelegramChat({
+    chatId: rawChatId,
+    userId: caller.userId,
+    email: resolvedEmail,
+  });
+  if (!linked.ok) {
+    res.status(400).json({ ok: false, error: 'Please enter a valid Telegram Chat ID.' });
+    return;
+  }
+  void sendUserTelegramNotification({
+    chatId: linked.chatId,
+    userId: caller.userId,
+    email: resolvedEmail,
+    text: `✅ ភ្ជាប់គណនី EDU ជាមួយ Telegram ជោគជ័យ!\nរាល់ការអនុម័ត ឬបដិសេធការទូទាត់របស់អ្នក នឹងផ្ញើជូនដំណឹងមកទីនេះ។`,
+  });
+  res.json({
+    ok: true,
+    linked: true,
+    chatIdMask: maskSecretToken(linked.chatId),
   });
 });
 
@@ -2128,6 +2352,18 @@ app.post('/api/telegram/webhook', async (req, res) => {
           channel: 'telegram_bot',
         });
         if (!r.ok) return { ok: false, message: r.error };
+        if (!r.alreadyProcessed) {
+          void notifyUserPaymentTelegram({
+            userId: r.case.userId,
+            userEmail: r.case.userEmail,
+            tranId: r.tranId,
+            caseId: r.caseId,
+            status: 'approved',
+            amountUsd: r.case.amountUsd,
+            currency: r.case.currency,
+            credits: r.creditsAdded,
+          });
+        }
         return {
           ok: true,
           message: r.alreadyProcessed
@@ -2142,6 +2378,18 @@ app.post('/api/telegram/webhook', async (req, res) => {
         reason: reason || 'Rejected by admin via Telegram',
       });
       if (!r.ok) return { ok: false, message: r.error };
+      if (!r.alreadyProcessed) {
+        void notifyUserPaymentTelegram({
+          userId: r.case.userId,
+          userEmail: r.case.userEmail,
+          tranId: r.tranId,
+          caseId: r.caseId,
+          status: 'rejected',
+          amountUsd: r.case.amountUsd,
+          currency: r.case.currency,
+          reason: r.reason,
+        });
+      }
       return {
         ok: true,
         message: `Rejected ${caseId} (${r.tranId}): ${r.reason}`,

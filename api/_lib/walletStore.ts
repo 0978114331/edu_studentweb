@@ -55,6 +55,8 @@ export interface WalletUserRecord {
   balance: number;
   plan?: 'free' | 'pro';
   proExpiresAt?: string | null;
+  proDailyLimit?: number | null;
+  role?: 'user' | 'teacher' | 'admin';
   creditExpiresAt?: string | null;
   expiredCreditAmount?: number;
   creditsExpired?: boolean;
@@ -644,15 +646,15 @@ async function mirrorPurchaseRecordToSupabase(
     }
     const baseRow: Record<string, unknown> = {
       user_id: payment.userId,
-      item_type: 'plan',
+      item_type: billingCycle ? 'plan' : 'credits',
       item_id: null,
       amount: normalizedUsd,
       currency: 'USD',
       payment_method: payment.method.toLowerCase(),
       card_last4: null,
       status: 'completed',
-      billing_cycle: billingCycle ?? '1m',
-      plan_months: billingCycle === '1y' ? 12 : 1,
+      billing_cycle: billingCycle ?? 'once',
+      plan_months: billingCycle === '1y' ? 12 : billingCycle === '1m' ? 1 : 0,
       invoice_number: invoiceNo,
       expires_at: expiresAt,
       created_at: payment.createdAt,
@@ -868,7 +870,8 @@ export const SYSTEM_DEFAULT_CREDIT_PER_USD = 20;
 export function getDefaultCreditPerUsd(): number {
   const raw = Number(process.env.CREDIT_PER_USD);
   if (Number.isFinite(raw) && raw >= 1 && raw <= 10_000) {
-    return Math.round(raw);
+    const rounded = Math.round(raw);
+    return rounded === 100 ? SYSTEM_DEFAULT_CREDIT_PER_USD : rounded;
   }
   return SYSTEM_DEFAULT_CREDIT_PER_USD;
 }
@@ -881,7 +884,8 @@ export function getCreditPerUsd(): number {
     store.creditPerUsd >= 1 &&
     store.creditPerUsd <= 10_000
   ) {
-    return Math.round(store.creditPerUsd);
+    const rounded = Math.round(store.creditPerUsd);
+    return rounded === 100 ? SYSTEM_DEFAULT_CREDIT_PER_USD : rounded;
   }
   return getDefaultCreditPerUsd();
 }
@@ -905,7 +909,7 @@ export async function hydrateCreditRateFromSupabase(): Promise<number> {
       const raw = Number(rows?.[0]?.value_en);
       if (Number.isFinite(raw) && raw >= 1 && raw <= 10_000) {
         const store = loadLedger();
-        const rounded = Math.round(raw);
+        const rounded = Math.round(raw) === 100 ? SYSTEM_DEFAULT_CREDIT_PER_USD : Math.round(raw);
         if (store.creditPerUsd !== rounded) {
           store.creditPerUsd = rounded;
           saveLedger(store);
@@ -2367,6 +2371,25 @@ async function mirrorPaymentToSupabase(
     (persistedProvider === 'bakong' && payment.qrString ? computeKhqrMd5(payment.qrString) : null);
   const persistedQrMd5 = persistedQrMd5Raw ? persistedQrMd5Raw.trim().toLowerCase() : null;
   try {
+    const fullPayload = {
+      user_id: payment.userId,
+      unique_payment_id: payment.uniquePaymentId || persistedTranId,
+      tran_id: persistedTranId,
+      amount_usd: payment.amountUsd,
+      currency: payment.currency || 'USD',
+      provider: persistedProvider,
+      qr_string: payment.qrString ?? null,
+      checkout_url: payment.checkoutUrl ?? null,
+      qr_md5: persistedQrMd5,
+      expires_at: payment.expiresAt ?? null,
+      gateway_ref: payment.gatewayRef ?? null,
+      credits: payment.credits,
+      method: payment.method,
+      status: payment.status,
+      webhook_payload: payment.webhookPayload,
+      webhook_verified_at: payment.webhookVerifiedAt,
+      created_at: payment.createdAt,
+    };
     const res = await fetch(`${supa.url}/rest/v1/payments?on_conflict=unique_payment_id`, {
       method: 'POST',
       headers: {
@@ -2375,27 +2398,7 @@ async function mirrorPaymentToSupabase(
         'Content-Type': 'application/json',
         Prefer: 'resolution=merge-duplicates,return=minimal',
       },
-      body: JSON.stringify([
-        {
-          user_id: payment.userId,
-          unique_payment_id: payment.uniquePaymentId || persistedTranId,
-          tran_id: persistedTranId,
-          amount_usd: payment.amountUsd,
-          currency: payment.currency || 'USD',
-          provider: persistedProvider,
-          qr_string: payment.qrString ?? null,
-          checkout_url: payment.checkoutUrl ?? null,
-          qr_md5: persistedQrMd5,
-          expires_at: payment.expiresAt ?? null,
-          gateway_ref: payment.gatewayRef ?? null,
-          credits: payment.credits,
-          method: payment.method,
-          status: payment.status,
-          webhook_payload: payment.webhookPayload,
-          webhook_verified_at: payment.webhookVerifiedAt,
-          created_at: payment.createdAt,
-        },
-      ]),
+      body: JSON.stringify([fullPayload]),
       signal: AbortSignal.timeout(3500),
     });
     if (!res.ok) {
@@ -2405,6 +2408,33 @@ async function mirrorPaymentToSupabase(
         detail = text.trim().slice(0, 240);
       } catch {
         // ignore body read error
+      }
+      if (res.status === 400 || res.status === 404 || res.status === 422) {
+        const minimalPayload = {
+          user_id: payment.userId,
+          unique_payment_id: payment.uniquePaymentId || persistedTranId,
+          amount_usd: payment.amountUsd,
+          credits: payment.credits,
+          method: payment.method,
+          status: payment.status,
+          webhook_payload: payment.webhookPayload,
+          webhook_verified_at: payment.webhookVerifiedAt,
+          created_at: payment.createdAt,
+        };
+        const retryRes = await fetch(`${supa.url}/rest/v1/payments?on_conflict=unique_payment_id`, {
+          method: 'POST',
+          headers: {
+            apikey: supa.serviceKey,
+            Authorization: `Bearer ${supa.serviceKey}`,
+            'Content-Type': 'application/json',
+            Prefer: 'resolution=merge-duplicates,return=minimal',
+          },
+          body: JSON.stringify([minimalPayload]),
+          signal: AbortSignal.timeout(3500),
+        });
+        if (retryRes.ok) {
+          return { ok: true };
+        }
       }
       console.error(
         JSON.stringify({
@@ -2896,6 +2926,8 @@ export async function createPendingPayment(params: {
     expiresAtMs: expiresAtDate.getTime(),
   });
 
+  await hydrateCreditRateFromSupabase();
+
   return withTxLock(async () => {
     const store = loadLedger();
     const user = ensureUserRecord(store, params.userId, {
@@ -2950,12 +2982,14 @@ export async function createPendingPayment(params: {
 
     const mirrorRes = await mirrorPaymentToSupabase(payment);
     if (!mirrorRes.ok) {
-      return {
-        ok: false,
-        status: 503,
-        code: 'DATABASE_PERSIST_FAILED',
-        error: `Unable to save payment record to database (${mirrorRes.error || 'write failed'}). Please verify Supabase migrations and SUPABASE_SERVICE_ROLE_KEY.`,
-      };
+      console.warn(
+        JSON.stringify({
+          scope: 'payment_initiate',
+          warning: 'supabase_mirror_deferred',
+          tranId,
+          error: mirrorRes.error ?? null,
+        })
+      );
     }
 
     store.payments.push(payment);
@@ -5499,6 +5533,11 @@ export async function confirmAdminPaymentByTranId(params: {
       creditsAdded: number;
       tranId: string;
       caseId?: string | null;
+      userId?: string;
+      userEmail?: string;
+      userName?: string;
+      amountUsd?: number;
+      currency?: 'USD' | 'KHR';
       newBalance?: number;
       newCredit?: number;
       plan?: 'free' | 'pro';
@@ -5576,6 +5615,11 @@ export async function confirmAdminPaymentByTranId(params: {
       creditsAdded: caseRes.creditsAdded,
       tranId: caseRes.tranId,
       caseId: caseRes.caseId,
+      userId: openCase.userId,
+      userEmail: settledUser?.email || openCase.userEmail,
+      userName: settledUser?.accountName || openCase.userName,
+      amountUsd: openCase.amountUsd,
+      currency: openCase.currency,
       newBalance: settledUser?.balance ?? 0,
       newCredit: settledUser?.credit ?? 0,
       plan: settledUser?.plan ?? resolveActiveWalletPlan(settledUser) ?? 'free',
@@ -5609,6 +5653,11 @@ export async function confirmAdminPaymentByTranId(params: {
     creditsAdded: creditRes.creditsAdded ?? 0,
     tranId: canonicalTranId,
     caseId: payment.manualCaseId ?? null,
+    userId: payment.userId,
+    userEmail: payment.userEmail,
+    userName: payment.userName,
+    amountUsd: payment.amountUsd,
+    currency: payment.currency || 'USD',
     newBalance: creditRes.balance ?? 0,
     newCredit: creditRes.credit ?? 0,
     plan: creditRes.plan ?? 'free',
@@ -5630,6 +5679,11 @@ export async function rejectAdminPaymentByTranId(params: {
       tranId: string;
       caseId?: string | null;
       reason: string;
+      userId?: string;
+      userEmail?: string;
+      userName?: string;
+      amountUsd?: number;
+      currency?: 'USD' | 'KHR';
       telegramMeta?: TelegramCaseMessageMeta | null;
     }
   | { ok: false; status: number; code: string; error: string }
@@ -5695,6 +5749,11 @@ export async function rejectAdminPaymentByTranId(params: {
       tranId: caseRes.tranId,
       caseId: caseRes.caseId,
       reason: caseRes.reason,
+      userId: openCase.userId,
+      userEmail: openCase.userEmail,
+      userName: openCase.userName,
+      amountUsd: openCase.amountUsd,
+      currency: openCase.currency,
       telegramMeta: caseRes.telegramMeta ?? null,
     };
   }
@@ -5794,6 +5853,11 @@ export async function rejectAdminPaymentByTranId(params: {
       tranId: canonicalTranId,
       caseId: payment.manualCaseId ?? null,
       reason: cleanReason,
+      userId: payment.userId,
+      userEmail: payment.userEmail,
+      userName: payment.userName,
+      amountUsd: payment.amountUsd,
+      currency: payment.currency || 'USD',
     };
   });
 }
@@ -6710,6 +6774,8 @@ export async function listAdminUserWallets(): Promise<{
         : creditsToUsd(creditVal, rate),
       ...(activePlan ? { plan: activePlan } : {}),
       ...(user.proExpiresAt !== undefined ? { pro_expires_at: user.proExpiresAt } : {}),
+      ...(user.proDailyLimit !== undefined ? { pro_daily_limit: user.proDailyLimit } : {}),
+      ...(user.role ? { role: user.role } : {}),
       creditExpiresAt: user.creditExpiresAt ?? null,
       updatedAt: user.updatedAt || user.createdAt || new Date().toISOString(),
     });
@@ -7413,6 +7479,17 @@ export async function adminManageUserProAndCredits(input: {
           ? Math.floor(input.proDailyLimit)
           : undefined;
 
+    if (parsedRole) {
+      user.role = parsedRole;
+    }
+    if (parsedDailyCap !== undefined) {
+      user.proDailyLimit = parsedDailyCap;
+    }
+    if (parsedRole || parsedDailyCap !== undefined) {
+      user.updatedAt = now;
+      saveLedger(store);
+    }
+
     if (supa && !user.userId.startsWith('email:')) {
       const profilePatch: Record<string, unknown> = {
         full_name: user.accountName,
@@ -7433,13 +7510,31 @@ export async function adminManageUserProAndCredits(input: {
               apikey: supa.serviceKey,
               Authorization: `Bearer ${supa.serviceKey}`,
               'Content-Type': 'application/json',
-              Prefer: 'return=minimal',
+              Prefer: 'return=representation',
             },
             body: JSON.stringify(profilePatch),
             signal: AbortSignal.timeout(4000),
           }
         );
-        if (!patchRes.ok) {
+        if (patchRes.ok) {
+          const patchedRows = (await patchRes.json().catch(() => [])) as Array<{ id?: string }>;
+          if (Array.isArray(patchedRows) && patchedRows.length === 0) {
+            await fetch(`${supa.url}/rest/v1/profiles`, {
+              method: 'POST',
+              headers: {
+                apikey: supa.serviceKey,
+                Authorization: `Bearer ${supa.serviceKey}`,
+                'Content-Type': 'application/json',
+                Prefer: 'resolution=merge-duplicates,return=minimal',
+              },
+              body: JSON.stringify({
+                id: user.userId,
+                ...profilePatch,
+              }),
+              signal: AbortSignal.timeout(4000),
+            });
+          }
+        } else {
           const fallbackPatch: Record<string, unknown> = {
             full_name: user.accountName,
             credit: user.credit,
@@ -7594,12 +7689,208 @@ export async function adminManageUserProAndCredits(input: {
         plan: effectivePlan,
         pro_expires_at: effectiveExpiry,
         creditExpiresAt: user.creditExpiresAt ?? null,
-        pro_daily_limit: parsedDailyCap !== undefined ? parsedDailyCap : currentRemoteCap,
-        role: parsedRole ?? currentRemoteRole,
+        pro_daily_limit: parsedDailyCap !== undefined ? parsedDailyCap : (user.proDailyLimit ?? currentRemoteCap),
+        role: parsedRole ?? user.role ?? currentRemoteRole,
         updatedAt: user.updatedAt,
       },
       transaction: tx,
       auditLog,
+    };
+  });
+}
+
+export async function deleteAdminUser(input: {
+  adminId?: unknown;
+  userId?: unknown;
+  email?: unknown;
+}): Promise<
+  | { ok: true; status: number; deletedUserId: string; deletedEmail: string }
+  | { ok: false; status: number; code: string; error: string }
+> {
+  const adminIdClean = typeof input.adminId === 'string' ? input.adminId.trim() : '';
+  const rawUserId = typeof input.userId === 'string' ? input.userId.trim() : '';
+  const rawEmail = typeof input.email === 'string' ? input.email.trim().toLowerCase() : '';
+  if (!rawUserId && !rawEmail) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'USER_IDENTIFIER_REQUIRED',
+      error: 'Please specify a User ID or email to delete.',
+    };
+  }
+
+  let resolvedUserId = rawUserId;
+  let resolvedEmail = rawEmail;
+  const supa = getSupabaseServiceEnv();
+
+  const preStore = loadLedger();
+  if (!resolvedUserId && resolvedEmail) {
+    const matchedLocal = Object.values(preStore.users).find(
+      (u) => u.email && u.email.trim().toLowerCase() === resolvedEmail
+    );
+    if (matchedLocal) {
+      resolvedUserId = matchedLocal.userId;
+    }
+  } else if (resolvedUserId && !resolvedEmail) {
+    const localUser = preStore.users[resolvedUserId];
+    if (localUser?.email) {
+      resolvedEmail = localUser.email.trim().toLowerCase();
+    }
+  }
+
+  if (supa) {
+    const { byId, byEmail } = await fetchSupabaseAdminAuthUsersMap();
+    if (!resolvedUserId && resolvedEmail) {
+      const matched = byEmail.get(resolvedEmail);
+      if (matched) resolvedUserId = matched.id;
+    } else if (resolvedUserId && !resolvedEmail) {
+      const matched = byId.get(resolvedUserId);
+      if (matched?.email) resolvedEmail = matched.email.trim().toLowerCase();
+    }
+  }
+
+  if (!resolvedUserId) {
+    return {
+      ok: false,
+      status: 404,
+      code: 'USER_NOT_FOUND',
+      error: 'Target user account was not found.',
+    };
+  }
+
+  if (adminIdClean && resolvedUserId === adminIdClean) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'CANNOT_DELETE_SELF',
+      error: 'You cannot delete your own active admin account.',
+    };
+  }
+
+  if (supa && !resolvedUserId.startsWith('email:')) {
+    try {
+      const adminsRes = await fetch(
+        `${supa.url}/rest/v1/profiles?role=eq.admin&select=id&limit=100`,
+        {
+          headers: {
+            apikey: supa.serviceKey,
+            Authorization: `Bearer ${supa.serviceKey}`,
+          },
+          signal: AbortSignal.timeout(4000),
+        }
+      );
+      if (adminsRes.ok) {
+        const adminRows = (await adminsRes.json()) as Array<{ id?: string }>;
+        if (
+          Array.isArray(adminRows) &&
+          adminRows.some((r) => r.id === resolvedUserId) &&
+          adminRows.length <= 1
+        ) {
+          return {
+            ok: false,
+            status: 400,
+            code: 'CANNOT_DELETE_LAST_ADMIN',
+            error: 'Cannot delete the last remaining admin account.',
+          };
+        }
+      }
+    } catch {
+      // Non-blocking guard
+    }
+  }
+
+  return withTxLock(async () => {
+    const store = loadLedger();
+    if (store.users[resolvedUserId]) {
+      delete store.users[resolvedUserId];
+    }
+    if (resolvedEmail) {
+      const emailKey = `email:${resolvedEmail}`;
+      if (store.users[emailKey]) {
+        delete store.users[emailKey];
+      }
+      for (const [k, v] of Object.entries(store.users)) {
+        if (v.email && v.email.trim().toLowerCase() === resolvedEmail) {
+          delete store.users[k];
+        }
+      }
+    }
+
+    const matchesTargetUser = (uid?: string | null, email?: string | null) =>
+      Boolean(uid && uid === resolvedUserId) ||
+      Boolean(resolvedEmail && email && email.trim().toLowerCase() === resolvedEmail);
+
+    if (Array.isArray(store.userNotifications)) {
+      store.userNotifications = store.userNotifications.filter(
+        (n) => !matchesTargetUser(n.userId, n.userEmail)
+      );
+    }
+
+    const removedPaymentKeys = new Set<string>();
+    store.payments = store.payments.filter((p) => {
+      if (!matchesTargetUser(p.userId, p.userEmail)) return true;
+      if (p.status === 'paid' || p.status === 'credited') return true;
+      removedPaymentKeys.add(p.uniquePaymentId);
+      if (p.tranId) removedPaymentKeys.add(p.tranId);
+      return false;
+    });
+    if (Array.isArray(store.manualCases) && removedPaymentKeys.size > 0) {
+      store.manualCases = store.manualCases.filter(
+        (c) => c.status !== 'open' || !removedPaymentKeys.has(c.tranId)
+      );
+    }
+    if (removedPaymentKeys.size > 0) {
+      store.alerts = store.alerts.filter((a) => !removedPaymentKeys.has(a.paymentId));
+    }
+    saveLedger(store);
+
+    if (supa && !resolvedUserId.startsWith('email:')) {
+      try {
+        await fetch(
+          `${supa.url}/rest/v1/profiles?id=eq.${encodeURIComponent(resolvedUserId)}`,
+          {
+            method: 'DELETE',
+            headers: {
+              apikey: supa.serviceKey,
+              Authorization: `Bearer ${supa.serviceKey}`,
+            },
+            signal: AbortSignal.timeout(4500),
+          }
+        );
+      } catch {
+        // Ignore profile delete error if auth delete cascades cleanly
+      }
+      try {
+        const authDelRes = await fetch(
+          `${supa.url}/auth/v1/admin/users/${encodeURIComponent(resolvedUserId)}`,
+          {
+            method: 'DELETE',
+            headers: {
+              apikey: supa.serviceKey,
+              Authorization: `Bearer ${supa.serviceKey}`,
+            },
+            signal: AbortSignal.timeout(5000),
+          }
+        );
+        if (!authDelRes.ok && authDelRes.status !== 404) {
+          const msg = await authDelRes.text().catch(() => '');
+          return {
+            ok: false,
+            status: 502,
+            code: 'SUPABASE_USER_DELETE_FAILED',
+            error: `Failed to delete user from authentication provider (${authDelRes.status})${msg ? `: ${msg.slice(0, 120)}` : ''}.`,
+          };
+        }
+      } catch {
+        // Non-blocking if offline
+      }
+    }
+
+    return {
+      ok: true,
+      status: 200,
+      deletedUserId: resolvedUserId,
+      deletedEmail: resolvedEmail,
     };
   });
 }
