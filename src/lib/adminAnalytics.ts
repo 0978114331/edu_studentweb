@@ -1,4 +1,4 @@
-import type { AITool, Profile, UsageLog } from './supabase';
+import type { AITool, Profile, Purchase, UsageLog } from './supabase';
 import type { CourseItem, CommunityPost } from './lmsEngine';
 
 export interface DailyUsagePoint {
@@ -812,5 +812,206 @@ export function computeDailyAiToolInsights(params: {
   };
 }
 
+export interface InvoiceOverrideLike {
+  payment_method?: string;
+  status?: 'pending' | 'completed' | 'failed';
+  amount?: number;
+  created_at?: string;
+  expires_at?: string | null;
+  note?: string | null;
+  invoice_number?: string | null;
+}
 
+export interface AdminPaymentLike {
+  id: string;
+  uniquePaymentId: string;
+  tran_id?: string;
+  userId: string;
+  userName?: string;
+  userEmail?: string;
+  amountUsd: number;
+  currency?: 'USD' | 'KHR' | string;
+  credits?: number;
+  method: string;
+  status: 'pending' | 'verifying_manual' | 'paid' | 'credited' | 'failed' | 'expired' | string;
+  createdAt: string;
+}
 
+export function normalizePaymentAmountUsd(amount: number, currency?: string | null): number {
+  const numeric = Number(amount) || 0;
+  if (String(currency || 'USD').toUpperCase() === 'KHR') {
+    return Math.round((numeric / 4000) * 100) / 100;
+  }
+  return Math.round(numeric * 100) / 100;
+}
+
+export function mergePurchasesAndPayments(params: {
+  purchases: Purchase[];
+  adminPayments?: AdminPaymentLike[];
+  invoiceOverrides?: Record<string, InvoiceOverrideLike>;
+}): Purchase[] {
+  const overrides = params.invoiceOverrides ?? {};
+  const rawAmountById = new Map<string, number>();
+  const merged: Purchase[] = params.purchases.map((p) => {
+    rawAmountById.set(p.id, Number(p.amount) || 0);
+    const ov = overrides[p.id];
+    if (!ov) return p;
+    return {
+      ...p,
+      ...(typeof ov.payment_method === 'string' && ov.payment_method.trim()
+        ? { payment_method: ov.payment_method.trim() }
+        : {}),
+      ...(ov.status === 'pending' || ov.status === 'completed' || ov.status === 'failed'
+        ? { status: ov.status }
+        : {}),
+      ...(typeof ov.amount === 'number' && Number.isFinite(ov.amount) && ov.amount >= 0
+        ? { amount: ov.amount }
+        : {}),
+      ...(typeof ov.created_at === 'string' && ov.created_at.trim()
+        ? { created_at: ov.created_at.trim() }
+        : {}),
+      ...(ov.expires_at !== undefined ? { expires_at: ov.expires_at } : {}),
+      ...(ov.note !== undefined ? { note: ov.note } : {}),
+      ...(typeof ov.invoice_number === 'string' && ov.invoice_number.trim()
+        ? { invoice_number: ov.invoice_number.trim() }
+        : {}),
+    };
+  });
+
+  const existingIds = new Set<string>();
+  const existingInvoices = new Set<string>();
+  for (const p of merged) {
+    if (p.id) existingIds.add(p.id);
+    if (p.invoice_number) existingInvoices.add(p.invoice_number.trim().toLowerCase());
+  }
+
+  for (const pay of params.adminPayments ?? []) {
+    if (pay.status !== 'paid') continue;
+    const payKeyId = `wallet-pay-${pay.uniquePaymentId || pay.id}`;
+    const refKeys = [pay.id, payKeyId, pay.uniquePaymentId, pay.tran_id]
+      .filter((x): x is string => Boolean(x && x.trim()))
+      .map((x) => x.trim().toLowerCase());
+
+    if (
+      refKeys.some((k) => existingIds.has(k) || existingInvoices.has(k)) ||
+      existingIds.has(payKeyId)
+    ) {
+      continue;
+    }
+
+    const amountUsd = normalizePaymentAmountUsd(pay.amountUsd, pay.currency);
+    const payMs = Date.parse(pay.createdAt);
+    const hasCloseDuplicate = merged.some((existing) => {
+      if (existing.status !== 'completed') return false;
+      if (existing.user_id !== pay.userId) return false;
+      const curAmt = Number(existing.amount) || 0;
+      const rawAmt = rawAmountById.get(existing.id) ?? curAmt;
+      if (Math.abs(curAmt - amountUsd) > 0.05 && Math.abs(rawAmt - amountUsd) > 0.05) {
+        return false;
+      }
+      const exMs = Date.parse(existing.created_at);
+      if (!Number.isFinite(payMs) || !Number.isFinite(exMs)) return false;
+      return Math.abs(exMs - payMs) <= 120_000;
+    });
+
+    if (hasCloseDuplicate) continue;
+
+    const synthetic: Purchase = {
+      id: payKeyId,
+      user_id: pay.userId,
+      item_type: 'plan',
+      item_id: null,
+      amount: amountUsd,
+      currency: 'USD',
+      payment_method: pay.method || 'KHQR',
+      status: 'completed',
+      card_last4: null,
+      invoice_number: pay.uniquePaymentId || pay.tran_id || pay.id,
+      note:
+        typeof pay.credits === 'number' && pay.credits > 0
+          ? `+${pay.credits.toLocaleString('en-US')} Credits${pay.userEmail ? ` · ${pay.userEmail}` : ''}`
+          : pay.userEmail || null,
+      created_at: pay.createdAt,
+    };
+
+    const ov = overrides[synthetic.id];
+    const finalRow = ov
+      ? {
+          ...synthetic,
+          ...(typeof ov.payment_method === 'string' && ov.payment_method.trim()
+            ? { payment_method: ov.payment_method.trim() }
+            : {}),
+          ...(ov.status === 'pending' || ov.status === 'completed' || ov.status === 'failed'
+            ? { status: ov.status }
+            : {}),
+          ...(typeof ov.amount === 'number' && Number.isFinite(ov.amount) && ov.amount >= 0
+            ? { amount: ov.amount }
+            : {}),
+          ...(typeof ov.created_at === 'string' && ov.created_at.trim()
+            ? { created_at: ov.created_at.trim() }
+            : {}),
+          ...(ov.expires_at !== undefined ? { expires_at: ov.expires_at } : {}),
+          ...(ov.note !== undefined ? { note: ov.note } : {}),
+        }
+      : synthetic;
+
+    merged.push(finalRow);
+    existingIds.add(finalRow.id);
+    if (finalRow.invoice_number) {
+      existingInvoices.add(finalRow.invoice_number.trim().toLowerCase());
+    }
+  }
+
+  return merged.sort((a, b) => b.created_at.localeCompare(a.created_at));
+}
+
+export interface UserPurchaseSummary {
+  totalSpentUsd: number;
+  completedOrders: number;
+  lastPurchaseAt: string | null;
+}
+
+export function computeUserPurchaseTotals(
+  purchases: Purchase[],
+  profiles: Profile[]
+): {
+  byUserId: Map<string, UserPurchaseSummary>;
+  byEmail: Map<string, UserPurchaseSummary>;
+} {
+  const emailByUserId = new Map<string, string>();
+  for (const p of profiles) {
+    const em = (p.email || '').trim().toLowerCase();
+    if (em) emailByUserId.set(p.id, em);
+  }
+
+  const byUserId = new Map<string, UserPurchaseSummary>();
+  const byEmail = new Map<string, UserPurchaseSummary>();
+
+  const addTo = (map: Map<string, UserPurchaseSummary>, key: string, amt: number, createdAt: string) => {
+    const prev = map.get(key) ?? { totalSpentUsd: 0, completedOrders: 0, lastPurchaseAt: null };
+    const nextTotal = Math.round((prev.totalSpentUsd + amt) * 100) / 100;
+    const nextLast =
+      !prev.lastPurchaseAt || createdAt > prev.lastPurchaseAt ? createdAt : prev.lastPurchaseAt;
+    map.set(key, {
+      totalSpentUsd: nextTotal,
+      completedOrders: prev.completedOrders + 1,
+      lastPurchaseAt: nextLast,
+    });
+  };
+
+  for (const pur of purchases) {
+    if (pur.status !== 'completed') continue;
+    const amt = normalizePaymentAmountUsd(pur.amount, pur.currency);
+    if (pur.user_id) {
+      addTo(byUserId, pur.user_id, amt, pur.created_at);
+      const em = emailByUserId.get(pur.user_id);
+      if (em) {
+        addTo(byEmail, em, amt, pur.created_at);
+      } else if (pur.user_id.startsWith('email:')) {
+        addTo(byEmail, pur.user_id.slice('email:'.length).toLowerCase(), amt, pur.created_at);
+      }
+    }
+  }
+
+  return { byUserId, byEmail };
+}

@@ -43,7 +43,10 @@ export interface PendingPayment {
   credits: number;
   method: PaymentMethod;
   status: 'pending' | 'verifying_manual' | 'paid' | 'credited' | 'failed' | 'expired';
+  planId?: 'pro' | null;
+  toolSlug?: string | null;
   case_id?: string | null;
+  reference_code?: string | null;
   createdAt: string;
 }
 
@@ -52,14 +55,12 @@ export interface PaymentStatusResponse {
   code: string;
   diagnosticCode?:
     | 'PENDING'
-    | 'PARTIAL'
-    | 'UNDERPAYMENT'
-    | 'UNDER_REVIEW'
-    | 'OVERPAYMENT_REVIEW'
-    | 'UNMATCHED_PAYMENT'
+    | 'VERIFYING_MANUAL'
     | 'NOT_FOUND'
     | 'RECORD_NOT_FOUND'
     | 'BAKONG_NOT_FOUND'
+    | 'PARTIAL_PAYMENT'
+    | 'OVERPAYMENT_REVIEW'
     | 'AMOUNT_MISMATCH'
     | 'CURRENCY_MISMATCH'
     | 'RECIPIENT_MISMATCH'
@@ -69,30 +70,62 @@ export interface PaymentStatusResponse {
     | 'EXPIRED'
     | 'GATEWAY_NOT_CONFIGURED'
     | string;
-  status?: 'PENDING' | 'PAID' | 'FAILED' | 'EXPIRED' | 'PARTIAL' | 'UNDER_REVIEW' | number;
-  paymentStatus: 'PENDING' | 'PAID' | 'FAILED' | 'EXPIRED' | 'PARTIAL' | 'UNDER_REVIEW';
+  canonicalStatus?: 'PENDING' | 'VERIFYING_MANUAL' | 'PAID' | 'CREDITED' | 'FAILED' | 'EXPIRED';
+  status?:
+    | 'PENDING'
+    | 'VERIFYING_MANUAL'
+    | 'PAID'
+    | 'CREDITED'
+    | 'FAILED'
+    | 'EXPIRED'
+    | 'PARTIAL'
+    | 'UNDER_REVIEW'
+    | number;
+  paymentStatus:
+    | 'PENDING'
+    | 'VERIFYING_MANUAL'
+    | 'PAID'
+    | 'CREDITED'
+    | 'FAILED'
+    | 'EXPIRED'
+    | 'PARTIAL'
+    | 'UNDER_REVIEW';
   credited?: boolean;
   alreadyProcessed?: boolean;
-  isPartial?: boolean;
-  requiresAdminReview?: boolean;
+  missingEnvVars?: string[];
+  tran_id?: string;
+  md5?: string | null;
+  verifiedBy?: string | null;
+  referenceCode?: string | null;
+  case_id?: string | null;
+  caseId?: string | null;
+  has_receipt_image?: boolean;
+  rejectedReason?: string | null;
+  retryOrManual?: boolean;
+  guidance?: string | null;
+  message?: string;
+  error?: string;
+  verificationError?: string | null;
   paidAmountUsd?: number;
   expectedAmountUsd?: number;
   remainingAmountUsd?: number;
   excessAmountUsd?: number;
-  missingEnvVars?: string[];
-  tran_id?: string;
-  md5?: string | null;
-  message?: string;
-  error?: string;
-  verificationError?: string | null;
-  mismatchReason?: 'amount_mismatch' | 'currency_mismatch' | 'recipient_mismatch' | null;
+  mismatchReason?:
+    | 'underpayment'
+    | 'overpayment'
+    | 'amount_mismatch'
+    | 'currency_mismatch'
+    | 'recipient_mismatch'
+    | null;
   balance?: number;
   balanceUsd?: number;
   credit?: number;
   credits?: number;
   creditsAdded?: number;
   plan?: 'free' | 'pro';
+  unlockedPlan?: 'pro';
   proExpiresAt?: string | null;
+  unlockedToolSlug?: string;
   payment?: PendingPayment;
 }
 
@@ -106,15 +139,33 @@ export interface ServerToolItem {
   route: string;
 }
 
+export interface WalletInboxMessage {
+  id: string;
+  userId: string;
+  userEmail: string;
+  category: 'payment' | 'admin_credit' | 'low_credit' | 'expiry_warning' | 'system';
+  titleKm: string;
+  titleEn: string;
+  messageKm: string;
+  messageEn: string;
+  amountUsd?: number | null;
+  creditsDelta?: number | null;
+  creditsAfter?: number | null;
+  plan?: 'free' | 'pro' | null;
+  expiresAt?: string | null;
+  isRead: boolean;
+  createdAt: string;
+}
+
 export interface WalletSummaryResponse {
   user: WalletUser;
   balance: number;
   credit: number;
-  creditPerUsd: number;
   creditExpiresAt?: string | null;
   creditsExpired?: boolean;
   expiredCreditAmount?: number;
   defaultCreditExpiryDays?: number;
+  creditPerUsd: number;
   sandboxAvailable: boolean;
   totalTransactions: number;
   pagination: {
@@ -134,10 +185,12 @@ export interface WalletSummaryResponse {
     verifiedBy?: string | null;
     rejectedReason?: string | null;
     manualCaseId?: string | null;
+    updatedAt?: string | null;
     newBalance?: number;
     newCredit?: number;
-    updatedAt?: string | null;
   }>;
+  inboxMessages?: WalletInboxMessage[];
+  unreadInboxCount?: number;
 }
 
 export interface AdminPaymentRow {
@@ -158,16 +211,17 @@ export interface AdminPaymentRow {
   creditsExpected?: number;
   method: PaymentMethod;
   status: 'pending' | 'verifying_manual' | 'paid' | 'credited' | 'failed' | 'expired';
-  billingCycle?: '1m' | '1y' | null;
-  invoiceNumber?: string | null;
-  adminNote?: string | null;
   verifiedBy?: string | null;
   rejectedReason?: string | null;
-  manualCaseId?: string | null;
   referenceCode?: string | null;
+  manualCaseId?: string | null;
+  billingCycle?: '1m' | '1y' | null;
+  planId?: 'pro' | null;
+  toolSlug?: string | null;
   webhookStatus: string;
   webhookVerifiedAt: string | null;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface AdminAlertRow {
@@ -181,10 +235,8 @@ export interface AdminAlertRow {
   createdAt: string;
 }
 
-export interface AdminManualCaseItem {
-  id: string;
+export interface AdminManualCaseRow {
   caseId: string;
-  paymentId: string;
   tranId: string;
   userId: string;
   userName: string;
@@ -195,66 +247,56 @@ export interface AdminManualCaseItem {
   provider: string;
   referenceCode: string | null;
   receiptUrl: string | null;
-  receiptImageData?: string | null;
-  receiptFileName?: string | null;
-  receiptMimeType?: string | null;
-  receiptSizeBytes?: number | null;
-  receiptMime?: string | null;
-  receiptSize?: number | null;
-  hasReceiptImage?: boolean;
+  receiptImageData: string | null;
+  receiptFileName: string | null;
+  receiptMime: string | null;
+  receiptSize: number | null;
+  hasReceiptImage: boolean;
   notes: string | null;
   status: 'open' | 'approved' | 'rejected';
-  rejectedReason: string | null;
   reviewedBy: string | null;
   reviewedAt: string | null;
-  reviewedChannel: 'admin_dashboard' | 'telegram_bot' | 'auto_reconcile' | null;
+  rejectedReason: string | null;
   createdAt: string;
   updatedAt: string;
 }
 
-export interface AdminManualCaseRow {
-  id?: string;
-  caseId: string;
-  paymentId?: string;
-  tranId: string;
+export type AdminManualCaseItem = AdminManualCaseRow;
+
+export interface UserNotificationItem {
+  id: string;
   userId: string;
-  userName: string;
   userEmail: string;
-  amountUsd: number;
+  userName?: string | null;
+  tranId: string | null;
+  status: 'success' | 'failed' | 'info';
+  amountUsd: number | null;
   currency: 'USD' | 'KHR';
   credits: number;
-  provider: string;
-  referenceCode: string | null;
-  receiptUrl: string | null;
-  receiptImageData?: string | null;
-  receiptFileName?: string | null;
-  receiptMimeType?: string | null;
-  receiptSizeBytes?: number | null;
-  receiptMime?: string | null;
-  receiptSize?: number | null;
-  hasReceiptImage?: boolean;
-  notes: string | null;
-  status: 'open' | 'approved' | 'rejected';
-  rejectedReason: string | null;
-  reviewedBy: string | null;
-  reviewedAt: string | null;
-  reviewedChannel?: 'admin_dashboard' | 'telegram_bot' | 'auto_reconcile' | null;
+  title: string;
+  message: string;
+  senderEmail?: string | null;
+  verifiedBy?: string | null;
+  isRead: boolean;
   createdAt: string;
-  updatedAt: string;
 }
 
 export interface AdminPaymentsResponse {
   payments: AdminPaymentRow[];
   alerts: AdminAlertRow[];
-  manualCases?: AdminManualCaseItem[];
+  manualCases?: AdminManualCaseRow[];
   adminActionLogs?: Array<{
     id: string;
-    caseId: string;
-    tranId: string;
-    action: 'approve' | 'reject';
+    action: string;
+    tranId: string | null;
+    caseId: string | null;
+    userId: string | null;
     actor: string;
     channel: string;
-    reason: string | null;
+    reason?: string | null;
+    amountUsd?: number | null;
+    creditsAdded?: number;
+    message?: string | null;
     createdAt: string;
   }>;
   summary: {
@@ -369,16 +411,10 @@ export async function fetchWalletMe(
   pageSize = 10,
   options?: { reconcile?: boolean }
 ): Promise<WalletSummaryResponse> {
-  const qs = new URLSearchParams({
-    page: String(page),
-    pageSize: String(pageSize),
-  });
-  if (options?.reconcile === false) {
-    qs.set('reconcile', 'false');
-  }
+  const qs = options?.reconcile === false ? '&reconcile=false' : '';
   const { res, data, parseError } = await safeFetchJson<WalletSummaryResponse>(
-    `/api/wallet/me?${qs.toString()}`,
-    { headers: buildHeaders(auth) }
+    `/api/wallet/me?page=${encodeURIComponent(page)}&pageSize=${encodeURIComponent(pageSize)}${qs}`,
+    { cache: 'no-store', headers: buildHeaders(auth) }
   );
   if (!res.ok || !data) {
     throw new Error(extractApiError(data, parseError, 'Failed to load wallet'));
@@ -516,6 +552,65 @@ export async function checkBakongPaymentStatus(
   );
   if (!res.ok || !data) {
     throw new Error(extractApiError(data, parseError, 'Failed to check Bakong payment status'));
+  }
+  return data;
+}
+
+export async function verifyPaymentNow(
+  auth: AuthHeadersInput,
+  tranId: string,
+  md5?: string | null
+): Promise<PaymentStatusResponse> {
+  const { res, data, parseError } = await safeFetchJson<PaymentStatusResponse>(
+    `/api/payments/${encodeURIComponent(tranId)}/verify-now`,
+    {
+      method: 'POST',
+      cache: 'no-store',
+      headers: {
+        ...buildHeaders(auth),
+        'Cache-Control': 'no-cache',
+      },
+      body: JSON.stringify(md5 ? { md5 } : {}),
+    }
+  );
+  if (!data) {
+    throw new Error(extractApiError(data, parseError, 'Failed to verify payment'));
+  }
+  if (!res.ok && !data.diagnosticCode && !data.code) {
+    throw new Error(extractApiError(data, parseError, 'Failed to verify payment'));
+  }
+  return data;
+}
+
+export async function submitManualVerification(
+  auth: AuthHeadersInput,
+  tranId: string,
+  payload: {
+    reference_code?: string;
+    referenceCode?: string;
+    receipt_url?: string;
+    receiptUrl?: string;
+    receipt_image_data?: string;
+    receiptImageData?: string;
+    receipt_file_name?: string;
+    receiptFileName?: string;
+    receipt_mime?: string;
+    receiptMimeType?: string;
+    receipt_size?: number;
+    receiptSizeBytes?: number;
+    notes?: string;
+  }
+): Promise<PaymentStatusResponse> {
+  const { res, data, parseError } = await safeFetchJson<PaymentStatusResponse>(
+    `/api/payments/${encodeURIComponent(tranId)}/manual-verify`,
+    {
+      method: 'POST',
+      headers: buildHeaders(auth),
+      body: JSON.stringify(payload),
+    }
+  );
+  if (!res.ok || !data) {
+    throw new Error(extractApiError(data, parseError, 'Failed to submit manual verification'));
   }
   return data;
 }
@@ -667,6 +762,44 @@ export async function markAdminAlertsReadApi(
   return data;
 }
 
+export async function deleteAdminPaymentsApi(
+  auth: AuthHeadersInput,
+  ids: string[]
+): Promise<{ ok: true; deletedCount: number; deletedIds: string[] }> {
+  const { res, data, parseError } = await safeFetchJson<{
+    ok: true;
+    deletedCount: number;
+    deletedIds: string[];
+  }>('/api/admin/payments/delete', {
+    method: 'POST',
+    headers: buildHeaders(auth),
+    body: JSON.stringify({ ids }),
+  });
+  if (!res.ok || !data) {
+    throw new Error(extractApiError(data, parseError, 'Failed to delete payment records'));
+  }
+  return data;
+}
+
+export async function deleteAdminPurchasesApi(
+  auth: AuthHeadersInput,
+  ids: string[]
+): Promise<{ ok: true; deletedCount: number; deletedIds: string[] }> {
+  const { res, data, parseError } = await safeFetchJson<{
+    ok: true;
+    deletedCount: number;
+    deletedIds: string[];
+  }>('/api/admin/purchases/delete', {
+    method: 'POST',
+    headers: buildHeaders(auth),
+    body: JSON.stringify({ ids }),
+  });
+  if (!res.ok || !data) {
+    throw new Error(extractApiError(data, parseError, 'Failed to delete purchase records'));
+  }
+  return data;
+}
+
 export interface BankReceivingInfo {
   bankName: string;
   accountNumber: string;
@@ -710,13 +843,14 @@ export interface AdminUserWalletItem {
   accountName: string;
   credit: number;
   balance: number;
+  creditExpiresAt?: string | null;
+  creditsExpired?: boolean;
+  totalPurchasedUsd?: number;
+  purchasesCount?: number;
   plan?: 'free' | 'pro';
   pro_expires_at?: string | null;
   pro_daily_limit?: number | null;
-  creditExpiresAt?: string | null;
   role?: 'user' | 'teacher' | 'admin';
-  totalPurchasedUsd?: number;
-  purchasesCount?: number;
   updatedAt: string;
 }
 
@@ -751,7 +885,7 @@ export interface AdminManageUserPayload {
   creditAmount?: number;
   preserveUsd?: boolean;
   creditExpiresAt?: string | null;
-  creditExpiryMode?: 'keep' | 'default' | 'custom';
+  creditExpiryMode?: 'default' | 'custom' | 'none' | 'keep';
   plan?: 'free' | 'pro';
   proDuration?: 'none' | '1m' | '1y' | 'permanent' | 'clear' | 'custom';
   proExpiresAt?: string | null;
@@ -760,26 +894,12 @@ export interface AdminManageUserPayload {
   note?: string;
 }
 
-export interface AdminAuditLogEntry {
-  id: string;
-  adminId: string | null;
-  targetUserId: string;
-  targetEmail: string;
-  plan?: 'free' | 'pro';
-  proExpiresAt?: string | null;
-  creditDelta: number;
-  preserveUsd: boolean;
-  note: string;
-  createdAt: string;
-}
-
 export interface AdminManageUserResponse {
   ok: true;
   creditPerUsd: number;
   creditDelta: number;
   user: AdminUserWalletItem;
   transaction: WalletTransaction | null;
-  auditLog?: AdminAuditLogEntry;
 }
 
 export async function adminManageUserProAndCredits(
@@ -796,28 +916,6 @@ export async function adminManageUserProAndCredits(
   );
   if (!res.ok || !data) {
     throw new Error(extractApiError(data, parseError, 'Failed to update user Pro plan & credits'));
-  }
-  return data;
-}
-
-export async function deleteAdminUserApi(
-  auth: AuthHeadersInput,
-  payload: { userId: string; email?: string | null }
-): Promise<{ ok: true; deletedUserId: string; deletedEmail?: string }> {
-  const { res, data, parseError } = await safeFetchJson<{
-    ok: true;
-    deletedUserId: string;
-    deletedEmail?: string;
-  }>('/api/admin/users/delete', {
-    method: 'POST',
-    headers: buildHeaders(auth),
-    body: JSON.stringify({
-      userId: payload.userId,
-      email: payload.email ?? undefined,
-    }),
-  });
-  if (!res.ok || !data) {
-    throw new Error(extractApiError(data, parseError, 'Failed to delete user'));
   }
   return data;
 }
@@ -855,190 +953,116 @@ export interface AdminCreditExpiryResponse {
 
 export async function updateAdminCreditExpiry(
   auth: AuthHeadersInput,
-  days: number | null
+  defaultCreditExpiryDays: number | null
 ): Promise<AdminCreditExpiryResponse> {
   const { res, data, parseError } = await safeFetchJson<AdminCreditExpiryResponse>(
     '/api/admin/wallet/expiry',
     {
       method: 'POST',
       headers: buildHeaders(auth),
-      body: JSON.stringify(days === null ? { reset: true } : { defaultCreditExpiryDays: days }),
+      body: JSON.stringify(
+        defaultCreditExpiryDays === null ? { reset: true } : { defaultCreditExpiryDays }
+      ),
     }
   );
   if (!res.ok || !data) {
-    throw new Error(extractApiError(data, parseError, 'Failed to update default credit expiry'));
+    throw new Error(extractApiError(data, parseError, 'Failed to update credit expiry policy'));
   }
   return data;
 }
 
-export interface AdminCreditGrantItem {
-  id: string;
-  userId: string;
-  email: string;
-  accountName: string;
-  type: 'topup' | 'admin_adjust';
-  description: string;
-  creditDelta: number;
-  amountUsd: number | null;
-  currentUserCredit?: number;
-  createdAt: string;
-}
-
-export async function fetchAdminCreditGrants(
+export async function markWalletInboxRead(
   auth: AuthHeadersInput,
-  limit = 120
-): Promise<{ ok: true; grants: AdminCreditGrantItem[] }> {
-  const { res, data, parseError } = await safeFetchJson<{ ok: true; grants: AdminCreditGrantItem[] }>(
-    `/api/admin/users/credit-grants?limit=${encodeURIComponent(limit)}`,
-    {
-      cache: 'no-store',
-      headers: buildHeaders(auth),
-    }
-  );
-  if (!res.ok || !data) {
-    throw new Error(extractApiError(data, parseError, 'Failed to load credit grant history'));
-  }
-  return data;
-}
-
-export async function deleteAdminCreditGrantApi(
-  auth: AuthHeadersInput,
-  payload: {
-    transactionId: string;
-    userId?: string;
-    createdAt?: string;
-    creditDelta?: number;
-  }
-): Promise<{ ok: true; reversedDelta: number; user: AdminUserWalletItem }> {
+  messageIds?: string[]
+): Promise<{ ok: true; unreadInboxCount: number }> {
   const { res, data, parseError } = await safeFetchJson<{
     ok: true;
-    reversedDelta: number;
-    user: AdminUserWalletItem;
-  }>('/api/admin/users/credit-grants/delete', {
+    unreadInboxCount: number;
+  }>('/api/wallet/inbox/read', {
+    method: 'POST',
+    headers: buildHeaders(auth),
+    body: JSON.stringify(
+      messageIds && messageIds.length > 0 ? { messageIds } : {}
+    ),
+  });
+  if (!res.ok || !data) {
+    throw new Error(extractApiError(data, parseError, 'Failed to mark inbox messages read'));
+  }
+  return data;
+}
+
+export async function notifyClientVisaPurchase(
+  auth: AuthHeadersInput,
+  payload: {
+    purchaseId: string;
+    invoiceNumber?: string | null;
+    email?: string | null;
+    amountUsd: number;
+    method?: string;
+    itemName?: string | null;
+    creditsAdded?: number;
+    expiresAt?: string | null;
+    billingCycle?: '1m' | '1y' | null;
+  }
+): Promise<{ ok: true; inboxMessage: WalletInboxMessage | null }> {
+  const { res, data, parseError } = await safeFetchJson<{
+    ok: true;
+    inboxMessage: WalletInboxMessage | null;
+  }>('/api/wallet/notify-purchase', {
     method: 'POST',
     headers: buildHeaders(auth),
     body: JSON.stringify(payload),
   });
   if (!res.ok || !data) {
-    throw new Error(extractApiError(data, parseError, 'Failed to remove credit grant'));
+    throw new Error(extractApiError(data, parseError, 'Failed to record purchase notification'));
   }
   return data;
 }
 
-export async function deleteAdminPurchasesApi(
-  auth: AuthHeadersInput,
-  ids: string[]
-): Promise<{ ok: true; deletedCount: number }> {
-  const { res, data, parseError } = await safeFetchJson<{ ok: true; deletedCount: number }>(
-    '/api/admin/purchases/delete',
-    {
-      method: 'POST',
-      headers: buildHeaders(auth),
-      body: JSON.stringify({ ids }),
-    }
-  );
-  if (!res.ok || !data) {
-    throw new Error(extractApiError(data, parseError, 'Failed to delete purchases'));
-  }
-  return data;
-}
-
-export async function deleteAdminPaymentsApi(
-  auth: AuthHeadersInput,
-  ids: string[]
-): Promise<{ ok: true; deletedCount: number }> {
-  const { res, data, parseError } = await safeFetchJson<{ ok: true; deletedCount: number }>(
-    '/api/admin/payments/delete',
-    {
-      method: 'POST',
-      headers: buildHeaders(auth),
-      body: JSON.stringify({ ids }),
-    }
-  );
-  if (!res.ok || !data) {
-    throw new Error(extractApiError(data, parseError, 'Failed to delete payments'));
-  }
-  return data;
-}
-
-export async function verifyPaymentActive(
-  auth: AuthHeadersInput,
-  tranId: string,
-  md5?: string | null
-): Promise<PaymentStatusResponse> {
-  const { res, data, parseError } = await safeFetchJson<PaymentStatusResponse>(
-    `/api/payments/${encodeURIComponent(tranId)}/verify-now`,
-    {
-      method: 'POST',
-      headers: buildHeaders(auth),
-      body: JSON.stringify({ md5: md5 ?? undefined }),
-    }
-  );
-  if (!data && !res.ok) {
-    throw new Error(extractApiError(data, parseError, 'Failed to verify payment'));
-  }
-  return (
-    data ?? {
-      ok: false,
-      code: 'ERROR',
-      paymentStatus: 'PENDING',
-    }
-  );
-}
-
-export async function submitManualVerification(
-  auth: AuthHeadersInput,
-  tranId: string,
-  payload: {
-    referenceCode?: string;
-    receiptUrl?: string;
-    receiptImageData?: string;
-    receiptFileName?: string;
-    receiptMimeType?: string;
-    receiptSizeBytes?: number;
-    notes?: string;
-  }
-): Promise<PaymentStatusResponse & { caseId?: string }> {
-  const { res, data, parseError } = await safeFetchJson<PaymentStatusResponse & { caseId?: string }>(
-    `/api/payments/${encodeURIComponent(tranId)}/manual-verify`,
-    {
-      method: 'POST',
-      headers: buildHeaders(auth),
-      body: JSON.stringify(payload),
-    }
-  );
-  if (!res.ok || !data) {
-    throw new Error(extractApiError(data, parseError, 'Failed to submit manual verification'));
-  }
-  return data;
-}
-
-export async function approveAdminManualCase(
+export async function approveAdminManualCaseApi(
   auth: AuthHeadersInput,
   caseId: string
-): Promise<{ ok: true; alreadyProcessed?: boolean; creditsAdded: number; tranId: string }> {
+): Promise<{
+  ok: true;
+  caseId: string;
+  tranId: string;
+  alreadyProcessed?: boolean;
+  creditsAdded: number;
+  balance?: number;
+  credit?: number;
+}> {
   const { res, data, parseError } = await safeFetchJson<{
     ok: true;
+    caseId: string;
+    tranId: string;
     alreadyProcessed?: boolean;
     creditsAdded: number;
-    tranId: string;
+    balance?: number;
+    credit?: number;
   }>(`/api/admin/manual-cases/${encodeURIComponent(caseId)}/approve`, {
     method: 'POST',
     headers: buildHeaders(auth),
+    body: JSON.stringify({}),
   });
   if (!res.ok || !data) {
-    throw new Error(extractApiError(data, parseError, 'Failed to approve manual case'));
+    throw new Error(extractApiError(data, parseError, 'Failed to approve manual verification case'));
   }
   return data;
 }
 
-export async function rejectAdminManualCase(
+export async function rejectAdminManualCaseApi(
   auth: AuthHeadersInput,
   caseId: string,
-  reason?: string
-): Promise<{ ok: true; tranId: string; reason: string }> {
+  reason: string
+): Promise<{
+  ok: true;
+  caseId: string;
+  tranId: string;
+  reason: string;
+}> {
   const { res, data, parseError } = await safeFetchJson<{
     ok: true;
+    caseId: string;
     tranId: string;
     reason: string;
   }>(`/api/admin/manual-cases/${encodeURIComponent(caseId)}/reject`, {
@@ -1047,38 +1071,36 @@ export async function rejectAdminManualCase(
     body: JSON.stringify({ reason }),
   });
   if (!res.ok || !data) {
-    throw new Error(extractApiError(data, parseError, 'Failed to reject manual case'));
+    throw new Error(extractApiError(data, parseError, 'Failed to reject manual verification case'));
   }
   return data;
 }
 
-export const approveAdminManualCaseApi = approveAdminManualCase;
-export const rejectAdminManualCaseApi = rejectAdminManualCase;
-
 export async function confirmAdminPaymentApi(
   auth: AuthHeadersInput,
-  payload: { tranId: string; expectedAmountUsd?: number; sendMessageToUser?: boolean }
+  payload: {
+    tranId: string;
+    expectedAmountUsd?: number;
+    adminMessage?: string;
+    sendMessageToUser?: boolean;
+  }
 ): Promise<{
   ok: true;
-  alreadyProcessed?: boolean;
-  creditsAdded: number;
   tranId: string;
-  caseId?: string | null;
-  newBalance?: number;
-  newCredit?: number;
-  plan?: 'free' | 'pro';
-  proExpiresAt?: string | null;
+  paymentStatus: string;
+  creditsAdded: number;
+  balance?: number;
+  credit?: number;
+  alreadyProcessed?: boolean;
 }> {
   const { res, data, parseError } = await safeFetchJson<{
     ok: true;
-    alreadyProcessed?: boolean;
-    creditsAdded: number;
     tranId: string;
-    caseId?: string | null;
-    newBalance?: number;
-    newCredit?: number;
-    plan?: 'free' | 'pro';
-    proExpiresAt?: string | null;
+    paymentStatus: string;
+    creditsAdded: number;
+    balance?: number;
+    credit?: number;
+    alreadyProcessed?: boolean;
   }>('/api/admin/payments/confirm', {
     method: 'POST',
     headers: buildHeaders(auth),
@@ -1092,19 +1114,22 @@ export async function confirmAdminPaymentApi(
 
 export async function rejectAdminPaymentApi(
   auth: AuthHeadersInput,
-  payload: { tranId: string; reason: string; sendMessageToUser?: boolean }
+  payload: {
+    tranId: string;
+    reason: string;
+    adminMessage?: string;
+    sendMessageToUser?: boolean;
+  }
 ): Promise<{
   ok: true;
-  alreadyProcessed?: boolean;
   tranId: string;
-  caseId?: string | null;
+  paymentStatus: string;
   reason: string;
 }> {
   const { res, data, parseError } = await safeFetchJson<{
     ok: true;
-    alreadyProcessed?: boolean;
     tranId: string;
-    caseId?: string | null;
+    paymentStatus: string;
     reason: string;
   }>('/api/admin/payments/reject', {
     method: 'POST',
@@ -1113,33 +1138,6 @@ export async function rejectAdminPaymentApi(
   });
   if (!res.ok || !data) {
     throw new Error(extractApiError(data, parseError, 'Failed to reject payment'));
-  }
-  return data;
-}
-
-export async function saveAdminPaymentOverrideApi(
-  auth: AuthHeadersInput,
-  payload: {
-    id: string;
-    amount?: number;
-    status?: 'pending' | 'completed' | 'failed';
-    payment_method?: string;
-    created_at?: string;
-    expires_at?: string | null;
-    note?: string | null;
-    invoice_number?: string | null;
-  }
-): Promise<{ ok: true; updatedLocal: boolean }> {
-  const { res, data, parseError } = await safeFetchJson<{ ok: true; updatedLocal: boolean }>(
-    '/api/admin/purchases/override',
-    {
-      method: 'POST',
-      headers: buildHeaders(auth),
-      body: JSON.stringify(payload),
-    }
-  );
-  if (!res.ok || !data) {
-    throw new Error(extractApiError(data, parseError, 'Failed to save purchase invoice override'));
   }
   return data;
 }
@@ -1157,7 +1155,10 @@ export async function notifyAdminPaymentUserApi(
     title?: string;
     message: string;
   }
-): Promise<{ ok: true; notification: UserNotificationItem }> {
+): Promise<{
+  ok: true;
+  notification: UserNotificationItem;
+}> {
   const { res, data, parseError } = await safeFetchJson<{
     ok: true;
     notification: UserNotificationItem;
@@ -1172,33 +1173,19 @@ export async function notifyAdminPaymentUserApi(
   return data;
 }
 
-export interface UserNotificationItem {
-  id: string;
-  userId: string;
-  userEmail: string;
-  userName?: string | null;
-  tranId: string | null;
-  status: 'success' | 'failed' | 'info';
-  amountUsd: number | null;
-  currency: 'USD' | 'KHR';
-  credits: number;
-  title: string;
-  message: string;
-  senderEmail: string | null;
-  verifiedBy?: string | null;
-  isRead: boolean;
-  createdAt: string;
-}
-
 export async function fetchUserTelegramNotifications(
   auth: AuthHeadersInput
-): Promise<{ ok: true; notifications: UserNotificationItem[]; unreadCount: number }> {
+): Promise<{
+  ok: true;
+  notifications: UserNotificationItem[];
+  unreadCount: number;
+}> {
   const { res, data, parseError } = await safeFetchJson<{
     ok: true;
     notifications: UserNotificationItem[];
     unreadCount: number;
   }>('/api/telegram/notifications', {
-    method: 'GET',
+    cache: 'no-store',
     headers: buildHeaders(auth),
   });
   if (!res.ok || !data) {
@@ -1210,23 +1197,55 @@ export async function fetchUserTelegramNotifications(
 export async function markUserTelegramNotificationsRead(
   auth: AuthHeadersInput,
   notificationIds?: string[]
-): Promise<{ ok: true; unreadCount: number }> {
-  const { res, data, parseError } = await safeFetchJson<{ ok: true; unreadCount: number }>(
-    '/api/telegram/notifications/read',
-    {
-      method: 'POST',
-      headers: buildHeaders(auth),
-      body: JSON.stringify({ notificationIds }),
-    }
-  );
+): Promise<{
+  ok: true;
+  unreadCount: number;
+}> {
+  const { res, data, parseError } = await safeFetchJson<{
+    ok: true;
+    unreadCount: number;
+  }>('/api/telegram/notifications/read', {
+    method: 'POST',
+    headers: buildHeaders(auth),
+    body: JSON.stringify(
+      notificationIds && notificationIds.length > 0 ? { notificationIds } : {}
+    ),
+  });
   if (!res.ok || !data) {
     throw new Error(extractApiError(data, parseError, 'Failed to mark notifications read'));
   }
   return data;
 }
 
+export async function saveAdminPaymentOverrideApi(
+  auth: AuthHeadersInput,
+  payload: {
+    id: string;
+    amount?: number;
+    status?: string;
+    payment_method?: string;
+    created_at?: string;
+    expires_at?: string | null;
+    note?: string | null;
+    invoice_number?: string | null;
+  }
+): Promise<{ ok: true; updatedLocal: boolean }> {
+  const { res, data, parseError } = await safeFetchJson<{ ok: true; updatedLocal: boolean }>(
+    '/api/admin/payments/override',
+    {
+      method: 'POST',
+      headers: buildHeaders(auth),
+      body: JSON.stringify(payload),
+    }
+  );
+  if (!res.ok || !data) {
+    throw new Error(extractApiError(data, parseError, 'Failed to save invoice override'));
+  }
+  return data;
+}
+
 export interface UserTelegramLinkStatus {
-  ok: boolean;
+  ok: true;
   linked: boolean;
   chatIdMask: string | null;
   botUsername: string;
@@ -1237,14 +1256,14 @@ export async function fetchUserTelegramLinkStatus(
   auth: AuthHeadersInput
 ): Promise<UserTelegramLinkStatus> {
   const { res, data, parseError } = await safeFetchJson<UserTelegramLinkStatus>(
-    '/api/telegram/user-link',
+    '/api/telegram/link',
     {
-      method: 'GET',
+      cache: 'no-store',
       headers: buildHeaders(auth),
     }
   );
   if (!res.ok || !data) {
-    throw new Error(extractApiError(data, parseError, 'Failed to check Telegram link status'));
+    throw new Error(extractApiError(data, parseError, 'Failed to load Telegram link status'));
   }
   return data;
 }
@@ -1252,12 +1271,20 @@ export async function fetchUserTelegramLinkStatus(
 export async function saveUserTelegramLink(
   auth: AuthHeadersInput,
   chatId: string
-): Promise<{ ok: boolean; linked: boolean; chatIdMask: string | null }> {
+): Promise<{
+  ok: true;
+  linked: boolean;
+  chatIdMask: string | null;
+  botUsername: string;
+  deepLink: string;
+}> {
   const { res, data, parseError } = await safeFetchJson<{
-    ok: boolean;
+    ok: true;
     linked: boolean;
     chatIdMask: string | null;
-  }>('/api/telegram/user-link', {
+    botUsername: string;
+    deepLink: string;
+  }>('/api/telegram/link', {
     method: 'POST',
     headers: buildHeaders(auth),
     body: JSON.stringify({ chatId }),

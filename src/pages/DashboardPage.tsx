@@ -4,6 +4,8 @@ import {
   AlertCircle,
   ArrowRight,
   BarChart3,
+  Bot,
+  CheckCheck,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -48,10 +50,6 @@ import { useToolPermissions } from '@/lib/useToolPermissions';
 import { parseTopUpCheckoutParams } from '@/lib/pricingConfig';
 import { getEmailDisplayName } from '@/lib/userAvatar';
 import { formatTemplate, getDashboardDict } from '@/lib/dashboardI18n';
-import {
-  dispatchUserPaymentSubmitted,
-  forceUnlockPaymentAlertAudio,
-} from '@/lib/paymentSoundAlerts';
 import { computeWalletAnalytics } from '@/lib/walletAnalytics';
 import {
   computeInteractiveChartLayout,
@@ -60,14 +58,15 @@ import {
 import {
   changeWalletPassword,
   createTopUpPayment,
-  fetchPaymentStatus,
   fetchWalletMe,
   fetchWalletTools,
+  markWalletInboxRead,
   updateWalletSettings,
   verifySandboxPayment,
   type PaymentMethod,
   type PendingPayment,
   type ServerToolItem,
+  type WalletInboxMessage,
   type WalletTransaction,
 } from '@/lib/walletApi';
 import EverydayToolDialog, {
@@ -431,6 +430,9 @@ export default function DashboardPage() {
   const [txPage, setTxPage] = useState(1);
   const [txTotalPages, setTxTotalPages] = useState(1);
   const [pendingPayments, setPendingPayments] = useState<PendingPayment[]>([]);
+  const [inboxMessages, setInboxMessages] = useState<WalletInboxMessage[]>([]);
+  const [unreadInboxCount, setUnreadInboxCount] = useState(0);
+  const [markingInboxRead, setMarkingInboxRead] = useState(false);
 
   // Tool catalogs (server authoritative costs + Supabase metadata for icons/routes)
   const [serverTools, setServerTools] = useState<ServerToolItem[]>([]);
@@ -500,6 +502,8 @@ export default function DashboardPage() {
         setTxPage(Number(data.pagination?.page ?? 1) || 1);
         setTxTotalPages(Number(data.pagination?.totalPages ?? 1) || 1);
         setPendingPayments(Array.isArray(data.pendingPayments) ? data.pendingPayments : []);
+        setInboxMessages(Array.isArray(data.inboxMessages) ? data.inboxMessages : []);
+        setUnreadInboxCount(Number(data.unreadInboxCount ?? 0) || 0);
         setAccountName(data.user?.accountName || derivedAccountName);
         setNameInput(data.user?.accountName || derivedAccountName);
         setNotificationsEnabled(Boolean(data.user?.notificationsEnabled ?? true));
@@ -522,69 +526,40 @@ export default function DashboardPage() {
     [session?.access_token, authHeaders, txPage, derivedAccountName, setLang, setTheme]
   );
 
+  const handleMarkInboxRead = useCallback(
+    async (messageIds?: string[]) => {
+      if (!session?.access_token) return;
+      setMarkingInboxRead(true);
+      try {
+        const res = await markWalletInboxRead(authHeaders, messageIds);
+        const idSet = messageIds && messageIds.length > 0 ? new Set(messageIds) : null;
+        setInboxMessages((prev) =>
+          prev.map((m) => (!idSet || idSet.has(m.id) ? { ...m, isRead: true } : m))
+        );
+        setUnreadInboxCount(res.unreadInboxCount);
+      } catch {
+        // Keep current state cleanly
+      } finally {
+        setMarkingInboxRead(false);
+      }
+    },
+    [session?.access_token, authHeaders]
+  );
+
   useEffect(() => {
     if (!session?.access_token) return;
     loadWallet(txPage);
   }, [session?.access_token, txPage, loadWallet]);
 
-  const checkedReturnTranIdRef = useRef<string | null>(null);
-  useEffect(() => {
-    const returnTranId = (searchParams.get('tran_id') || searchParams.get('tranId') || '').trim();
-    if (!returnTranId || !session?.access_token) return;
-    if (checkedReturnTranIdRef.current === returnTranId) return;
-    checkedReturnTranIdRef.current = returnTranId;
-
-    let cancelled = false;
-    fetchPaymentStatus(authHeaders, returnTranId)
-      .then((res) => {
-        if (cancelled) return;
-        const resolvedStatus = typeof res.status === 'string' ? res.status : res.paymentStatus;
-        if (resolvedStatus === 'PAID') {
-          if (typeof res.balanceUsd === 'number') setBalanceUsd(res.balanceUsd);
-          if (typeof res.credits === 'number') setCredit(res.credits);
-          if (res.plan === 'pro' || res.plan === 'free') setWalletPlan(res.plan);
-          if (res.proExpiresAt !== undefined) setWalletProExpiresAt(res.proExpiresAt);
-          showToast({
-            title: formatTemplate(dict.topup.verifiedSuccess, {
-              credits: (res.creditsAdded ?? 0).toLocaleString(),
-            }),
-            variant: 'success',
-          });
-          window.dispatchEvent(new Event('edu-wallet-updated'));
-          void refreshProfile();
-          void loadWallet(1);
-        } else if (res.payment && resolvedStatus === 'PENDING') {
-          setActiveKhqrPayment(res.payment);
-        }
-      })
-      .catch(() => {
-        // Silent; user can still click Refresh Status in pending list
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [searchParams, session?.access_token, authHeaders, dict.topup.verifiedSuccess, showToast, refreshProfile, loadWallet]);
-
   useEffect(() => {
     if (!session?.access_token) return;
     const handleWalletUpdated = (evt: Event) => {
-      const detail = (
-        evt as CustomEvent<
-          | { credit?: number; balance?: number; plan?: 'free' | 'pro'; proExpiresAt?: string | null }
-          | undefined
-        >
-      ).detail;
+      const detail = (evt as CustomEvent<{ credit?: number; balance?: number } | undefined>).detail;
       if (detail && typeof detail.credit === 'number') {
         setCredit(detail.credit);
       }
       if (detail && typeof detail.balance === 'number') {
         setBalanceUsd(detail.balance);
-      }
-      if (detail && (detail.plan === 'pro' || detail.plan === 'free')) {
-        setWalletPlan(detail.plan);
-      }
-      if (detail && detail.proExpiresAt !== undefined) {
-        setWalletProExpiresAt(detail.proExpiresAt);
       }
       void loadWallet(1);
     };
@@ -714,21 +689,11 @@ export default function DashboardPage() {
   );
 
   const handleKhqrPaid = useCallback(
-    (result: {
-      balance?: number;
-      balanceUsd?: number;
-      credit?: number;
-      credits?: number;
-      creditsAdded?: number;
-      plan?: 'free' | 'pro';
-      proExpiresAt?: string | null;
-    }) => {
+    (result: { balance?: number; balanceUsd?: number; credit?: number; credits?: number; creditsAdded?: number }) => {
       const nextBalance = typeof result.balanceUsd === 'number' ? result.balanceUsd : result.balance;
       const nextCredit = typeof result.credits === 'number' ? result.credits : result.credit;
       if (typeof nextBalance === 'number') setBalanceUsd(nextBalance);
       if (typeof nextCredit === 'number') setCredit(nextCredit);
-      if (result.plan === 'pro' || result.plan === 'free') setWalletPlan(result.plan);
-      if (result.proExpiresAt !== undefined) setWalletProExpiresAt(result.proExpiresAt);
       setLatestPendingPayment(null);
       setPendingPayments((prev) =>
         activeKhqrPayment
@@ -754,7 +719,7 @@ export default function DashboardPage() {
 
   if (loading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-transparent">
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 dark:bg-slate-950">
         <Loader2 className="h-8 w-8 animate-spin text-brand-600" />
       </div>
     );
@@ -878,7 +843,6 @@ export default function DashboardPage() {
 
   async function handleCreatePayment(e: React.FormEvent) {
     e.preventDefault();
-    void forceUnlockPaymentAlertAudio();
     if (!Number.isFinite(effectiveTopUpAmount) || effectiveTopUpAmount < 0.01 || effectiveTopUpAmount > 10_000) {
       showToast({ title: dict.topup.invalidAmount, variant: 'error' });
       return;
@@ -902,7 +866,6 @@ export default function DashboardPage() {
       setBalanceUsd(res.balance);
       setCredit(res.credit);
       setPendingPayments((prev) => [res.payment, ...prev].slice(0, 5));
-      dispatchUserPaymentSubmitted(res.payment.tran_id || res.payment.uniquePaymentId);
       showToast({
         title: dict.topup.pendingTitle,
         description: formatTemplate(dict.topup.pendingDesc, {
@@ -1200,11 +1163,11 @@ export default function DashboardPage() {
   };
 
   return (
-    <div className="min-h-screen bg-transparent font-sans text-slate-900 dark:text-zinc-100">
+    <div className="min-h-screen bg-[#F8FAFC] font-sans text-slate-900 dark:bg-[#171717] dark:text-zinc-100">
       {/* Minimal Clean Top Header: Logo + Brand, Plain Flag Toggle, Own Account */}
       <header
         data-testid="dashboard-top-header"
-        className="sticky top-0 z-40 pwa-safe-top border-b border-slate-200/80 bg-white/80 backdrop-blur-xl dark:border-white/[0.08] dark:bg-[#040711]/75"
+        className="sticky top-0 z-40 pwa-safe-top border-b border-slate-200/80 bg-white/95 backdrop-blur-md dark:border-white/[0.08] dark:bg-[#171717]/95"
       >
         <div className="flex h-14 w-full items-center justify-between gap-3 px-4 sm:px-6">
           <div className="flex min-w-0 shrink-0 items-center gap-2.5">
@@ -1925,6 +1888,118 @@ export default function DashboardPage() {
                     </button>
                   </div>
                 </div>
+              </div>
+
+              {/* Automatic Bot User Inbox Notifications (ប្រអប់សារ Bot) */}
+              <div
+                data-testid="user-bot-inbox-card"
+                className="overflow-hidden rounded-xl border border-slate-200/80 bg-white dark:border-white/[0.08] dark:bg-[#1E1E1E]"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 px-5 py-3.5 dark:border-white/[0.08]">
+                  <div className="flex items-center gap-2.5">
+                    <span className="grid h-8 w-8 place-items-center rounded-lg bg-[#0088FF]/10 text-[#0088FF]">
+                      <Bot className="h-4 w-4" />
+                    </span>
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <h2 className="text-sm sm:text-base font-semibold text-slate-900 dark:text-white">
+                          {isKm ? 'ប្រអប់សារ Bot ស្វ័យប្រវត្តិ' : 'Bot Inbox Notifications'}
+                        </h2>
+                        {unreadInboxCount > 0 && (
+                          <span
+                            data-testid="user-inbox-unread-badge"
+                            className="inline-flex items-center rounded-full bg-[#0088FF] px-2 py-0.5 text-[11px] font-bold text-white tabular-nums"
+                          >
+                            {unreadInboxCount} {isKm ? 'ថ្មី' : 'new'}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                        {isKm
+                          ? 'Bot ផ្ញើសារជូនដំណឹងដោយស្វ័យប្រវត្តិ (Email · ចំនួនប្រាក់ · Credit · ថ្ងៃផុតកំណត់)'
+                          : 'Automated Bot notices directly in your inbox (Email · Amount · Credits · Validity)'}
+                      </p>
+                    </div>
+                  </div>
+
+                  {unreadInboxCount > 0 && (
+                    <button
+                      type="button"
+                      disabled={markingInboxRead}
+                      data-testid="user-inbox-mark-all-read-btn"
+                      onClick={() => void handleMarkInboxRead()}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 disabled:opacity-50 dark:border-white/[0.12] dark:bg-[#262626] dark:text-zinc-200 dark:hover:bg-[#303030]"
+                    >
+                      <CheckCheck className="h-3.5 w-3.5 text-emerald-500" />
+                      <span>{isKm ? 'សម្គាល់ថាបានអានទាំងអស់' : 'Mark all read'}</span>
+                    </button>
+                  )}
+                </div>
+
+                {inboxMessages.length === 0 ? (
+                  <div className="px-5 py-6 text-center text-xs text-slate-500 dark:text-zinc-400">
+                    {isKm
+                      ? 'មិនទាន់មានសារជូនដំណឹងពី Bot នៅឡើយទេ។ រាល់ការទូទាត់ ការកែប្រែ Credit ឬការដាស់តឿននឹងបង្ហាញនៅទីនេះ។'
+                      : 'No Bot messages yet. Payment confirmations, Admin Credit grants, low-credit and expiry notices appear here automatically.'}
+                  </div>
+                ) : (
+                  <div
+                    data-testid="user-bot-inbox-list"
+                    className="max-h-[280px] divide-y divide-slate-100 overflow-y-auto dark:divide-white/[0.06]"
+                  >
+                    {inboxMessages.map((msg) => {
+                      const toneColor =
+                        msg.category === 'low_credit' || msg.category === 'expiry_warning'
+                          ? 'bg-amber-500/10 text-amber-600 dark:text-amber-300'
+                          : msg.category === 'admin_credit'
+                            ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-300'
+                            : 'bg-[#0088FF]/10 text-[#0088FF]';
+                      return (
+                        <div
+                          key={msg.id}
+                          className={`px-5 py-3.5 flex flex-col sm:flex-row sm:items-start justify-between gap-2.5 transition ${
+                            msg.isRead
+                              ? 'bg-white dark:bg-[#1E1E1E]'
+                              : 'bg-sky-50/60 dark:bg-[#0088FF]/[0.06]'
+                          }`}
+                        >
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-bold ${toneColor}`}>
+                                <Bot className="h-3 w-3" />
+                                EDU Bot
+                              </span>
+                              <span className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-white">
+                                {isKm ? msg.titleKm : msg.titleEn}
+                              </span>
+                              {!msg.isRead && (
+                                <span className="inline-block h-2 w-2 rounded-full bg-[#0088FF]" />
+                              )}
+                            </div>
+                            <p className="text-xs leading-relaxed text-slate-600 dark:text-zinc-300">
+                              {isKm ? msg.messageKm : msg.messageEn}
+                            </p>
+                          </div>
+                          <div className="flex sm:flex-col items-center sm:items-end justify-between gap-2 shrink-0">
+                            <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                              {msg.createdAt.slice(0, 16).replace('T', ' ')}
+                            </span>
+                            {!msg.isRead && (
+                              <button
+                                type="button"
+                                disabled={markingInboxRead}
+                                onClick={() => void handleMarkInboxRead([msg.id])}
+                                className="rounded-md border border-slate-200 px-2 py-0.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 dark:border-white/[0.12] dark:text-zinc-300 dark:hover:bg-white/[0.06]"
+                              >
+                                {isKm ? 'បានអាន' : 'Mark read'}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               {/* Paginated Transactions Table */}

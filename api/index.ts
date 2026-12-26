@@ -13,20 +13,13 @@ import {
   getGatewayReadiness,
 } from './_lib/paymentGateway';
 import { createRateLimiter, extractClientIp } from './_lib/rateLimit';
-import {
-  applyCorsHeaders,
-  applySecurityHeaders,
-  isWebhookBypassPath,
-  sanitizeClientError,
-} from './_lib/security';
 import { normalizeAdminToolSettings } from './_lib/toolPermissions';
 import {
   adminManageUserProAndCredits,
   approveManualVerificationCase,
-  attachTelegramMessageMetaToCase,
   changeUserPasswordInStore,
   checkBakongStatusForOwner,
-  confirmAdminPaymentByTranId,
+  confirmPendingPaymentByAdmin,
   consumeProToolAtomically,
   createPendingPayment,
   getAdminPaymentsAndAlertsAsync,
@@ -40,31 +33,38 @@ import {
   getManualCaseReceiptImage,
   getPaymentStatusForOwner,
   getPublicToolCatalog,
+  getUserNotificationsForCaller,
   getWalletSummaryAsync,
   hydrateCreditRateFromSupabase,
-  listAdminCreditGrants,
-  deleteAdminCreditTransaction,
   listAdminUserWallets,
-  listManualVerificationCases,
-  listUserNotificationsForOwner,
   markAdminAlertsRead,
-  markUserNotificationsReadForOwner,
+  markUserInboxRead,
+  markUserNotificationsRead,
   deleteAdminPaymentsByIds,
   deleteAdminPurchasesByIds,
-  deleteAdminUser,
   recheckPaymentByAdmin,
-  rejectAdminPaymentByTranId,
+  recordClientVisaPurchaseNotification,
   rejectManualVerificationCase,
-  sendAdminUserPaymentNotification,
+  rejectPendingPaymentByAdmin,
+  sendAdminUserNotification,
   setAdminCreditPerUsd,
   submitManualVerificationForOwner,
   updateAdminPaymentOverride,
   updateBankReceivingInfo,
+  updateManualCaseTelegramMetadata,
   updateUserPreferences,
   verifyAndSettlePayment,
   verifyPaymentActiveForOwner,
   verifySandboxPaymentForOwner,
 } from './_lib/walletStore';
+import {
+  handleStatelessBakongWebhook,
+  handleStatelessPaymentWebhook,
+  handleStatelessPayWayWebhook,
+  logWebhookEvent,
+  setNoCacheHeaders,
+} from './_lib/webhookService';
+import { subscribePaymentEvents } from './_lib/paymentEvents';
 import {
   loadHeroSlidesOnServer,
   resolveSafeHeroMediaFilePath,
@@ -77,14 +77,10 @@ import {
   streamMediaDownload,
 } from './_lib/mediaDownloaderService';
 import { parseHeroSlidesJson } from './_lib/heroSlidesServer';
-import { subscribePaymentEvents } from './_lib/paymentEvents';
-import {
-  handleStatelessBakongWebhook,
-  handleStatelessPaymentWebhook,
-  handleStatelessPayWayWebhook,
-  logWebhookEvent,
-  setNoCacheHeaders,
-} from './_lib/webhookService';
+import { isAnthropicConfigured, runAnthropicPrompt } from './_lib/anthropic';
+import { isGeminiConfigured, runToolPrompt } from './_lib/gemini';
+import { runResilientTextEngines, type CollabEngine } from './_lib/multiAiCollab';
+import { isOpenAiConfigured, runOpenAiPrompt } from './_lib/openai';
 import {
   buildTelegramReplyPayload,
   normalizeTelegramAdminChatId,
@@ -126,62 +122,6 @@ import {
 
 const app = express();
 
-async function notifyUserPaymentTelegram(params: {
-  userId?: string | null;
-  userEmail?: string | null;
-  tranId?: string | null;
-  caseId?: string | null;
-  status: 'approved' | 'rejected' | 'info';
-  amountUsd?: number | null;
-  currency?: 'USD' | 'KHR';
-  credits?: number;
-  newCredit?: number | null;
-  reason?: string | null;
-  title?: string | null;
-  customText?: string | null;
-}): Promise<void> {
-  try {
-    const amountLabel =
-      typeof params.amountUsd === 'number' && Number.isFinite(params.amountUsd)
-        ? params.currency === 'KHR'
-          ? `${params.amountUsd.toLocaleString()} KHR`
-          : `$${params.amountUsd.toFixed(2)}`
-        : null;
-    const lines: string[] = [];
-    if (params.status === 'approved') {
-      lines.push('✅ ការទូទាត់ត្រូវបានអនុម័ត · Payment Approved');
-      if (params.tranId) lines.push(`Order: ${params.tranId}`);
-      if (params.caseId) lines.push(`Case: ${params.caseId}`);
-      if (amountLabel) lines.push(`Amount: ${amountLabel}`);
-      if (typeof params.credits === 'number' && params.credits > 0) {
-        lines.push(`Credits Added: +${params.credits.toLocaleString()} Credit`);
-      }
-      if (typeof params.newCredit === 'number' && Number.isFinite(params.newCredit)) {
-        lines.push(`New Balance: ${params.newCredit.toLocaleString()} Credit`);
-      }
-      lines.push('សូមអរគុណ! Credit ត្រូវបានបញ្ចូលក្នុងគណនីរបស់អ្នករួចរាល់។');
-    } else if (params.status === 'rejected') {
-      lines.push('❌ ការទូទាត់មិនត្រូវបានអនុម័ត · Payment Not Approved');
-      if (params.tranId) lines.push(`Order: ${params.tranId}`);
-      if (params.caseId) lines.push(`Case: ${params.caseId}`);
-      if (amountLabel) lines.push(`Amount: ${amountLabel}`);
-      if (params.reason) lines.push(`មូលហេតុ / Reason: ${params.reason}`);
-      lines.push('សូមពិនិត្យវិក្កយបត្ររបស់អ្នក ឬទាក់ទងមក Admin។');
-    } else {
-      lines.push(params.title || '🔔 សារពី Admin · EDU Payment Update');
-      if (params.tranId) lines.push(`Order: ${params.tranId}`);
-      if (params.customText) lines.push(params.customText);
-    }
-    await sendUserTelegramNotification({
-      userId: params.userId,
-      email: params.userEmail,
-      text: lines.join('\n'),
-    });
-  } catch {
-    // Non-blocking user Telegram DM
-  }
-}
-
 // Normalize Vercel rewrite path (/api/index.ts?__vercel_path=payments/initiate -> /api/payments/initiate)
 app.use((req, _res, next) => {
   try {
@@ -196,20 +136,6 @@ app.use((req, _res, next) => {
     }
   } catch {
     // Keep original req.url if URL parsing fails
-  }
-  next();
-});
-
-app.use((req, res, next) => {
-  const reqPath = req.path || '';
-  applySecurityHeaders(res, {
-    isApiRoute: true,
-    noStore: reqPath.startsWith('/api/payments') || reqPath.startsWith('/api/webhooks'),
-  });
-  applyCorsHeaders(req, res);
-  if (req.method === 'OPTIONS') {
-    res.status(204).end();
-    return;
   }
   next();
 });
@@ -293,10 +219,6 @@ app.use((req, res, next) => {
 
 const walletRateLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 60 });
 app.use(['/api/payments', '/api/bakong', '/api/wallet', '/api/tools/use'], (req, res, next) => {
-  if (isWebhookBypassPath(req.originalUrl || req.url || '')) {
-    next();
-    return;
-  }
   const ip = extractClientIp(req.headers, req.socket.remoteAddress);
   const verdict = walletRateLimiter.check(ip);
   res.setHeader('X-RateLimit-Remaining', String(verdict.remaining));
@@ -434,6 +356,55 @@ app.get('/api/wallet/me', async (req, res) => {
   res.json(summary);
 });
 
+app.post('/api/wallet/inbox/read', async (req, res) => {
+  const caller = await verifyCallerIdentity(req.headers);
+  if (!caller.authenticated || !caller.userId) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const emailHeader = req.headers['x-user-email'];
+  const result = await markUserInboxRead({
+    userId: caller.userId,
+    email: Array.isArray(emailHeader) ? emailHeader[0] : emailHeader,
+    messageIds: Array.isArray(body.messageIds)
+      ? body.messageIds.filter((id): id is string => typeof id === 'string')
+      : undefined,
+  });
+  res.json(result);
+});
+
+app.post('/api/wallet/notify-purchase', async (req, res) => {
+  const caller = await verifyCallerIdentity(req.headers);
+  if (!caller.authenticated || !caller.userId) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const accountNameHeader = req.headers['x-user-name'];
+  const emailHeader = req.headers['x-user-email'];
+  const result = await recordClientVisaPurchaseNotification({
+    userId: caller.userId,
+    accountName: Array.isArray(accountNameHeader) ? accountNameHeader[0] : accountNameHeader,
+    email:
+      typeof body.email === 'string' && body.email.trim()
+        ? body.email.trim()
+        : Array.isArray(emailHeader)
+          ? emailHeader[0]
+          : emailHeader,
+    purchaseId: typeof body.purchaseId === 'string' ? body.purchaseId : '',
+    invoiceNumber: typeof body.invoiceNumber === 'string' ? body.invoiceNumber : null,
+    amountUsd: Number(body.amountUsd) || 0,
+    method: typeof body.method === 'string' ? body.method : 'Visa',
+    itemName: typeof body.itemName === 'string' ? body.itemName : null,
+    creditsAdded: typeof body.creditsAdded === 'number' ? body.creditsAdded : undefined,
+    expiresAt: typeof body.expiresAt === 'string' ? body.expiresAt : null,
+    billingCycle:
+      body.billingCycle === '1m' || body.billingCycle === '1y' ? body.billingCycle : null,
+  });
+  res.json(result);
+});
+
 app.patch('/api/wallet/settings', async (req, res) => {
   const caller = await verifyCallerIdentity(req.headers);
   if (!caller.authenticated || !caller.userId) {
@@ -501,6 +472,8 @@ async function handleInitiatePayment(req: express.Request, res: express.Response
       currency: body.currency ?? 'USD',
       method: body.method ?? 'KHQR',
       billingCycle: body.billingCycle ?? body.billing_cycle,
+      planId: body.planId ?? body.plan_id,
+      toolSlug: body.toolSlug ?? body.tool_slug,
       accountName: Array.isArray(accountNameHeader) ? accountNameHeader[0] : accountNameHeader,
       email: Array.isArray(emailHeader) ? emailHeader[0] : emailHeader,
     });
@@ -517,13 +490,55 @@ async function handleInitiatePayment(req: express.Request, res: express.Response
     res.status(500).json({
       ok: false,
       code: 'PAYMENT_INITIATE_FAILED',
-      error: sanitizeClientError(err, 'Unable to initiate payment.'),
+      error: err instanceof Error ? err.message : 'Unable to initiate payment.',
     });
   }
 }
 
 app.post('/api/payments/initiate', handleInitiatePayment);
 app.post('/api/payments/create', handleInitiatePayment);
+
+app.get('/api/payments/events', async (req, res) => {
+  const caller = await verifyCallerIdentity(req.headers);
+  if (!caller.authenticated || !caller.userId) {
+    res.status(401).json({ ok: false, code: 'UNAUTHORIZED', error: 'Authentication required.' });
+    return;
+  }
+
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+
+  const writeEvent = (payload: unknown) => {
+    if (res.writableEnded) return;
+    res.write(`data: ${JSON.stringify(payload)}\n\n`);
+  };
+
+  writeEvent({ type: 'connected', at: new Date().toISOString() });
+
+  const unsubscribe = subscribePaymentEvents({
+    userId: caller.userId,
+    userEmail: caller.email ?? null,
+    isAdmin: caller.role === 'admin',
+    send: (evt) => writeEvent(evt),
+  });
+
+  const heartbeat = setInterval(() => {
+    if (!res.writableEnded) {
+      res.write(': ping\n\n');
+    }
+  }, 20_000);
+
+  req.on('close', () => {
+    clearInterval(heartbeat);
+    unsubscribe();
+    if (!res.writableEnded) {
+      res.end();
+    }
+  });
+});
 
 async function handleGetPaymentStatus(req: express.Request, res: express.Response) {
   setNoCacheHeaders(res);
@@ -594,7 +609,7 @@ async function handleGetPaymentStatus(req: express.Request, res: express.Respons
     res.status(500).json({
       ok: false,
       code: 'PAYMENT_STATUS_ERROR',
-      error: sanitizeClientError(err, 'Unable to check payment status.'),
+      error: err instanceof Error ? err.message : 'Unable to check payment status.',
     });
   }
 }
@@ -689,7 +704,7 @@ async function handleBakongStatusCheck(req: express.Request, res: express.Respon
     res.status(500).json({
       ok: false,
       code: 'BAKONG_STATUS_ERROR',
-      error: sanitizeClientError(err, 'Unable to verify Bakong KHQR payment.'),
+      error: err instanceof Error ? err.message : 'Unable to verify Bakong KHQR payment.',
     });
   }
 }
@@ -809,19 +824,18 @@ async function handlePayWayCallback(req: express.Request, res: express.Response)
       alreadyProcessed: Boolean(result.alreadyProcessed),
     });
   } catch (err) {
-    const safeError = sanitizeClientError(err, 'Unable to process PayWay callback.');
     await logWebhookEvent({
       provider: 'payway',
       tranId: null,
       eventType: 'payway_callback',
       outcome: 'error',
       httpStatus: 500,
-      errorMessage: err instanceof Error ? err.message : safeError,
+      errorMessage: err instanceof Error ? err.message : 'Unable to process PayWay callback.',
     });
     res.status(500).json({
       ok: false,
       code: 'PAYWAY_CALLBACK_ERROR',
-      error: safeError,
+      error: err instanceof Error ? err.message : 'Unable to process PayWay callback.',
     });
   }
 }
@@ -891,6 +905,19 @@ app.post(
   }
 );
 
+app.post('/api/payments/:uniquePaymentId/verify-sandbox', async (req, res) => {
+  const caller = await verifyCallerIdentity(req.headers);
+  if (!caller.authenticated || !caller.userId) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+  const result = await verifySandboxPaymentForOwner({
+    userId: caller.userId,
+    uniquePaymentId: String(req.params.uniquePaymentId || '').trim(),
+  });
+  res.status(result.status).json(result);
+});
+
 app.post('/api/payments/:tranId/verify-now', async (req, res) => {
   setNoCacheHeaders(res);
   try {
@@ -901,56 +928,21 @@ app.post('/api/payments/:tranId/verify-now', async (req, res) => {
     }
     const tranId = String(req.params.tranId || '').trim();
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-    const md5 =
-      typeof body.md5 === 'string'
-        ? body.md5.trim()
-        : typeof body.qr_md5 === 'string'
-          ? body.qr_md5.trim()
-          : undefined;
-    if (!tranId && !md5) {
-      res.status(400).json({ ok: false, code: 'INVALID_TRAN_ID', error: 'tranId or md5 is required.' });
-      return;
-    }
+    const md5 = typeof body.md5 === 'string' && body.md5.trim() ? body.md5.trim() : undefined;
     const result = await verifyPaymentActiveForOwner({
       userId: caller.userId,
       tranId,
       md5,
     });
-    if (result.code === 'FORBIDDEN') {
-      res.status(403).json({
-        ok: false,
-        code: 'FORBIDDEN',
-        error: result.message || 'You can only verify your own payment.',
-      });
-      return;
-    }
-    if (result.code === 'PAYMENT_NOT_FOUND') {
-      res.status(404).json({
-        ok: false,
-        code: 'PAYMENT_NOT_FOUND',
-        diagnosticCode: 'NOT_FOUND',
-        error: result.message,
-      });
-      return;
-    }
-    const normalizedPaymentStatus = result.paymentStatus ?? 'PENDING';
-    const isPaid = normalizedPaymentStatus === 'PAID';
-    const httpStatus = result.status >= 400 && result.status !== 404 ? result.status : 200;
-    res.status(httpStatus).json({
+    res.status(result.status).json({
       ...result,
-      status: normalizedPaymentStatus,
-      paymentStatus: normalizedPaymentStatus,
-      canonicalStatus: result.canonicalStatus ?? (isPaid ? 'CREDITED' : normalizedPaymentStatus),
-      diagnosticCode: result.diagnosticCode ?? normalizedPaymentStatus,
-      credited: isPaid,
-      alreadyProcessed: Boolean(result.alreadyProcessed),
-      balanceUsd: result.balanceUsd ?? result.balance,
-      credits: result.credits ?? result.credit,
+      status: result.paymentStatus ?? 'PENDING',
+      credited: result.paymentStatus === 'PAID' || result.paymentStatus === 'CREDITED',
     });
   } catch (err) {
     res.status(500).json({
       ok: false,
-      code: 'VERIFY_NOW_ERROR',
+      code: 'PAYMENT_VERIFY_ERROR',
       error: err instanceof Error ? err.message : 'Unable to verify payment.',
     });
   }
@@ -969,112 +961,65 @@ app.post('/api/payments/:tranId/manual-verify', async (req, res) => {
     const result = await submitManualVerificationForOwner({
       userId: caller.userId,
       tranId,
-      referenceCode:
-        typeof body.reference_code === 'string'
-          ? body.reference_code
-          : typeof body.referenceCode === 'string'
-            ? body.referenceCode
-            : undefined,
-      receiptUrl:
-        typeof body.receipt_url === 'string'
-          ? body.receipt_url
-          : typeof body.receiptUrl === 'string'
-            ? body.receiptUrl
-            : undefined,
-      receiptImageData:
-        typeof body.receipt_image_data === 'string'
-          ? body.receipt_image_data
-          : typeof body.receiptImageData === 'string'
-            ? body.receiptImageData
-            : undefined,
-      receiptFileName:
-        typeof body.receipt_file_name === 'string'
-          ? body.receipt_file_name
-          : typeof body.receiptFileName === 'string'
-            ? body.receiptFileName
-            : undefined,
-      receiptMimeType:
-        typeof body.receipt_mime === 'string'
-          ? body.receipt_mime
-          : typeof body.receiptMimeType === 'string'
-            ? body.receiptMimeType
-            : undefined,
-      receiptSizeBytes:
-        typeof body.receipt_size === 'number'
-          ? body.receipt_size
-          : typeof body.receiptSizeBytes === 'number'
-            ? body.receiptSizeBytes
-            : undefined,
-      notes: typeof body.notes === 'string' ? body.notes : undefined,
-      onCaseCreated: async (record, _payment, receiptImage) => {
-        const amountLabel =
-          record.currency === 'KHR'
-            ? `${record.amountUsd.toLocaleString()} KHR`
-            : `$${record.amountUsd.toFixed(2)}`;
-        const lines = [
-          `💳 ការផ្ទៀងផ្ទាត់វិក្កយបត្រថ្មី (Manual Verification)`,
-          `Case: ${record.caseId}`,
-          `Order: ${record.tranId}`,
-          `User: ${record.userName}${record.userEmail ? ` (${record.userEmail})` : ''}`,
-          `Amount: ${amountLabel} (+${record.credits.toLocaleString()} Credits)`,
-        ];
-        if (record.referenceCode) lines.push(`Ref: ${record.referenceCode}`);
-        if (record.receiptUrl) lines.push(`Link: ${record.receiptUrl}`);
-        if (record.notes) lines.push(`Note: ${record.notes}`);
-        const caption = lines.join('\n');
-        const kb = buildPaymentReviewKeyboard(record.caseId, 'km');
-        let tgRes = receiptImage?.buffer
-          ? await sendAdminTelegramPhoto({
-              buffer: receiptImage.buffer,
-              mime: receiptImage.mime,
-              fileName: receiptImage.fileName,
+      referenceCode: body.referenceCode,
+      reference_code: body.reference_code,
+      receiptUrl: body.receiptUrl,
+      receipt_url: body.receipt_url,
+      receiptImageData: body.receiptImageData,
+      receipt_image_data: body.receipt_image_data,
+      receiptFileName: body.receiptFileName,
+      receipt_file_name: body.receipt_file_name,
+      receiptMimeType: body.receiptMimeType,
+      receipt_mime: body.receipt_mime,
+      receiptSizeBytes: body.receiptSizeBytes,
+      receipt_size: body.receipt_size,
+      notes: body.notes,
+      onCaseCreated: async (caseRecord, payment, receiptImage) => {
+        try {
+          await hydrateTelegramConfigFromSupabase();
+          const amtLabel =
+            payment.currency === 'KHR'
+              ? `${payment.amountUsd.toLocaleString()} KHR`
+              : `$${payment.amountUsd.toFixed(2)}`;
+          const caption = [
+            `🧾 សំណើផ្ទៀងផ្ទាត់វិក្កយបត្រថ្មី (${caseRecord.caseId})`,
+            `👤 សមាជិក: ${caseRecord.userName || 'Member'}`,
+            caseRecord.userEmail ? `📧 Email: ${caseRecord.userEmail}` : '',
+            `💳 ទឹកប្រាក់: ${amtLabel} (+${caseRecord.credits.toLocaleString()} Credits)`,
+            `🆔 Order: ${caseRecord.tranId}`,
+            caseRecord.referenceCode ? `🔖 Ref Code: ${caseRecord.referenceCode}` : '',
+            caseRecord.notes ? `📝 Notes: ${caseRecord.notes}` : '',
+          ]
+            .filter(Boolean)
+            .join('\n');
+          const keyboard = buildPaymentReviewKeyboard(caseRecord.caseId, 'km');
+          const sent = receiptImage
+            ? await sendAdminTelegramPhoto({
+                buffer: receiptImage.buffer,
+                mime: receiptImage.mime,
+                fileName: receiptImage.fileName,
+                caption,
+                replyMarkup: keyboard,
+              })
+            : await sendAdminTelegramAlertWithMarkup({
+                text: caption,
+                replyMarkup: keyboard,
+              });
+          if (sent.ok && sent.chatId && sent.messageId) {
+            await updateManualCaseTelegramMetadata({
+              caseId: caseRecord.caseId,
+              chatId: sent.chatId,
+              messageId: sent.messageId,
+              hasPhoto: Boolean(sent.hasPhoto),
               caption,
-              replyMarkup: kb,
-            })
-          : await sendAdminTelegramAlertWithMarkup({
-              text: caption,
-              replyMarkup: kb,
             });
-        if (!tgRes.ok && receiptImage?.buffer) {
-          tgRes = await sendAdminTelegramAlertWithMarkup({
-            text: `${caption}\n(Receipt uploaded — review in Admin Dashboard)`,
-            replyMarkup: kb,
-          });
-        }
-        if (tgRes.ok && (tgRes.chatId || tgRes.messageId)) {
-          await attachTelegramMessageMetaToCase(record.caseId, {
-            chatId: tgRes.chatId ?? null,
-            messageId: tgRes.messageId ?? null,
-            hasPhoto: Boolean(tgRes.hasPhoto),
-            caption,
-          });
+          }
+        } catch {
+          // Do not fail manual verification submission if Telegram notification fails
         }
       },
     });
-
-    if (!result.ok) {
-      res.status(result.status || 400).json({
-        ok: false,
-        code: result.code,
-        error: result.message,
-        message: result.message,
-      });
-      return;
-    }
-
-    const normalizedPaymentStatus = result.paymentStatus ?? 'PENDING';
-    const isPaid = normalizedPaymentStatus === 'PAID';
-    res.status(200).json({
-      ...result,
-      status: normalizedPaymentStatus,
-      paymentStatus: normalizedPaymentStatus,
-      canonicalStatus: result.canonicalStatus ?? (isPaid ? 'CREDITED' : 'VERIFYING_MANUAL'),
-      diagnosticCode: result.diagnosticCode ?? normalizedPaymentStatus,
-      credited: isPaid,
-      alreadyProcessed: Boolean(result.alreadyProcessed),
-      balanceUsd: result.balanceUsd ?? result.balance,
-      credits: result.credits ?? result.credit,
-    });
+    res.status(result.status).json(result);
   } catch (err) {
     res.status(500).json({
       ok: false,
@@ -1082,73 +1027,6 @@ app.post('/api/payments/:tranId/manual-verify', async (req, res) => {
       error: err instanceof Error ? err.message : 'Unable to submit manual verification.',
     });
   }
-});
-
-app.get('/api/payments/events', async (req, res) => {
-  setNoCacheHeaders(res);
-  const caller = await verifyCallerIdentity(req.headers);
-  if (!caller.authenticated || !caller.userId) {
-    res.status(401).json({ ok: false, code: 'UNAUTHORIZED', error: 'Authentication required.' });
-    return;
-  }
-  const adminCheck = await isCallerAuthorizedAdmin(req.headers);
-  const isAdmin = adminCheck.ok;
-
-  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-  res.setHeader('Connection', 'keep-alive');
-  res.setHeader('X-Accel-Buffering', 'no');
-  res.flushHeaders?.();
-
-  const writeEvent = (payload: Record<string, unknown>) => {
-    try {
-      res.write(`data: ${JSON.stringify(payload)}\n\n`);
-    } catch {
-      // Ignore write failures
-    }
-  };
-
-  const headerEmailRaw = req.headers['x-user-email'];
-  const headerEmail = Array.isArray(headerEmailRaw) ? headerEmailRaw[0] : headerEmailRaw;
-  const resolvedEmail =
-    caller.email || (typeof headerEmail === 'string' && headerEmail.trim() ? headerEmail.trim() : null);
-
-  writeEvent({ type: 'connected', isAdmin, ts: Date.now() });
-
-  const unsubscribe = subscribePaymentEvents({
-    userId: caller.userId,
-    userEmail: resolvedEmail,
-    isAdmin,
-    send: (event) => {
-      writeEvent(event as unknown as Record<string, unknown>);
-    },
-  });
-
-  const keepAlive = setInterval(() => {
-    try {
-      res.write(': ping\n\n');
-    } catch {
-      clearInterval(keepAlive);
-      unsubscribe();
-    }
-  }, 20_000);
-
-  req.on('close', () => {
-    clearInterval(keepAlive);
-    unsubscribe();
-  });
-});
-
-app.post('/api/payments/:uniquePaymentId/verify-sandbox', async (req, res) => {
-  const caller = await verifyCallerIdentity(req.headers);
-  if (!caller.authenticated || !caller.userId) {
-    res.status(401).json({ error: 'Authentication required.' });
-    return;
-  }
-  const result = await verifySandboxPaymentForOwner({
-    userId: caller.userId,
-    uniquePaymentId: String(req.params.uniquePaymentId || '').trim(),
-  });
-  res.status(result.status).json(result);
 });
 
 app.post('/api/tools/use', async (req, res) => {
@@ -1204,121 +1082,6 @@ app.post('/api/admin/payments/recheck', async (req, res) => {
   res.status(result.status).json(result);
 });
 
-app.get('/api/admin/manual-cases', async (req, res) => {
-  const auth = await isCallerAuthorizedAdmin(req.headers);
-  if (!auth.ok) {
-    res.status(auth.status).json({ error: auth.error });
-    return;
-  }
-  res.json({ ok: true, cases: listManualVerificationCases() });
-});
-
-app.get('/api/admin/manual-cases/:caseId/receipt', async (req, res) => {
-  const auth = await isCallerAuthorizedAdmin(req.headers);
-  if (!auth.ok) {
-    res.status(auth.status).json({ error: auth.error });
-    return;
-  }
-  const caseId = String(req.params.caseId || '').trim();
-  const img = getManualCaseReceiptImage(caseId);
-  if (!img) {
-    res.status(404).json({ ok: false, error: 'Receipt image not found.' });
-    return;
-  }
-  res.setHeader('Content-Type', img.mime);
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Cache-Control', 'private, max-age=300');
-  res.setHeader('Content-Disposition', `inline; filename="${img.fileName}"`);
-  res.send(img.buffer);
-});
-
-app.post('/api/admin/manual-cases/:caseId/approve', async (req, res) => {
-  const auth = await isCallerAuthorizedAdmin(req.headers);
-  if (!auth.ok) {
-    res.status(auth.status).json({ error: auth.error });
-    return;
-  }
-  const caseId = String(req.params.caseId || '').trim();
-  const actor = auth.caller.email || 'admin';
-  const result = await approveManualVerificationCase({
-    caseId,
-    actor,
-    channel: 'admin_dashboard',
-  });
-  if (result.ok && result.telegramMeta?.chatId && result.telegramMeta?.messageId) {
-    void updateTelegramPaymentReviewMessage({
-      chatId: result.telegramMeta.chatId,
-      messageId: result.telegramMeta.messageId,
-      hasPhoto: result.telegramMeta.hasPhoto,
-      originalCaption: result.telegramMeta.caption,
-      status: 'approved',
-      caseId: result.caseId,
-      tranId: result.tranId,
-      actor,
-      channel: 'admin_dashboard',
-      creditsAdded: result.creditsAdded,
-    }).catch(() => undefined);
-  }
-  if (result.ok && !result.alreadyProcessed) {
-    void notifyUserPaymentTelegram({
-      userId: result.case.userId,
-      userEmail: result.case.userEmail,
-      tranId: result.tranId,
-      caseId: result.caseId,
-      status: 'approved',
-      amountUsd: result.case.amountUsd,
-      currency: result.case.currency,
-      credits: result.creditsAdded,
-    });
-  }
-  res.status(result.status).json(result);
-});
-
-app.post('/api/admin/manual-cases/:caseId/reject', async (req, res) => {
-  const auth = await isCallerAuthorizedAdmin(req.headers);
-  if (!auth.ok) {
-    res.status(auth.status).json({ error: auth.error });
-    return;
-  }
-  const caseId = String(req.params.caseId || '').trim();
-  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-  const reason = typeof body.reason === 'string' ? body.reason : '';
-  const actor = auth.caller.email || 'admin';
-  const result = await rejectManualVerificationCase({
-    caseId,
-    actor,
-    channel: 'admin_dashboard',
-    reason,
-  });
-  if (result.ok && result.telegramMeta?.chatId && result.telegramMeta?.messageId) {
-    void updateTelegramPaymentReviewMessage({
-      chatId: result.telegramMeta.chatId,
-      messageId: result.telegramMeta.messageId,
-      hasPhoto: result.telegramMeta.hasPhoto,
-      originalCaption: result.telegramMeta.caption,
-      status: 'rejected',
-      caseId: result.caseId,
-      tranId: result.tranId,
-      actor,
-      channel: 'admin_dashboard',
-      reason: result.reason,
-    }).catch(() => undefined);
-  }
-  if (result.ok && !result.alreadyProcessed) {
-    void notifyUserPaymentTelegram({
-      userId: result.case.userId,
-      userEmail: result.case.userEmail,
-      tranId: result.tranId,
-      caseId: result.caseId,
-      status: 'rejected',
-      amountUsd: result.case.amountUsd,
-      currency: result.case.currency,
-      reason: result.reason,
-    });
-  }
-  res.status(result.status).json(result);
-});
-
 app.post('/api/admin/alerts/read', async (req, res) => {
   const auth = await isCallerAuthorizedAdmin(req.headers);
   if (!auth.ok) {
@@ -1351,6 +1114,21 @@ app.post('/api/admin/payments/delete', async (req, res) => {
   res.json(result);
 });
 
+app.post('/api/admin/payments/override', async (req, res) => {
+  const auth = await isCallerAuthorizedAdmin(req.headers);
+  if (!auth.ok) {
+    res.status(auth.status).json({ error: auth.error });
+    return;
+  }
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  const result = await updateAdminPaymentOverride(body);
+  if (!result.ok) {
+    res.status(result.status).json(result);
+    return;
+  }
+  res.json(result);
+});
+
 app.post('/api/admin/purchases/delete', async (req, res) => {
   const auth = await isCallerAuthorizedAdmin(req.headers);
   if (!auth.ok) {
@@ -1375,6 +1153,121 @@ app.post('/api/admin/purchases/delete', async (req, res) => {
   }
 });
 
+app.get('/api/admin/manual-cases/:caseId/receipt', async (req, res) => {
+  const auth = await isCallerAuthorizedAdmin(req.headers);
+  if (!auth.ok) {
+    res.status(auth.status).json({ error: auth.error });
+    return;
+  }
+  const receipt = getManualCaseReceiptImage(String(req.params.caseId || ''));
+  if (!receipt) {
+    res.status(404).json({ ok: false, error: 'Receipt image not found.' });
+    return;
+  }
+  res.setHeader('Content-Type', receipt.mime);
+  res.setHeader('Content-Disposition', `inline; filename="${receipt.fileName.replace(/"/g, '')}"`);
+  res.setHeader('Cache-Control', 'private, max-age=300');
+  res.send(receipt.buffer);
+});
+
+app.post('/api/admin/manual-cases/:caseId/approve', async (req, res) => {
+  const auth = await isCallerAuthorizedAdmin(req.headers);
+  if (!auth.ok) {
+    res.status(auth.status).json({ error: auth.error });
+    return;
+  }
+  const caseId = String(req.params.caseId || '').trim();
+  const actor = auth.email || auth.caller.accountName || auth.caller.userId || 'Admin';
+  const result = await approveManualVerificationCase({
+    caseId,
+    actor,
+    channel: 'admin_dashboard',
+  });
+  if (!result.ok) {
+    res.status(result.status).json(result);
+    return;
+  }
+  if (result.caseRecord.telegramChatId && result.caseRecord.telegramMessageId) {
+    void updateTelegramPaymentReviewMessage({
+      chatId: result.caseRecord.telegramChatId,
+      messageId: result.caseRecord.telegramMessageId,
+      hasPhoto: result.caseRecord.telegramHasPhoto,
+      originalCaption: result.caseRecord.telegramCaption,
+      status: 'approved',
+      caseId: result.caseRecord.caseId,
+      tranId: result.caseRecord.tranId,
+      actor,
+      channel: 'admin_dashboard',
+      creditsAdded: result.creditsAdded,
+    });
+  }
+  if (!result.alreadyProcessed) {
+    void sendUserTelegramNotification({
+      userId: result.caseRecord.userId,
+      email: result.caseRecord.userEmail,
+      text: `✅ ការទូទាត់របស់អ្នក (${result.caseRecord.tranId}) ត្រូវបានអនុម័ត (+${result.creditsAdded.toLocaleString()} Credits)។`,
+    });
+  }
+  res.json({
+    ok: true,
+    caseId: result.caseRecord.caseId,
+    tranId: result.caseRecord.tranId,
+    alreadyProcessed: result.alreadyProcessed,
+    creditsAdded: result.creditsAdded,
+    balance: result.balance,
+    credit: result.credit,
+  });
+});
+
+app.post('/api/admin/manual-cases/:caseId/reject', async (req, res) => {
+  const auth = await isCallerAuthorizedAdmin(req.headers);
+  if (!auth.ok) {
+    res.status(auth.status).json({ error: auth.error });
+    return;
+  }
+  const caseId = String(req.params.caseId || '').trim();
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  const reason = typeof body.reason === 'string' ? body.reason : '';
+  const actor = auth.email || auth.caller.accountName || auth.caller.userId || 'Admin';
+  const result = await rejectManualVerificationCase({
+    caseId,
+    actor,
+    channel: 'admin_dashboard',
+    reason,
+  });
+  if (!result.ok) {
+    res.status(result.status).json(result);
+    return;
+  }
+  if (result.caseRecord.telegramChatId && result.caseRecord.telegramMessageId) {
+    void updateTelegramPaymentReviewMessage({
+      chatId: result.caseRecord.telegramChatId,
+      messageId: result.caseRecord.telegramMessageId,
+      hasPhoto: result.caseRecord.telegramHasPhoto,
+      originalCaption: result.caseRecord.telegramCaption,
+      status: 'rejected',
+      caseId: result.caseRecord.caseId,
+      tranId: result.caseRecord.tranId,
+      actor,
+      channel: 'admin_dashboard',
+      reason: result.caseRecord.rejectedReason,
+    });
+  }
+  if (!result.alreadyProcessed) {
+    void sendUserTelegramNotification({
+      userId: result.caseRecord.userId,
+      email: result.caseRecord.userEmail,
+      text: `❌ ការទូទាត់របស់អ្នក (${result.caseRecord.tranId}) មិនត្រូវបានអនុម័តទេ៖ ${result.caseRecord.rejectedReason || reason}`,
+    });
+  }
+  res.json({
+    ok: true,
+    caseId: result.caseRecord.caseId,
+    tranId: result.caseRecord.tranId,
+    reason: result.caseRecord.rejectedReason || reason,
+  });
+});
+
 app.post('/api/admin/payments/confirm', async (req, res) => {
   const auth = await isCallerAuthorizedAdmin(req.headers);
   if (!auth.ok) {
@@ -1383,47 +1276,34 @@ app.post('/api/admin/payments/confirm', async (req, res) => {
   }
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
   const tranId = typeof body.tranId === 'string' ? body.tranId : typeof body.tran_id === 'string' ? body.tran_id : '';
-  const expectedAmountUsd =
-    typeof body.expectedAmountUsd === 'number' && Number.isFinite(body.expectedAmountUsd)
-      ? body.expectedAmountUsd
-      : undefined;
-  const sendMessageToUser = body.sendMessageToUser !== false;
-  const actor = auth.caller.email || 'admin';
-  const result = await confirmAdminPaymentByTranId({
+  const actor = auth.email || auth.caller.accountName || auth.caller.userId || 'Admin';
+  const result = await confirmPendingPaymentByAdmin({
     tranId,
     actor,
-    expectedAmountUsd,
-    channel: 'admin_dashboard',
-    sendMessageToUser,
+    expectedAmountUsd: typeof body.expectedAmountUsd === 'number' ? body.expectedAmountUsd : undefined,
+    adminMessage: typeof body.adminMessage === 'string' ? body.adminMessage : undefined,
+    sendMessageToUser: typeof body.sendMessageToUser === 'boolean' ? body.sendMessageToUser : undefined,
   });
-  if (result.ok && result.telegramMeta?.chatId && result.telegramMeta?.messageId) {
-    void updateTelegramPaymentReviewMessage({
-      chatId: result.telegramMeta.chatId,
-      messageId: result.telegramMeta.messageId,
-      hasPhoto: result.telegramMeta.hasPhoto,
-      originalCaption: result.telegramMeta.caption,
-      status: 'approved',
-      caseId: result.caseId || result.tranId,
-      tranId: result.tranId,
-      actor,
-      channel: 'admin_dashboard',
-      creditsAdded: result.creditsAdded,
-    }).catch(() => undefined);
+  if (!result.ok) {
+    res.status(result.status).json(result);
+    return;
   }
-  if (result.ok && !result.alreadyProcessed && sendMessageToUser) {
-    void notifyUserPaymentTelegram({
-      userId: result.userId,
-      userEmail: result.userEmail,
-      tranId: result.tranId,
-      caseId: result.caseId,
-      status: 'approved',
-      amountUsd: result.amountUsd,
-      currency: result.currency,
-      credits: result.creditsAdded,
-      newCredit: result.newCredit,
+  if (result.notification) {
+    void sendUserTelegramNotification({
+      userId: result.notification.userId,
+      email: result.notification.userEmail,
+      text: `✅ ${result.notification.title}\n${result.notification.message}`,
     });
   }
-  res.status(result.status).json(result);
+  res.json({
+    ok: true,
+    tranId,
+    paymentStatus: 'PAID',
+    creditsAdded: result.creditsAdded,
+    balance: result.balance,
+    credit: result.credit,
+    alreadyProcessed: result.alreadyProcessed,
+  });
 });
 
 app.post('/api/admin/payments/reject', async (req, res) => {
@@ -1435,42 +1315,31 @@ app.post('/api/admin/payments/reject', async (req, res) => {
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
   const tranId = typeof body.tranId === 'string' ? body.tranId : typeof body.tran_id === 'string' ? body.tran_id : '';
   const reason = typeof body.reason === 'string' ? body.reason : '';
-  const sendMessageToUser = body.sendMessageToUser !== false;
-  const actor = auth.caller.email || 'admin';
-  const result = await rejectAdminPaymentByTranId({
+  const actor = auth.email || auth.caller.accountName || auth.caller.userId || 'Admin';
+  const result = await rejectPendingPaymentByAdmin({
     tranId,
     actor,
     reason,
-    channel: 'admin_dashboard',
-    sendMessageToUser,
+    adminMessage: typeof body.adminMessage === 'string' ? body.adminMessage : undefined,
+    sendMessageToUser: typeof body.sendMessageToUser === 'boolean' ? body.sendMessageToUser : undefined,
   });
-  if (result.ok && result.telegramMeta?.chatId && result.telegramMeta?.messageId) {
-    void updateTelegramPaymentReviewMessage({
-      chatId: result.telegramMeta.chatId,
-      messageId: result.telegramMeta.messageId,
-      hasPhoto: result.telegramMeta.hasPhoto,
-      originalCaption: result.telegramMeta.caption,
-      status: 'rejected',
-      caseId: result.caseId || result.tranId,
-      tranId: result.tranId,
-      actor,
-      channel: 'admin_dashboard',
-      reason: result.reason,
-    }).catch(() => undefined);
+  if (!result.ok) {
+    res.status(result.status).json(result);
+    return;
   }
-  if (result.ok && !result.alreadyProcessed && sendMessageToUser) {
-    void notifyUserPaymentTelegram({
-      userId: result.userId,
-      userEmail: result.userEmail,
-      tranId: result.tranId,
-      caseId: result.caseId,
-      status: 'rejected',
-      amountUsd: result.amountUsd,
-      currency: result.currency,
-      reason: result.reason,
+  if (result.notification) {
+    void sendUserTelegramNotification({
+      userId: result.notification.userId,
+      email: result.notification.userEmail,
+      text: `❌ ${result.notification.title}\n${result.notification.message}`,
     });
   }
-  res.status(result.status).json(result);
+  res.json({
+    ok: true,
+    tranId,
+    paymentStatus: 'FAILED',
+    reason,
+  });
 });
 
 app.post('/api/admin/payments/notify-user', async (req, res) => {
@@ -1480,74 +1349,32 @@ app.post('/api/admin/payments/notify-user', async (req, res) => {
     return;
   }
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-  const result = await sendAdminUserPaymentNotification({
+  const actor = auth.email || auth.caller.accountName || auth.caller.userId || 'Admin';
+  const result = await sendAdminUserNotification({
     userId: typeof body.userId === 'string' ? body.userId : null,
     userEmail: typeof body.userEmail === 'string' ? body.userEmail : null,
     tranId: typeof body.tranId === 'string' ? body.tranId : null,
-    status:
-      body.status === 'success' || body.status === 'failed' || body.status === 'info'
-        ? body.status
-        : 'info',
+    status: typeof body.status === 'string' ? body.status : 'info',
     amountUsd: typeof body.amountUsd === 'number' ? body.amountUsd : null,
-    currency: body.currency === 'KHR' ? 'KHR' : 'USD',
+    currency: typeof body.currency === 'string' ? body.currency : 'USD',
     credits: typeof body.credits === 'number' ? body.credits : 0,
-    title: typeof body.title === 'string' ? body.title : undefined,
+    title: typeof body.title === 'string' ? body.title : null,
     message: typeof body.message === 'string' ? body.message : '',
-    senderEmail: auth.caller.email || 'admin',
+    actor,
   });
-  if (result.ok) {
-    void notifyUserPaymentTelegram({
-      userId: result.notification.userId,
-      userEmail: result.notification.userEmail,
-      tranId: result.notification.tranId,
-      status:
-        result.notification.status === 'success'
-          ? 'approved'
-          : result.notification.status === 'failed'
-            ? 'rejected'
-            : 'info',
-      amountUsd: result.notification.amountUsd,
-      currency: result.notification.currency,
-      credits: result.notification.credits,
-      title: result.notification.title,
-      reason: result.notification.status === 'failed' ? result.notification.message : null,
-      customText: result.notification.message,
-    });
-  }
-  res.status(result.status).json(result);
-});
-
-app.post('/api/admin/purchases/override', async (req, res) => {
-  const auth = await isCallerAuthorizedAdmin(req.headers);
-  if (!auth.ok) {
-    res.status(auth.status).json({ error: auth.error });
+  if (!result.ok) {
+    res.status(result.status).json(result);
     return;
   }
-  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-  const result = await updateAdminPaymentOverride({
-    id: typeof body.id === 'string' ? body.id : '',
-    amount: typeof body.amount === 'number' ? body.amount : undefined,
-    status:
-      body.status === 'pending' || body.status === 'completed' || body.status === 'failed'
-        ? body.status
-        : undefined,
-    payment_method: typeof body.payment_method === 'string' ? body.payment_method : undefined,
-    created_at: typeof body.created_at === 'string' ? body.created_at : undefined,
-    expires_at:
-      body.expires_at === null
-        ? null
-        : typeof body.expires_at === 'string'
-          ? body.expires_at
-          : undefined,
-    note: body.note === null ? null : typeof body.note === 'string' ? body.note : undefined,
-    invoice_number:
-      body.invoice_number === null
-        ? null
-        : typeof body.invoice_number === 'string'
-          ? body.invoice_number
-          : undefined,
+  void sendUserTelegramNotification({
+    userId: result.notification.userId,
+    email: result.notification.userEmail,
+    text: `📩 ${result.notification.title}\n${result.notification.message}`,
   });
-  res.status(result.ok ? 200 : result.status).json(result);
+  res.json({
+    ok: true,
+    notification: result.notification,
+  });
 });
 
 app.get('/api/admin/users/wallets', async (req, res) => {
@@ -1631,7 +1458,6 @@ app.post('/api/admin/users/manage', async (req, res) => {
   }
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
   const result = await adminManageUserProAndCredits({
-    adminId: auth.caller.userId,
     userId: body.userId,
     email: body.email,
     fullName: body.fullName,
@@ -1646,76 +1472,6 @@ app.post('/api/admin/users/manage', async (req, res) => {
     proDailyLimit: body.proDailyLimit,
     role: body.role,
     note: body.note,
-  });
-  res.status(result.status).json(result);
-});
-
-app.post('/api/admin/users/delete', async (req, res) => {
-  const auth = await isCallerAuthorizedAdmin(req.headers);
-  if (!auth.ok) {
-    res.status(auth.status).json({ error: auth.error });
-    return;
-  }
-  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-  const result = await deleteAdminUser({
-    adminId: auth.caller.userId,
-    userId: body.userId,
-    email: body.email,
-  });
-  res.status(result.status).json(result);
-});
-
-app.delete('/api/admin/users/:userId', async (req, res) => {
-  const auth = await isCallerAuthorizedAdmin(req.headers);
-  if (!auth.ok) {
-    res.status(auth.status).json({ error: auth.error });
-    return;
-  }
-  const result = await deleteAdminUser({
-    adminId: auth.caller.userId,
-    userId: req.params.userId,
-    email: typeof req.query.email === 'string' ? req.query.email : undefined,
-  });
-  res.status(result.status).json(result);
-});
-
-app.get('/api/admin/users/credit-grants', async (req, res) => {
-  const auth = await isCallerAuthorizedAdmin(req.headers);
-  if (!auth.ok) {
-    res.status(auth.status).json({ error: auth.error });
-    return;
-  }
-  const rawLimit = Number(req.query.limit);
-  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(300, Math.floor(rawLimit)) : 120;
-  await hydrateCreditRateFromSupabase();
-  const data = await listAdminCreditGrants(limit);
-  res.json(data);
-});
-
-app.post('/api/admin/users/credit-grants/delete', async (req, res) => {
-  const auth = await isCallerAuthorizedAdmin(req.headers);
-  if (!auth.ok) {
-    res.status(auth.status).json({ error: auth.error });
-    return;
-  }
-  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-  const result = await deleteAdminCreditTransaction({
-    transactionId: body.transactionId ?? body.id,
-    userId: body.userId,
-    createdAt: body.createdAt,
-    creditDelta: body.creditDelta,
-  });
-  res.status(result.status).json(result);
-});
-
-app.delete('/api/admin/users/credit-grants/:id', async (req, res) => {
-  const auth = await isCallerAuthorizedAdmin(req.headers);
-  if (!auth.ok) {
-    res.status(auth.status).json({ error: auth.error });
-    return;
-  }
-  const result = await deleteAdminCreditTransaction({
-    transactionId: req.params.id,
   });
   res.status(result.status).json(result);
 });
@@ -1970,66 +1726,6 @@ app.post('/api/telegram/test-alert', async (req, res) => {
   });
 });
 
-app.get('/api/telegram/user-link', async (req, res) => {
-  const caller = await verifyCallerIdentity(req.headers);
-  if (!caller.authenticated || !caller.userId) {
-    res.status(401).json({ ok: false, error: 'Authentication required.' });
-    return;
-  }
-  const headerEmailRaw = req.headers['x-user-email'];
-  const headerEmail = Array.isArray(headerEmailRaw) ? headerEmailRaw[0] : headerEmailRaw;
-  const resolvedEmail =
-    (caller.email || (typeof headerEmail === 'string' ? headerEmail : '')).trim().toLowerCase() || null;
-  const chatId = getLinkedUserTelegramChatId({ userId: caller.userId, email: resolvedEmail });
-  const snap = getSafeTelegramBotSnapshot();
-  const botUsername = snap.config.botUsername.replace(/^@/, '') || 'edukh_ai_bot';
-  const encodedEmail = resolvedEmail ? Buffer.from(resolvedEmail, 'utf8').toString('base64url') : '';
-  const deepLink = encodedEmail
-    ? `https://t.me/${botUsername}?start=link_${encodedEmail}`
-    : `https://t.me/${botUsername}`;
-  res.json({
-    ok: true,
-    linked: Boolean(chatId),
-    chatIdMask: chatId ? maskSecretToken(chatId) : null,
-    botUsername,
-    deepLink,
-  });
-});
-
-app.post('/api/telegram/user-link', async (req, res) => {
-  const caller = await verifyCallerIdentity(req.headers);
-  if (!caller.authenticated || !caller.userId) {
-    res.status(401).json({ ok: false, error: 'Authentication required.' });
-    return;
-  }
-  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-  const rawChatId = typeof body.chatId === 'string' ? body.chatId.trim() : '';
-  const headerEmailRaw = req.headers['x-user-email'];
-  const headerEmail = Array.isArray(headerEmailRaw) ? headerEmailRaw[0] : headerEmailRaw;
-  const resolvedEmail =
-    (caller.email || (typeof headerEmail === 'string' ? headerEmail : '')).trim().toLowerCase() || null;
-  const linked = linkUserTelegramChat({
-    chatId: rawChatId,
-    userId: caller.userId,
-    email: resolvedEmail,
-  });
-  if (!linked.ok) {
-    res.status(400).json({ ok: false, error: 'Please enter a valid Telegram Chat ID.' });
-    return;
-  }
-  void sendUserTelegramNotification({
-    chatId: linked.chatId,
-    userId: caller.userId,
-    email: resolvedEmail,
-    text: `✅ ភ្ជាប់គណនី EDU ជាមួយ Telegram ជោគជ័យ!\nរាល់ការអនុម័ត ឬបដិសេធការទូទាត់របស់អ្នក នឹងផ្ញើជូនដំណឹងមកទីនេះ។`,
-  });
-  res.json({
-    ok: true,
-    linked: true,
-    chatIdMask: maskSecretToken(linked.chatId),
-  });
-});
-
 const publicAlertLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 25 });
 
 app.post('/api/contact', async (req, res) => {
@@ -2194,23 +1890,55 @@ app.post('/api/telegram/test', async (req, res) => {
     baseUrl,
     lang,
   });
+
+  if (reply.shouldCallAi && text && !callbackData) {
+    try {
+      const settings = await getAuthoritativeAdminSettings();
+      const available: CollabEngine[] = [];
+      if (settings.enabledEngines.gemini && isGeminiConfigured()) available.push('gemini');
+      if (settings.enabledEngines.openai && isOpenAiConfigured()) available.push('openai');
+      if (settings.enabledEngines.anthropic && isAnthropicConfigured()) available.push('anthropic');
+      if (available.length > 0) {
+        const aiResult = await runResilientTextEngines({
+          order: available,
+          systemInstruction:
+            'Answer clearly and concisely like a helpful Telegram educational bot.',
+          input: `You are ${effectiveConfig.botName}, a concise, friendly EDU Telegram study assistant. Reply in ${lang === 'km' ? 'Khmer' : 'English'} (under 120 words).\n\nStudent message: ${text}`,
+          runners: {
+            gemini: async (sys, inp) => ({
+              text: await runToolPrompt({ slug: 'telegram-bot', description: sys, input: inp, lang }),
+              model: 'gemini-4-hydrogen',
+            }),
+            openai: async (sys, inp) => ({
+              text: await runOpenAiPrompt({ systemInstruction: sys, input: inp }),
+              model: 'gpt-4o',
+            }),
+            anthropic: async (sys, inp) => runAnthropicPrompt({ systemInstruction: sys, input: inp }),
+          },
+        });
+        if (aiResult.text && aiResult.text.trim()) {
+          reply.text = aiResult.text.trim();
+        }
+      }
+    } catch {
+      // Keep clean fallback text
+    }
+  }
+
   res.json({ ok: true, reply });
 });
 
 app.get('/api/telegram/notifications', async (req, res) => {
-  setNoCacheHeaders(res);
   const caller = await verifyCallerIdentity(req.headers);
   if (!caller.authenticated || !caller.userId) {
     res.status(401).json({ ok: false, error: 'Authentication required.' });
     return;
   }
-  const headerEmailRaw = req.headers['x-user-email'];
-  const headerEmail = Array.isArray(headerEmailRaw) ? headerEmailRaw[0] : headerEmailRaw;
-  const result = listUserNotificationsForOwner({
+  const data = getUserNotificationsForCaller({
     userId: caller.userId,
-    userEmail: caller.email || (typeof headerEmail === 'string' ? headerEmail : null),
+    email: caller.email ?? null,
   });
-  res.json(result);
+  res.json({ ok: true, ...data });
 });
 
 app.post('/api/telegram/notifications/read', async (req, res) => {
@@ -2219,109 +1947,65 @@ app.post('/api/telegram/notifications/read', async (req, res) => {
     res.status(401).json({ ok: false, error: 'Authentication required.' });
     return;
   }
-  const headerEmailRaw = req.headers['x-user-email'];
-  const headerEmail = Array.isArray(headerEmailRaw) ? headerEmailRaw[0] : headerEmailRaw;
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-  const notificationIds = Array.isArray(body.notificationIds)
+  const ids = Array.isArray(body.notificationIds)
     ? body.notificationIds.filter((id): id is string => typeof id === 'string')
     : undefined;
-  const result = await markUserNotificationsReadForOwner({
+  const data = await markUserNotificationsRead({
     userId: caller.userId,
-    userEmail: caller.email || (typeof headerEmail === 'string' ? headerEmail : null),
-    notificationIds,
+    email: caller.email ?? null,
+    ids,
   });
-  res.json(result);
+  res.json(data);
 });
 
-app.get('/api/hero-slides', async (_req, res) => {
-  setNoCacheHeaders(res);
-  try {
-    const slides = await loadHeroSlidesOnServer();
-    res.json({ ok: true, slides });
-  } catch {
-    res.json({ ok: true, slides: [] });
+app.get('/api/telegram/link', async (req, res) => {
+  const caller = await verifyCallerIdentity(req.headers);
+  if (!caller.authenticated || !caller.userId) {
+    res.status(401).json({ ok: false, error: 'Authentication required.' });
+    return;
   }
+  const chatId = getLinkedUserTelegramChatId({
+    userId: caller.userId,
+    email: caller.email ?? null,
+  });
+  const snap = getSafeTelegramBotSnapshot();
+  const botUsername = (snap.config.botUsername || 'edukh_ai_bot').replace(/^@/, '') || 'edukh_ai_bot';
+  res.json({
+    ok: true,
+    linked: Boolean(chatId),
+    chatIdMask: maskSecretToken(chatId),
+    botUsername,
+    deepLink: `https://t.me/${botUsername}`,
+  });
 });
 
-app.post('/api/admin/hero-slides', async (req, res) => {
-  const auth = await isCallerAuthorizedAdmin(req.headers);
-  if (!auth.ok) {
-    res.status(auth.status).json({ ok: false, error: auth.error });
+app.post('/api/telegram/link', async (req, res) => {
+  const caller = await verifyCallerIdentity(req.headers);
+  if (!caller.authenticated || !caller.userId) {
+    res.status(401).json({ ok: false, error: 'Authentication required.' });
     return;
   }
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-  const rawSlides = Array.isArray(body.slides) ? body.slides : [];
-  const normalized = parseHeroSlidesJson(JSON.stringify(rawSlides));
-  const saved = await saveHeroSlidesOnServer(normalized);
-  res.json(saved);
-});
-
-app.post(
-  '/api/admin/hero-slides/upload',
-  express.raw({
-    type: ['image/*', 'video/*', 'application/octet-stream'],
-    limit: '21mb',
-  }),
-  async (req, res) => {
-    const auth = await isCallerAuthorizedAdmin(req.headers);
-    if (!auth.ok) {
-      res.status(auth.status).json({ ok: false, error: auth.error });
-      return;
-    }
-    const buffer = Buffer.isBuffer(req.body) ? req.body : null;
-    if (!buffer || buffer.length === 0) {
-      res.status(400).json({
-        ok: false,
-        error: 'Empty file upload.',
-        errorKm: 'ឯកសារទទេ ឬមិនអាចអានបានទេ។',
-      });
-      return;
-    }
-    const rawFileNameHeader = req.headers['x-file-name'];
-    const rawFileName = Array.isArray(rawFileNameHeader)
-      ? rawFileNameHeader[0]
-      : rawFileNameHeader || 'upload.bin';
-    let decodedName = 'upload.bin';
-    try {
-      decodedName = decodeURIComponent(String(rawFileName));
-    } catch {
-      decodedName = String(rawFileName);
-    }
-    const rawKindHeader = req.headers['x-media-kind'];
-    const rawKind = Array.isArray(rawKindHeader) ? rawKindHeader[0] : rawKindHeader;
-    const expectedKind =
-      rawKind === 'image' || rawKind === 'video' ? rawKind : 'any';
-    const mimeType = typeof req.headers['content-type'] === 'string'
-      ? req.headers['content-type'].split(';')[0].trim().toLowerCase()
-      : '';
-    const outcome = await validateAndStoreHeroMedia({
-      buffer,
-      fileName: decodedName,
-      mimeType,
-      expectedKind,
-    });
-    res.status(outcome.status).json(outcome);
-  }
-);
-
-app.get('/api/hero-media/:filename', (req, res) => {
-  const filePath = resolveSafeHeroMediaFilePath(String(req.params.filename || ''));
-  if (!filePath) {
-    res.status(404).json({ ok: false, error: 'Media file not found.' });
+  const chatId = typeof body.chatId === 'string' ? body.chatId : '';
+  const linked = linkUserTelegramChat({
+    chatId,
+    userId: caller.userId,
+    email: caller.email ?? null,
+  });
+  if (!linked.ok) {
+    res.status(400).json({ ok: false, error: 'Please provide a valid Telegram Chat ID.' });
     return;
   }
-  const lower = filePath.toLowerCase();
-  const contentType = lower.endsWith('.mp4')
-    ? 'video/mp4'
-    : lower.endsWith('.png')
-      ? 'image/png'
-      : lower.endsWith('.webp')
-        ? 'image/webp'
-        : 'image/jpeg';
-  res.setHeader('Content-Type', contentType);
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Cache-Control', 'public, max-age=86400');
-  res.sendFile(filePath);
+  const snap = getSafeTelegramBotSnapshot();
+  const botUsername = (snap.config.botUsername || 'edukh_ai_bot').replace(/^@/, '') || 'edukh_ai_bot';
+  res.json({
+    ok: true,
+    linked: true,
+    chatIdMask: maskSecretToken(linked.chatId),
+    botUsername,
+    deepLink: `https://t.me/${botUsername}`,
+  });
 });
 
 app.post('/api/telegram/webhook', async (req, res) => {
@@ -2346,86 +2030,162 @@ app.post('/api/telegram/webhook', async (req, res) => {
     baseUrl,
     onPaymentReviewAction: async ({ action, caseId, actor, reason }) => {
       if (action === 'approve') {
-        const r = await approveManualVerificationCase({
+        const resApprove = await approveManualVerificationCase({
           caseId,
           actor,
           channel: 'telegram_bot',
         });
-        if (!r.ok) return { ok: false, message: r.error };
-        if (!r.alreadyProcessed) {
-          void notifyUserPaymentTelegram({
-            userId: r.case.userId,
-            userEmail: r.case.userEmail,
-            tranId: r.tranId,
-            caseId: r.caseId,
-            status: 'approved',
-            amountUsd: r.case.amountUsd,
-            currency: r.case.currency,
-            credits: r.creditsAdded,
+        if (!resApprove.ok) {
+          return { ok: false, message: resApprove.error };
+        }
+        if (!resApprove.alreadyProcessed) {
+          void sendUserTelegramNotification({
+            userId: resApprove.caseRecord.userId,
+            email: resApprove.caseRecord.userEmail,
+            text: `✅ ការទូទាត់របស់អ្នក (${resApprove.caseRecord.tranId}) ត្រូវបានអនុម័ត (+${resApprove.creditsAdded.toLocaleString()} Credits)។`,
           });
         }
-        return {
-          ok: true,
-          message: r.alreadyProcessed
-            ? `Case ${caseId} was already approved (${r.tranId}).`
-            : `Approved ${caseId} (${r.tranId}) · +${r.creditsAdded} Credits added.`,
-        };
+        return { ok: true, message: resApprove.message };
       }
-      const r = await rejectManualVerificationCase({
+      const resReject = await rejectManualVerificationCase({
         caseId,
         actor,
         channel: 'telegram_bot',
-        reason: reason || 'Rejected by admin via Telegram',
+        reason: reason || 'Payment receipt could not be verified.',
       });
-      if (!r.ok) return { ok: false, message: r.error };
-      if (!r.alreadyProcessed) {
-        void notifyUserPaymentTelegram({
-          userId: r.case.userId,
-          userEmail: r.case.userEmail,
-          tranId: r.tranId,
-          caseId: r.caseId,
-          status: 'rejected',
-          amountUsd: r.case.amountUsd,
-          currency: r.case.currency,
-          reason: r.reason,
+      if (!resReject.ok) {
+        return { ok: false, message: resReject.error };
+      }
+      if (!resReject.alreadyProcessed) {
+        void sendUserTelegramNotification({
+          userId: resReject.caseRecord.userId,
+          email: resReject.caseRecord.userEmail,
+          text: `❌ ការទូទាត់របស់អ្នក (${resReject.caseRecord.tranId}) មិនត្រូវបានអនុម័តទេ៖ ${resReject.caseRecord.rejectedReason || reason || ''}`,
         });
       }
-      return {
-        ok: true,
-        message: `Rejected ${caseId} (${r.tranId}): ${r.reason}`,
-      };
+      return { ok: true, message: resReject.message };
+    },
+    aiResponder: async (promptText) => {
+      const settings = await getAuthoritativeAdminSettings();
+      const available: CollabEngine[] = [];
+      if (settings.enabledEngines.gemini && isGeminiConfigured()) available.push('gemini');
+      if (settings.enabledEngines.openai && isOpenAiConfigured()) available.push('openai');
+      if (settings.enabledEngines.anthropic && isAnthropicConfigured()) available.push('anthropic');
+      if (available.length === 0) return null;
+      const aiOut = await runResilientTextEngines({
+        order: available,
+        systemInstruction: 'Concise, polite EDU Assistant Telegram Bot.',
+        input: `You are EDU Assistant Telegram Bot. Answer this student clearly in their language (under 140 words):\n\n${promptText}`,
+        runners: {
+          gemini: async (sys, inp) => ({
+            text: await runToolPrompt({ slug: 'telegram-bot', description: sys, input: inp }),
+            model: 'gemini-4-hydrogen',
+          }),
+          openai: async (sys, inp) => ({
+            text: await runOpenAiPrompt({ systemInstruction: sys, input: inp }),
+            model: 'gpt-4o',
+          }),
+          anthropic: async (sys, inp) => runAnthropicPrompt({ systemInstruction: sys, input: inp }),
+        },
+      });
+      return aiOut.text || null;
     },
   });
   res.json(outcome);
 });
 
-app.post('/api/media/inspect', async (req, res) => {
-  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-  const url = typeof body.url === 'string' ? body.url : '';
+// ---------------------------------------------------------------------------
+// Hero Media Slideshow & Video Downloader Studio Routes
+// ---------------------------------------------------------------------------
+
+app.get('/api/hero-slides', async (_req, res) => {
   try {
-    const outcome = await inspectMediaLink(url);
-    res.status(outcome.ok ? 200 : outcome.status).json(outcome);
-  } catch (err) {
-    res.status(500).json({
-      ok: false,
-      error: err instanceof Error ? err.message : 'Unable to inspect media link.',
-    });
+    const slides = await loadHeroSlidesOnServer();
+    res.json({ ok: true, slides });
+  } catch {
+    res.json({ ok: true, slides: [] });
   }
 });
 
+app.post('/api/admin/hero-slides', async (req, res) => {
+  const auth = await isCallerAuthorizedAdmin(req.headers);
+  if (!auth.ok) {
+    res.status(auth.status).json({ ok: false, error: auth.error });
+    return;
+  }
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  const rawSlides = Array.isArray(body.slides) ? body.slides : [];
+  const normalized = parseHeroSlidesJson(JSON.stringify(rawSlides));
+  const saved = await saveHeroSlidesOnServer(normalized);
+  res.json(saved);
+});
+
+app.post(
+  '/api/admin/hero-slides/upload',
+  express.raw({ type: '*/*', limit: '22mb' }),
+  async (req, res) => {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(auth.status).json({ ok: false, error: auth.error });
+      return;
+    }
+    const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    const rawName = typeof req.headers['x-file-name'] === 'string' ? req.headers['x-file-name'] : 'upload.bin';
+    let fileName = rawName;
+    try {
+      fileName = decodeURIComponent(rawName);
+    } catch {
+      // Keep rawName if malformed URI component
+    }
+    const mimeType = typeof req.headers['content-type'] === 'string' ? req.headers['content-type'] : '';
+    const rawKind = typeof req.headers['x-media-kind'] === 'string' ? req.headers['x-media-kind'] : 'any';
+    const expectedKind = rawKind === 'image' || rawKind === 'video' ? rawKind : 'any';
+    const result = await validateAndStoreHeroMedia({
+      buffer,
+      fileName,
+      mimeType,
+      expectedKind,
+    });
+    res.status(result.status).json(result);
+  }
+);
+
+app.get('/api/hero-media/:filename', (req, res) => {
+  const safePath = resolveSafeHeroMediaFilePath(String(req.params.filename || ''));
+  if (!safePath) {
+    res.status(404).json({ ok: false, error: 'Media file not found.' });
+    return;
+  }
+  res.setHeader('Cache-Control', 'public, max-age=86400');
+  res.sendFile(safePath);
+});
+
+app.post('/api/media/inspect', async (req, res) => {
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  const url = typeof body.url === 'string' ? body.url : '';
+  const result = await inspectMediaLink(url);
+  res.status(result.ok ? 200 : result.status).json(result);
+});
+
 app.get('/api/media/download', async (req, res) => {
-  const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
-  const mode = typeof req.query.mode === 'string' ? req.query.mode : undefined;
-  const quality = typeof req.query.quality === 'string' ? req.query.quality : undefined;
-  const audioFormat = typeof req.query.audioFormat === 'string' ? req.query.audioFormat : undefined;
-  const title = typeof req.query.title === 'string' ? req.query.title : undefined;
-  await streamMediaDownload({ rawUrl, mode, quality, audioFormat, title }, res);
+  await streamMediaDownload(
+    {
+      rawUrl: typeof req.query.url === 'string' ? req.query.url : '',
+      mode: typeof req.query.mode === 'string' ? req.query.mode : undefined,
+      quality: typeof req.query.quality === 'string' ? req.query.quality : undefined,
+      audioFormat: typeof req.query.audioFormat === 'string' ? req.query.audioFormat : undefined,
+      title: typeof req.query.title === 'string' ? req.query.title : undefined,
+    },
+    res
+  );
 });
 
 app.get('/api/media/thumbnail', async (req, res) => {
-  const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
-  const title = typeof req.query.title === 'string' ? req.query.title : undefined;
-  await proxyMediaThumbnail(rawUrl, title, res);
+  await proxyMediaThumbnail(
+    typeof req.query.url === 'string' ? req.query.url : '',
+    typeof req.query.title === 'string' ? req.query.title : undefined,
+    res
+  );
 });
 
 // Scoped JSON-only 404 handler for unknown /api/* routes (never returns HTML)

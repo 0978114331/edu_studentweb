@@ -287,4 +287,90 @@ test('computeDailyAiToolInsights identifies daily top AI tool and monthly tool r
   assert.equal(insights.monthlyToolRanking[0].count, 3);
 });
 
+test('computeSalesAndYearOverview tracks todayRevenue and mergePurchasesAndPayments deduplicates and normalizes', async () => {
+  const {
+    computeSalesAndYearOverview,
+    mergePurchasesAndPayments,
+    computeUserPurchaseTotals,
+  } = await import('./adminAnalytics');
 
+  const ref = new Date('2026-12-24T15:00:00Z');
+  const merged = mergePurchasesAndPayments({
+    purchases: [
+      {
+        id: 'pur-1',
+        user_id: 'u1',
+        item_type: 'plan',
+        item_id: null,
+        amount: 9,
+        currency: 'USD',
+        payment_method: 'Visa',
+        status: 'completed',
+        card_last4: '4242',
+        invoice_number: 'INV-100',
+        created_at: '2026-12-24T10:00:00Z',
+      },
+    ],
+    adminPayments: [
+      // Duplicate of pur-1 by close timestamp + user + amount
+      {
+        id: 'pay-dup',
+        uniquePaymentId: 'EDU-DUP-1',
+        userId: 'u1',
+        userEmail: 'studenta@example.com',
+        amountUsd: 9,
+        currency: 'USD',
+        method: 'Visa',
+        status: 'paid',
+        createdAt: '2026-12-24T10:00:45Z',
+      },
+      // Paid KHR topup (40,000 KHR = $10.00)
+      {
+        id: 'pay-khr',
+        uniquePaymentId: 'EDU-KHR-1',
+        userId: 'u2',
+        userEmail: 'studentb@example.com',
+        amountUsd: 40000,
+        currency: 'KHR',
+        credits: 200,
+        method: 'KHQR',
+        status: 'paid',
+        createdAt: '2026-12-24T12:00:00Z',
+      },
+      // Pending payment should be excluded
+      {
+        id: 'pay-pending',
+        uniquePaymentId: 'EDU-PEND-1',
+        userId: 'u2',
+        amountUsd: 50,
+        currency: 'USD',
+        method: 'ABA Pay',
+        status: 'pending',
+        createdAt: '2026-12-24T13:00:00Z',
+      },
+    ],
+    invoiceOverrides: {
+      'pur-1': { amount: 12 },
+    },
+  });
+
+  assert.equal(merged.length, 2);
+  const overview = computeSalesAndYearOverview({
+    purchases: merged,
+    usageLogs: [],
+    referenceDate: ref,
+    year: 2026,
+    activeMonthKey: '2026-12',
+  });
+  assert.equal(overview.todayRevenue, 22);
+  assert.equal(overview.todayPurchasesCount, 2);
+
+  const profilesWithEmails: Profile[] = sampleProfiles.map((p, idx) => ({
+    ...p,
+    email: idx === 0 ? 'studenta@example.com' : idx === 1 ? 'studentb@example.com' : 'admin@example.com',
+  }));
+  const totals = computeUserPurchaseTotals(merged, profilesWithEmails);
+  assert.equal(totals.byUserId.get('u1')?.totalSpentUsd, 12);
+  assert.equal(totals.byUserId.get('u2')?.totalSpentUsd, 10);
+  assert.equal(totals.byEmail.get('studentb@example.com')?.completedOrders, 1);
+});

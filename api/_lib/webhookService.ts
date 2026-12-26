@@ -296,7 +296,7 @@ function isDuplicateOutcome(result: WebhookProcessResult): boolean {
 
 function classifyOutcome(result: WebhookProcessResult): string {
   if (isDuplicateOutcome(result)) return 'webhook_duplicate';
-  if (result.diagnosticCode === 'UNDERPAYMENT') return 'partial_underpayment';
+  if (result.diagnosticCode === 'PARTIAL_PAYMENT') return 'partial_underpayment';
   if (result.diagnosticCode === 'OVERPAYMENT_REVIEW') return 'overpayment_review';
   if (result.code === 'CREDITED') return 'credited';
   if (result.code === 'FAILED_RECORDED') return 'failed';

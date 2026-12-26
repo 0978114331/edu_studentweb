@@ -213,6 +213,51 @@ html {
   animation: eduNetFlow 0.55s linear infinite;
 }
 
+@keyframes eduOrbitSlow {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes eduOrbitReverse {
+  0% {
+    transform: rotate(360deg);
+  }
+  100% {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes eduRadarBeacon {
+  0%, 100% {
+    opacity: 0.95;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(1.35);
+  }
+}
+
+.animate-edu-orbit-slow {
+  animation: eduOrbitSlow 18s linear infinite;
+}
+
+.animate-edu-orbit-reverse {
+  animation: eduOrbitReverse 26s linear infinite;
+}
+
+.animate-edu-radar-sweep {
+  animation: eduOrbitSlow 8s linear infinite;
+}
+
+.animate-edu-radar-beacon {
+  animation: eduRadarBeacon 2.2s ease-in-out infinite;
+}
+
 @keyframes eduPopoverEnter {
   0% {
     opacity: 0;

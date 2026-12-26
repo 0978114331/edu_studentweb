@@ -8,6 +8,7 @@ import {
   generateInvoiceNumber,
   type BillingCycle,
 } from '@/lib/subscriptionEngine';
+import { notifyClientVisaPurchase } from '@/lib/walletApi';
 
 interface PaymentModalProps {
   open: boolean;
@@ -174,6 +175,30 @@ export default function PaymentModal({
       expires_at: insertedRow?.expires_at ?? expiresAt,
       created_at: insertedRow?.created_at ?? new Date().toISOString(),
     };
+
+    void notifyClientVisaPurchase(
+      {
+        accessToken: session.access_token,
+        userName: profile?.full_name ?? null,
+        userEmail: session.user.email ?? null,
+      },
+      {
+        purchaseId: completedPurchase.id,
+        invoiceNumber: completedPurchase.invoice_number ?? invoiceNumber,
+        email: session.user.email ?? null,
+        amountUsd: amount,
+        method: 'Visa',
+        itemName,
+        expiresAt: completedPurchase.expires_at ?? null,
+        billingCycle: resolvedCycle,
+      }
+    )
+      .then(() => {
+        window.dispatchEvent(new Event('edu-wallet-updated'));
+      })
+      .catch(() => {
+        // Non-blocking Bot notification fallback
+      });
 
     setSuccess(true);
     setTimeout(() => {

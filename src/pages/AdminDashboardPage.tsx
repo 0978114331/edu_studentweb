@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import {
   Shield,
@@ -37,23 +37,24 @@ import {
   Shirt,
   Home,
   RotateCcw,
-  RefreshCw,
   Menu,
   Send,
   ChevronRight,
   Gift,
   Building2,
   AlertTriangle,
-  Film,
+  UserCheck,
 } from 'lucide-react';
 import type { AITool, Resource, Profile, Purchase, Testimonial, SiteContentRow, Role, UsageLog } from '@/lib/supabase';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import {
   computeAdminAnalytics,
   computeMeteredUsageBreakdown,
+  computeUserPurchaseTotals,
   filterLogsByMonth,
   filterPurchasesByMonth,
   getMonthKey,
+  mergePurchasesAndPayments,
   rolloverMonthlyArchives,
   type MonthlyAnalyticsArchive,
 } from '@/lib/adminAnalytics';
@@ -72,7 +73,6 @@ import AdminSignaturePad from '@/components/AdminSignaturePad';
 import AdminInvoiceEditModal from '@/components/AdminInvoiceEditModal';
 import StudioTemplatesManagerCard from '@/components/StudioTemplatesManagerCard';
 import AdminTelegramBotManager from '@/components/AdminTelegramBotManager';
-import HeroSlidesManagerCard from '@/components/HeroSlidesManagerCard';
 import {
   applyInvoicePurchaseOverride,
   classifyInvoicePayment,
@@ -114,15 +114,11 @@ import {
 import { DEFAULT_CREDITS_PER_USD } from '@/lib/pricingConfig';
 import {
   adminManageUserProAndCredits,
-  deleteAdminCreditGrantApi,
   deleteAdminPurchasesApi,
-  deleteAdminUserApi,
-  fetchAdminCreditGrants,
   fetchAdminPayments,
   fetchAdminUserWallets,
   updateAdminCreditExpiry,
   updateAdminCreditRate,
-  type AdminCreditGrantItem,
   type AdminManageUserResponse,
   type AdminPaymentRow,
   type AdminUserWalletItem,
@@ -157,16 +153,19 @@ type Tab =
   | 'courses'
   | 'users'
   | 'purchases'
-  | 'pricing'
   | 'moderation'
   | 'testimonials'
-  | 'slides'
   | 'content'
   | 'telegram'
   | 'system';
 
-type PurchasesSubTab = 'audit' | 'invoices' | 'bank' | 'invoice_settings';
-type UsersSubTab = 'directory' | 'topup' | 'audit';
+type PurchasesSubTab =
+  | 'audit'
+  | 'invoices'
+  | 'bank_pricing'
+  | 'invoice_settings'
+  | 'customer_controls';
+type UsersSubTab = 'directory' | 'topup' | 'rules';
 
 export default function AdminDashboardPage() {
   const { session, profile, loading } = useAuth();
@@ -186,15 +185,8 @@ export default function AdminDashboardPage() {
   } = useEducation();
   const initialTabParam = searchParams.get('tab');
   const [tab, setTab] = useState<Tab>(() =>
-    initialTabParam === 'telegram'
-      ? 'telegram'
-      : initialTabParam === 'slides'
-        ? 'slides'
-        : initialTabParam === 'purchases' || initialTabParam === 'payments'
-          ? 'purchases'
-          : 'overview'
+    initialTabParam === 'telegram' ? 'telegram' : 'overview'
   );
-  const [purchasesBadgeCount, setPurchasesBadgeCount] = useState<number>(0);
   const [purchasesSubTab, setPurchasesSubTab] = useState<PurchasesSubTab>('audit');
   const [usersSubTab, setUsersSubTab] = useState<UsersSubTab>('directory');
   const [adminDrawerOpen, setAdminDrawerOpen] = useState(false);
@@ -203,85 +195,8 @@ export default function AdminDashboardPage() {
   const [users, setUsers] = useState<Profile[]>([]);
   const [usageLogs, setUsageLogs] = useState<UsageLog[]>([]);
   const [purchases, setPurchases] = useState<Purchase[]>([]);
-  const [adminPayments, setAdminPayments] = useState<AdminPaymentRow[]>([]);
-  const [invoiceOverridesVersion, setInvoiceOverridesVersion] = useState<number>(0);
   const [testimonials, setTestimonials] = useState<Testimonial[]>([]);
   const [dataLoading, setDataLoading] = useState(true);
-
-  useEffect(() => {
-    const param = searchParams.get('tab');
-    if (param === 'payments' || param === 'purchases') {
-      setTab('purchases');
-    } else if (param === 'telegram') {
-      setTab('telegram');
-    } else if (param === 'slides') {
-      setTab('slides');
-    }
-  }, [searchParams]);
-
-  useEffect(() => {
-    if (!session?.access_token) {
-      setPurchasesBadgeCount(0);
-      return;
-    }
-    let active = true;
-    const computeBadge = (summary?: {
-      actionableCount?: number;
-      pendingCount?: number;
-      openManualCasesCount?: number;
-      unreadAlertsCount?: number;
-    }) => {
-      if (!summary) return 0;
-      const actionable =
-        typeof summary.actionableCount === 'number'
-          ? summary.actionableCount
-          : (summary.pendingCount ?? 0) + (summary.openManualCasesCount ?? 0);
-      const unread = summary.unreadAlertsCount ?? 0;
-      return Math.max(actionable, unread);
-    };
-
-    const refreshPurchasesBadge = async () => {
-      try {
-        const res = await fetchAdminPayments(
-          { accessToken: session.access_token },
-          { reconcile: false }
-        );
-        if (active) {
-          setPurchasesBadgeCount(computeBadge(res.summary));
-          setAdminPayments(Array.isArray(res.payments) ? res.payments : []);
-        }
-      } catch {
-        // Keep current badge count silently
-      }
-    };
-
-    void refreshPurchasesBadge();
-    const timer = window.setInterval(() => {
-      if (!document.hidden) void refreshPurchasesBadge();
-    }, 15_000);
-
-    const onUpdated = (evt: Event) => {
-      const detail = (evt as CustomEvent<{
-        actionableCount?: number;
-        pendingCount?: number;
-        openManualCasesCount?: number;
-        unreadAlertsCount?: number;
-      } | undefined>).detail;
-      if (detail) {
-        setPurchasesBadgeCount(computeBadge(detail));
-      }
-      void refreshPurchasesBadge();
-    };
-    const onOverridesUpdated = () => setInvoiceOverridesVersion((v) => v + 1);
-    window.addEventListener('edu:admin-payments-updated', onUpdated);
-    window.addEventListener('edu-invoice-overrides-updated', onOverridesUpdated);
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-      window.removeEventListener('edu:admin-payments-updated', onUpdated);
-      window.removeEventListener('edu-invoice-overrides-updated', onOverridesUpdated);
-    };
-  }, [session?.access_token]);
 
   useEffect(() => {
     if (!adminDrawerOpen) return;
@@ -327,6 +242,7 @@ export default function AdminDashboardPage() {
   const [userCohort, setUserCohort] = useState<UserCohort>('all');
   const [sqlCopied, setSqlCopied] = useState(false);
   const [userWallets, setUserWallets] = useState<Record<string, AdminUserWalletItem>>({});
+  const [adminPayments, setAdminPayments] = useState<AdminPaymentRow[]>([]);
   const [walletRate, setWalletRate] = useState<number>(DEFAULT_CREDITS_PER_USD);
   const [verifiedAdminCode, setVerifiedAdminCode] = useState<string | null>(() => {
     try {
@@ -343,6 +259,18 @@ export default function AdminDashboardPage() {
   const [adminPreserveUsd, setAdminPreserveUsd] = useState(false);
   const [adminManageSaving, setAdminManageSaving] = useState(false);
   const [adminManageStatus, setAdminManageStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [custEmailInput, setCustEmailInput] = useState('');
+  const [custCreditMode, setCustCreditMode] = useState<'none' | 'add' | 'deduct' | 'set'>('none');
+  const [custCreditAmount, setCustCreditAmount] = useState('20');
+  const [custPreserveUsd, setCustPreserveUsd] = useState(true);
+  const [custAccessMode, setCustAccessMode] = useState<'keep' | 'unlimited' | 'custom' | 'blocked'>('keep');
+  const [custDailyCap, setCustDailyCap] = useState('5');
+  const [custPlanAction, setCustPlanAction] = useState<'keep' | 'add_days' | 'set_date' | 'permanent' | 'clear_free'>('keep');
+  const [custExpiryDays, setCustExpiryDays] = useState('30');
+  const [custCustomExpiryDate, setCustCustomExpiryDate] = useState('');
+  const [custNote, setCustNote] = useState('');
+  const [custSaving, setCustSaving] = useState(false);
+  const [custStatus, setCustStatus] = useState<{ ok: boolean; text: string } | null>(null);
   const [adminRateInput, setAdminRateInput] = useState<string>(() =>
     String(DEFAULT_CREDITS_PER_USD)
   );
@@ -352,15 +280,6 @@ export default function AdminDashboardPage() {
   const [adminExpiryInput, setAdminExpiryInput] = useState<string>('30');
   const [adminExpirySaving, setAdminExpirySaving] = useState(false);
   const [adminExpiryNotice, setAdminExpiryNotice] = useState<{ ok: boolean; text: string } | null>(null);
-  const [creditGrants, setCreditGrants] = useState<AdminCreditGrantItem[]>([]);
-  const [creditGrantsLoading, setCreditGrantsLoading] = useState(false);
-  const [creditGrantSearch, setCreditGrantSearch] = useState('');
-  const [confirmDeleteGrantId, setConfirmDeleteGrantId] = useState<string | null>(null);
-  const [deletingGrantId, setDeletingGrantId] = useState<string | null>(null);
-  const [creditGrantNotice, setCreditGrantNotice] = useState<{ ok: boolean; text: string } | null>(null);
-  const [confirmDeleteUser, setConfirmDeleteUser] = useState<Profile | null>(null);
-  const [deletingUserId, setDeletingUserId] = useState<string | null>(null);
-  const [userActionNotice, setUserActionNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Analytics rollover, hover tooltips, and invoices
   const currentMonthKey = getMonthKey();
@@ -440,20 +359,13 @@ export default function AdminDashboardPage() {
   }
 
   async function handleToggleToolPlan(tool: AITool) {
-    const rate = Math.max(1, Math.round(walletRate || DEFAULT_CREDITS_PER_USD));
-    const effective = resolveEffectiveToolPlan(tool, toolSettings, rate);
-    const existingOverride = toolSettings.toolPlanOverrides?.[tool.slug];
+    const effective = resolveEffectiveToolPlan(
+      tool,
+      toolSettings,
+      walletRate || DEFAULT_CREDITS_PER_USD
+    );
     const nextIsPro = !effective.is_pro;
-    const nextCost = nextIsPro
-      ? typeof existingOverride?.cost === 'number' && existingOverride.cost > 0
-        ? Math.round(existingOverride.cost)
-        : effective.creditCost > 0
-          ? effective.creditCost
-          : 1
-      : 0;
-    const nextPrice = nextIsPro
-      ? Math.round((nextCost / rate) * 100) / 100
-      : 0;
+    const nextPrice = nextIsPro ? (effective.price > 0 ? effective.price : 0.05) : 0;
 
     setTools((prev) =>
       prev.map((item) =>
@@ -472,38 +384,7 @@ export default function AdminDashboardPage() {
       ...toolSettings,
       toolPlanOverrides: {
         ...(toolSettings.toolPlanOverrides ?? {}),
-        [tool.slug]: { is_pro: nextIsPro, price: nextPrice, cost: nextCost },
-      },
-    });
-    window.dispatchEvent(new Event('edu-site-content-updated'));
-  }
-
-  async function handleUpdateToolCreditCost(tool: AITool, rawCredits: number) {
-    const rate = Math.max(1, Math.round(walletRate || DEFAULT_CREDITS_PER_USD));
-    const effective = resolveEffectiveToolPlan(tool, toolSettings, rate);
-    if (!effective.is_pro) return;
-    const nextCost = Math.max(1, Math.min(1000, Math.round(rawCredits || 1)));
-    if (nextCost === effective.creditCost && toolSettings.toolPlanOverrides?.[tool.slug]?.cost === nextCost) {
-      return;
-    }
-    const nextPrice = Math.round((nextCost / rate) * 100) / 100;
-
-    setTools((prev) =>
-      prev.map((item) => (item.slug === tool.slug ? { ...item, price: nextPrice } : item))
-    );
-
-    if (!isCatalogFallbackId(tool.id)) {
-      await supabase
-        .from('ai_tools')
-        .update({ is_pro: true, price: nextPrice })
-        .eq('id', tool.id);
-    }
-
-    await saveToolSettings({
-      ...toolSettings,
-      toolPlanOverrides: {
-        ...(toolSettings.toolPlanOverrides ?? {}),
-        [tool.slug]: { is_pro: true, price: nextPrice, cost: nextCost },
+        [tool.slug]: { is_pro: nextIsPro, price: nextPrice },
       },
     });
     window.dispatchEvent(new Event('edu-site-content-updated'));
@@ -596,73 +477,19 @@ export default function AdminDashboardPage() {
     });
   }, [session, profile]);
 
-  async function refreshCreditGrants() {
-    if (!session?.user || profile?.role !== 'admin') return;
-    setCreditGrantsLoading(true);
-    try {
-      const res = await fetchAdminCreditGrants(
-        {
-          accessToken: session.access_token,
-          userEmail: profile.email,
-          userName: profile.full_name,
-          adminCode: verifiedAdminCode,
-        },
-        150
-      );
-      setCreditGrants(Array.isArray(res.grants) ? res.grants : []);
-    } catch {
-      // Credit grants endpoint unavailable in purely static mode
-    } finally {
-      setCreditGrantsLoading(false);
-    }
-  }
-
-  async function refreshAdminPurchasesAndProfiles() {
-    if (!session?.user || profile?.role !== 'admin') return;
-    try {
-      const [usersRes, adminUsersRpcRes, purRes] = await Promise.all([
-        supabase.from('profiles').select('*').order('created_at', { ascending: false }),
-        supabase.rpc('get_admin_users'),
-        supabase.from('purchases').select('*').order('created_at', { ascending: false }),
-      ]);
-      const loadedUsers =
-        !adminUsersRpcRes.error && Array.isArray(adminUsersRpcRes.data) && adminUsersRpcRes.data.length > 0
-          ? (adminUsersRpcRes.data as Profile[])
-          : ((usersRes.data as Profile[]) ?? []);
-      if (loadedUsers.length > 0) {
-        setUsers((prev) => {
-          const map = new Map<string, Profile>();
-          for (const u of loadedUsers) {
-            map.set(u.id, u);
-          }
-          for (const prevU of prev) {
-            if (!map.has(prevU.id)) {
-              map.set(prevU.id, prevU);
-            }
-          }
-          return Array.from(map.values());
-        });
-      }
-      if (!purRes.error && Array.isArray(purRes.data)) {
-        setPurchases(purRes.data as Purchase[]);
-      }
-    } catch {
-      // Non-blocking cloud refresh
-    }
-  }
-
   async function refreshUserWallets() {
     if (!session?.user || profile?.role !== 'admin') return;
-    const authPayload = {
+    const auth = {
       accessToken: session.access_token,
       userEmail: profile.email,
       userName: profile.full_name,
       adminCode: verifiedAdminCode,
     };
     const [walletsRes, paymentsRes] = await Promise.allSettled([
-      fetchAdminUserWallets(authPayload),
-      fetchAdminPayments(authPayload, { reconcile: false }),
+      fetchAdminUserWallets(auth),
+      fetchAdminPayments(auth, { reconcile: false }),
     ]);
+
     if (walletsRes.status === 'fulfilled') {
       const res = walletsRes.value;
       if (typeof res.creditPerUsd === 'number' && res.creditPerUsd > 0) {
@@ -678,115 +505,10 @@ export default function AdminDashboardPage() {
         nextMap[item.userId] = item;
       }
       setUserWallets(nextMap);
-
-      // Synchronize authoritative server user fields & any users missing from client RLS query
-      setUsers((prev) => {
-        const byId = new Map<string, Profile>();
-        const emailToId = new Map<string, string>();
-        for (const u of prev) {
-          byId.set(u.id, u);
-          const cleanEmail = (u.email || '').trim().toLowerCase();
-          if (cleanEmail) emailToId.set(cleanEmail, u.id);
-        }
-        for (const w of res.users) {
-          const cleanEmail = (w.email || '').trim().toLowerCase();
-          const matchedId = byId.has(w.userId)
-            ? w.userId
-            : cleanEmail
-              ? emailToId.get(cleanEmail)
-              : undefined;
-          const existing = matchedId ? byId.get(matchedId) : undefined;
-          if (existing) {
-            byId.set(existing.id, {
-              ...existing,
-              email: existing.email || w.email || null,
-              full_name: w.accountName && w.accountName !== 'Student' ? w.accountName : existing.full_name,
-              plan: w.plan ?? existing.plan,
-              role: w.role ?? existing.role,
-              pro_expires_at:
-                w.pro_expires_at !== undefined ? w.pro_expires_at : existing.pro_expires_at,
-              pro_daily_limit:
-                w.pro_daily_limit !== undefined ? w.pro_daily_limit : existing.pro_daily_limit,
-            });
-          } else {
-            byId.set(w.userId, {
-              id: w.userId,
-              email: w.email || null,
-              full_name: w.accountName || null,
-              avatar_url: null,
-              plan: w.plan ?? 'free',
-              role: w.role ?? 'user',
-              pro_expires_at: w.pro_expires_at ?? null,
-              pro_daily_limit: w.pro_daily_limit ?? null,
-              created_at: w.updatedAt || new Date().toISOString(),
-            });
-          }
-        }
-        return Array.from(byId.values());
-      });
     }
+
     if (paymentsRes.status === 'fulfilled') {
-      setAdminPayments(Array.isArray(paymentsRes.value.payments) ? paymentsRes.value.payments : []);
-    }
-    void refreshCreditGrants();
-  }
-
-  async function handleDeleteCreditGrant(grant: AdminCreditGrantItem) {
-    setDeletingGrantId(grant.id);
-    setCreditGrantNotice(null);
-    try {
-      const res = await deleteAdminCreditGrantApi(
-        {
-          accessToken: session?.access_token,
-          userEmail: profile?.email,
-          userName: profile?.full_name,
-          adminCode: verifiedAdminCode,
-        },
-        {
-          transactionId: grant.id,
-          userId: grant.userId,
-          createdAt: grant.createdAt,
-          creditDelta: grant.creditDelta,
-        }
-      );
-      setCreditGrants((prev) => prev.filter((item) => item.id !== grant.id));
-      setConfirmDeleteGrantId(null);
-      setUserWallets((prev) => ({
-        ...prev,
-        [res.user.userId]: res.user,
-      }));
-      const targetEmail = (res.user.email || grant.email || '').trim().toLowerCase();
-      setUsers((prev) =>
-        prev.map((u) => {
-          const emailMatches =
-            targetEmail.length > 0 && (u.email || '').trim().toLowerCase() === targetEmail;
-          if (u.id !== res.user.userId && !emailMatches) return u;
-          return {
-            ...u,
-            plan: res.user.plan ?? u.plan,
-          };
-        })
-      );
-      setCreditGrantNotice({
-        ok: true,
-        text:
-          lang === 'km'
-            ? `បានលុបប្រតិបត្តិការច្រឡំសម្រាប់ ${res.user.email || grant.email || grant.userId} · សមតុល្យថ្មី៖ ${res.user.credit.toLocaleString()} Credit ($${res.user.balance.toFixed(2)})`
-            : `Reversed mistaken grant for ${res.user.email || grant.email || grant.userId} · New balance: ${res.user.credit.toLocaleString()} Credits ($${res.user.balance.toFixed(2)})`,
-      });
-      void refreshCreditGrants();
-    } catch (err) {
-      setCreditGrantNotice({
-        ok: false,
-        text:
-          err instanceof Error
-            ? err.message
-            : lang === 'km'
-              ? 'មិនអាចលុបប្រតិបត្តិការ Credit នេះបានទេ។'
-              : 'Unable to delete credit grant record.',
-      });
-    } finally {
-      setDeletingGrantId(null);
+      setAdminPayments(paymentsRes.value.payments ?? []);
     }
   }
 
@@ -898,19 +620,22 @@ export default function AdminDashboardPage() {
     } catch {
       // Ignore storage cleanup errors
     }
+    const syntheticKeys = new Set(
+      ids
+        .filter((id) => id.startsWith('wallet-pay-'))
+        .map((id) => id.slice('wallet-pay-'.length))
+    );
+    if (syntheticKeys.size > 0) {
+      setAdminPayments((prev) =>
+        prev.filter((pay) => !syntheticKeys.has(pay.uniquePaymentId || pay.id))
+      );
+    }
+    void refreshUserWallets();
   }
 
   useEffect(() => {
     if (!session?.user || profile?.role !== 'admin' || !codeVerified) return;
     void refreshUserWallets();
-    const onWalletUpdated = () => {
-      void refreshUserWallets();
-      void refreshAdminPurchasesAndProfiles();
-    };
-    window.addEventListener('edu-wallet-updated', onWalletUpdated);
-    return () => {
-      window.removeEventListener('edu-wallet-updated', onWalletUpdated);
-    };
   }, [session?.access_token, session?.user?.id, profile?.role, codeVerified, verifiedAdminCode]);
 
   function applyManagedUserResult(result: AdminManageUserResponse) {
@@ -944,107 +669,6 @@ export default function AdminDashboardPage() {
         };
       })
     );
-    void refreshCreditGrants();
-  }
-
-  const mergedPurchases = useMemo(() => {
-    void invoiceOverridesVersion;
-    const overrides = loadLocalInvoiceOverrides();
-    const list: Purchase[] = [];
-    const seenIds = new Set<string>();
-    const seenInvoices = new Set<string>();
-
-    for (const rawP of purchases) {
-      const applied = applyInvoicePurchaseOverride(rawP, overrides[rawP.id]);
-      list.push(applied);
-      seenIds.add(applied.id);
-      if (applied.invoice_number) {
-        seenInvoices.add(applied.invoice_number.trim().toLowerCase());
-      }
-    }
-
-    for (const ap of adminPayments) {
-      if (ap.status !== 'paid' && ap.status !== 'credited') continue;
-      const canonicalTran = (ap.tran_id || ap.uniquePaymentId || ap.id || '').trim();
-      const canonicalInv = (ap.invoiceNumber || canonicalTran).trim();
-      const invLower = canonicalInv.toLowerCase();
-      if (
-        seenIds.has(ap.id) ||
-        (canonicalTran && seenIds.has(canonicalTran)) ||
-        (invLower && seenInvoices.has(invLower))
-      ) {
-        continue;
-      }
-      const rawUsd =
-        ap.currency === 'KHR'
-          ? Math.round((Number(ap.amountUsd || 0) / 4000) * 100) / 100
-          : Number(ap.amountUsd || 0);
-      const synthetic: Purchase = {
-        id: ap.id,
-        user_id: ap.userId,
-        item_type: ap.billingCycle ? 'plan' : 'tool',
-        item_id: null,
-        amount: rawUsd,
-        currency: 'USD',
-        payment_method: ap.method || 'KHQR',
-        status: 'completed',
-        card_last4: null,
-        billing_cycle: ap.billingCycle ?? null,
-        plan_months: ap.billingCycle === '1y' ? 12 : ap.billingCycle === '1m' ? 1 : null,
-        invoice_number: canonicalInv || null,
-        expires_at: ap.expiresAt ?? null,
-        note: ap.adminNote ?? null,
-        created_at: ap.webhookVerifiedAt || ap.createdAt,
-      };
-      const applied = applyInvoicePurchaseOverride(synthetic, overrides[synthetic.id]);
-      list.push(applied);
-      seenIds.add(applied.id);
-      if (canonicalTran) seenIds.add(canonicalTran);
-      if (invLower) seenInvoices.add(invLower);
-    }
-
-    return list.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
-  }, [purchases, adminPayments, invoiceOverridesVersion]);
-
-  const purchaseTotalUsdByUserId = useMemo(() => {
-    const totals = new Map<string, number>();
-    for (const p of mergedPurchases) {
-      if (p.status !== 'completed') continue;
-      totals.set(p.user_id, Number(((totals.get(p.user_id) ?? 0) + (Number(p.amount) || 0)).toFixed(2)));
-    }
-    return totals;
-  }, [mergedPurchases]);
-
-  function handleManagePurchaseCustomer(p: Purchase) {
-    const matchedProfile = users.find((u) => u.id === p.user_id);
-    if (matchedProfile) {
-      setEditingUser(matchedProfile);
-      setShowUserModal(true);
-      return;
-    }
-    const wallet = userWallets[p.user_id];
-    const ap = adminPayments.find((item) => item.id === p.id || item.userId === p.user_id);
-    const resolvedEmail = wallet?.email || ap?.userEmail || null;
-    const byEmail = resolvedEmail
-      ? users.find((u) => (u.email || '').trim().toLowerCase() === resolvedEmail.trim().toLowerCase())
-      : undefined;
-    if (byEmail) {
-      setEditingUser(byEmail);
-      setShowUserModal(true);
-      return;
-    }
-    setEditingUser({
-      id: p.user_id,
-      email: resolvedEmail,
-      full_name: wallet?.accountName || ap?.userName || null,
-      avatar_url: null,
-      plan: wallet?.plan ?? 'free',
-      role: wallet?.role ?? 'user',
-      pro_expires_at: wallet?.pro_expires_at ?? null,
-      pro_daily_limit: wallet?.pro_daily_limit ?? null,
-      created_at: p.created_at,
-    });
-    setShowUserModal(true);
   }
 
   // Sync archived months from site_content and auto-rollover past months
@@ -1063,9 +687,14 @@ export default function AdminDashboardPage() {
       }
     }
 
+    const syncedPurchasesForRollover = mergePurchasesAndPayments({
+      purchases,
+      adminPayments,
+      invoiceOverrides: loadLocalInvoiceOverrides(),
+    });
     const rolled = rolloverMonthlyArchives({
       usageLogs,
-      purchases: mergedPurchases,
+      purchases: syncedPurchasesForRollover,
       tools,
       existingArchives: seedArchives,
       currentMonthKey,
@@ -1093,7 +722,7 @@ export default function AdminDashboardPage() {
         })();
       }
     }
-  }, [dataLoading, usageLogs, mergedPurchases, tools, content, currentMonthKey, profile?.role, codeVerified]);
+  }, [dataLoading, usageLogs, purchases, adminPayments, tools, content, currentMonthKey, profile?.role, codeVerified]);
 
   if (loading) {
     return (
@@ -1212,6 +841,13 @@ export default function AdminDashboardPage() {
     );
   }
 
+  const mergedPurchases = mergePurchasesAndPayments({
+    purchases,
+    adminPayments,
+    invoiceOverrides: loadLocalInvoiceOverrides(),
+  });
+  const userPurchaseTotals = computeUserPurchaseTotals(mergedPurchases, users);
+
   const overviewLogs =
     selectedMonth === 'all' ? usageLogs : filterLogsByMonth(usageLogs, selectedMonth);
   const overviewPurchases =
@@ -1298,12 +934,10 @@ export default function AdminDashboardPage() {
     { key: 'studio', label: lang === 'km' ? 'ស្ទូឌីយោ 4×6' : '4×6 Studio', icon: Shirt },
     { key: 'resources', label: t('admin.resources'), icon: BookOpen },
     { key: 'courses', label: t('admin.courses'), icon: GraduationCap },
-    { key: 'purchases', label: t('admin.purchases'), icon: ShoppingCart },
     { key: 'users', label: t('admin.users'), icon: Users },
-    { key: 'pricing', label: lang === 'km' ? 'កែតម្លៃ & Credit' : 'Pricing & Credits', icon: Coins },
+    { key: 'purchases', label: t('admin.purchases'), icon: ShoppingCart },
     { key: 'moderation', label: t('admin.moderation'), icon: Flag },
     { key: 'testimonials', label: t('admin.testimonials'), icon: Star },
-    { key: 'slides', label: lang === 'km' ? 'ស្លាយទំព័រដើម' : 'Hero Slides', icon: Film },
     { key: 'content', label: t('admin.content'), icon: FileText },
     { key: 'telegram', label: 'Telegram Bot', icon: Send },
     { key: 'system', label: t('admin.system'), icon: Cpu },
@@ -1339,11 +973,21 @@ export default function AdminDashboardPage() {
   }
 
   async function updateUserPlan(uid: string, plan: 'free' | 'pro') {
-    setUserActionNotice(null);
-    const targetUser = users.find((u) => u.id === uid);
-    let backendUpdated = false;
-    let backendErrMsg: string | null = null;
+    const patch =
+      plan === 'free' ? { plan, pro_expires_at: null } : { plan };
+    const { error } = await supabase.from('profiles').update(patch).eq('id', uid);
+    if (error) {
+      await supabase.from('profiles').update({ plan }).eq('id', uid);
+    }
+    setUsers((prev) =>
+      prev.map((u) =>
+        u.id === uid
+          ? { ...u, plan, ...(plan === 'free' ? { pro_expires_at: null } : {}) }
+          : u
+      )
+    );
     try {
+      const targetUser = users.find((u) => u.id === uid);
       const managed = await adminManageUserProAndCredits(
         {
           accessToken: session?.access_token,
@@ -1360,46 +1004,26 @@ export default function AdminDashboardPage() {
         }
       );
       applyManagedUserResult(managed);
-      backendUpdated = true;
-    } catch (err) {
-      backendErrMsg = err instanceof Error ? err.message : null;
+      void refreshUserWallets();
+    } catch {
+      // ignore if offline/local
     }
-
-    if (!uid.startsWith('email:')) {
-      const patch = plan === 'free' ? { plan, pro_expires_at: null } : { plan };
-      const { error } = await supabase.from('profiles').update(patch).eq('id', uid);
-      if (error) {
-        const fallback = await supabase.from('profiles').update({ plan }).eq('id', uid);
-        if (fallback.error && !backendUpdated) {
-          setUserActionNotice({
-            ok: false,
-            text: backendErrMsg || fallback.error.message,
-          });
-          return;
-        }
-      }
-    } else if (!backendUpdated) {
-      setUserActionNotice({
-        ok: false,
-        text: backendErrMsg || 'Unable to update user plan.',
-      });
-      return;
-    }
-
-    setUsers((prev) =>
-      prev.map((u) =>
-        u.id === uid
-          ? { ...u, plan, ...(plan === 'free' ? { pro_expires_at: null } : {}) }
-          : u
-      )
-    );
   }
 
   async function extendUserPro(user: Profile, cycle: '1m' | '1y') {
-    setUserActionNotice(null);
     const nextExpiry = computeProExpiryIso(cycle, new Date(), user.pro_expires_at);
-    let backendUpdated = false;
-    let backendErrMsg: string | null = null;
+    const { error } = await supabase
+      .from('profiles')
+      .update({ plan: 'pro', pro_expires_at: nextExpiry })
+      .eq('id', user.id);
+    if (error) {
+      await supabase.from('profiles').update({ plan: 'pro' }).eq('id', user.id);
+    }
+    setUsers((prev) =>
+      prev.map((u) =>
+        u.id === user.id ? { ...u, plan: 'pro', pro_expires_at: nextExpiry } : u
+      )
+    );
     try {
       const managed = await adminManageUserProAndCredits(
         {
@@ -1417,155 +1041,15 @@ export default function AdminDashboardPage() {
         }
       );
       applyManagedUserResult(managed);
-      backendUpdated = true;
-    } catch (err) {
-      backendErrMsg = err instanceof Error ? err.message : null;
-    }
-
-    if (!user.id.startsWith('email:')) {
-      const { error } = await supabase
-        .from('profiles')
-        .update({ plan: 'pro', pro_expires_at: nextExpiry })
-        .eq('id', user.id);
-      if (error) {
-        const fallback = await supabase
-          .from('profiles')
-          .update({ plan: 'pro' })
-          .eq('id', user.id);
-        if (fallback.error && !backendUpdated) {
-          setUserActionNotice({
-            ok: false,
-            text: backendErrMsg || fallback.error.message,
-          });
-          return;
-        }
-      }
-    } else if (!backendUpdated) {
-      setUserActionNotice({
-        ok: false,
-        text: backendErrMsg || 'Unable to extend user Pro plan.',
-      });
-      return;
-    }
-
-    if (!backendUpdated) {
-      setUsers((prev) =>
-        prev.map((u) =>
-          u.id === user.id ? { ...u, plan: 'pro', pro_expires_at: nextExpiry } : u
-        )
-      );
+      void refreshUserWallets();
+    } catch {
+      // ignore if offline/local
     }
   }
 
   async function updateUserRole(uid: string, role: Role) {
-    setUserActionNotice(null);
-    const targetUser = users.find((u) => u.id === uid);
-    let backendUpdated = false;
-    let backendErrMsg: string | null = null;
-    try {
-      const managed = await adminManageUserProAndCredits(
-        {
-          accessToken: session?.access_token,
-          userEmail: profile?.email,
-          userName: profile?.full_name,
-          adminCode: verifiedAdminCode,
-        },
-        {
-          userId: uid,
-          email: targetUser?.email || undefined,
-          creditMode: 'none',
-          role,
-        }
-      );
-      applyManagedUserResult(managed);
-      backendUpdated = true;
-    } catch (err) {
-      backendErrMsg = err instanceof Error ? err.message : null;
-    }
-
-    if (!uid.startsWith('email:')) {
-      const { error } = await supabase.from('profiles').update({ role }).eq('id', uid);
-      if (error && !backendUpdated) {
-        setUserActionNotice({
-          ok: false,
-          text: backendErrMsg || error.message,
-        });
-        return;
-      }
-    } else if (!backendUpdated) {
-      setUserActionNotice({
-        ok: false,
-        text: backendErrMsg || 'Unable to update user role.',
-      });
-      return;
-    }
-
+    await supabase.from('profiles').update({ role }).eq('id', uid);
     setUsers((prev) => prev.map((u) => (u.id === uid ? { ...u, role } : u)));
-  }
-
-  async function handleConfirmDeleteUser() {
-    if (!confirmDeleteUser) return;
-    const target = confirmDeleteUser;
-    setDeletingUserId(target.id);
-    setUserActionNotice(null);
-    try {
-      const res = await deleteAdminUserApi(
-        {
-          accessToken: session?.access_token,
-          userEmail: profile?.email,
-          userName: profile?.full_name,
-          adminCode: verifiedAdminCode,
-        },
-        { userId: target.id, email: target.email }
-      );
-      const removedEmail = (res.deletedEmail || target.email || '').trim().toLowerCase();
-      setUsers((prev) =>
-        prev.filter((u) => {
-          if (u.id === target.id || u.id === res.deletedUserId) return false;
-          if (removedEmail && (u.email || '').trim().toLowerCase() === removedEmail) return false;
-          return true;
-        })
-      );
-      setUserWallets((prev) => {
-        const next = { ...prev };
-        delete next[target.id];
-        delete next[res.deletedUserId];
-        return next;
-      });
-      setCreditGrants((prev) =>
-        prev.filter(
-          (g) =>
-            g.userId !== target.id &&
-            g.userId !== res.deletedUserId &&
-            (!removedEmail || (g.email || '').trim().toLowerCase() !== removedEmail)
-        )
-      );
-      if (editingUser && editingUser.id === target.id) {
-        setShowUserModal(false);
-        setEditingUser(null);
-      }
-      setConfirmDeleteUser(null);
-      setUserActionNotice({
-        ok: true,
-        text:
-          lang === 'km'
-            ? `បានលុបគណនី ${target.email || target.full_name || target.id} រួចរាល់។`
-            : `Deleted user account ${target.email || target.full_name || target.id}.`,
-      });
-    } catch (err) {
-      setUserActionNotice({
-        ok: false,
-        text:
-          err instanceof Error
-            ? err.message
-            : lang === 'km'
-              ? 'មិនអាចលុបគណនីអ្នកប្រើបានទេ។'
-              : 'Failed to delete user account.',
-      });
-      setConfirmDeleteUser(null);
-    } finally {
-      setDeletingUserId(null);
-    }
   }
 
   async function handleQuickEmailManage(e: React.FormEvent) {
@@ -1643,6 +1127,7 @@ export default function AdminDashboardPage() {
       }
 
       applyManagedUserResult(res);
+      void refreshUserWallets();
       setAdminManageNote('');
       setAdminManageStatus({
         ok: true,
@@ -1658,6 +1143,174 @@ export default function AdminDashboardPage() {
       });
     } finally {
       setAdminManageSaving(false);
+    }
+  }
+
+  async function handleCustomerControlSave(e: React.FormEvent) {
+    e.preventDefault();
+    const normalizedEmail = custEmailInput.trim().toLowerCase();
+    if (!normalizedEmail) {
+      setCustStatus({
+        ok: false,
+        text: lang === 'km' ? 'សូមជ្រើសរើស ឬបញ្ចូល Email ភ្ញៀវជាមុនសិន។' : 'Please select or enter a customer email first.',
+      });
+      return;
+    }
+
+    if (custCreditMode === 'none' && custPlanAction === 'keep' && custAccessMode === 'keep') {
+      setCustStatus({
+        ok: false,
+        text:
+          lang === 'km'
+            ? 'សូមជ្រើសរើសការកែប្រែយ៉ាងតិច ១ (បិទ/បើក, Credit, ឬថ្ងៃផុតកំណត់)។'
+            : 'Choose at least one update (Access, Credits, or Plan/Expiry).',
+      });
+      return;
+    }
+
+    const matchedProfile = users.find(
+      (u) => (u.email || '').trim().toLowerCase() === normalizedEmail
+    );
+
+    const parsedCredits = Math.floor(Math.abs(Number(custCreditAmount) || 0));
+    const serverCreditMode: 'none' | 'add' | 'set' =
+      custCreditMode === 'none' ? 'none' : custCreditMode === 'set' ? 'set' : 'add';
+    const serverCreditAmount =
+      custCreditMode === 'deduct'
+        ? -parsedCredits
+        : custCreditMode === 'none'
+          ? 0
+          : parsedCredits;
+
+    let planValue: 'free' | 'pro' | undefined;
+    let proDurationValue: 'none' | 'permanent' | 'clear' | 'custom' = 'none';
+    let proExpiresAtIso: string | null | undefined;
+    let creditExpiryMode: 'default' | 'custom' | 'none' | 'keep' | undefined;
+    let creditExpiresAtIso: string | null | undefined;
+
+    if (custPlanAction === 'clear_free') {
+      planValue = 'free';
+      proDurationValue = 'clear';
+      proExpiresAtIso = null;
+    } else if (custPlanAction === 'permanent') {
+      planValue = 'pro';
+      proDurationValue = 'permanent';
+      proExpiresAtIso = null;
+    } else if (custPlanAction === 'add_days') {
+      const days = Math.max(1, Math.min(3650, Math.floor(Number(custExpiryDays) || 30)));
+      const currentMs = matchedProfile?.pro_expires_at ? Date.parse(matchedProfile.pro_expires_at) : 0;
+      const baseMs = Number.isFinite(currentMs) && currentMs > Date.now() ? currentMs : Date.now();
+      const nextIso = new Date(baseMs + days * 86_400_000).toISOString();
+      planValue = 'pro';
+      proDurationValue = 'custom';
+      proExpiresAtIso = nextIso;
+      creditExpiryMode = 'custom';
+      creditExpiresAtIso = nextIso;
+    } else if (custPlanAction === 'set_date') {
+      if (!custCustomExpiryDate.trim()) {
+        setCustStatus({
+          ok: false,
+          text: lang === 'km' ? 'សូមជ្រើសរើសថ្ងៃផុតកំណត់ជាមុន។' : 'Please select an expiry date.',
+        });
+        return;
+      }
+      const parsedDate = new Date(`${custCustomExpiryDate.trim()}T23:59:59.999Z`);
+      if (Number.isNaN(parsedDate.getTime())) {
+        setCustStatus({
+          ok: false,
+          text: lang === 'km' ? 'កាលបរិច្ឆេទមិនត្រឹមត្រូវ។' : 'Invalid expiry date.',
+        });
+        return;
+      }
+      const nextIso = parsedDate.toISOString();
+      planValue = 'pro';
+      proDurationValue = 'custom';
+      proExpiresAtIso = nextIso;
+      creditExpiryMode = 'custom';
+      creditExpiresAtIso = nextIso;
+    }
+
+    let nextDailyLimit: number | null | undefined;
+    if (custAccessMode === 'blocked') {
+      nextDailyLimit = 0;
+    } else if (custAccessMode === 'unlimited') {
+      nextDailyLimit = null;
+    } else if (custAccessMode === 'custom') {
+      nextDailyLimit = Math.max(1, Math.min(5000, Math.floor(Number(custDailyCap) || 5)));
+    }
+
+    setCustSaving(true);
+    setCustStatus(null);
+    try {
+      const res = await adminManageUserProAndCredits(
+        {
+          accessToken: session?.access_token,
+          userEmail: profile?.email,
+          userName: profile?.full_name,
+          adminCode: verifiedAdminCode,
+        },
+        {
+          userId: matchedProfile?.id,
+          email: normalizedEmail,
+          fullName: matchedProfile?.full_name || undefined,
+          creditMode: serverCreditMode,
+          creditAmount: serverCreditAmount,
+          preserveUsd: custPreserveUsd,
+          plan: planValue,
+          proDuration: proDurationValue,
+          proExpiresAt: proExpiresAtIso,
+          creditExpiryMode,
+          creditExpiresAt: creditExpiresAtIso,
+          proDailyLimit: nextDailyLimit,
+          note: custNote.trim() || undefined,
+        }
+      );
+
+      if (matchedProfile) {
+        const profileUpdate: Record<string, unknown> = {
+          credit: res.user.credit,
+          balance: res.user.balance,
+        };
+        if (planValue !== undefined) {
+          profileUpdate.plan = planValue;
+          profileUpdate.pro_expires_at = proExpiresAtIso ?? null;
+        }
+        if (nextDailyLimit !== undefined) {
+          profileUpdate.pro_daily_limit = nextDailyLimit;
+        }
+        await supabase.from('profiles').update(profileUpdate).eq('id', matchedProfile.id);
+
+        if (custAccessMode !== 'keep') {
+          const nextUserLimits = { ...toolSettings.userDailyLimits };
+          if (nextDailyLimit === null || nextDailyLimit === undefined) {
+            delete nextUserLimits[matchedProfile.id];
+          } else {
+            nextUserLimits[matchedProfile.id] = nextDailyLimit;
+          }
+          await saveToolSettings({
+            ...toolSettings,
+            userDailyLimits: nextUserLimits,
+          });
+        }
+      }
+
+      applyManagedUserResult(res);
+      void refreshUserWallets();
+      setCustNote('');
+      setCustStatus({
+        ok: true,
+        text:
+          lang === 'km'
+            ? `រក្សាទុក & ផ្ញើសារជូនដំណឹង Bot ទៅ ${res.user.email || normalizedEmail} រួចរាល់ · សមតុល្យថ្មី៖ ${res.user.credit.toLocaleString()} Credit ($${res.user.balance.toFixed(2)})`
+            : `Saved & notified ${res.user.email || normalizedEmail} via Bot Inbox · New balance: ${res.user.credit.toLocaleString()} Credits ($${res.user.balance.toFixed(2)})`,
+      });
+    } catch (err) {
+      setCustStatus({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Unable to update customer settings.',
+      });
+    } finally {
+      setCustSaving(false);
     }
   }
 
@@ -1730,11 +1383,11 @@ export default function AdminDashboardPage() {
       keys: ['resources', 'courses', 'moderation', 'testimonials'],
     },
     {
-      titleEn: 'Billing, Users & Pricing',
-      titleKm: 'ការទូទាត់ អ្នកប្រើ និងតម្លៃ',
-      keys: ['purchases', 'users', 'pricing'],
+      titleEn: 'Billing, Users & Content',
+      titleKm: 'ការទូទាត់ អ្នកប្រើ និងខ្លឹមសារ',
+      keys: ['purchases', 'users', 'content'],
     },
-    { titleEn: 'Platform & CMS', titleKm: 'ខ្លឹមសារ និងប្រព័ន្ធ', keys: ['slides', 'content', 'telegram', 'system'] },
+    { titleEn: 'Platform', titleKm: 'ប្រព័ន្ធ', keys: ['telegram', 'system'] },
   ];
 
   const activeTabItem = tabs.find((item) => item.key === tab) ?? tabs[0];
@@ -1794,14 +1447,6 @@ export default function AdminDashboardPage() {
                         <tb.icon className="w-4 h-4" />
                       </span>
                       <span className="truncate flex-1">{tb.label}</span>
-                      {tb.key === 'purchases' && purchasesBadgeCount > 0 && (
-                        <span
-                          data-testid="admin-purchases-badge"
-                          className="inline-flex min-w-[20px] items-center justify-center rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-extrabold text-white tabular-nums"
-                        >
-                          {purchasesBadgeCount > 99 ? '99+' : purchasesBadgeCount}
-                        </span>
-                      )}
                       <ChevronRight
                         className={`w-3.5 h-3.5 shrink-0 transition-all duration-150 ${
                           active
@@ -1819,6 +1464,23 @@ export default function AdminDashboardPage() {
       </div>
 
       <div className="mt-6 pt-4 border-t border-slate-200/80 dark:border-slate-800/80 space-y-1.5">
+        <button
+          type="button"
+          onClick={() => {
+            setTab('content');
+            setContentSection('pricing');
+            setAdminDrawerOpen(false);
+          }}
+          className="group w-full flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-xs font-semibold text-amber-800 bg-amber-100/70 hover:bg-amber-100 hover:shadow-xs hover:translate-x-0.5 active:scale-[0.98] dark:text-amber-200 dark:bg-amber-500/15 dark:hover:bg-amber-500/25 transition-all duration-150"
+        >
+          <span className="grid place-items-center w-6 h-6 rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-300 shrink-0 transition-transform duration-150 group-hover:scale-105">
+            <Coins className="w-3.5 h-3.5" />
+          </span>
+          <span className="truncate flex-1">
+            {lang === 'km' ? 'កែតម្លៃ & Credit' : 'Pricing & Credits'}
+          </span>
+          <ChevronRight className="w-3.5 h-3.5 opacity-60 group-hover:translate-x-0.5 transition-transform duration-150 shrink-0" />
+        </button>
         <Link
           to="/dashboard"
           className="group flex items-center gap-2.5 rounded-xl px-2.5 py-2 text-xs font-medium text-slate-600 hover:bg-white hover:text-slate-900 hover:shadow-xs hover:translate-x-0.5 active:scale-[0.98] dark:text-slate-300 dark:hover:bg-slate-800/85 dark:hover:text-white transition-all duration-150"
@@ -1851,11 +1513,11 @@ export default function AdminDashboardPage() {
   );
 
   return (
-    <div className="pt-14 md:pt-16 min-h-screen bg-transparent overflow-x-hidden">
+    <div className="pt-14 md:pt-16 min-h-screen bg-slate-50/70 dark:bg-slate-950 overflow-x-hidden">
       {/* Left-Edge Pinned Admin Sidebar (Desktop, iPad, Large Phones >=600px, Zoom-In & Zoom-Out Proof) */}
       <aside
         data-testid="admin-desktop-sidebar"
-        className="hidden min-[600px]:block fixed left-0 edu-admin-sidebar-top bottom-0 z-30 w-52 lg:w-64 overflow-y-auto border-r border-slate-200/80 bg-white/80 backdrop-blur-xl dark:border-slate-800/75 dark:bg-[#060b18]/80"
+        className="hidden min-[600px]:block fixed left-0 top-14 md:top-16 bottom-0 z-30 w-52 lg:w-64 overflow-y-auto border-r border-slate-200/90 bg-slate-50/95 backdrop-blur-md dark:border-slate-800/85 dark:bg-[#0B1120]"
       >
         {renderSidebarNavigation()}
       </aside>
@@ -1869,7 +1531,7 @@ export default function AdminDashboardPage() {
           />
           <aside
             data-testid="admin-mobile-drawer"
-            className="relative z-10 w-72 max-w-[82vw] h-full overflow-y-auto edu-safe-drawer-top bg-slate-50 dark:bg-[#0B1120] border-r border-slate-200 dark:border-slate-800"
+            className="relative z-10 w-72 max-w-[82vw] h-full overflow-y-auto bg-slate-50 dark:bg-[#0B1120] border-r border-slate-200 dark:border-slate-800"
           >
             <div className="flex items-center justify-end px-3 pt-3">
               <button
@@ -1972,11 +1634,8 @@ export default function AdminDashboardPage() {
                     purchases={overviewPurchases.slice(0, 10)}
                     tools={tools}
                     users={users}
-                    userWallets={userWallets}
-                    adminPayments={adminPayments}
                     onViewInvoice={(p) => setInvoicePurchase(p)}
                     onEditInvoice={(p) => setEditingInvoicePurchase(p)}
-                    onManageCustomer={handleManagePurchaseCustomer}
                   />
                 </div>
                 <div className="card p-6">
@@ -2017,70 +1676,71 @@ export default function AdminDashboardPage() {
                   </button>
                 </div>
 
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 mb-4">
-                  {/* Compact Free Daily Cap Card */}
-                  <div className="card p-4 lg:col-span-4 flex flex-col justify-between gap-3">
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                          {lang === 'km' ? 'កម្រិតប្រើប្រាស់ Free / ថ្ងៃ' : 'Free Daily Limit'}
-                        </div>
-                        <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                          {lang === 'km' ? 'ទំនេរ = ឥតកំណត់ · 0 = បិទ' : 'Blank = Unlimited · 0 = Block'}
-                        </div>
-                      </div>
-                      <span className="text-xs font-semibold text-slate-600 dark:text-slate-300 tabular-nums shrink-0">
-                        {defaultLimitInput.trim() === ''
-                          ? lang === 'km' ? 'ឥតកំណត់' : 'Auto'
-                          : defaultLimitInput.trim() === '0'
-                            ? lang === 'km' ? 'បិទ (0)' : 'Off (0)'
-                            : `${defaultLimitInput}/d`}
-                      </span>
+                <div className="card p-3.5 sm:p-4 mb-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                      {lang === 'km' ? 'កម្រិតប្រើប្រាស់ប្រចាំថ្ងៃ (គណនី Free)' : 'Free Account Daily Limit'}
                     </div>
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="number"
-                        min={0}
-                        data-testid="admin-default-daily-limit-input"
-                        value={defaultLimitInput}
-                        onChange={(e) => setDefaultLimitInput(e.target.value)}
-                        placeholder={lang === 'km' ? '0=បិទ ឬទំនេរ' : '0=Off / Auto'}
-                        className="input flex-1 !py-1.5 text-xs tabular-nums"
-                      />
-                      <button
-                        type="button"
-                        disabled={toolSettingsSaving}
-                        data-testid="admin-save-default-limit-btn"
-                        onClick={() => {
-                          const parsed = Number(defaultLimitInput);
-                          const cleanLimit =
-                            defaultLimitInput.trim() !== '' && Number.isFinite(parsed) && parsed >= 0
-                              ? Math.floor(parsed)
-                              : null;
-                          void saveToolSettings({
-                            ...toolSettings,
-                            defaultDailyLimit: cleanLimit,
-                          });
-                        }}
-                        className="btn-primary !py-1.5 !px-3.5 text-xs whitespace-nowrap shrink-0"
-                      >
-                        <Save className="w-3.5 h-3.5" />
-                        {lang === 'km' ? 'រក្សាទុក' : 'Save'}
-                      </button>
-                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {lang === 'km' ? 'ទទេ = មិនកំណត់ · 0 = បិទគ្រប់ឧបករណ៍' : 'Blank = unlimited · 0 = block Free access'}
+                    </p>
                   </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <input
+                      type="number"
+                      min={0}
+                      data-testid="admin-default-daily-limit-input"
+                      value={defaultLimitInput}
+                      onChange={(e) => setDefaultLimitInput(e.target.value)}
+                      placeholder={lang === 'km' ? '0=បិទ' : '0=Off'}
+                      className="input !w-24 !py-1.5 text-xs tabular-nums"
+                    />
+                    <button
+                      type="button"
+                      disabled={toolSettingsSaving}
+                      data-testid="admin-save-default-limit-btn"
+                      onClick={() => {
+                        const parsed = Number(defaultLimitInput);
+                        const cleanLimit =
+                          defaultLimitInput.trim() !== '' && Number.isFinite(parsed) && parsed >= 0
+                            ? Math.floor(parsed)
+                            : null;
+                        void saveToolSettings({
+                          ...toolSettings,
+                          defaultDailyLimit: cleanLimit,
+                        });
+                      }}
+                      className="btn-primary !py-1.5 !px-3 text-xs whitespace-nowrap"
+                    >
+                      {lang === 'km' ? 'រក្សាទុក' : 'Save'}
+                    </button>
+                  </div>
+                </div>
+                {toolSettingsNotice && (
+                  <div className="mb-3 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                    {toolSettingsNotice}
+                  </div>
+                )}
 
-                  {/* Compact AI Engine Routing & Auto-Failover Card */}
-                  <div
-                    data-testid="admin-ai-engine-controls"
-                    className="card p-4 lg:col-span-8 flex flex-col justify-between gap-3"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-slate-100">
+                {/* AI Engine & Auto-Failover Controls */}
+                <div
+                  data-testid="admin-ai-engine-controls"
+                  className="card p-3.5 sm:p-4 mb-3 space-y-3"
+                >
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
                         <Cpu className="w-4 h-4 text-brand-500 shrink-0" />
-                        <span>{lang === 'km' ? 'ប្រព័ន្ធ AI & Auto-Failover' : 'AI Engines & Auto-Failover'}</span>
+                        <span>
+                          {lang === 'km'
+                            ? 'ប្រព័ន្ធ AI & Auto-Failover'
+                            : 'AI Engine Routing & Auto-Failover'}
+                        </span>
                       </div>
-                      <div className="flex flex-wrap items-center gap-2">
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        <span>{lang === 'km' ? 'លំនាំដើម៖' : 'Default:'}</span>
                         <select
                           aria-label="Global Default AI Engine"
                           data-testid="admin-default-ai-engine-select"
@@ -2095,127 +1755,123 @@ export default function AdminDashboardPage() {
                           }}
                           className="input !w-auto !py-1.5 !px-2.5 text-xs font-semibold"
                         >
-                          <option value="auto">{lang === 'km' ? 'Auto (Smart Routing)' : 'Auto (Smart Routing)'}</option>
+                          <option value="auto">{lang === 'km' ? 'ស្វ័យប្រវត្តិ (Smart)' : 'Auto (Smart)'}</option>
                           <option value="gemini">Gemini</option>
                           <option value="openai">OpenAI (GPT-4o)</option>
-                          <option value="anthropic">Claude (Anthropic)</option>
+                          <option value="anthropic">Claude</option>
                         </select>
-                        <button
-                          type="button"
-                          disabled={toolSettingsSaving}
-                          data-testid="admin-toggle-auto-failover"
-                          onClick={() =>
-                            void saveToolSettings({
-                              ...toolSettings,
-                              autoFailover: !toolSettings.autoFailover,
-                            })
-                          }
-                          className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition whitespace-nowrap ${
-                            toolSettings.autoFailover
-                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800'
-                              : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
-                          }`}
-                        >
-                          {toolSettings.autoFailover
-                            ? lang === 'km'
-                              ? 'Failover: បើក'
-                              : 'Failover: ON'
-                            : lang === 'km'
-                              ? 'Failover: បិទ'
-                              : 'Failover: OFF'}
-                        </button>
-                      </div>
+                      </label>
+                      <button
+                        type="button"
+                        disabled={toolSettingsSaving}
+                        data-testid="admin-toggle-auto-failover"
+                        onClick={() =>
+                          void saveToolSettings({
+                            ...toolSettings,
+                            autoFailover: !toolSettings.autoFailover,
+                          })
+                        }
+                        className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition whitespace-nowrap ${
+                          toolSettings.autoFailover
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800'
+                            : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+                        }`}
+                      >
+                        {toolSettings.autoFailover
+                          ? lang === 'km'
+                            ? 'Failover: បើក'
+                            : 'Failover: ON'
+                          : lang === 'km'
+                            ? 'Failover: បិទ'
+                            : 'Failover: OFF'}
+                      </button>
                     </div>
+                  </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                      {([
-                        {
-                          id: 'gemini' as AiEngineId,
-                          label: 'Gemini',
-                          configured: healthStatus?.geminiConfigured,
-                        },
-                        {
-                          id: 'openai' as AiEngineId,
-                          label: 'OpenAI GPT-4o',
-                          configured: healthStatus?.openAiConfigured,
-                        },
-                        {
-                          id: 'anthropic' as AiEngineId,
-                          label: 'Claude',
-                          configured: healthStatus?.anthropicConfigured,
-                        },
-                      ]).map((eng) => {
-                        const isEnabled = toolSettings.enabledEngines[eng.id] !== false;
-                        const enabledCount = Object.values(toolSettings.enabledEngines).filter(Boolean).length;
-                        return (
-                          <div
-                            key={eng.id}
-                            className="flex items-center justify-between gap-2 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 px-3 py-2"
-                          >
-                            <div className="min-w-0">
-                              <div className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
-                                {eng.label}
-                              </div>
-                              <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                                {eng.configured === undefined
-                                  ? '...'
-                                  : eng.configured
-                                    ? lang === 'km'
-                                      ? 'Key រួចរាល់'
-                                      : 'Key Ready'
-                                    : lang === 'km'
-                                      ? 'គ្មាន Key'
-                                      : 'No Key'}
-                              </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    {([
+                      {
+                        id: 'gemini' as AiEngineId,
+                        label: 'Google Gemini',
+                        configured: healthStatus?.geminiConfigured,
+                      },
+                      {
+                        id: 'openai' as AiEngineId,
+                        label: 'OpenAI (GPT-4o)',
+                        configured: healthStatus?.openAiConfigured,
+                      },
+                      {
+                        id: 'anthropic' as AiEngineId,
+                        label: 'Anthropic Claude',
+                        configured: healthStatus?.anthropicConfigured,
+                      },
+                    ]).map((eng) => {
+                      const isEnabled = toolSettings.enabledEngines[eng.id] !== false;
+                      const enabledCount = Object.values(toolSettings.enabledEngines).filter(Boolean).length;
+                      return (
+                        <div
+                          key={eng.id}
+                          className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 px-3 py-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                              {eng.label}
                             </div>
-                            <button
-                              type="button"
-                              disabled={toolSettingsSaving}
-                              data-testid={`admin-toggle-engine-${eng.id}`}
-                              onClick={() => {
-                                if (isEnabled && enabledCount <= 1) {
-                                  setToolSettingsNotice(
-                                    lang === 'km'
-                                      ? 'ត្រូវបើកប្រព័ន្ធ AI យ៉ាងតិច ១'
-                                      : 'At least 1 AI engine must remain enabled.'
-                                  );
-                                  setTimeout(() => setToolSettingsNotice(null), 2500);
-                                  return;
-                                }
-                                void saveToolSettings({
-                                  ...toolSettings,
-                                  enabledEngines: {
-                                    ...toolSettings.enabledEngines,
-                                    [eng.id]: !isEnabled,
-                                  },
-                                });
-                              }}
-                              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition shrink-0 ${
-                                isEnabled
-                                  ? 'bg-brand-600 text-white shadow-xs'
-                                  : 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
-                              }`}
-                            >
-                              {isEnabled
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {eng.configured === undefined
                                 ? lang === 'km'
-                                  ? 'បើក'
-                                  : 'On'
-                                : lang === 'km'
-                                  ? 'បិទ'
-                                  : 'Off'}
-                            </button>
+                                  ? 'ពិនិត្យ Key...'
+                                  : 'Checking...'
+                                : eng.configured
+                                  ? lang === 'km'
+                                    ? 'មាន API Key'
+                                    : 'Key Ready'
+                                  : lang === 'km'
+                                    ? 'គ្មាន Key'
+                                    : 'No Key'}
+                            </div>
                           </div>
-                        );
-                      })}
-                    </div>
+                          <button
+                            type="button"
+                            disabled={toolSettingsSaving}
+                            data-testid={`admin-toggle-engine-${eng.id}`}
+                            onClick={() => {
+                              if (isEnabled && enabledCount <= 1) {
+                                setToolSettingsNotice(
+                                  lang === 'km'
+                                    ? 'ត្រូវបើកប្រព័ន្ធ AI យ៉ាងតិច ១'
+                                    : 'At least 1 AI engine must remain enabled.'
+                                );
+                                setTimeout(() => setToolSettingsNotice(null), 2500);
+                                return;
+                              }
+                              void saveToolSettings({
+                                ...toolSettings,
+                                enabledEngines: {
+                                  ...toolSettings.enabledEngines,
+                                  [eng.id]: !isEnabled,
+                                },
+                              });
+                            }}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition shrink-0 ${
+                              isEnabled
+                                ? 'bg-brand-600 text-white shadow-xs'
+                                : 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                            }`}
+                          >
+                            {isEnabled
+                              ? lang === 'km'
+                                ? 'បើកប្រើ'
+                                : 'Enabled'
+                              : lang === 'km'
+                                ? 'បានបិទ'
+                                : 'Disabled'}
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
-
-                {toolSettingsNotice && (
-                  <div className="mb-3 text-xs font-medium text-emerald-600 dark:text-emerald-400">
-                    {toolSettingsNotice}
-                  </div>
-                )}
 
                 {(() => {
                   const deletedSet = new Set(toolSettings.deletedTools ?? []);
@@ -2231,16 +1887,16 @@ export default function AdminDashboardPage() {
                   return (
                     <div
                       data-testid="admin-home-tools-manager"
-                      className="card p-4 mb-4 space-y-2.5"
+                      className="card p-3.5 sm:p-4 mb-3 space-y-2.5"
                     >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div className="min-w-0 flex items-center gap-2">
                           <Home className="w-4 h-4 text-brand-500 shrink-0" />
-                          <span>
-                            {lang === 'km' ? 'បង្ហាញលើទំព័រដើម (Home)' : 'Home Featured Tools'}
+                          <span className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
+                            {lang === 'km' ? 'ឧបករណ៍បង្ហាញលើទំព័រដើម' : 'Home Featured Tools'}
                           </span>
-                          <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
-                            · {activeTools.filter((tl) => homeSet.has(tl.slug)).length}/{activeTools.length}
+                          <span className="rounded-full bg-brand-100 dark:bg-brand-900/60 text-brand-700 dark:text-brand-300 px-2 py-0.5 text-[11px] font-bold tabular-nums shrink-0">
+                            {activeTools.filter((tl) => homeSet.has(tl.slug)).length}/{activeTools.length}
                           </span>
                         </div>
                         <button
@@ -2259,7 +1915,7 @@ export default function AdminDashboardPage() {
                         </button>
                       </div>
 
-                      <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto pr-1">
+                      <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto pr-1">
                         {activeTools.map((tl) => {
                           const Icon = getToolIcon(tl.icon);
                           const trTool = translateTool(tl, lang);
@@ -2279,14 +1935,14 @@ export default function AdminDashboardPage() {
                                   homeToolSlugs: nextSlugs,
                                 });
                               }}
-                              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold border transition ${
+                              className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1 text-xs font-semibold border transition ${
                                 selected
                                   ? 'bg-brand-600 text-white border-brand-600 shadow-xs'
                                   : 'bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-brand-400'
                               }`}
                             >
                               <Icon className="w-3.5 h-3.5 shrink-0" />
-                              <span className="truncate max-w-[160px]">{trTool.name}</span>
+                              <span className="truncate max-w-[150px]">{trTool.name}</span>
                               {selected && <Check className="w-3 h-3 shrink-0" />}
                             </button>
                           );
@@ -2336,7 +1992,7 @@ export default function AdminDashboardPage() {
                               <th>{t('common.plan')}</th>
                               <th>{lang === 'km' ? 'ស្ថានភាព / កម្រិតថ្ងៃ' : 'Access / Daily Cap'}</th>
                               <th>{lang === 'km' ? 'ប្រព័ន្ធ AI' : 'AI Engine'}</th>
-                              <th>{lang === 'km' ? 'កាត់ Credit / ដង' : 'Credit / Use'}</th>
+                              <th>{t('common.price')}</th>
                               <th>{t('common.actions')}</th>
                             </tr>
                           </thead>
@@ -2474,49 +2130,7 @@ export default function AdminDashboardPage() {
                                       <option value="anthropic">Claude</option>
                                     </select>
                                   </td>
-                                  <td className="p-3">
-                                    {effectivePlan.is_pro ? (
-                                      <div className="flex flex-col gap-0.5">
-                                        <div className="flex items-center gap-1">
-                                          <input
-                                            type="number"
-                                            min={1}
-                                            max={1000}
-                                            step={1}
-                                            key={`cost-${tool.slug}-${effectivePlan.creditCost}`}
-                                            defaultValue={effectivePlan.creditCost}
-                                            data-testid={`admin-tool-credit-${tool.slug}`}
-                                            aria-label={`${trTool.name} ${lang === 'km' ? 'កាត់ Credit ក្នុងមួយដង' : 'credit per use'}`}
-                                            disabled={toolSettingsSaving}
-                                            onKeyDown={(e) => {
-                                              if (e.key === 'Enter') {
-                                                e.currentTarget.blur();
-                                              }
-                                            }}
-                                            onBlur={(e) => {
-                                              const parsed = Number(e.target.value.trim());
-                                              if (!Number.isFinite(parsed) || parsed < 1) {
-                                                e.currentTarget.value = String(effectivePlan.creditCost);
-                                                return;
-                                              }
-                                              void handleUpdateToolCreditCost(tool, parsed);
-                                            }}
-                                            className="input !w-16 !py-1 !px-2 text-xs font-bold tabular-nums"
-                                          />
-                                          <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 whitespace-nowrap">
-                                            {lang === 'km' ? 'Credit/ដង' : 'Cr/use'}
-                                          </span>
-                                        </div>
-                                        <span className="text-[10px] text-slate-400 tabular-nums">
-                                          ${(effectivePlan.creditCost / Math.max(1, walletRate || DEFAULT_CREDITS_PER_USD)).toFixed(2)}
-                                        </span>
-                                      </div>
-                                    ) : (
-                                      <span className="text-xs font-medium text-slate-400">
-                                        {lang === 'km' ? 'ឥតគិតថ្លៃ' : 'Free'}
-                                      </span>
-                                    )}
-                                  </td>
+                                  <td className="p-3 font-semibold tabular-nums">${effectivePlan.price.toFixed(2)}</td>
                                   <td className="p-3">
                                     <div className="flex items-center gap-1">
                                       <button
@@ -2585,40 +2199,7 @@ export default function AdminDashboardPage() {
                                             <span className="badge-free">{t('common.free')}</span>
                                           )}
                                         </button>
-                                        {effectivePlan.is_pro ? (
-                                          <div className="inline-flex items-center gap-1">
-                                            <input
-                                              type="number"
-                                              min={1}
-                                              max={1000}
-                                              step={1}
-                                              key={`mobile-cost-${tool.slug}-${effectivePlan.creditCost}`}
-                                              defaultValue={effectivePlan.creditCost}
-                                              data-testid={`admin-mobile-tool-credit-${tool.slug}`}
-                                              aria-label={`${trTool.name} credit per use mobile`}
-                                              disabled={toolSettingsSaving}
-                                              onKeyDown={(e) => {
-                                                if (e.key === 'Enter') {
-                                                  e.currentTarget.blur();
-                                                }
-                                              }}
-                                              onBlur={(e) => {
-                                                const parsed = Number(e.target.value.trim());
-                                                if (!Number.isFinite(parsed) || parsed < 1) {
-                                                  e.currentTarget.value = String(effectivePlan.creditCost);
-                                                  return;
-                                                }
-                                                void handleUpdateToolCreditCost(tool, parsed);
-                                              }}
-                                              className="input !w-14 !py-0.5 !px-1.5 text-xs font-bold tabular-nums"
-                                            />
-                                            <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
-                                              {lang === 'km' ? 'Cr/ដង' : 'Cr'}
-                                            </span>
-                                          </div>
-                                        ) : (
-                                          <span className="text-xs text-slate-400">{lang === 'km' ? 'ឥតគិតថ្លៃ' : 'Free'}</span>
-                                        )}
+                                        <span className="tabular-nums font-semibold">${effectivePlan.price.toFixed(2)}</span>
                                       </div>
                                     </div>
                                   </div>
@@ -3081,7 +2662,7 @@ export default function AdminDashboardPage() {
               </div>
             )}
 
-            {/* Users & Credit Control */}
+            {/* Users */}
             {tab === 'users' && (() => {
               const walletByEmail = new Map<string, AdminUserWalletItem>();
               for (const item of Object.values(userWallets)) {
@@ -3110,46 +2691,26 @@ export default function AdminDashboardPage() {
               );
               const numericCreditPreview = Math.floor(Math.abs(Number(adminCreditInput) || 0));
               const usdPreview = (numericCreditPreview / Math.max(1, walletRate)).toFixed(2);
-              const filteredCreditGrants = creditGrants.filter((grant) => {
-                const q = creditGrantSearch.trim().toLowerCase();
-                if (!q) return true;
-                return (
-                  (grant.email || '').toLowerCase().includes(q) ||
-                  (grant.accountName || '').toLowerCase().includes(q) ||
-                  (grant.description || '').toLowerCase().includes(q) ||
-                  (grant.type || '').toLowerCase().includes(q) ||
-                  grant.userId.toLowerCase().includes(q)
-                );
-              });
+              const parsedAdminRate = Math.floor(Number(adminRateInput) || 0);
 
               return (
-              <div className="space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100">
-                      {t('admin.users')} ({users.length})
-                    </h2>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-                      {lang === 'km'
-                        ? `អត្រាបច្ចុប្បន្ន៖ $1.00 = ${walletRate} Credit · សុពលភាព៖ ${creditExpiryDays === 0 ? 'មិនផុតកំណត់' : `${creditExpiryDays} ថ្ងៃ`}`
-                        : `Active rate: $1.00 = ${walletRate} Credits · Validity: ${creditExpiryDays === 0 ? 'Never' : `${creditExpiryDays}d`}`}
-                    </p>
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                  <h2 className="text-xl font-bold">
+                    {t('admin.users')} ({users.length})
+                  </h2>
+                  <div className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 rounded-xl px-3 py-1.5 tabular-nums">
+                    {lang === 'km'
+                      ? `អត្រាបច្ចុប្បន្ន៖ $1.00 = ${walletRate} Credit · លំនាំដើមប្រព័ន្ធ = ${DEFAULT_CREDITS_PER_USD} Credit`
+                      : `Active Rate: $1.00 = ${walletRate} Credits · System default = ${DEFAULT_CREDITS_PER_USD}`}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setTab('pricing')}
-                    className="btn-outline !py-1.5 !px-3 text-xs whitespace-nowrap"
-                  >
-                    <Coins className="w-3.5 h-3.5 text-amber-500" />
-                    <span>{lang === 'km' ? 'កែអត្រា & ថ្ងៃផុតកំណត់' : 'Rate & Pricing'}</span>
-                  </button>
                 </div>
 
-                {/* Clean Users Sub-Section Switcher */}
+                {/* Organized Users Sub-Section Switcher */}
                 <div
                   role="tablist"
                   aria-label={lang === 'km' ? 'ផ្នែកគ្រប់គ្រងអ្នកប្រើ' : 'Users management sections'}
-                  className="flex flex-wrap items-center gap-2 pb-2 border-b border-slate-200/80 dark:border-slate-800"
+                  className="flex flex-wrap items-center gap-2 mb-4 pb-2 border-b border-slate-200/80 dark:border-slate-800"
                 >
                   {(
                     [
@@ -3162,14 +2723,14 @@ export default function AdminDashboardPage() {
                       {
                         key: 'topup',
                         icon: Coins,
-                        km: 'ផ្តល់ & កែប្រែ Credit / Pro',
-                        en: 'Grant & Edit Credits',
+                        km: 'បញ្ចូល Credit / Pro តាម Email',
+                        en: 'Credit & Pro Top-Up',
                       },
                       {
-                        key: 'audit',
-                        icon: Activity,
-                        km: `ប្រវត្តិផ្តល់ Credit & លុបច្រឡំ (${creditGrants.length})`,
-                        en: `Credit Grant Audit (${creditGrants.length})`,
+                        key: 'rules',
+                        icon: Sparkles,
+                        km: 'អត្រា Credit & ថ្ងៃផុតកំណត់',
+                        en: 'Credit Rate & Expiry Rules',
                       },
                     ] as const
                   ).map((sub) => {
@@ -3196,329 +2757,210 @@ export default function AdminDashboardPage() {
                   })}
                 </div>
 
-                {usersSubTab === 'audit' && (
-                  <div data-testid="admin-credit-audit-panel" className="space-y-4">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                      <div className="relative flex-1">
-                        <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                        <input
-                          type="search"
-                          data-testid="admin-credit-grant-search"
-                          value={creditGrantSearch}
-                          onChange={(e) => setCreditGrantSearch(e.target.value)}
-                          placeholder={
-                            lang === 'km'
-                              ? 'ស្វែងរកប្រវត្តិតាម Email ឈ្មោះ ឬកំណត់សម្គាល់...'
-                              : 'Filter grants by user email, name, or note...'
-                          }
-                          className="input !pl-10"
-                        />
+                {usersSubTab === 'rules' && (
+                  <>
+                {/* Flexible Credit Rate & Promo Multiplier Bar */}
+                <div
+                  data-testid="admin-credit-rate-card"
+                  className="card p-4 mb-4 border-amber-500/20 space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="grid place-items-center w-7 h-7 rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-300 shrink-0">
+                          <Sparkles className="w-4 h-4" />
+                        </span>
+                        <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                          {lang === 'km'
+                            ? 'កែប្រែអត្រា Credit (សម្រាប់ប្រមូលសិន VIP ឬពេលថ្លៃ API ប្រែប្រួល)'
+                            : 'Flexible Credit Rate ($1.00 Conversion for Promos, VIP & Cost Changes)'}
+                        </h3>
                       </div>
-                      <button
-                        type="button"
-                        disabled={creditGrantsLoading}
-                        data-testid="admin-refresh-grants-btn"
-                        onClick={() => void refreshCreditGrants()}
-                        className="btn-outline !py-2 !px-3.5 text-xs whitespace-nowrap shrink-0"
-                      >
-                        <RefreshCw className={`w-3.5 h-3.5 ${creditGrantsLoading ? 'animate-spin' : ''}`} />
-                        <span>{lang === 'km' ? 'ធ្វើបច្ចុប្បន្នភាព' : 'Refresh'}</span>
-                      </button>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                        {lang === 'km'
+                          ? `អត្រាគោលប្រព័ន្ធរក្សា $1.00 = ${DEFAULT_CREDITS_PER_USD} Credit ដដែល ($0.05/រូប) · អ្នកអាចដំឡើងទៅ 30 ឬ 40 Credit ដោយមិនឡើងតម្លៃ USD។`
+                          : `System baseline remains $1.00 = ${DEFAULT_CREDITS_PER_USD} Credits ($0.05/image). Switch temporarily to 30 or 40 Credits per $1 without raising USD prices.`}
+                      </p>
                     </div>
 
-                    {creditGrantNotice && (
-                      <div
-                        data-testid="admin-credit-grant-notice"
-                        className={`text-xs font-semibold rounded-xl px-3.5 py-2.5 ${
-                          creditGrantNotice.ok
-                            ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20'
-                            : 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20'
-                        }`}
-                      >
-                        {creditGrantNotice.text}
-                      </div>
-                    )}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {[
+                        { rate: 20, labelKm: '20 (គោល)', labelEn: '20 (Default)' },
+                        { rate: 30, labelKm: '30 (ប្រមូលសិន)', labelEn: '30 (Promo)' },
+                        { rate: 40, labelKm: '40 (VIP)', labelEn: '40 (VIP)' },
+                      ].map((preset) => {
+                        const isSelected = walletRate === preset.rate;
+                        return (
+                          <button
+                            key={preset.rate}
+                            type="button"
+                            disabled={adminRateSaving}
+                            data-testid={`admin-rate-preset-${preset.rate}`}
+                            onClick={() => void handleSaveAdminCreditRate(preset.rate)}
+                            className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold border transition-all duration-150 active:scale-[0.97] tabular-nums ${
+                              isSelected
+                                ? 'bg-amber-500 text-white border-amber-500 shadow-xs'
+                                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-amber-400 hover:bg-amber-50/70 dark:hover:bg-amber-500/10'
+                            }`}
+                          >
+                            {lang === 'km' ? preset.labelKm : preset.labelEn}
+                          </button>
+                        );
+                      })}
 
-                    <div className="card overflow-hidden">
-                      <div className="px-4 py-2.5 bg-slate-50/70 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs text-slate-500">
-                        <span className="tabular-nums">
-                          {lang === 'km'
-                            ? `បង្ហាញ ${filteredCreditGrants.length} នៃប្រតិបត្តិការផ្តល់ Credit សរុប ${creditGrants.length}`
-                            : `Showing ${filteredCreditGrants.length} of ${creditGrants.length} credit grant records`}
-                        </span>
-                        <span className="text-[11px] text-slate-400">
-                          {lang === 'km' ? 'លុបច្រឡំ = ដក Credit ត្រឡប់វិញស្វ័យប្រវត្តិ' : 'Delete automatically reverses credited balance'}
-                        </span>
-                      </div>
-
-                      <div className="max-h-[480px] overflow-y-auto overflow-x-auto">
-                        {creditGrantsLoading && creditGrants.length === 0 ? (
-                          <div className="p-8 text-center text-sm text-slate-500 flex items-center justify-center gap-2">
-                            <Loader2 className="w-4 h-4 animate-spin text-brand-500" />
-                            <span>{lang === 'km' ? 'កំពុងផ្ទុកប្រវត្តិផ្តល់ Credit...' : 'Loading credit grant history...'}</span>
-                          </div>
-                        ) : filteredCreditGrants.length === 0 ? (
-                          <div className="p-8 text-center text-sm text-slate-500">
-                            {lang === 'km'
-                              ? 'មិនទាន់មានប្រតិបត្តិការផ្តល់ Credit ឬស្វែងរកមិនឃើញទេ។'
-                              : 'No matching credit grant records found.'}
-                          </div>
-                        ) : (
-                          <>
-                            <table className="hidden md:table w-full min-w-[820px] edu-excel-table">
-                              <thead>
-                                <tr>
-                                  <th className="w-11 text-center">#</th>
-                                  <th>{lang === 'km' ? 'កាលបរិច្ឆេទ' : 'Date'}</th>
-                                  <th>{lang === 'km' ? 'អ្នកទទួល' : 'Recipient'}</th>
-                                  <th>{lang === 'km' ? 'Credit ផ្តល់ / កែ' : 'Credit Delta'}</th>
-                                  <th>{lang === 'km' ? 'សម្គាល់' : 'Note'}</th>
-                                  <th>{t('common.actions')}</th>
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {filteredCreditGrants.map((grant, idx) => {
-                                  const isConfirming = confirmDeleteGrantId === grant.id;
-                                  const isDeleting = deletingGrantId === grant.id;
-                                  const matchedUser = users.find(
-                                    (u) =>
-                                      u.id === grant.userId ||
-                                      (Boolean(grant.email) &&
-                                        (u.email || '').trim().toLowerCase() ===
-                                          (grant.email || '').trim().toLowerCase())
-                                  );
-                                  const currentCredits =
-                                    userWallets[grant.userId]?.credit ?? grant.currentUserCredit ?? 0;
-                                  return (
-                                    <tr key={grant.id} data-testid={`credit-grant-row-${grant.id}`}>
-                                      <td className="text-center font-mono text-[11px] text-slate-400 tabular-nums">
-                                        {idx + 1}
-                                      </td>
-                                      <td className="p-3 text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap tabular-nums">
-                                        {new Date(grant.createdAt).toLocaleString()}
-                                      </td>
-                                      <td className="p-3">
-                                        <div className="font-medium text-slate-900 dark:text-slate-100 text-sm">
-                                          {grant.accountName || matchedUser?.full_name || '—'}
-                                        </div>
-                                        <div className="text-xs font-medium text-brand-600 dark:text-brand-400 truncate max-w-[230px]">
-                                          {grant.email || matchedUser?.email || grant.userId}
-                                        </div>
-                                        <div className="text-[11px] text-slate-500 tabular-nums">
-                                          {lang === 'km'
-                                            ? `សល់បច្ចុប្បន្ន៖ ${currentCredits.toLocaleString()} Credit`
-                                            : `Current: ${currentCredits.toLocaleString()} Credits`}
-                                        </div>
-                                      </td>
-                                      <td className="p-3 text-xs tabular-nums whitespace-nowrap">
-                                        <div
-                                          className={`font-bold ${
-                                            grant.creditDelta >= 0
-                                              ? 'text-emerald-600 dark:text-emerald-400'
-                                              : 'text-rose-600 dark:text-rose-400'
-                                          }`}
-                                        >
-                                          {grant.creditDelta >= 0 ? '+' : ''}
-                                          {grant.creditDelta.toLocaleString()} Credit
-                                        </div>
-                                        <div className="text-slate-400">
-                                          {Number(grant.amountUsd ?? 0) === 0
-                                            ? 'Promo / VIP ($0.00)'
-                                            : `${Number(grant.amountUsd ?? 0) >= 0 ? '+' : '-'}$${Math.abs(Number(grant.amountUsd ?? 0)).toFixed(2)}`}
-                                        </div>
-                                      </td>
-                                      <td className="p-3 text-xs text-slate-600 dark:text-slate-300 max-w-[240px]">
-                                        <div className="truncate font-medium" title={grant.description}>
-                                          {grant.description || '—'}
-                                        </div>
-                                        <div className="text-[11px] text-slate-400 capitalize">
-                                          {grant.type === 'topup' ? 'Top-Up' : 'Admin Adjust'}
-                                        </div>
-                                      </td>
-                                      <td className="p-3">
-                                        <div className="flex items-center gap-1.5 flex-wrap">
-                                          <button
-                                            type="button"
-                                            data-testid={`edit-grant-${grant.id}`}
-                                            onClick={() => {
-                                              if (matchedUser) {
-                                                setEditingUser(matchedUser);
-                                                setShowUserModal(true);
-                                              } else {
-                                                setAdminEmailInput(grant.email || '');
-                                                setAdminCreditMode('set');
-                                                setAdminCreditInput(String(currentCredits));
-                                                setAdminProDuration('none');
-                                                setUsersSubTab('topup');
-                                              }
-                                            }}
-                                            className="btn-outline !py-1 !px-2.5 text-xs whitespace-nowrap"
-                                          >
-                                            <Pencil className="w-3.5 h-3.5" />
-                                            <span>{lang === 'km' ? 'កែ' : 'Edit'}</span>
-                                          </button>
-                                          {isConfirming ? (
-                                            <div className="flex items-center gap-1">
-                                              <button
-                                                type="button"
-                                                disabled={isDeleting}
-                                                data-testid={`confirm-delete-grant-${grant.id}`}
-                                                onClick={() => void handleDeleteCreditGrant(grant)}
-                                                className="px-2.5 py-1 rounded-lg bg-rose-600 text-white text-xs font-bold hover:bg-rose-700 transition whitespace-nowrap"
-                                              >
-                                                {isDeleting ? (
-                                                  <Loader2 className="w-3.5 h-3.5 animate-spin inline" />
-                                                ) : lang === 'km' ? (
-                                                  'បញ្ជាក់លុប'
-                                                ) : (
-                                                  'Confirm'
-                                                )}
-                                              </button>
-                                              <button
-                                                type="button"
-                                                disabled={isDeleting}
-                                                onClick={() => setConfirmDeleteGrantId(null)}
-                                                className="btn-ghost !py-1 !px-2 text-xs whitespace-nowrap"
-                                              >
-                                                {t('common.cancel')}
-                                              </button>
-                                            </div>
-                                          ) : (
-                                            <button
-                                              type="button"
-                                              data-testid={`delete-grant-${grant.id}`}
-                                              onClick={() => setConfirmDeleteGrantId(grant.id)}
-                                              className="px-2.5 py-1 rounded-lg border border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-semibold transition whitespace-nowrap inline-flex items-center gap-1"
-                                            >
-                                              <Trash2 className="w-3.5 h-3.5" />
-                                              <span>{lang === 'km' ? 'លុបច្រឡំ' : 'Reverse'}</span>
-                                            </button>
-                                          )}
-                                        </div>
-                                      </td>
-                                    </tr>
-                                  );
-                                })}
-                              </tbody>
-                            </table>
-
-                            {/* Mobile Credit Grant Audit List */}
-                            <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
-                              {filteredCreditGrants.map((grant) => {
-                                const isConfirming = confirmDeleteGrantId === grant.id;
-                                const isDeleting = deletingGrantId === grant.id;
-                                const matchedUser = users.find(
-                                  (u) =>
-                                    u.id === grant.userId ||
-                                    (Boolean(grant.email) &&
-                                      (u.email || '').trim().toLowerCase() ===
-                                        (grant.email || '').trim().toLowerCase())
-                                );
-                                const currentCredits =
-                                  userWallets[grant.userId]?.credit ?? grant.currentUserCredit ?? 0;
-                                return (
-                                  <div key={grant.id} className="p-3.5 space-y-2">
-                                    <div className="flex items-start justify-between gap-2">
-                                      <div className="min-w-0">
-                                        <div className="font-semibold text-sm truncate">
-                                          {grant.accountName || matchedUser?.full_name || grant.email || grant.userId}
-                                        </div>
-                                        <div className="text-xs text-brand-600 dark:text-brand-400 truncate">
-                                          {grant.email || matchedUser?.email || grant.userId}
-                                        </div>
-                                        <div className="text-[11px] text-slate-400 tabular-nums mt-0.5">
-                                          {new Date(grant.createdAt).toLocaleString()} ·{' '}
-                                          {lang === 'km' ? `សល់ ${currentCredits.toLocaleString()}` : `Now: ${currentCredits.toLocaleString()}`}
-                                        </div>
-                                      </div>
-                                      <div className="text-right tabular-nums shrink-0">
-                                        <div
-                                          className={`text-sm font-bold ${
-                                            grant.creditDelta >= 0
-                                              ? 'text-emerald-600 dark:text-emerald-400'
-                                              : 'text-rose-600 dark:text-rose-400'
-                                          }`}
-                                        >
-                                          {grant.creditDelta >= 0 ? '+' : ''}
-                                          {grant.creditDelta.toLocaleString()} Cr
-                                        </div>
-                                        <div className="text-[11px] text-slate-400">
-                                          {Number(grant.amountUsd ?? 0) === 0 ? '$0.00' : `$${Math.abs(Number(grant.amountUsd ?? 0)).toFixed(2)}`}
-                                        </div>
-                                      </div>
-                                    </div>
-                                    {grant.description && (
-                                      <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                                        {grant.description}
-                                      </div>
-                                    )}
-                                    <div className="flex items-center gap-2 pt-1 flex-wrap">
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          if (matchedUser) {
-                                            setEditingUser(matchedUser);
-                                            setShowUserModal(true);
-                                          } else {
-                                            setAdminEmailInput(grant.email || '');
-                                            setAdminCreditMode('set');
-                                            setAdminCreditInput(String(currentCredits));
-                                            setAdminProDuration('none');
-                                            setUsersSubTab('topup');
-                                          }
-                                        }}
-                                        className="btn-outline !py-1.5 !px-3 text-xs"
-                                      >
-                                        <Pencil className="w-3.5 h-3.5" />
-                                        {lang === 'km' ? 'កែ' : 'Edit'}
-                                      </button>
-                                      {isConfirming ? (
-                                        <>
-                                          <button
-                                            type="button"
-                                            disabled={isDeleting}
-                                            onClick={() => void handleDeleteCreditGrant(grant)}
-                                            className="px-3 py-1.5 rounded-lg bg-rose-600 text-white text-xs font-bold"
-                                          >
-                                            {lang === 'km' ? 'បញ្ជាក់លុប' : 'Confirm'}
-                                          </button>
-                                          <button
-                                            type="button"
-                                            disabled={isDeleting}
-                                            onClick={() => setConfirmDeleteGrantId(null)}
-                                            className="btn-ghost !py-1.5 !px-2.5 text-xs"
-                                          >
-                                            {t('common.cancel')}
-                                          </button>
-                                        </>
-                                      ) : (
-                                        <button
-                                          type="button"
-                                          onClick={() => setConfirmDeleteGrantId(grant.id)}
-                                          className="px-3 py-1.5 rounded-lg border border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 text-xs font-semibold inline-flex items-center gap-1"
-                                        >
-                                          <Trash2 className="w-3.5 h-3.5" />
-                                          {lang === 'km' ? 'លុបច្រឡំ' : 'Reverse'}
-                                        </button>
-                                      )}
-                                    </div>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          </>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          min="1"
+                          max="10000"
+                          step="1"
+                          aria-label={lang === 'km' ? 'ចំនួន Credit ក្នុង $1' : 'Credits per $1 USD'}
+                          data-testid="admin-rate-input"
+                          value={adminRateInput}
+                          onChange={(e) => setAdminRateInput(e.target.value)}
+                          className="input !w-20 !py-1.5 text-xs font-bold tabular-nums text-center"
+                        />
+                        <button
+                          type="button"
+                          disabled={adminRateSaving || parsedAdminRate < 1}
+                          data-testid="admin-rate-save-btn"
+                          onClick={() => void handleSaveAdminCreditRate(parsedAdminRate)}
+                          className="btn-primary !py-1.5 !px-3 text-xs transition-all duration-150 active:scale-[0.97]"
+                        >
+                          {adminRateSaving ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Save className="w-3.5 h-3.5" />
+                          )}
+                          {lang === 'km' ? 'អនុវត្ត' : 'Apply'}
+                        </button>
+                        {walletRate !== DEFAULT_CREDITS_PER_USD && (
+                          <button
+                            type="button"
+                            disabled={adminRateSaving}
+                            data-testid="admin-rate-reset-btn"
+                            onClick={() => void handleSaveAdminCreditRate(null)}
+                            className="btn-outline !py-1.5 !px-2.5 text-xs transition-all duration-150 hover:border-slate-400 active:scale-[0.97]"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            {lang === 'km' ? 'ត្រឡប់ទៅ 20' : 'Reset to 20'}
+                          </button>
                         )}
                       </div>
                     </div>
                   </div>
+
+                  {adminRateNotice && (
+                    <div
+                      data-testid="admin-rate-notice"
+                      className={`text-xs font-semibold rounded-xl px-3 py-2 ${
+                        adminRateNotice.ok
+                          ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20'
+                          : 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20'
+                      }`}
+                    >
+                      {adminRateNotice.text}
+                    </div>
+                  )}
+                </div>
+
+                {/* Admin-Configurable Default Credit Expiry Rule */}
+                <div
+                  data-testid="admin-credit-expiry-card"
+                  className="card p-4 mb-4 border-sky-500/20 space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="grid place-items-center w-7 h-7 rounded-lg bg-sky-500/15 text-sky-600 dark:text-sky-300 shrink-0">
+                          <Calendar className="w-4 h-4" />
+                        </span>
+                        <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                          {lang === 'km'
+                            ? 'កំណត់ថ្ងៃផុតកំណត់ Credit (សុពលភាពស្វ័យប្រវត្តិ)'
+                            : 'Credit Validity & Auto-Expiry Policy'}
+                        </h3>
+                      </div>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                        {lang === 'km'
+                          ? `បច្ចុប្បន្ន៖ ${creditExpiryDays === 0 ? 'គ្មានកំណត់ (0 ថ្ងៃ)' : `${creditExpiryDays} ថ្ងៃ`} · ទោះសល់ Credit ច្រើនក៏ផុតកំណត់តាមកាលបរិច្ឆេទដែរ។ ប្រើអស់មុនគឺអស់។`
+                          : `Active: ${creditExpiryDays === 0 ? 'Never expires' : `${creditExpiryDays} days`} · Unused credits expire automatically on the expiry date; faster usage runs out normally.`}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {[7, 30, 60, 90, 365, 0].map((d) => {
+                        const isSelected = creditExpiryDays === d;
+                        return (
+                          <button
+                            key={d}
+                            type="button"
+                            disabled={adminExpirySaving}
+                            onClick={() => void handleSaveAdminCreditExpiry(d)}
+                            className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold border transition tabular-nums ${
+                              isSelected
+                                ? 'bg-sky-500 text-white border-sky-500 shadow-xs'
+                                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-sky-400'
+                            }`}
+                          >
+                            {d === 0
+                              ? lang === 'km' ? 'មិនផុតកំណត់' : 'Never'
+                              : lang === 'km' ? `${d} ថ្ងៃ` : `${d}d`}
+                          </button>
+                        );
+                      })}
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          min="0"
+                          max="3650"
+                          step="1"
+                          aria-label={lang === 'km' ? 'ចំនួនថ្ងៃផុតកំណត់ Credit' : 'Credit expiry days'}
+                          value={adminExpiryInput}
+                          onChange={(e) => setAdminExpiryInput(e.target.value)}
+                          className="input !w-20 !py-1.5 text-xs font-bold tabular-nums text-center"
+                        />
+                        <button
+                          type="button"
+                          disabled={adminExpirySaving}
+                          onClick={() =>
+                            void handleSaveAdminCreditExpiry(
+                              Math.max(0, Math.min(3650, Math.floor(Number(adminExpiryInput) || 0)))
+                            )
+                          }
+                          className="btn-primary !py-1.5 !px-3 text-xs"
+                        >
+                          {adminExpirySaving ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Save className="w-3.5 h-3.5" />
+                          )}
+                          {lang === 'km' ? 'រក្សាទុក' : 'Save'}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                  {adminExpiryNotice && (
+                    <div
+                      className={`text-xs font-semibold rounded-xl px-3 py-2 ${
+                        adminExpiryNotice.ok
+                          ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20'
+                          : 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20'
+                      }`}
+                    >
+                      {adminExpiryNotice.text}
+                    </div>
+                  )}
+                </div>
+                  </>
                 )}
 
                 {usersSubTab === 'topup' && (
-                /* Clear Pro & Credit Management by Email */
+                /* Quick Pro & Credit Management by Email */
                 <form
                   onSubmit={handleQuickEmailManage}
                   data-testid="admin-email-credit-card"
-                  className="card p-4 sm:p-5 space-y-4"
+                  className="card p-4 sm:p-5 mb-5 space-y-4 border-brand-500/20"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2.5">
@@ -3528,34 +2970,22 @@ export default function AdminDashboardPage() {
                       <div>
                         <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100">
                           {lang === 'km'
-                            ? 'ផ្តល់ ឬកែប្រែ Credit & Pro តាម Email'
-                            : 'Grant or Adjust Credits & Pro by Email'}
+                            ? 'គ្រប់គ្រងសមាជិក Pro និងកំណត់ Credit តាមរយៈ Email'
+                            : 'Manage Pro Status & Credits by User Email'}
                         </h3>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          {lang === 'km'
+                            ? 'បញ្ចូល Email អ្នកប្រើដើម្បីបើកកញ្ចប់ Pro និងបន្ថែម Credit ឬផ្តល់ Credit ប្រមូលសិន/VIP ដោយមិនឡើងចំនួនលុយ USD។'
+                            : 'Enter any user email to activate Pro, adjust Credits, or grant Promo / VIP bonus Credits without raising USD.'}
+                        </p>
                       </div>
                     </div>
-                    {(matchedTypedProfile || matchedTypedWallet) && (
-                      <div
-                        data-testid="admin-matched-user-preview"
-                        className="flex items-center gap-2 text-xs rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-3 py-1.5"
-                      >
-                        <span className="font-semibold text-slate-700 dark:text-slate-200 truncate max-w-[160px]">
-                          {matchedTypedProfile?.full_name || matchedTypedWallet?.accountName || normalizedTypedEmail}
-                        </span>
-                        <span className={(matchedTypedProfile?.plan ?? matchedTypedWallet?.plan) === 'pro' ? 'badge-pro' : 'badge-free'}>
-                          {(matchedTypedProfile?.plan ?? matchedTypedWallet?.plan ?? 'free').toUpperCase()}
-                        </span>
-                        <span className="font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
-                          {(matchedTypedWallet?.credit ?? 0).toLocaleString()} Credit ($
-                          {(matchedTypedWallet?.balance ?? 0).toFixed(2)})
-                        </span>
-                      </div>
-                    )}
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
                     <div className="md:col-span-5">
                       <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                        {lang === 'km' ? 'អ៊ីមែលអ្នកប្រើប្រាស់' : 'User Email'}
+                        {lang === 'km' ? 'អ៊ីមែលអ្នកប្រើប្រាស់ (User Email)' : 'User Email'}
                       </label>
                       <input
                         type="email"
@@ -3671,12 +3101,30 @@ export default function AdminDashboardPage() {
                         <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums ml-1">
                           {adminPreserveUsd
                             ? lang === 'km'
-                              ? 'USD នៅដដែល ($0.00)'
-                              : 'USD unchanged ($0.00)'
+                              ? 'មិនបន្ថែមប្រាក់ USD ($0.00)'
+                              : 'USD balance unchanged ($0.00 added)'
                             : `≈ $${usdPreview} USD`}
                         </span>
                       )}
                     </div>
+
+                    {(matchedTypedProfile || matchedTypedWallet) && (
+                      <div
+                        data-testid="admin-matched-user-preview"
+                        className="flex items-center gap-2 text-xs rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-3 py-1.5"
+                      >
+                        <span className="font-semibold text-slate-700 dark:text-slate-200 truncate max-w-[160px]">
+                          {matchedTypedProfile?.full_name || matchedTypedWallet?.accountName || normalizedTypedEmail}
+                        </span>
+                        <span className={(matchedTypedProfile?.plan ?? matchedTypedWallet?.plan) === 'pro' ? 'badge-pro' : 'badge-free'}>
+                          {(matchedTypedProfile?.plan ?? matchedTypedWallet?.plan ?? 'free').toUpperCase()}
+                        </span>
+                        <span className="font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                          {(matchedTypedWallet?.credit ?? 0).toLocaleString()} Credit ($
+                          {(matchedTypedWallet?.balance ?? 0).toFixed(2)})
+                        </span>
+                      </div>
+                    )}
                   </div>
 
                   {/* Preserve USD Checkbox for Promo / VIP Grants */}
@@ -3692,8 +3140,8 @@ export default function AdminDashboardPage() {
                     <Gift className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                     <span>
                       {lang === 'km'
-                        ? 'ប្រាក់ USD នៅដដែល (Promo / VIP ដោយមិនឡើងប្រាក់ USD)'
-                        : 'Promo / VIP Bonus (Keep user USD balance unchanged)'}
+                        ? 'ប្រាក់ USD នៅដដែល (ផ្តល់ Credit បន្ថែមសម្រាប់ប្រមូលសិន ឬ VIP ដោយមិនឡើងចំនួនលុយ USD)'
+                        : 'Promo / VIP Bonus (Keep user USD balance unchanged without raising money)'}
                     </span>
                   </label>
 
@@ -3704,8 +3152,8 @@ export default function AdminDashboardPage() {
                       onChange={(e) => setAdminManageNote(e.target.value)}
                       placeholder={
                         lang === 'km'
-                          ? 'កំណត់សម្គាល់ (ឧ. ប្រមូលសិន VIP ឬទូទាត់ KHQR)...'
-                          : 'Optional note (e.g. VIP Promo or Manual KHQR)...'
+                          ? 'កំណត់សម្គាល់ (ស្រេចចិត្ត) ឧ. ប្រមូលសិន VIP ឬទូទាត់ KHQR រួចរាល់...'
+                          : 'Optional note (e.g. VIP Promo bonus or Manual KHQR activation)...'
                       }
                       className="input flex-1 min-w-[200px] text-xs sm:text-sm"
                     />
@@ -3722,15 +3170,6 @@ export default function AdminDashboardPage() {
                       )}
                       {lang === 'km' ? 'រក្សាទុក & កំណត់ Credit' : 'Apply Credits & Pro'}
                     </button>
-                  </div>
-
-                  <div
-                    data-testid="admin-quick-topup-auto-bot-notice"
-                    className="rounded-xl border border-sky-500/25 bg-sky-500/10 px-3.5 py-2 text-[11px] font-medium text-sky-800 dark:text-sky-200"
-                  >
-                    {lang === 'km'
-                      ? 'ការជូនដំណឹងតាម Bot ស្វ័យប្រវត្តិ៖ ពេលរក្សាទុក ប្រព័ន្ធនឹងផ្ញើ Email ទឹកប្រាក់ និង Credit ទៅ Bot របស់អ្នកប្រើដោយស្វ័យប្រវត្តិ (រួមទាំងសារជូនដំណឹងពេល Credit ជិតអស់ ≤ 10 CR ឬ Pro ជិតផុតកំណត់ ≤ 3 ថ្ងៃ) ដោយមិនចាំបាច់វាយសារទេ។'
-                      : 'Automatic Bot Notification: On save, the Bot automatically notifies the user inbox with their Email, purchase amount, and credits—and alerts on low credits (≤ 10 CR) or Pro expiring (≤ 3 days) without typing.'}
                   </div>
 
                   {adminManageStatus && (
@@ -3751,7 +3190,7 @@ export default function AdminDashboardPage() {
                 {usersSubTab === 'directory' && (
                   <>
                 {/* User Cohort Filter Tabs */}
-                <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-2">
+                <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-3 mb-3">
                   {(
                     [
                       { key: 'all', en: 'All Users', km: 'ទាំងអស់' },
@@ -3786,7 +3225,7 @@ export default function AdminDashboardPage() {
                   })}
                 </div>
 
-                <div className="relative">
+                <div className="relative mb-4">
                   <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="search"
@@ -3829,25 +3268,6 @@ export default function AdminDashboardPage() {
                   });
                   return (
                     <div className="card overflow-hidden">
-                      {userActionNotice && (
-                        <div
-                          className={`mx-3.5 mt-3 rounded-xl px-3 py-2 text-xs font-semibold flex items-center justify-between gap-2 ${
-                            userActionNotice.ok
-                              ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20'
-                              : 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20'
-                          }`}
-                        >
-                          <span>{userActionNotice.text}</span>
-                          <button
-                            type="button"
-                            onClick={() => setUserActionNotice(null)}
-                            className="p-0.5 rounded hover:bg-black/5 dark:hover:bg-white/10"
-                            aria-label={t('common.close')}
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      )}
                       <div className="px-3.5 py-2 bg-slate-50/70 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs text-slate-500">
                         <span>
                           {lang === 'km'
@@ -3862,16 +3282,17 @@ export default function AdminDashboardPage() {
                       </div>
                       <div
                         data-testid="admin-users-scrollbox"
-                        className="max-h-[480px] overflow-y-auto overflow-x-auto"
+                        className="max-h-[460px] overflow-y-auto overflow-x-auto"
                       >
-                        <table className="hidden md:table w-full min-w-[960px] edu-excel-table">
+                        <table className="hidden md:table edu-excel-table">
                           <thead>
                             <tr>
                               <th className="w-11 text-center">#</th>
                               <th>{t('common.name')}</th>
                               <th>{t('admin.userPlan')}</th>
                               <th>{lang === 'km' ? 'Credit & ទឹកប្រាក់' : 'Credits & USD'}</th>
-                              <th>{lang === 'km' ? 'សុពលភាព & កម្រិតថ្ងៃ' : 'Expiry & Cap'}</th>
+                              <th>{lang === 'km' ? 'តម្លៃដែលបានទិញ' : 'Total Purchased'}</th>
+                              <th>{lang === 'km' ? 'សុពលភាព & កម្រិតប្រចាំថ្ងៃ' : 'Expiry & Daily Cap'}</th>
                               <th>{t('admin.userRole')}</th>
                               <th>{t('common.actions')}</th>
                             </tr>
@@ -3879,7 +3300,7 @@ export default function AdminDashboardPage() {
                           <tbody>
                             {filteredUsers.length === 0 ? (
                               <tr>
-                                <td colSpan={7} className="p-8 text-center text-sm text-slate-500">
+                                <td colSpan={8} className="p-8 text-center text-sm text-slate-500">
                                   {lang === 'km'
                                     ? 'រកមិនឃើញអ្នកប្រើដែលត្រូវនឹង Email ឬឈ្មោះនេះទេ។'
                                     : 'No users matched that email, name, or ID.'}
@@ -3889,6 +3310,11 @@ export default function AdminDashboardPage() {
                               filteredUsers.map((u, rowIdx) => {
                                 const userInfo = userCohortAnalysis.perUser.get(u.id);
                                 const wallet = findWalletForUser(u);
+                                const purchaseSummary =
+                                  userPurchaseTotals.byUserId.get(u.id) ??
+                                  (u.email
+                                    ? userPurchaseTotals.byEmail.get(u.email.trim().toLowerCase())
+                                    : undefined);
                                 const daysLeft = computeDaysRemaining(u.pro_expires_at);
                                 const userSettingsCap = toolSettings.userDailyLimits[u.id] ?? null;
                                 const effectiveUserCap =
@@ -3924,12 +3350,14 @@ export default function AdminDashboardPage() {
                                       <div className="text-slate-400">
                                         ${(wallet?.balance ?? 0).toFixed(2)}
                                       </div>
-                                      <div className="text-[11px] font-semibold text-sky-600 dark:text-sky-400">
-                                        {lang === 'km' ? 'ទិញសរុប ' : 'Purchased: '}$
-                                        {Math.max(
-                                          Number(wallet?.totalPurchasedUsd ?? 0),
-                                          purchaseTotalUsdByUserId.get(u.id) ?? 0
-                                        ).toFixed(2)}
+                                    </td>
+                                    <td className="p-3 text-xs tabular-nums">
+                                      <div className="font-bold text-brand-600 dark:text-brand-400">
+                                        ${(purchaseSummary?.totalSpentUsd ?? 0).toFixed(2)}
+                                      </div>
+                                      <div className="text-slate-400">
+                                        {purchaseSummary?.completedOrders ?? 0}{' '}
+                                        {lang === 'km' ? 'ដង' : 'orders'}
                                       </div>
                                     </td>
                                     <td className="p-3 text-xs tabular-nums">
@@ -3993,22 +3421,6 @@ export default function AdminDashboardPage() {
                                         >
                                           <Pencil className="w-4 h-4" />
                                         </button>
-                                        {u.email && (
-                                          <button
-                                            type="button"
-                                            onClick={() => {
-                                              setAdminEmailInput(u.email || '');
-                                              setAdminCreditMode('add');
-                                              setAdminProDuration('none');
-                                              setUsersSubTab('topup');
-                                            }}
-                                            className="btn-outline !py-1 !px-2 text-[11px] whitespace-nowrap"
-                                            title={lang === 'km' ? 'បញ្ចូល ឬកែ Credit' : 'Manage Credits'}
-                                          >
-                                            <Coins className="w-3 h-3 text-amber-500" />
-                                            <span>Credit</span>
-                                          </button>
-                                        )}
                                         {u.plan === 'free' ? (
                                           <button onClick={() => updateUserPlan(u.id, 'pro')} className="btn-ghost !py-1 !px-2 text-xs whitespace-nowrap">
                                             {t('admin.makePro')}
@@ -4044,18 +3456,6 @@ export default function AdminDashboardPage() {
                                           <option value="teacher">{translateRoleLabel('teacher', lang)}</option>
                                           <option value="admin">{translateRoleLabel('admin', lang)}</option>
                                         </select>
-                                        {u.id !== session.user.id && (
-                                          <button
-                                            type="button"
-                                            data-testid={`delete-user-${u.id}`}
-                                            onClick={() => setConfirmDeleteUser(u)}
-                                            className="btn-ghost !p-2 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                                            aria-label={`${lang === 'km' ? 'លុបគណនី' : 'Delete user'} ${u.full_name || u.email || u.id}`}
-                                            title={lang === 'km' ? 'លុបអ្នកប្រើ' : 'Delete user'}
-                                          >
-                                            <Trash2 className="w-4 h-4" />
-                                          </button>
-                                        )}
                                       </div>
                                     </td>
                                   </tr>
@@ -4077,6 +3477,11 @@ export default function AdminDashboardPage() {
                             filteredUsers.map((u) => {
                               const userInfo = userCohortAnalysis.perUser.get(u.id);
                               const wallet = findWalletForUser(u);
+                              const mobilePurchaseSummary =
+                                userPurchaseTotals.byUserId.get(u.id) ??
+                                (u.email
+                                  ? userPurchaseTotals.byEmail.get(u.email.trim().toLowerCase())
+                                  : undefined);
                               const daysLeft = computeDaysRemaining(u.pro_expires_at);
                               const mobileUserCap =
                                 u.plan === 'pro'
@@ -4100,12 +3505,9 @@ export default function AdminDashboardPage() {
                                           {(wallet?.balance ?? 0).toFixed(2)})
                                         </span>
                                         {' · '}
-                                        <span className="font-semibold text-sky-600 dark:text-sky-400">
-                                          {lang === 'km' ? 'ទិញសរុប ' : 'Total: '}$
-                                          {Math.max(
-                                            Number(wallet?.totalPurchasedUsd ?? 0),
-                                            purchaseTotalUsdByUserId.get(u.id) ?? 0
-                                          ).toFixed(2)}
+                                        <span className="font-semibold text-brand-600 dark:text-brand-400">
+                                          {lang === 'km' ? 'ទិញ' : 'Spent'} $
+                                          {(mobilePurchaseSummary?.totalSpentUsd ?? 0).toFixed(2)}
                                         </span>
                                         {' · '}
                                         {userInfo?.usageCount ?? 0} {lang === 'km' ? 'ដង' : 'runs'} ·{' '}
@@ -4145,21 +3547,6 @@ export default function AdminDashboardPage() {
                                       <Pencil className="w-3.5 h-3.5" />
                                       {t('common.edit')}
                                     </button>
-                                    {u.email && (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          setAdminEmailInput(u.email || '');
-                                          setAdminCreditMode('add');
-                                          setAdminProDuration('none');
-                                          setUsersSubTab('topup');
-                                        }}
-                                        className="btn-outline !py-1.5 !px-2.5 text-xs"
-                                      >
-                                        <Coins className="w-3.5 h-3.5 text-amber-500" />
-                                        Credit
-                                      </button>
-                                    )}
                                     <button
                                       type="button"
                                       onClick={() => extendUserPro(u, '1m')}
@@ -4184,17 +3571,6 @@ export default function AdminDashboardPage() {
                                       <option value="teacher">{translateRoleLabel('teacher', lang)}</option>
                                       <option value="admin">{translateRoleLabel('admin', lang)}</option>
                                     </select>
-                                    {u.id !== session.user.id && (
-                                      <button
-                                        type="button"
-                                        data-testid={`mobile-delete-user-${u.id}`}
-                                        onClick={() => setConfirmDeleteUser(u)}
-                                        className="btn-outline !py-1.5 !px-2.5 text-xs border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400"
-                                      >
-                                        <Trash2 className="w-3.5 h-3.5" />
-                                        {t('common.delete')}
-                                      </button>
-                                    )}
                                   </div>
                                 </div>
                               );
@@ -4219,6 +3595,11 @@ export default function AdminDashboardPage() {
                     <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100">
                       {lang === 'km' ? 'គ្រប់គ្រងការទិញ ធនាគារ និងវិក្កយបត្រ' : 'Purchases, Bank & Invoices'}
                     </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      {lang === 'km'
+                        ? 'រៀបចំតាមផ្នែកច្បាស់លាស់ ងាយស្រួលពិនិត្យ និងលុបទិន្នន័យដោយសុវត្ថិភាព។'
+                        : 'Organized sub-sections for payment audit, buyer invoices, bank receiving details, and digital signatures.'}
+                    </p>
                   </div>
                 </div>
 
@@ -4243,16 +3624,22 @@ export default function AdminDashboardPage() {
                         en: `Buyers & Invoices (${mergedPurchases.length})`,
                       },
                       {
-                        key: 'bank',
+                        key: 'bank_pricing',
                         icon: Building2,
-                        km: 'ព័ត៌មានធនាគារទទួលប្រាក់',
-                        en: 'Bank Receiving',
+                        km: 'ព័ត៌មានធនាគារ & តម្លៃ',
+                        en: 'Bank & Pricing',
                       },
                       {
                         key: 'invoice_settings',
                         icon: Pencil,
                         km: 'កំណត់វិក្កយបត្រ & ហត្ថលេខា',
                         en: 'Invoice & Signature',
+                      },
+                      {
+                        key: 'customer_controls',
+                        icon: UserCheck,
+                        km: 'កែប្រែភ្ញៀវ & Credit',
+                        en: 'Customer Controls',
                       },
                     ] as const
                   ).map((sub) => {
@@ -4280,13 +3667,7 @@ export default function AdminDashboardPage() {
                 </div>
 
                 {purchasesSubTab === 'audit' && (
-                  <AdminPaymentsAuditPanel
-                    showBankCard={false}
-                    onPaymentsChanged={() => {
-                      void refreshUserWallets();
-                      void refreshAdminPurchasesAndProfiles();
-                    }}
-                  />
+                  <AdminPaymentsAuditPanel showBankCard={false} />
                 )}
 
                 {purchasesSubTab === 'invoices' && (
@@ -4300,19 +3681,49 @@ export default function AdminDashboardPage() {
                       purchases={mergedPurchases}
                       tools={tools}
                       users={users}
-                      userWallets={userWallets}
-                      adminPayments={adminPayments}
                       enableSelection
                       onViewInvoice={(p) => setInvoicePurchase(p)}
                       onEditInvoice={(p) => setEditingInvoicePurchase(p)}
                       onDeletePurchases={handleDeletePurchases}
-                      onManageCustomer={handleManagePurchaseCustomer}
                     />
                   </div>
                 )}
 
-                {purchasesSubTab === 'bank' && (
-                  <BankReceivingCard canEdit defaultEditing />
+                {purchasesSubTab === 'bank_pricing' && (
+                  <div className="space-y-4">
+                    <BankReceivingCard canEdit defaultEditing />
+                    <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-3">
+                        <div className="grid place-items-center w-9 h-9 rounded-lg bg-amber-500/10 text-amber-600 dark:text-amber-400 shrink-0">
+                          <Coins className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                            {lang === 'km'
+                              ? 'តម្លៃកញ្ចប់ Pro និងចំនួន Credit (Pricing & Credits)'
+                              : 'Plan Prices & Credit Allocations'}
+                          </div>
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                            {lang === 'km'
+                              ? 'កែប្រែតម្លៃ ចំនួន Credit និងអត្ថបទសម្រាប់ទំព័រតម្លៃ និង Pay QR។'
+                              : 'Customize USD rates, Credits, and plan descriptions synced with Pricing & Pay QR.'}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid="admin-open-pricing-editor-btn"
+                        onClick={() => {
+                          setTab('content');
+                          setContentSection('pricing');
+                        }}
+                        className="btn-outline !py-2 !px-3.5 text-xs shrink-0"
+                      >
+                        <Coins className="w-4 h-4 text-amber-500" />
+                        {lang === 'km' ? 'កែប្រែតម្លៃ & Credit' : 'Edit Pricing & Credits'}
+                      </button>
+                    </div>
+                  </div>
                 )}
 
                 {purchasesSubTab === 'invoice_settings' && (
@@ -4384,8 +3795,8 @@ export default function AdminDashboardPage() {
                       return error ? error.message : null;
                     }}
                     onPreviewInvoice={() => {
-                      if (purchases.length > 0) {
-                        setInvoicePurchase(purchases[0]);
+                      if (mergedPurchases.length > 0) {
+                        setInvoicePurchase(mergedPurchases[0]);
                       } else {
                         const days = creditExpiryDays > 0 ? creditExpiryDays : 30;
                         setInvoicePurchase({
@@ -4408,209 +3819,369 @@ export default function AdminDashboardPage() {
                     }}
                   />
                 )}
+
+                {purchasesSubTab === 'customer_controls' && (() => {
+                  const custEmailNorm = custEmailInput.trim().toLowerCase();
+                  const custWalletByEmail = new Map<string, AdminUserWalletItem>();
+                  for (const item of Object.values(userWallets)) {
+                    const em = (item.email || '').trim().toLowerCase();
+                    if (em) custWalletByEmail.set(em, item);
+                  }
+                  const custProfile = custEmailNorm
+                    ? users.find((u) => (u.email || '').trim().toLowerCase() === custEmailNorm)
+                    : undefined;
+                  const custWallet = custProfile
+                    ? userWallets[custProfile.id] ?? custWalletByEmail.get(custEmailNorm)
+                    : custEmailNorm
+                      ? custWalletByEmail.get(custEmailNorm)
+                      : undefined;
+                  const custPurchaseStat =
+                    (custProfile ? userPurchaseTotals.byUserId.get(custProfile.id) : undefined) ??
+                    (custEmailNorm ? userPurchaseTotals.byEmail.get(custEmailNorm) : undefined);
+                  const custDaysLeft = computeDaysRemaining(custProfile?.pro_expires_at ?? custWallet?.pro_expires_at);
+                  const custEffectiveCap = custProfile
+                    ? custProfile.plan === 'pro'
+                      ? typeof custProfile.pro_daily_limit === 'number' && custProfile.pro_daily_limit >= 0
+                        ? custProfile.pro_daily_limit
+                        : (toolSettings.userDailyLimits[custProfile.id] ?? null)
+                      : (toolSettings.userDailyLimits[custProfile.id] ?? null)
+                    : custWallet?.pro_daily_limit ?? null;
+                  const knownCustomerEmails = Array.from(
+                    new Set(
+                      [
+                        ...users.map((u) => (u.email || '').trim()),
+                        ...Object.values(userWallets).map((w) => (w.email || '').trim()),
+                      ].filter(Boolean)
+                    )
+                  );
+                  const quickPickCustomers = users
+                    .filter((u) => (u.email || '').trim().length > 0)
+                    .slice(0, 6);
+
+                  return (
+                    <form
+                      onSubmit={handleCustomerControlSave}
+                      data-testid="admin-purchases-customer-controls"
+                      className="card p-4 sm:p-5 space-y-5 border-brand-500/20"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="flex items-center gap-3">
+                          <div className="grid place-items-center w-10 h-10 rounded-xl bg-brand-500/15 text-brand-600 dark:text-brand-400 shrink-0">
+                            <UserCheck className="w-5 h-5" />
+                          </div>
+                          <div>
+                            <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                              {lang === 'km'
+                                ? 'កែប្រែគណនីភ្ញៀវ · បិទ/បើក · Credit · ថ្ងៃផុតកំណត់'
+                                : 'Customer Controls · Access · Credits · Expiry'}
+                            </h3>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">
+                              {lang === 'km'
+                                ? 'កែប្រែភ្លាមៗ និងផ្ញើដំណឹង Bot ស្វ័យប្រវត្តិទៅប្រអប់សារ User និង Telegram។'
+                                : 'Updates user access, credits, and expiry immediately with automatic Bot Inbox & Telegram notification.'}
+                            </p>
+                          </div>
+                        </div>
+                        <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20 px-3 py-1 text-[11px] font-semibold">
+                          <Send className="w-3 h-3" />
+                          {lang === 'km' ? 'Auto Bot Notification: បើក' : 'Auto Bot Notify: ON'}
+                        </span>
+                      </div>
+
+                      {/* Customer Lookup & Quick Pick */}
+                      <div className="space-y-2">
+                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                          {lang === 'km' ? 'ជ្រើសរើស Email អតិថិជន' : 'Customer Email'}
+                        </label>
+                        <input
+                          type="email"
+                          required
+                          list="admin-customer-controls-emails"
+                          data-testid="cust-ctrl-email-input"
+                          value={custEmailInput}
+                          onChange={(e) => setCustEmailInput(e.target.value)}
+                          placeholder="student@example.com"
+                          className="input text-sm"
+                        />
+                        <datalist id="admin-customer-controls-emails">
+                          {knownCustomerEmails.map((em) => (
+                            <option key={em} value={em} />
+                          ))}
+                        </datalist>
+                        {quickPickCustomers.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                            <span className="text-[11px] font-semibold text-slate-400">
+                              {lang === 'km' ? 'ជ្រើសរហ័ស៖' : 'Quick pick:'}
+                            </span>
+                            {quickPickCustomers.map((u) => {
+                              const em = (u.email || '').trim();
+                              const selected = em.toLowerCase() === custEmailNorm;
+                              return (
+                                <button
+                                  key={`pick-${u.id}`}
+                                  type="button"
+                                  onClick={() => setCustEmailInput(em)}
+                                  className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold border transition truncate max-w-[200px] ${
+                                    selected
+                                      ? 'bg-brand-600 text-white border-brand-600'
+                                      : 'bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:border-brand-400'
+                                  }`}
+                                >
+                                  {u.full_name ? `${u.full_name} (${em})` : em}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Live Customer Snapshot */}
+                      {(custProfile || custWallet) && (
+                        <div
+                          data-testid="cust-ctrl-snapshot"
+                          className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/50 p-3 text-xs tabular-nums"
+                        >
+                          <div>
+                            <div className="text-[11px] text-slate-400">{lang === 'km' ? 'គម្រោង' : 'Plan'}</div>
+                            <div className="font-bold text-slate-900 dark:text-slate-100 mt-0.5 uppercase">
+                              {custProfile?.plan ?? custWallet?.plan ?? 'free'}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[11px] text-slate-400">{lang === 'km' ? 'Credit សល់' : 'Credits'}</div>
+                            <div className="font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">
+                              {(custWallet?.credit ?? 0).toLocaleString()} ($
+                              {(custWallet?.balance ?? 0).toFixed(2)})
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[11px] text-slate-400">{lang === 'km' ? 'តម្លៃបានទិញសរុប' : 'Total Purchased'}</div>
+                            <div className="font-bold text-brand-600 dark:text-brand-400 mt-0.5">
+                              ${(custPurchaseStat?.totalSpentUsd ?? 0).toFixed(2)} ({custPurchaseStat?.completedOrders ?? 0})
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[11px] text-slate-400">{lang === 'km' ? 'សុពលភាព Pro' : 'Plan Expiry'}</div>
+                            <div className="font-bold text-slate-800 dark:text-slate-200 mt-0.5">
+                              {(custProfile?.plan ?? custWallet?.plan) === 'pro'
+                                ? custDaysLeft !== null
+                                  ? custDaysLeft > 0
+                                    ? lang === 'km' ? `នៅសល់ ${custDaysLeft} ថ្ងៃ` : `${custDaysLeft}d left`
+                                    : lang === 'km' ? 'ផុតកំណត់' : 'Expired'
+                                  : lang === 'km' ? 'អចិន្ត្រៃយ៍' : 'No expiry'
+                                : '—'}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[11px] text-slate-400">{lang === 'km' ? 'សិទ្ធិប្រើប្រាស់' : 'Access Cap'}</div>
+                            <div className={`font-bold mt-0.5 ${custEffectiveCap === 0 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-800 dark:text-slate-200'}`}>
+                              {custEffectiveCap === 0
+                                ? lang === 'km' ? 'បានបិទ (0/ថ្ងៃ)' : 'Blocked (0/day)'
+                                : typeof custEffectiveCap === 'number' && custEffectiveCap > 0
+                                  ? `${custEffectiveCap}/day`
+                                  : lang === 'km' ? 'បើកធម្មតា' : 'Open / Unlimited'}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* 3 Control Panels */}
+                      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                        {/* 1. Access On/Off */}
+                        <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-2.5 bg-white dark:bg-slate-900/60">
+                          <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                            {lang === 'km' ? '១. បិទ / បើកការប្រើប្រាស់' : '1. Access On / Off'}
+                          </div>
+                          <select
+                            aria-label={lang === 'km' ? 'បិទ ឬបើកការប្រើប្រាស់' : 'Access mode'}
+                            data-testid="cust-ctrl-access-select"
+                            value={custAccessMode}
+                            onChange={(e) =>
+                              setCustAccessMode(e.target.value as 'keep' | 'unlimited' | 'custom' | 'blocked')
+                            }
+                            className="input text-xs sm:text-sm"
+                          >
+                            <option value="keep">{lang === 'km' ? 'រក្សាស្ថានភាពដដែល' : 'Keep Current'}</option>
+                            <option value="unlimited">{lang === 'km' ? 'បើកធម្មតា (គ្មានដែនកំណត់)' : 'Turn ON (Unlimited)'}</option>
+                            <option value="custom">{lang === 'km' ? 'បើកតាមកម្រិត / ថ្ងៃ' : 'Custom Daily Cap'}</option>
+                            <option value="blocked">{lang === 'km' ? 'បិទការប្រើប្រាស់ (0/ថ្ងៃ)' : 'Turn OFF / Block (0/day)'}</option>
+                          </select>
+                          {custAccessMode === 'custom' && (
+                            <input
+                              type="number"
+                              min="1"
+                              max="5000"
+                              value={custDailyCap}
+                              onChange={(e) => setCustDailyCap(e.target.value)}
+                              placeholder="5"
+                              className="input text-xs tabular-nums"
+                            />
+                          )}
+                        </div>
+
+                        {/* 2. Credit Adjustment */}
+                        <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-2.5 bg-white dark:bg-slate-900/60">
+                          <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                            {lang === 'km' ? '២. បន្ថែម / ដក / កំណត់ Credit' : '2. Credit Adjustment'}
+                          </div>
+                          <div className="flex gap-2">
+                            <select
+                              aria-label={lang === 'km' ? 'សកម្មភាព Credit' : 'Credit action'}
+                              data-testid="cust-ctrl-credit-mode"
+                              value={custCreditMode}
+                              onChange={(e) =>
+                                setCustCreditMode(e.target.value as 'none' | 'add' | 'deduct' | 'set')
+                              }
+                              className="input !w-auto text-xs"
+                            >
+                              <option value="none">{lang === 'km' ? 'មិនប្តូរ' : 'No Change'}</option>
+                              <option value="add">{lang === 'km' ? '+ បន្ថែម' : '+ Add'}</option>
+                              <option value="deduct">{lang === 'km' ? '- ដក' : '- Deduct'}</option>
+                              <option value="set">{lang === 'km' ? '= កំណត់' : '= Set'}</option>
+                            </select>
+                            <input
+                              type="number"
+                              min="0"
+                              step="1"
+                              disabled={custCreditMode === 'none'}
+                              data-testid="cust-ctrl-credit-amount"
+                              value={custCreditAmount}
+                              onChange={(e) => setCustCreditAmount(e.target.value)}
+                              className="input flex-1 text-xs sm:text-sm tabular-nums"
+                            />
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {[10, 20, 50, 100].map((amt) => (
+                              <button
+                                key={amt}
+                                type="button"
+                                onClick={() => {
+                                  setCustCreditMode('add');
+                                  setCustCreditAmount(String(amt));
+                                }}
+                                className="rounded-lg border border-slate-200 dark:border-slate-700 px-2 py-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:border-brand-400"
+                              >
+                                +{amt}
+                              </button>
+                            ))}
+                          </div>
+                          <label className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={custPreserveUsd}
+                              onChange={(e) => setCustPreserveUsd(e.target.checked)}
+                              className="rounded border-slate-300 text-brand-600 focus:ring-brand-500"
+                            />
+                            <span>
+                              {lang === 'km'
+                                ? 'រក្សា USD ដដែល (Promo / Bonus Credit)'
+                                : 'Keep USD unchanged (Promo / Gift Credit)'}
+                            </span>
+                          </label>
+                        </div>
+
+                        {/* 3. Plan & Expiry Extension */}
+                        <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-2.5 bg-white dark:bg-slate-900/60">
+                          <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                            {lang === 'km' ? '៣. កញ្ចប់ Pro & ថ្ងៃផុតកំណត់' : '3. Plan & Expiry Date'}
+                          </div>
+                          <select
+                            aria-label={lang === 'km' ? 'សកម្មភាពថ្ងៃផុតកំណត់' : 'Plan expiry action'}
+                            data-testid="cust-ctrl-plan-action"
+                            value={custPlanAction}
+                            onChange={(e) =>
+                              setCustPlanAction(
+                                e.target.value as 'keep' | 'add_days' | 'set_date' | 'permanent' | 'clear_free'
+                              )
+                            }
+                            className="input text-xs sm:text-sm"
+                          >
+                            <option value="keep">{lang === 'km' ? 'រក្សាកាលបរិច្ឆេទដដែល' : 'Keep Current Expiry'}</option>
+                            <option value="add_days">{lang === 'km' ? 'បន្ថែមចំនួនថ្ងៃ Pro (+ថ្ងៃ)' : 'Extend Pro by Days (+N days)'}</option>
+                            <option value="set_date">{lang === 'km' ? 'កំណត់ថ្ងៃផុតកំណត់ផ្ទាល់' : 'Set Exact Expiry Date'}</option>
+                            <option value="permanent">{lang === 'km' ? 'Pro អចិន្ត្រៃយ៍ (គ្មានថ្ងៃផុត)' : 'Permanent Pro (No Expiry)'}</option>
+                            <option value="clear_free">{lang === 'km' ? 'ដក Pro -> Free' : 'Downgrade to Free'}</option>
+                          </select>
+                          {custPlanAction === 'add_days' && (
+                            <div className="space-y-1.5">
+                              <input
+                                type="number"
+                                min="1"
+                                max="3650"
+                                value={custExpiryDays}
+                                onChange={(e) => setCustExpiryDays(e.target.value)}
+                                className="input text-xs tabular-nums"
+                                placeholder="30"
+                              />
+                              <div className="flex flex-wrap gap-1.5">
+                                {[7, 30, 90, 365].map((d) => (
+                                  <button
+                                    key={d}
+                                    type="button"
+                                    onClick={() => setCustExpiryDays(String(d))}
+                                    className="rounded-lg border border-slate-200 dark:border-slate-700 px-2 py-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:border-brand-400"
+                                  >
+                                    +{d}{lang === 'km' ? 'ថ្ងៃ' : 'd'}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                          {custPlanAction === 'set_date' && (
+                            <input
+                              type="date"
+                              value={custCustomExpiryDate}
+                              onChange={(e) => setCustCustomExpiryDate(e.target.value)}
+                              className="input text-xs"
+                            />
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-3">
+                        <input
+                          type="text"
+                          value={custNote}
+                          onChange={(e) => setCustNote(e.target.value)}
+                          placeholder={
+                            lang === 'km'
+                              ? 'កំណត់សម្គាល់បន្ថែម (ស្រេចចិត្ត)...'
+                              : 'Optional audit note (e.g. Manual KHQR top-up)...'
+                          }
+                          className="input flex-1 min-w-[220px] text-xs sm:text-sm"
+                        />
+                        <button
+                          type="submit"
+                          disabled={custSaving}
+                          data-testid="cust-ctrl-submit-btn"
+                          className="btn-primary !py-2.5 !px-5 text-xs sm:text-sm whitespace-nowrap"
+                        >
+                          {custSaving ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Save className="w-4 h-4" />
+                          )}
+                          {lang === 'km' ? 'រក្សាទុក & ផ្ញើជូនដំណឹង Bot' : 'Save & Send Auto Bot Alert'}
+                        </button>
+                      </div>
+
+                      {custStatus && (
+                        <div
+                          data-testid="cust-ctrl-status"
+                          className={`text-xs font-semibold rounded-xl px-3.5 py-2.5 ${
+                            custStatus.ok
+                              ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20'
+                              : 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20'
+                          }`}
+                        >
+                          {custStatus.text}
+                        </div>
+                      )}
+                    </form>
+                  );
+                })()}
               </div>
             )}
-
-            {/* Dedicated Pricing & Credit Policy Section */}
-            {tab === 'pricing' && (() => {
-              const parsedAdminRate = Math.floor(Number(adminRateInput) || 0);
-              return (
-              <div data-testid="admin-pricing-tab" className="space-y-5">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100">
-                      {lang === 'km' ? 'កែតម្លៃ និងគោលការណ៍ Credit' : 'Pricing & Credit Rules'}
-                    </h2>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-                      {lang === 'km'
-                        ? `អត្រាបច្ចុប្បន្ន៖ $1.00 = ${walletRate} Credit (គោល ${DEFAULT_CREDITS_PER_USD}) · សុពលភាព៖ ${creditExpiryDays === 0 ? 'មិនផុតកំណត់' : `${creditExpiryDays} ថ្ងៃ`}`
-                        : `Active: $1.00 = ${walletRate} Credits (Default ${DEFAULT_CREDITS_PER_USD}) · Validity: ${creditExpiryDays === 0 ? 'Never' : `${creditExpiryDays}d`}`}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-                  {/* Flexible Credit Exchange Rate */}
-                  <div data-testid="admin-credit-rate-card" className="card p-4 space-y-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span className="grid place-items-center w-7 h-7 rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-300 shrink-0">
-                          <Sparkles className="w-4 h-4" />
-                        </span>
-                        <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                          {lang === 'km' ? 'អត្រា Credit ($1.00)' : 'Credit Rate ($1.00)'}
-                        </h3>
-                      </div>
-                      <span className="text-xs font-bold text-amber-600 dark:text-amber-400 tabular-nums">
-                        $1 = {walletRate} Credit
-                      </span>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {[
-                        { rate: 20, labelKm: '20 (គោល)', labelEn: '20 (Default)' },
-                        { rate: 30, labelKm: '30 (Promo)', labelEn: '30 (Promo)' },
-                        { rate: 40, labelKm: '40 (VIP)', labelEn: '40 (VIP)' },
-                      ].map((preset) => (
-                        <button
-                          key={preset.rate}
-                          type="button"
-                          disabled={adminRateSaving}
-                          data-testid={`admin-rate-preset-${preset.rate}`}
-                          onClick={() => void handleSaveAdminCreditRate(preset.rate)}
-                          className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold border transition tabular-nums ${
-                            walletRate === preset.rate
-                              ? 'bg-amber-500 text-white border-amber-500 shadow-xs'
-                              : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-amber-400'
-                          }`}
-                        >
-                          {lang === 'km' ? preset.labelKm : preset.labelEn}
-                        </button>
-                      ))}
-                      <input
-                        type="number"
-                        min="1"
-                        max="10000"
-                        step="1"
-                        aria-label={lang === 'km' ? 'ចំនួន Credit ក្នុង $1' : 'Credits per $1 USD'}
-                        data-testid="admin-rate-input"
-                        value={adminRateInput}
-                        onChange={(e) => setAdminRateInput(e.target.value)}
-                        className="input !w-20 !py-1.5 text-xs font-bold tabular-nums text-center"
-                      />
-                      <button
-                        type="button"
-                        disabled={adminRateSaving || parsedAdminRate < 1}
-                        data-testid="admin-rate-save-btn"
-                        onClick={() => void handleSaveAdminCreditRate(parsedAdminRate)}
-                        className="btn-primary !py-1.5 !px-3 text-xs"
-                      >
-                        {adminRateSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-                        {lang === 'km' ? 'អនុវត្ត' : 'Apply'}
-                      </button>
-                      {walletRate !== DEFAULT_CREDITS_PER_USD && (
-                        <button
-                          type="button"
-                          disabled={adminRateSaving}
-                          data-testid="admin-rate-reset-btn"
-                          onClick={() => void handleSaveAdminCreditRate(null)}
-                          className="btn-outline !py-1.5 !px-2.5 text-xs"
-                        >
-                          <RotateCcw className="w-3.5 h-3.5" />
-                          {lang === 'km' ? '20' : 'Reset'}
-                        </button>
-                      )}
-                    </div>
-
-                    {adminRateNotice && (
-                      <div
-                        data-testid="admin-rate-notice"
-                        className={`text-xs font-semibold rounded-xl px-3 py-2 ${
-                          adminRateNotice.ok
-                            ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20'
-                            : 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20'
-                        }`}
-                      >
-                        {adminRateNotice.text}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Credit Expiry Policy */}
-                  <div data-testid="admin-credit-expiry-card" className="card p-4 space-y-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span className="grid place-items-center w-7 h-7 rounded-lg bg-sky-500/15 text-sky-600 dark:text-sky-300 shrink-0">
-                          <Calendar className="w-4 h-4" />
-                        </span>
-                        <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                          {lang === 'km' ? 'ថ្ងៃផុតកំណត់ Credit' : 'Credit Validity Policy'}
-                        </h3>
-                      </div>
-                      <span className="text-xs font-bold text-sky-600 dark:text-sky-400 tabular-nums">
-                        {creditExpiryDays === 0
-                          ? lang === 'km' ? 'មិនផុតកំណត់' : 'Never'
-                          : lang === 'km' ? `${creditExpiryDays} ថ្ងៃ` : `${creditExpiryDays} days`}
-                      </span>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {[7, 30, 60, 90, 365, 0].map((d) => (
-                        <button
-                          key={d}
-                          type="button"
-                          disabled={adminExpirySaving}
-                          onClick={() => void handleSaveAdminCreditExpiry(d)}
-                          className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold border transition tabular-nums ${
-                            creditExpiryDays === d
-                              ? 'bg-sky-500 text-white border-sky-500 shadow-xs'
-                              : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-sky-400'
-                          }`}
-                        >
-                          {d === 0
-                            ? lang === 'km' ? 'គ្មានកំណត់' : 'Never'
-                            : lang === 'km' ? `${d}d` : `${d}d`}
-                        </button>
-                      ))}
-                      <input
-                        type="number"
-                        min="0"
-                        max="3650"
-                        step="1"
-                        aria-label={lang === 'km' ? 'ចំនួនថ្ងៃផុតកំណត់ Credit' : 'Credit expiry days'}
-                        value={adminExpiryInput}
-                        onChange={(e) => setAdminExpiryInput(e.target.value)}
-                        className="input !w-20 !py-1.5 text-xs font-bold tabular-nums text-center"
-                      />
-                      <button
-                        type="button"
-                        disabled={adminExpirySaving}
-                        onClick={() =>
-                          void handleSaveAdminCreditExpiry(
-                            Math.max(0, Math.min(3650, Math.floor(Number(adminExpiryInput) || 0)))
-                          )
-                        }
-                        className="btn-primary !py-1.5 !px-3 text-xs"
-                      >
-                        {adminExpirySaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-                        {lang === 'km' ? 'រក្សាទុក' : 'Save'}
-                      </button>
-                    </div>
-
-                    {adminExpiryNotice && (
-                      <div
-                        className={`text-xs font-semibold rounded-xl px-3 py-2 ${
-                          adminExpiryNotice.ok
-                            ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20'
-                            : 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20'
-                        }`}
-                      >
-                        {adminExpiryNotice.text}
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                <AdminPricingPlansEditor
-                  content={content}
-                  lang={lang}
-                  hideRateBar
-                  onSaved={refreshContent}
-                  authHeaders={{
-                    accessToken: session.access_token,
-                    userEmail: profile?.email,
-                    userName: profile?.full_name,
-                    adminCode: verifiedAdminCode,
-                  }}
-                  onRateUpdated={(nextRate) => {
-                    setWalletRate(nextRate);
-                    setAdminRateInput(String(nextRate));
-                    void refreshUserWallets();
-                  }}
-                />
-              </div>
-              );
-            })()}
 
             {/* Creators (អ្នកបង្កើត) */}
             {tab === 'testimonials' && (
@@ -4918,24 +4489,6 @@ export default function AdminDashboardPage() {
               </div>
             )}
 
-            {/* Hero Media Slides */}
-            {tab === 'slides' && (
-              <HeroSlidesManagerCard
-                content={content}
-                lang={lang}
-                onSaved={() => {
-                  refreshContent();
-                  window.dispatchEvent(new Event('edu-site-content-updated'));
-                }}
-                authHeaders={{
-                  accessToken: session.access_token,
-                  userEmail: profile?.email,
-                  userName: profile?.full_name,
-                  adminCode: verifiedAdminCode,
-                }}
-              />
-            )}
-
             {/* Content CMS */}
             {tab === 'content' && (
               <ContentCMSEditor
@@ -5196,26 +4749,13 @@ export default function AdminDashboardPage() {
       {showToolModal && (
         <ToolModal
           tool={editingTool}
-          creditPerUsd={walletRate || DEFAULT_CREDITS_PER_USD}
-          initialCost={
-            editingTool
-              ? resolveEffectiveToolPlan(
-                  editingTool,
-                  toolSettings,
-                  walletRate || DEFAULT_CREDITS_PER_USD
-                ).creditCost
-              : 1
-          }
           onClose={() => setShowToolModal(false)}
-          onSave={async (saved, creditCost) => {
+          onSave={async (saved) => {
             if (editingTool) {
               setTools((prev) => prev.map((t) => (t.id === saved.id ? saved : t)));
             } else {
               setTools((prev) => [saved, ...prev]);
             }
-            const rate = Math.max(1, Math.round(walletRate || DEFAULT_CREDITS_PER_USD));
-            const nextCost = saved.is_pro ? Math.max(1, Math.min(1000, Math.round(creditCost || 1))) : 0;
-            const nextPrice = saved.is_pro ? Math.round((nextCost / rate) * 100) / 100 : 0;
             const wasDeleted = toolSettings.deletedTools?.includes(saved.slug);
             const hasCustomHome = Array.isArray(toolSettings.homeToolSlugs);
             const nextDeleted = wasDeleted
@@ -5233,8 +4773,7 @@ export default function AdminDashboardPage() {
                 ...(toolSettings.toolPlanOverrides ?? {}),
                 [saved.slug]: {
                   is_pro: Boolean(saved.is_pro),
-                  price: nextPrice,
-                  cost: nextCost,
+                  price: saved.is_pro ? Math.max(0.05, Number(saved.price) || 0.05) : 0,
                 },
               },
             });
@@ -5343,70 +4882,10 @@ export default function AdminDashboardPage() {
         />
       )}
 
-      {confirmDeleteUser && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
-          onClick={() => !deletingUserId && setConfirmDeleteUser(null)}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="confirm-delete-user-title"
-            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-100 text-rose-600 dark:bg-rose-500/20 dark:text-rose-400">
-                <Trash2 className="h-5 w-5" />
-              </div>
-              <div className="min-w-0 flex-1">
-                <h4
-                  id="confirm-delete-user-title"
-                  className="text-base font-extrabold text-slate-900 dark:text-slate-100"
-                >
-                  {lang === 'km' ? 'បញ្ជាក់ការលុបគណនីអ្នកប្រើ' : 'Confirm Delete User Account'}
-                </h4>
-                <p className="mt-1 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                  {lang === 'km'
-                    ? `តើអ្នកប្រាកដជាចង់លុបគណនី "${confirmDeleteUser.email || confirmDeleteUser.full_name || confirmDeleteUser.id}" ឬ? ប្រតិបត្តិការទូទាត់ដែលបានបញ្ចប់នឹងត្រូវរក្សាទុកសម្រាប់របាយការណ៍ហិរញ្ញវត្ថុ។`
-                    : `Are you sure you want to delete "${confirmDeleteUser.email || confirmDeleteUser.full_name || confirmDeleteUser.id}"? Completed payment records remain intact for revenue reporting.`}
-                </p>
-              </div>
-            </div>
-            <div className="mt-4 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                disabled={Boolean(deletingUserId)}
-                onClick={() => setConfirmDeleteUser(null)}
-                className="btn-outline !py-2 !px-3.5 text-xs"
-              >
-                {t('common.cancel')}
-              </button>
-              <button
-                type="button"
-                disabled={Boolean(deletingUserId)}
-                data-testid="confirm-delete-user-btn"
-                onClick={() => void handleConfirmDeleteUser()}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-rose-700 disabled:opacity-60"
-              >
-                {deletingUserId ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
-                {lang === 'km' ? 'លុបអ្នកប្រើ' : 'Delete User'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Invoice Modal */}
       {(() => {
         const matchedUser = invoicePurchase
           ? users.find((u) => u.id === invoicePurchase.user_id)
-          : undefined;
-        const matchedWallet = invoicePurchase ? userWallets[invoicePurchase.user_id] : undefined;
-        const matchedPayment = invoicePurchase
-          ? adminPayments.find(
-              (ap) => ap.id === invoicePurchase.id || ap.userId === invoicePurchase.user_id
-            )
           : undefined;
         const matchedTool =
           invoicePurchase?.item_type === 'tool'
@@ -5417,8 +4896,8 @@ export default function AdminDashboardPage() {
             open={Boolean(invoicePurchase)}
             onClose={() => setInvoicePurchase(null)}
             purchase={invoicePurchase}
-            customerName={matchedUser?.full_name ?? matchedWallet?.accountName ?? matchedPayment?.userName}
-            customerEmail={matchedUser?.email ?? matchedWallet?.email ?? matchedPayment?.userEmail}
+            customerName={matchedUser?.full_name}
+            customerEmail={matchedUser?.email}
             itemName={matchedTool ? translateTool(matchedTool, lang).name : undefined}
             defaultCreditExpiryDays={creditExpiryDays}
           />
@@ -5430,18 +4909,10 @@ export default function AdminDashboardPage() {
           purchase={editingInvoicePurchase}
           defaultCreditExpiryDays={creditExpiryDays}
           lang={lang}
-          authHeaders={{
-            accessToken: session.access_token,
-            userEmail: profile?.email,
-            userName: profile?.full_name,
-            adminCode: verifiedAdminCode,
-          }}
           onClose={() => setEditingInvoicePurchase(null)}
           onSaved={(updated) => {
             setPurchases((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
-            setInvoiceOverridesVersion((v) => v + 1);
             setEditingInvoicePurchase(null);
-            void refreshUserWallets();
           }}
         />
       )}
@@ -5692,23 +5163,17 @@ function PurchaseTable({
   purchases,
   tools,
   users,
-  userWallets,
-  adminPayments,
   onViewInvoice,
   onEditInvoice,
   onDeletePurchases,
-  onManageCustomer,
   enableSelection = false,
 }: {
   purchases: Purchase[];
   tools: AITool[];
   users?: Profile[];
-  userWallets?: Record<string, AdminUserWalletItem>;
-  adminPayments?: AdminPaymentRow[];
   onViewInvoice: (p: Purchase) => void;
   onEditInvoice?: (p: Purchase) => void;
   onDeletePurchases?: (ids: string[]) => Promise<void>;
-  onManageCustomer?: (p: Purchase) => void;
   enableSelection?: boolean;
 }) {
   const { t, lang } = useLang();
@@ -5720,17 +5185,9 @@ function PurchaseTable({
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
-  const userById = new Map<string, { full_name?: string | null; email?: string | null }>();
-  for (const ap of adminPayments ?? []) {
-    if (ap.userId && (ap.userName || ap.userEmail)) {
-      userById.set(ap.userId, { full_name: ap.userName || null, email: ap.userEmail || null });
-    }
-  }
-  for (const w of Object.values(userWallets ?? {})) {
-    userById.set(w.userId, { full_name: w.accountName || null, email: w.email || null });
-  }
+  const userById = new Map<string, Profile>();
   for (const u of users ?? []) {
-    userById.set(u.id, { full_name: u.full_name, email: u.email });
+    userById.set(u.id, u);
   }
 
   useEffect(() => {
@@ -6004,6 +5461,17 @@ function PurchaseTable({
                           <Receipt className="w-3.5 h-3.5 text-brand-500" />
                           {isKm ? 'វិក្កយបត្រ' : 'Invoice'}
                         </button>
+                        {onEditInvoice && (
+                          <button
+                            type="button"
+                            onClick={() => onEditInvoice(p)}
+                            className="btn-outline !py-1.5 !px-2 text-xs whitespace-nowrap"
+                            title={isKm ? 'កែប្រែវិក្កយបត្រ' : 'Edit Invoice'}
+                            aria-label={isKm ? 'កែប្រែវិក្កយបត្រ' : 'Edit Invoice'}
+                          >
+                            <Pencil className="w-3.5 h-3.5 text-amber-500" />
+                          </button>
+                        )}
                         {onDeletePurchases && (
                           <button
                             type="button"
@@ -6017,29 +5485,6 @@ function PurchaseTable({
                             aria-label={`${isKm ? 'លុប' : 'Delete'} ${p.invoice_number || p.id}`}
                           >
                             <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                        {onEditInvoice && (
-                          <button
-                            type="button"
-                            onClick={() => onEditInvoice(p)}
-                            className="btn-outline !py-1.5 !px-2 text-xs whitespace-nowrap"
-                            title={isKm ? 'កែប្រែវិក្កយបត្រ' : 'Edit Invoice'}
-                            aria-label={isKm ? 'កែប្រែវិក្កយបត្រ' : 'Edit Invoice'}
-                          >
-                            <Pencil className="w-3.5 h-3.5 text-amber-500" />
-                          </button>
-                        )}
-                        {onManageCustomer && (
-                          <button
-                            type="button"
-                            data-testid={`admin-purchase-manage-user-${p.id}`}
-                            onClick={() => onManageCustomer(p)}
-                            className="btn-outline !py-1.5 !px-2.5 text-xs whitespace-nowrap"
-                            title={isKm ? 'កែប្រែភ្ញៀវ (Credit / Pro)' : 'Edit Customer (Credit / Pro)'}
-                          >
-                            <Users className="w-3.5 h-3.5 text-sky-500" />
-                            <span>{isKm ? 'កែប្រែភ្ញៀវ' : 'Edit User'}</span>
                           </button>
                         )}
                       </div>
@@ -6083,7 +5528,7 @@ function PurchaseTable({
                     {new Date(p.created_at).toLocaleDateString()}
                   </div>
                 </div>
-                <div className="flex items-center gap-1 shrink-0 flex-wrap justify-end">
+                <div className="flex items-center gap-1 shrink-0">
                   <button
                     type="button"
                     onClick={() => onViewInvoice(p)}
@@ -6092,6 +5537,16 @@ function PurchaseTable({
                     <Receipt className="w-3.5 h-3.5 text-brand-500" />
                     {isKm ? 'វិក្កយបត្រ' : 'Invoice'}
                   </button>
+                  {onEditInvoice && (
+                    <button
+                      type="button"
+                      onClick={() => onEditInvoice(p)}
+                      className="btn-outline !py-1.5 !px-2 text-xs"
+                      aria-label={isKm ? 'កែប្រែវិក្កយបត្រ' : 'Edit Invoice'}
+                    >
+                      <Pencil className="w-3.5 h-3.5 text-amber-500" />
+                    </button>
+                  )}
                   {onDeletePurchases && (
                     <button
                       type="button"
@@ -6103,27 +5558,6 @@ function PurchaseTable({
                       aria-label={isKm ? 'លុប' : 'Delete'}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                  {onEditInvoice && (
-                    <button
-                      type="button"
-                      onClick={() => onEditInvoice(p)}
-                      className="btn-outline !py-1.5 !px-2 text-xs"
-                      aria-label={isKm ? 'កែប្រែវិក្កយបត្រ' : 'Edit Invoice'}
-                    >
-                      <Pencil className="w-3.5 h-3.5 text-amber-500" />
-                    </button>
-                  )}
-                  {onManageCustomer && (
-                    <button
-                      type="button"
-                      data-testid={`admin-purchase-manage-user-mobile-${p.id}`}
-                      onClick={() => onManageCustomer(p)}
-                      className="btn-outline !py-1.5 !px-2 text-xs whitespace-nowrap"
-                    >
-                      <Users className="w-3.5 h-3.5 text-sky-500" />
-                      <span>{isKm ? 'កែប្រែភ្ញៀវ' : 'Edit User'}</span>
                     </button>
                   )}
                 </div>
@@ -6194,21 +5628,8 @@ function PurchaseTable({
   );
 }
 
-function ToolModal({
-  tool,
-  initialCost = 1,
-  creditPerUsd = DEFAULT_CREDITS_PER_USD,
-  onClose,
-  onSave,
-}: {
-  tool: AITool | null;
-  initialCost?: number;
-  creditPerUsd?: number;
-  onClose: () => void;
-  onSave: (t: AITool, creditCost: number) => void;
-}) {
+function ToolModal({ tool, onClose, onSave }: { tool: AITool | null; onClose: () => void; onSave: (t: AITool) => void }) {
   const { t, lang } = useLang();
-  const safeRate = Math.max(1, Math.round(creditPerUsd || DEFAULT_CREDITS_PER_USD));
   const [form, setForm] = useState({
     name: tool?.name ?? '',
     slug: tool?.slug ?? '',
@@ -6217,7 +5638,6 @@ function ToolModal({
     category: tool?.category ?? 'Writing',
     is_pro: tool?.is_pro ?? false,
     usage_limit_free: tool?.usage_limit_free ?? 5,
-    creditCost: tool?.is_pro ? Math.max(1, Math.round(initialCost || 1)) : 0,
     price: tool?.price ?? 0,
     rating: tool?.rating ?? 0,
     reviews_count: tool?.reviews_count ?? 0,
@@ -6229,11 +5649,8 @@ function ToolModal({
     e.preventDefault();
     setSaving(true);
     setError(null);
-    const normalizedCost = form.is_pro
-      ? Math.max(1, Math.min(1000, Math.round(Number(form.creditCost) || 1)))
-      : 0;
     const normalizedPrice = form.is_pro
-      ? Math.round((normalizedCost / safeRate) * 100) / 100
+      ? Math.max(0.05, Number(form.price) || 0.05)
       : 0;
     const payload = {
       name: form.name,
@@ -6249,7 +5666,7 @@ function ToolModal({
     };
     if (tool && isCatalogFallbackId(tool.id)) {
       setSaving(false);
-      onSave({ ...tool, ...payload }, normalizedCost);
+      onSave({ ...tool, ...payload });
       return;
     }
     let result;
@@ -6263,10 +5680,7 @@ function ToolModal({
       setError(result.error.message);
       return;
     }
-    onSave(
-      (result.data as AITool | null) ?? ({ ...(tool ?? {}), ...payload } as AITool),
-      normalizedCost
-    );
+    onSave((result.data as AITool | null) ?? ({ ...(tool ?? {}), ...payload } as AITool));
   }
 
   return (
@@ -6301,49 +5715,23 @@ function ToolModal({
           <Field label={t('admin.toolUsageLimit')}>
             <input type="number" value={form.usage_limit_free} onChange={(e) => setForm({ ...form, usage_limit_free: Number(e.target.value) })} className="input" />
           </Field>
-          <Field label={lang === 'km' ? 'កាត់ Credit / ដង' : 'Credit / use'}>
-            <input
-              type="number"
-              step="1"
-              min={form.is_pro ? 1 : 0}
-              max={1000}
-              disabled={!form.is_pro}
-              data-testid="admin-modal-credit-cost"
-              value={form.is_pro ? form.creditCost : 0}
-              onChange={(e) => {
-                const c = Math.max(0, Math.min(1000, Math.round(Number(e.target.value) || 0)));
-                setForm({
-                  ...form,
-                  creditCost: c,
-                  price: form.is_pro ? Math.round((Math.max(1, c) / safeRate) * 100) / 100 : 0,
-                });
-              }}
-              className="input disabled:opacity-50"
-            />
+          <Field label={t('admin.toolPrice')}>
+            <input type="number" step="0.01" min="0" value={form.price} onChange={(e) => setForm({ ...form, price: Number(e.target.value) })} className="input" />
           </Field>
           <Field label={t('admin.toolRating')}>
             <input type="number" step="0.1" max="5" value={form.rating} onChange={(e) => setForm({ ...form, rating: Number(e.target.value) })} className="input" />
           </Field>
         </div>
-        {form.is_pro && (
-          <p className="text-[11px] text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 rounded-lg px-2.5 py-1.5 tabular-nums">
-            {lang === 'km'
-              ? `កាត់ ${Math.max(1, form.creditCost)} Credit ក្នុងមួយដង ($${(Math.max(1, form.creditCost) / safeRate).toFixed(2)} · 1 USD = ${safeRate} Credit)`
-              : `Deducts ${Math.max(1, form.creditCost)} Credit per result ($${(Math.max(1, form.creditCost) / safeRate).toFixed(2)} · 1 USD = ${safeRate} Credits)`}
-          </p>
-        )}
         <label className="flex items-center gap-2 text-sm">
           <input
             type="checkbox"
             checked={form.is_pro}
             onChange={(e) => {
               const checked = e.target.checked;
-              const nextCost = checked ? (form.creditCost > 0 ? form.creditCost : 1) : 0;
               setForm({
                 ...form,
                 is_pro: checked,
-                creditCost: nextCost,
-                price: checked ? Math.round((nextCost / safeRate) * 100) / 100 : 0,
+                price: checked ? (Number(form.price) > 0 ? Number(form.price) : 0.05) : 0,
               });
             }}
             className="rounded"
@@ -6515,7 +5903,7 @@ function ContentCMSEditor({
   ).filter((s) => !knownKeys.has(s));
 
   const sectionRows = Object.values(content)
-    .filter((r) => r.section === contentSection && !(r.section === 'hero' && r.key === 'slides'))
+    .filter((r) => r.section === contentSection)
     .filter((r) => {
       const q = keySearch.trim().toLowerCase();
       if (!q) return true;
@@ -6638,18 +6026,6 @@ function ContentCMSEditor({
         </div>
       )}
 
-      {contentSection === 'hero' && (
-        <HeroSlidesManagerCard
-          content={content}
-          lang={lang}
-          onSaved={() => {
-            onRefreshContent();
-            window.dispatchEvent(new Event('edu-site-content-updated'));
-          }}
-          authHeaders={authHeaders}
-        />
-      )}
-
       {contentSection === 'pricing' && (
         <AdminPricingPlansEditor
           content={content}
@@ -6664,7 +6040,7 @@ function ContentCMSEditor({
         data-testid="admin-cms-scrollbox"
         className="max-h-[480px] overflow-y-auto pr-1 space-y-3"
       >
-        {sectionRows.length === 0 && contentSection !== 'pricing' && contentSection !== 'hero' && (
+        {sectionRows.length === 0 && contentSection !== 'pricing' && (
           <div className="card p-6 text-center text-sm text-slate-500">
             {lang === 'km' ? 'មិនមានខ្លឹមសារសម្រាប់ផ្នែកនេះទេ។' : 'No content for this section.'}
           </div>
@@ -7214,6 +6590,30 @@ function EditUserModal({
       pro_daily_limit: plan === 'pro' ? parsedLimit : null,
     };
 
+    let { data, error: err } = await supabase
+      .from('profiles')
+      .update(fullPayload)
+      .eq('id', user.id)
+      .select()
+      .maybeSingle();
+
+    if (err && /column|schema|pro_expires_at|pro_daily_limit/i.test(err.message)) {
+      const fallback = await supabase
+        .from('profiles')
+        .update({ full_name: fullName.trim() || null, plan, role })
+        .eq('id', user.id)
+        .select()
+        .maybeSingle();
+      data = fallback.data;
+      err = fallback.error;
+    }
+
+    if (err) {
+      setSaving(false);
+      setError(err.message);
+      return;
+    }
+
     const serverCreditMode: 'none' | 'add' | 'set' =
       creditAction === 'none' ? 'none' : creditAction === 'set' ? 'set' : 'add';
     const serverCreditAmount =
@@ -7223,10 +6623,8 @@ function EditUserModal({
           ? 0
           : numericCreditInput;
 
-    let managedResult: AdminManageUserResponse | null = null;
-    let backendError: string | null = null;
     try {
-      managedResult = await adminManageUserProAndCredits(authHeaders, {
+      const managed = await adminManageUserProAndCredits(authHeaders, {
         userId: user.id,
         email: user.email || undefined,
         fullName: fullName.trim() || undefined,
@@ -7246,88 +6644,26 @@ function EditUserModal({
         proDailyLimit: plan === 'pro' ? parsedLimit : null,
         role,
       });
-      onWalletManaged(managedResult);
+      onWalletManaged(managed);
     } catch (walletErr) {
-      backendError =
-        walletErr instanceof Error
-          ? walletErr.message
-          : 'Unable to update user profile & credits.';
       if (creditAction !== 'none') {
         setSaving(false);
-        setError(backendError);
+        setError(
+          walletErr instanceof Error
+            ? walletErr.message
+            : 'Unable to update user credits.'
+        );
         return;
       }
     }
 
-    let supaData: Profile | null = null;
-    let supaErr: string | null = null;
-    if (!user.id.startsWith('email:')) {
-      let { data, error: err } = await supabase
-        .from('profiles')
-        .update(fullPayload)
-        .eq('id', user.id)
-        .select()
-        .maybeSingle();
-
-      if (err && /column|schema|pro_expires_at|pro_daily_limit/i.test(err.message)) {
-        const fallback = await supabase
-          .from('profiles')
-          .update({ full_name: fullName.trim() || null, plan, role })
-          .eq('id', user.id)
-          .select()
-          .maybeSingle();
-        data = fallback.data;
-        err = fallback.error;
-      }
-      if (err) {
-        supaErr = err.message;
-      } else if (data) {
-        supaData = data as Profile;
-      }
-    }
-
-    if (!managedResult && supaErr) {
-      setSaving(false);
-      setError(backendError || supaErr);
-      return;
-    }
-
-    const updatedProfile: Profile = supaData
-      ? {
-          ...supaData,
-          full_name: managedResult?.user.accountName ?? supaData.full_name ?? fullPayload.full_name,
-          plan: managedResult?.user.plan ?? supaData.plan ?? fullPayload.plan,
-          role: managedResult?.user.role ?? supaData.role ?? fullPayload.role,
-          pro_expires_at:
-            managedResult?.user.pro_expires_at !== undefined
-              ? managedResult.user.pro_expires_at
-              : (supaData.pro_expires_at ?? fullPayload.pro_expires_at),
-          pro_daily_limit:
-            managedResult?.user.pro_daily_limit !== undefined
-              ? managedResult.user.pro_daily_limit
-              : (supaData.pro_daily_limit ?? fullPayload.pro_daily_limit),
-        }
-      : {
-          ...user,
-          ...fullPayload,
-          ...(managedResult
-            ? {
-                full_name: managedResult.user.accountName || fullPayload.full_name,
-                plan: managedResult.user.plan ?? fullPayload.plan,
-                role: managedResult.user.role ?? fullPayload.role,
-                pro_expires_at:
-                  managedResult.user.pro_expires_at !== undefined
-                    ? managedResult.user.pro_expires_at
-                    : fullPayload.pro_expires_at,
-                pro_daily_limit:
-                  managedResult.user.pro_daily_limit !== undefined
-                    ? managedResult.user.pro_daily_limit
-                    : fullPayload.pro_daily_limit,
-              }
-            : {}),
-        };
-
-    await onSave(updatedProfile, parsedLimit);
+    await onSave(
+      (data as Profile) ?? {
+        ...user,
+        ...fullPayload,
+      },
+      parsedLimit
+    );
     setSaving(false);
   }
 
