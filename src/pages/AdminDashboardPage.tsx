@@ -1348,7 +1348,7 @@ export default function AdminDashboardPage() {
     { key: 'pricing', label: lang === 'km' ? 'កែតម្លៃ & Credit' : 'Pricing & Credits', icon: Coins },
     { key: 'moderation', label: t('admin.moderation'), icon: Flag },
     { key: 'testimonials', label: t('admin.testimonials'), icon: Star },
-    { key: 'slides', label: lang === 'km' ? 'ស្លាយទំព័រដើម' : 'Hero Slides', icon: Film },
+    { key: 'slides', label: lang === 'km' ? 'ដាក់វីដេអូ & ស្លាយ' : 'Hero Video & Slides', icon: Film },
     { key: 'content', label: t('admin.content'), icon: FileText },
     { key: 'telegram', label: 'Telegram Bot', icon: Send },
     { key: 'system', label: t('admin.system'), icon: Cpu },
@@ -1961,6 +1961,21 @@ export default function AdminDashboardPage() {
                 </div>
               </div>
               <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  data-testid="admin-header-slides-video-btn"
+                  onClick={() => selectAdminTab('slides')}
+                  className={`btn-outline !py-2 !px-3 text-xs transition-all duration-150 hover:-translate-y-0.5 hover:border-brand-400 active:scale-[0.98] ${
+                    tab === 'slides'
+                      ? 'border-brand-500 bg-brand-50 text-brand-700 dark:bg-brand-950/50 dark:text-brand-200'
+                      : ''
+                  }`}
+                >
+                  <Film className="w-4 h-4 text-brand-500" />
+                  <span>
+                    {lang === 'km' ? 'ដាក់វីដេអូ & ស្លាយ' : 'Video & Slides'}
+                  </span>
+                </button>
                 <AdminPaymentAlertsBell onOpenAudit={() => setTab('purchases')} />
                 <Link
                   to="/dashboard"

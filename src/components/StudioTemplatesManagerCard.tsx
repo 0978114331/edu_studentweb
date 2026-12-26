@@ -584,6 +584,7 @@ export default function StudioTemplatesManagerCard({
               <div className="inline-flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-1.5 pr-2.5">
                 <img
                   src={activePreviewUrl}
+                  referrerPolicy="no-referrer"
                   alt="Preview"
                   className="w-10 h-10 rounded-lg object-cover bg-slate-100"
                 />
@@ -754,6 +755,7 @@ export default function StudioTemplatesManagerCard({
                       <td className="p-2 pl-3.5 w-14">
                         <img
                           src={item.imageUrl}
+                          referrerPolicy="no-referrer"
                           alt={isKm ? item.labelKm : item.labelEn}
                           className="w-11 h-11 rounded-lg object-cover bg-slate-100 dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700"
                         />
@@ -809,6 +811,7 @@ export default function StudioTemplatesManagerCard({
                   >
                     <img
                       src={item.imageUrl}
+                      referrerPolicy="no-referrer"
                       alt={isKm ? item.labelKm : item.labelEn}
                       className="w-12 h-12 rounded-xl object-cover bg-slate-100 dark:bg-slate-800 shrink-0"
                     />
@@ -857,6 +860,7 @@ export default function StudioTemplatesManagerCard({
                     <div className="aspect-square bg-slate-100 dark:bg-slate-800 flex items-center justify-center p-1.5 overflow-hidden relative">
                       <img
                         src={item.imageUrl}
+                        referrerPolicy="no-referrer"
                         alt={isKm ? item.labelKm : item.labelEn}
                         className="w-full h-full object-cover rounded-lg"
                       />

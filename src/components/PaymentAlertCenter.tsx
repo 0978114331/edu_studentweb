@@ -411,7 +411,9 @@ export function UserPaymentAlertWatcher() {
                   ? null
                   : undefined,
           });
+          window.dispatchEvent(new CustomEvent('edu:user-notifications-updated', { detail: msg }));
           void refreshProfile();
+          void checkUpdates();
           return;
         }
         if (msg.type === 'user_notification') {
@@ -471,21 +473,6 @@ export function UserPaymentAlertWatcher() {
               updatedAt: typeof msg.updatedAt === 'string' ? msg.updatedAt : null,
             },
           ]);
-        } else if (msg.type === 'wallet_updated') {
-          dispatchWalletUpdated({
-            balance: typeof msg.balance === 'number' ? msg.balance : undefined,
-            credit: typeof msg.credit === 'number' ? msg.credit : undefined,
-            plan: msg.plan === 'pro' || msg.plan === 'free' ? msg.plan : undefined,
-            proExpiresAt:
-              typeof msg.proExpiresAt === 'string'
-                ? msg.proExpiresAt
-                : msg.proExpiresAt === null
-                  ? null
-                  : undefined,
-          });
-          window.dispatchEvent(new CustomEvent('edu:user-notifications-updated', { detail: msg }));
-          void refreshProfile();
-          void checkUpdates();
         }
       },
     });

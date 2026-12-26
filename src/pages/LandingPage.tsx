@@ -173,8 +173,6 @@ function HeroSlideshowBanner() {
         className="w-full origin-center will-change-[transform,opacity]"
       >
         <HeroMediaSlideshow
-          hideControls
-          hideProgress
           className="w-full md:max-h-[580px] xl:max-h-[640px]"
         />
       </div>

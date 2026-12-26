@@ -220,6 +220,8 @@ export interface AdminPaymentRow {
   toolSlug?: string | null;
   webhookStatus: string;
   webhookVerifiedAt: string | null;
+  invoiceNumber?: string | null;
+  adminNote?: string | null;
   createdAt: string;
   updatedAt?: string;
 }
@@ -255,6 +257,7 @@ export interface AdminManualCaseRow {
   notes: string | null;
   status: 'open' | 'approved' | 'rejected';
   reviewedBy: string | null;
+  reviewedChannel?: string | null;
   reviewedAt: string | null;
   rejectedReason: string | null;
   createdAt: string;
@@ -916,6 +919,87 @@ export async function adminManageUserProAndCredits(
   );
   if (!res.ok || !data) {
     throw new Error(extractApiError(data, parseError, 'Failed to update user Pro plan & credits'));
+  }
+  return data;
+}
+
+export interface AdminCreditGrantItem {
+  id: string;
+  userId: string;
+  email: string;
+  accountName: string;
+  type: 'topup' | 'admin_adjust' | string;
+  description: string;
+  creditDelta: number;
+  amountUsd: number | null;
+  currentUserCredit?: number;
+  createdAt: string;
+}
+
+export async function fetchAdminCreditGrants(
+  auth: AuthHeadersInput,
+  limit = 120
+): Promise<{ ok: true; grants: AdminCreditGrantItem[] }> {
+  const safeLimit = Math.max(1, Math.min(300, Math.floor(Number(limit) || 120)));
+  const { res, data, parseError } = await safeFetchJson<{
+    ok: true;
+    grants: AdminCreditGrantItem[];
+  }>(`/api/admin/users/credit-grants?limit=${encodeURIComponent(safeLimit)}`, {
+    cache: 'no-store',
+    headers: buildHeaders(auth),
+  });
+  if (!res.ok || !data) {
+    throw new Error(extractApiError(data, parseError, 'Failed to load credit grant history'));
+  }
+  return data;
+}
+
+export async function deleteAdminCreditGrantApi(
+  auth: AuthHeadersInput,
+  payload: {
+    transactionId: string;
+    userId?: string;
+    createdAt?: string;
+    creditDelta?: number;
+  }
+): Promise<{
+  ok: true;
+  reversedDelta: number;
+  user: AdminUserWalletItem;
+}> {
+  const { res, data, parseError } = await safeFetchJson<{
+    ok: true;
+    reversedDelta: number;
+    user: AdminUserWalletItem;
+  }>('/api/admin/users/credit-grants/delete', {
+    method: 'POST',
+    headers: buildHeaders(auth),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok || !data) {
+    throw new Error(extractApiError(data, parseError, 'Failed to reverse credit grant'));
+  }
+  return data;
+}
+
+export async function deleteAdminUserApi(
+  auth: AuthHeadersInput,
+  payload: { userId?: string; email?: string | null }
+): Promise<{ ok: true; deletedUserId: string; deletedEmail: string }> {
+  const { res, data, parseError } = await safeFetchJson<{
+    ok: true;
+    deletedUserId: string;
+    deletedEmail: string;
+  }>('/api/admin/users/delete', {
+    method: 'POST',
+    headers: buildHeaders(auth),
+    body: JSON.stringify({
+      userId: payload.userId || undefined,
+      email: payload.email || undefined,
+    }),
+  });
+  if (!res.ok || !data) {
+    throw new Error(extractApiError(data, parseError, 'Failed to delete user account'));
   }
   return data;
 }
