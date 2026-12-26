@@ -118,6 +118,8 @@ export default function HeroSlidesManagerCard({
 
   const [saving, setSaving] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [previewLoadError, setPreviewLoadError] = useState<string | null>(null);
+  const [dropActive, setDropActive] = useState(false);
   const [uploadWarnings, setUploadWarnings] = useState<string[]>([]);
   const [saveNotice, setSaveNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [showSqlBox, setShowSqlBox] = useState(false);
@@ -598,9 +600,56 @@ export default function HeroSlidesManagerCard({
     void persistSlides(copy);
   }
 
-  const activeMediaPreviewUrl = pendingMedia?.objectUrl || mediaUrlInput.trim() || null;
+  function applyPastedOrDroppedMediaUrl(rawText: string) {
+    const cleaned = sanitizeHeroMediaUrl(rawText, { allowDataImage: true });
+    if (!cleaned) {
+      setUploadError(
+        isKm
+          ? 'តំណ URL ដែលបានបិទភ្ជាប់ឬទម្លាក់មិនត្រឹមត្រូវទេ។ សូមប្រើតំណ https://... ត្រឹមត្រូវ។'
+          : 'Pasted or dropped link is not a valid image/MP4 URL. Please use a valid https:// link.'
+      );
+      return;
+    }
+    setUploadError(null);
+    setPreviewLoadError(null);
+    if (pendingMedia) {
+      revokeObjectUrl(pendingMedia.objectUrl);
+      setPendingMedia(null);
+    }
+    if (/\.mp4(?:[?#].*)?$/i.test(cleaned)) {
+      setMediaType('video');
+    } else if (/\.(?:jpg|jpeg|png|webp|gif|avif)(?:[?#].*)?$/i.test(cleaned) || /^data:image\//i.test(cleaned)) {
+      setMediaType('image');
+    }
+    setMediaUrlInput(cleaned);
+  }
+
+  async function handleFormDrop(e: React.DragEvent<HTMLElement>) {
+    e.preventDefault();
+    setDropActive(false);
+    const droppedFile = e.dataTransfer.files?.[0];
+    if (droppedFile) {
+      await handleMainFileSelect(droppedFile);
+      return;
+    }
+    const rawLink =
+      e.dataTransfer.getData('text/html') ||
+      e.dataTransfer.getData('text/uri-list') ||
+      e.dataTransfer.getData('text/plain');
+    if (rawLink && rawLink.trim()) {
+      applyPastedOrDroppedMediaUrl(rawLink);
+    }
+  }
+
+  const sanitizedMediaInputUrl = mediaUrlInput.trim()
+    ? sanitizeHeroMediaUrl(mediaUrlInput.trim(), { allowDataImage: true }) || mediaUrlInput.trim()
+    : '';
+  const sanitizedPosterInputUrl = posterUrlInput.trim()
+    ? sanitizeHeroMediaUrl(posterUrlInput.trim(), { allowDataImage: true }) || posterUrlInput.trim()
+    : '';
+  const activeMediaPreviewUrl = pendingMedia?.objectUrl || sanitizedMediaInputUrl || null;
   const activePosterPreviewUrl =
-    pendingPoster?.objectUrl || posterUrlInput.trim() || undefined;
+    pendingPoster?.objectUrl || sanitizedPosterInputUrl || undefined;
   const effectiveMediaType: HeroSlideMediaType = pendingMedia
     ? pendingMedia.mediaType
     : mediaType;
@@ -729,8 +778,22 @@ export default function HeroSlidesManagerCard({
           )}
         </div>
 
-        {/* Upload Button + Visible Limits Right Next to It */}
-        <div className="flex flex-col lg:flex-row lg:items-center gap-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/80 p-3.5">
+        {/* Upload Button + Drag/Drop Support + Visible Limits Right Next to It */}
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDropActive(true);
+          }}
+          onDragLeave={() => setDropActive(false)}
+          onDrop={(e) => {
+            void handleFormDrop(e);
+          }}
+          className={`flex flex-col lg:flex-row lg:items-center gap-3.5 rounded-xl border p-3.5 transition-colors ${
+            dropActive
+              ? 'border-brand-500 bg-brand-50/70 dark:bg-brand-950/30'
+              : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/80'
+          }`}
+        >
           <label className="btn-primary !py-2.5 !px-4 text-xs sm:text-sm cursor-pointer whitespace-nowrap shrink-0 self-start">
             <Upload className="w-4 h-4" />
             {effectiveMediaType === 'video'
@@ -817,10 +880,31 @@ export default function HeroSlidesManagerCard({
               data-testid="hero-slide-url-input"
               value={mediaUrlInput}
               onChange={(e) => {
+                setPreviewLoadError(null);
                 setMediaUrlInput(e.target.value);
                 if (e.target.value.trim() && pendingMedia) {
                   revokeObjectUrl(pendingMedia.objectUrl);
                   setPendingMedia(null);
+                }
+              }}
+              onPaste={(e) => {
+                const pastedImgFile = Array.from(e.clipboardData?.files ?? []).find((f) =>
+                  f.type.startsWith('image/') || f.type === 'video/mp4'
+                );
+                if (pastedImgFile) {
+                  e.preventDefault();
+                  void handleMainFileSelect(pastedImgFile);
+                  return;
+                }
+                const htmlOrText =
+                  e.clipboardData?.getData('text/html') ||
+                  e.clipboardData?.getData('text/uri-list') ||
+                  e.clipboardData?.getData('text/plain') ||
+                  '';
+                const cleaned = sanitizeHeroMediaUrl(htmlOrText, { allowDataImage: true });
+                if (cleaned) {
+                  e.preventDefault();
+                  applyPastedOrDroppedMediaUrl(cleaned);
                 }
               }}
               placeholder={
@@ -942,6 +1026,22 @@ export default function HeroSlidesManagerCard({
                       setPendingPoster(null);
                     }
                   }}
+                  onPaste={(e) => {
+                    const raw =
+                      e.clipboardData?.getData('text/html') ||
+                      e.clipboardData?.getData('text/uri-list') ||
+                      e.clipboardData?.getData('text/plain') ||
+                      '';
+                    const cleaned = sanitizeHeroMediaUrl(raw, { allowDataImage: true });
+                    if (cleaned) {
+                      e.preventDefault();
+                      if (pendingPoster) {
+                        revokeObjectUrl(pendingPoster.objectUrl);
+                        setPendingPoster(null);
+                      }
+                      setPosterUrlInput(cleaned);
+                    }
+                  }}
                   placeholder={isKm ? 'ឬបញ្ចូល URL រូបភាព Poster...' : 'Or paste Poster image URL...'}
                   className="input !py-1.5 text-xs font-mono flex-1"
                 />
@@ -1019,17 +1119,42 @@ export default function HeroSlidesManagerCard({
                   controls
                   muted
                   playsInline
+                  onLoadedData={() => setPreviewLoadError(null)}
+                  onError={() =>
+                    setPreviewLoadError(
+                      isKm
+                        ? 'មិនអាចផ្ទុកវីដេអូពីតំណនេះបានទេ។ សូមពិនិត្យថា URL ជា MP4 (H.264) សាធារណៈត្រឹមត្រូវ។'
+                        : 'Could not load video from this URL. Make sure it is a direct public MP4 (H.264) link.'
+                    )
+                  }
                   className="w-full h-full object-cover"
                 />
               ) : (
                 <img
                   data-testid="hero-slide-preview-image"
                   src={activeMediaPreviewUrl}
+                  referrerPolicy="no-referrer"
                   alt={titleKm || titleEn || 'Slide preview'}
+                  onLoad={() => setPreviewLoadError(null)}
+                  onError={() =>
+                    setPreviewLoadError(
+                      isKm
+                        ? 'មិនអាចបើករូបភាពពីតំណនេះបានទេ។ សូមពិនិត្យ URL រូបភាពផ្ទាល់ (https://...jpg/png/webp)។'
+                        : 'Could not load image from this URL. Please check that the link points directly to an accessible image.'
+                    )
+                  }
                   className="w-full h-full object-cover"
                 />
               )}
             </div>
+            {previewLoadError && (
+              <div
+                role="alert"
+                className="rounded-lg border border-rose-200 dark:border-rose-800/80 bg-rose-50 dark:bg-rose-950/50 px-3 py-2 text-xs font-semibold text-rose-700 dark:text-rose-300"
+              >
+                {previewLoadError}
+              </div>
+            )}
           </div>
         )}
 
@@ -1103,6 +1228,7 @@ export default function HeroSlidesManagerCard({
                   slide.posterUrl ? (
                     <img
                       src={slide.posterUrl}
+                      referrerPolicy="no-referrer"
                       alt={slide.titleKm || slide.titleEn || 'Video slide poster'}
                       className="w-full h-full object-cover"
                     />
@@ -1118,6 +1244,7 @@ export default function HeroSlidesManagerCard({
                 ) : (
                   <img
                     src={slide.mediaUrl}
+                    referrerPolicy="no-referrer"
                     alt={slide.titleKm || slide.titleEn || 'Image slide'}
                     className="w-full h-full object-cover"
                   />

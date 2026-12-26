@@ -88,3 +88,148 @@ export async function readFileAsAttachment(file: File): Promise<ChatAttachment> 
     previewUrl: kind === 'image' ? dataUrl : undefined,
   };
 }
+
+const IMAGE_EXT_REGEX = /\.(?:png|jpe?g|webp|gif|bmp|avif)(?:[?#].*)?$/i;
+
+export function normalizeDroppedOrPastedImageUrl(raw: string | null | undefined): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  let candidate = raw.trim();
+  if (!candidate) return null;
+
+  const htmlImg = candidate.match(/<img[^>]+src=["']([^"']+)["']/i);
+  if (htmlImg?.[1]) {
+    candidate = htmlImg[1].trim();
+  } else {
+    const lines = candidate
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith('#'));
+    candidate = (lines[0] || candidate).trim();
+  }
+
+  if (
+    (candidate.startsWith('"') && candidate.endsWith('"')) ||
+    (candidate.startsWith("'") && candidate.endsWith("'")) ||
+    (candidate.startsWith('<') && candidate.endsWith('>'))
+  ) {
+    candidate = candidate.slice(1, -1).trim();
+  }
+
+  if (/^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i.test(candidate)) {
+    return candidate;
+  }
+
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'drive.google.com') {
+      const m = parsed.pathname.match(/^\/file\/d\/([^/]+)/);
+      const id = m?.[1] || parsed.searchParams.get('id');
+      if (id && !parsed.pathname.startsWith('/uc')) {
+        return `https://drive.google.com/uc?export=view&id=${encodeURIComponent(id)}`;
+      }
+    }
+    if (host === 'www.dropbox.com' || host === 'dropbox.com') {
+      parsed.searchParams.delete('dl');
+      parsed.searchParams.set('raw', '1');
+      return parsed.toString();
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+export function looksLikeDirectImageUrl(rawUrl: string): boolean {
+  if (/^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i.test(rawUrl)) return true;
+  try {
+    const parsed = new URL(rawUrl);
+    if (IMAGE_EXT_REGEX.test(parsed.pathname + parsed.search)) return true;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'lh3.googleusercontent.com' ||
+      host === 'images.unsplash.com' ||
+      host === 'images.pexels.com' ||
+      host === 'i.imgur.com' ||
+      (host === 'drive.google.com' && parsed.pathname.startsWith('/uc')) ||
+      (host.endsWith('.supabase.co') && parsed.pathname.includes('/storage/v1/object/public/'))
+    ) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+export function extractImageUrlFromTransfer(
+  transfer: { getData?: (type: string) => string } | null | undefined,
+  options: { requireExplicitImageShapeForPlainText?: boolean } = {}
+): string | null {
+  if (!transfer || typeof transfer.getData !== 'function') return null;
+
+  const html = transfer.getData('text/html');
+  if (html) {
+    const fromHtml = normalizeDroppedOrPastedImageUrl(html);
+    if (fromHtml) return fromHtml;
+  }
+
+  const uriList = transfer.getData('text/uri-list');
+  if (uriList) {
+    const fromUri = normalizeDroppedOrPastedImageUrl(uriList);
+    if (fromUri && (!options.requireExplicitImageShapeForPlainText || looksLikeDirectImageUrl(fromUri))) {
+      return fromUri;
+    }
+  }
+
+  const plain = transfer.getData('text/plain');
+  if (plain) {
+    const trimmed = plain.trim();
+    if (!/\s/.test(trimmed)) {
+      const fromPlain = normalizeDroppedOrPastedImageUrl(trimmed);
+      if (fromPlain && (!options.requireExplicitImageShapeForPlainText || looksLikeDirectImageUrl(fromPlain))) {
+        return fromPlain;
+      }
+    }
+  }
+
+  return null;
+}
+
+export async function fetchImageUrlAsFile(rawUrl: string): Promise<File> {
+  const normalized = normalizeDroppedOrPastedImageUrl(rawUrl);
+  if (!normalized) {
+    throw new Error('Invalid image URL.');
+  }
+
+  const res = await fetch(normalized);
+  if (!res.ok) {
+    throw new Error(`Image link returned HTTP ${res.status}.`);
+  }
+  const blob = await res.blob();
+  const mime = (blob.type || '').toLowerCase();
+  if (!mime.startsWith('image/')) {
+    throw new Error('Link does not point to a supported image file.');
+  }
+
+  const ext = mime.includes('png')
+    ? 'png'
+    : mime.includes('webp')
+      ? 'webp'
+      : mime.includes('gif')
+        ? 'gif'
+        : 'jpg';
+  let fileName = `pasted-image.${ext}`;
+  if (!normalized.startsWith('data:')) {
+    try {
+      const seg = new URL(normalized).pathname.split('/').pop();
+      if (seg && IMAGE_EXT_REGEX.test(seg)) {
+        fileName = decodeURIComponent(seg).slice(0, 80);
+      }
+    } catch {
+      // keep default filename
+    }
+  }
+  return new File([blob], fileName, { type: mime });
+}

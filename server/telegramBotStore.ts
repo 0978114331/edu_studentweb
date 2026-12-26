@@ -181,29 +181,69 @@ export async function hydrateTelegramConfigFromSupabase(force = false): Promise<
   if (!force && now - lastSupabaseConfigFetchMs < 15_000) return;
   lastSupabaseConfigFetchMs = now;
 
+  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  const readKey = serviceKey || supa.anonKey;
+
   try {
-    const queryUrl = `${supa.url}/rest/v1/site_content?section=eq.admin&key=eq.telegram_config&select=value_en&limit=1`;
-    const res = await fetch(queryUrl, {
-      headers: {
-        apikey: supa.anonKey,
-        Authorization: `Bearer ${supa.anonKey}`,
-      },
-      signal: AbortSignal.timeout(2500),
-    });
-    if (!res.ok) return;
-    const rows = (await res.json()) as Array<{ value_en?: string }>;
-    const rawJson = rows?.[0]?.value_en;
-    if (!rawJson) return;
-    const parsed = JSON.parse(rawJson) as unknown;
-    const remoteConfig = normalizeTelegramBotConfig(parsed);
-    const localState = loadState();
-    const localMs = Date.parse(localState.config.updatedAt || '');
-    const remoteMs = Date.parse(remoteConfig.updatedAt || '');
-    if (Number.isFinite(remoteMs) && (!Number.isFinite(localMs) || remoteMs > localMs)) {
-      persistState({
-        ...localState,
-        config: remoteConfig,
-      });
+    const headers = {
+      apikey: readKey,
+      Authorization: `Bearer ${readKey}`,
+    };
+    const [cfgRes, linksRes] = await Promise.all([
+      fetch(
+        `${supa.url}/rest/v1/site_content?section=eq.admin&key=eq.telegram_config&select=value_en&limit=1`,
+        { headers, signal: AbortSignal.timeout(2500) }
+      ),
+      serviceKey
+        ? fetch(
+            `${supa.url}/rest/v1/site_content?section=eq.admin&key=eq.telegram_user_links&select=value_en&limit=1`,
+            { headers, signal: AbortSignal.timeout(2500) }
+          ).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+
+    let nextState = loadState();
+    let changed = false;
+
+    if (cfgRes.ok) {
+      const rows = (await cfgRes.json()) as Array<{ value_en?: string }>;
+      const rawJson = rows?.[0]?.value_en;
+      if (rawJson) {
+        const remoteConfig = normalizeTelegramBotConfig(JSON.parse(rawJson) as unknown);
+        const localMs = Date.parse(nextState.config.updatedAt || '');
+        const remoteMs = Date.parse(remoteConfig.updatedAt || '');
+        if (Number.isFinite(remoteMs) && (!Number.isFinite(localMs) || remoteMs > localMs)) {
+          nextState = { ...nextState, config: remoteConfig };
+          changed = true;
+        }
+      }
+    }
+
+    if (linksRes && linksRes.ok) {
+      const rows = (await linksRes.json()) as Array<{ value_en?: string }>;
+      const rawLinksJson = rows?.[0]?.value_en;
+      if (rawLinksJson) {
+        const parsedLinks = JSON.parse(rawLinksJson) as Record<string, unknown>;
+        if (parsedLinks && typeof parsedLinks === 'object') {
+          const mergedLinks = { ...(nextState.userChatLinks ?? {}) };
+          for (const [k, v] of Object.entries(parsedLinks)) {
+            if (typeof v === 'string' && v.trim()) {
+              const normKey = k.trim().toLowerCase();
+              if (!mergedLinks[normKey]) {
+                mergedLinks[normKey] = v.trim();
+                changed = true;
+              }
+            }
+          }
+          if (changed) {
+            nextState = { ...nextState, userChatLinks: mergedLinks };
+          }
+        }
+      }
+    }
+
+    if (changed) {
+      persistState(nextState);
     }
   } catch {
     // Non-fatal mirror read
@@ -314,6 +354,31 @@ export function linkUserTelegramChat(params: {
   }
   if (keys.length === 0) return { ok: false, chatId: '', keys: [] };
   persistState({ ...state, userChatLinks: nextLinks });
+
+  const supa = getSupabaseEnv();
+  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (supa && serviceKey) {
+    const serialized = JSON.stringify(nextLinks);
+    fetch(`${supa.url}/rest/v1/site_content?on_conflict=section,key`, {
+      method: 'POST',
+      headers: {
+        apikey: serviceKey,
+        Authorization: `Bearer ${serviceKey}`,
+        'Content-Type': 'application/json',
+        Prefer: 'resolution=merge-duplicates',
+      },
+      body: JSON.stringify([
+        {
+          section: 'admin',
+          key: 'telegram_user_links',
+          value_en: serialized,
+          value_km: serialized,
+        },
+      ]),
+      signal: AbortSignal.timeout(3000),
+    }).catch(() => undefined);
+  }
+
   return { ok: true, chatId: cleanChatId, keys };
 }
 
@@ -340,6 +405,7 @@ export async function sendUserTelegramNotification(options: {
   chatId?: string | null;
   text: string;
 }): Promise<{ ok: boolean; delivered: boolean; chatId?: string; reason?: string }> {
+  await hydrateTelegramConfigFromSupabase();
   const token = resolveActiveTelegramToken();
   if (!token) {
     return { ok: false, delivered: false, reason: 'bot_token_missing' };
@@ -493,6 +559,7 @@ export async function sendAdminTelegramAlert(options: {
   botToken?: string;
   lang?: 'km' | 'en';
 }): Promise<{ ok: boolean; delivered: boolean; error?: string }> {
+  await hydrateTelegramConfigFromSupabase();
   const isKm = options.lang !== 'en';
   const token = normalizeTelegramBotTokenInput(options.botToken) || resolveActiveTelegramToken();
   if (!token) {
@@ -645,6 +712,7 @@ export async function sendAdminTelegramPhoto(options: {
   messageId?: number;
   hasPhoto?: boolean;
 }> {
+  await hydrateTelegramConfigFromSupabase();
   const isKm = options.lang !== 'en';
   const token = normalizeTelegramBotTokenInput(options.botToken) || resolveActiveTelegramToken();
   if (!token) {
@@ -731,6 +799,7 @@ export async function sendAdminTelegramAlertWithMarkup(options: {
   messageId?: number;
   hasPhoto?: boolean;
 }> {
+  await hydrateTelegramConfigFromSupabase();
   const isKm = options.lang !== 'en';
   const token = normalizeTelegramBotTokenInput(options.botToken) || resolveActiveTelegramToken();
   if (!token) {
@@ -777,6 +846,7 @@ export async function updateTelegramPaymentReviewMessage(options: {
   reason?: string | null;
   botToken?: string;
 }): Promise<{ ok: boolean; updated: boolean; error?: string }> {
+  await hydrateTelegramConfigFromSupabase();
   const token = normalizeTelegramBotTokenInput(options.botToken) || resolveActiveTelegramToken();
   const targetChatId = normalizeTelegramAdminChatId(options.chatId || '');
   const messageId =

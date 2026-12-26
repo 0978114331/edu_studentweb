@@ -1,0 +1,31 @@
+{
+  "users": {
+    "89264925-86b1-4f39-851c-ce23f916dbca": {
+      "userId": "89264925-86b1-4f39-851c-ce23f916dbca",
+      "accountName": "Student",
+      "email": "student0932@gmail.com",
+      "credit": 0,
+      "balance": 0,
+      "language": "km",
+      "theme": "dark",
+      "notificationsEnabled": true,
+      "createdAt": "2026-12-26T10:56:51.692Z",
+      "updatedAt": "2026-12-26T10:58:53.275Z"
+    }
+  },
+  "transactions": [],
+  "payments": [],
+  "alerts": [],
+  "auditLogs": [],
+  "manualCases": [],
+  "adminActionLogs": [],
+  "processedWebhookEvents": {},
+  "bankInfo": {
+    "bankName": "ABA Bank",
+    "accountNumber": "017958107",
+    "accountHolder": "SOPHEAK PHY",
+    "bakongAccountId": "abaakhppxxx@abaa",
+    "note": "",
+    "updatedAt": ""
+  }
+}

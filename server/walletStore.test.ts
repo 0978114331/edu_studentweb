@@ -1,27 +1,39 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import {
+  adminManageUserProAndCredits,
   changeUserPasswordInStore,
-  checkUserProToolEntitlement,
+  consumeProToolAtomically,
   createPendingPayment,
   getAdminPaymentsAndAlerts,
+  getAuthoritativeProPlanPriceUsd,
   getBankReceivingInfo,
-  getManualGrantAuditLogs,
   getPaymentStatusForOwner,
   getWalletSummary,
-  grantManualEntitlement,
   isSandboxVerificationEnabled,
+  listAdminUserWallets,
   markAdminAlertsRead,
   processVerifiedPaymentWebhook,
+  recordUnmatchedPaymentReview,
   resetWalletStoreForTests,
+  resolveServerToolEntitlement,
   setAdminCreditPerUsd,
   signWebhookPayload,
   updateBankReceivingInfo,
+  updateAdminPaymentByAdmin,
   updateUserPreferences,
-  consumeProToolAtomically,
   verifyAndSettlePayment,
   verifyWebhookSignature,
+  sendAdminUserNotification,
+  getUserNotificationsForCaller,
+  submitManualVerificationForOwner,
 } from './walletStore.ts';
+import {
+  isWebhookBypassPath,
+  resolveAllowedCorsOrigin,
+  sanitizeClientError,
+} from './security.ts';
+import { handleStatelessPayWayWebhook } from './webhookService.ts';
 import {
   buildPayWayPurchasePayload,
   computeCrc16Ccitt,
@@ -155,7 +167,7 @@ describe('walletStore', () => {
       status: 'paid',
       amount_usd: 1,
     });
-    // Drain to 1 credit by running 19 x 1-credit image calls (from $1 = 20 credits)
+    // Drain from 20 credits to 1 credit by running 19 x 1-credit ($0.05) image calls
     for (let i = 0; i < 19; i++) {
       const okCall = await consumeProToolAtomically({ userId: 'user-race', toolSlug: 'ai-image-generator' });
       assert.equal(okCall.ok, true);
@@ -343,8 +355,8 @@ describe('walletStore', () => {
     if (!created.ok) return;
 
     assert.ok(created.tran_id.length > 0 && created.tran_id.length <= 20);
-    assert.ok(created.qr_string && created.qr_string.startsWith('000201'));
-    assert.match(created.qr_md5 || '', /^[0-9a-f]{32}$/);
+    assert.ok(created.qr_string.startsWith('000201'));
+    assert.match(created.qr_md5, /^[0-9a-f]{32}$/);
     const ttlMs = Date.parse(created.expires_at) - Date.now();
     assert.ok(ttlMs > 0 && ttlMs <= 10 * 60_000 + 5_000);
 
@@ -366,34 +378,18 @@ describe('walletStore', () => {
     assert.equal(pending.paymentStatus, 'PENDING');
     assert.equal(pending.alreadyProcessed, false);
 
-    // Partial underpayment must stay PENDING without crediting or unlocking
-    const underpay = await verifyAndSettlePayment({
+    // Underpayment keeps order pending/PARTIAL without crediting or unlocking
+    const mismatch = await verifyAndSettlePayment({
       tranId: created.tran_id,
       trustedWebhookStatus: 'paid',
       trustedWebhookAmount: 1,
       trustedWebhookCurrency: 'USD',
       allowGatewayQuery: false,
     });
-    assert.equal(underpay.code, 'PENDING');
-    assert.equal(underpay.diagnosticCode, 'PARTIAL_PAYMENT');
-    assert.equal(underpay.paymentStatus, 'PENDING');
-    assert.equal(underpay.mismatchReason, 'underpayment');
-    assert.equal(underpay.creditsAdded, 0);
-    assert.equal(getWalletSummary({ userId: 'user-owner' }).credit, 0);
-
-    // Overpayment must halt for admin review (FAILED_RECORDED / OVERPAYMENT_REVIEW) without crediting
-    const overpay = await verifyAndSettlePayment({
-      tranId: created.tran_id,
-      trustedWebhookStatus: 'paid',
-      trustedWebhookAmount: 20,
-      trustedWebhookCurrency: 'USD',
-      allowGatewayQuery: false,
-    });
-    assert.equal(overpay.code, 'FAILED_RECORDED');
-    assert.equal(overpay.diagnosticCode, 'OVERPAYMENT_REVIEW');
-    assert.equal(overpay.paymentStatus, 'FAILED');
-    assert.equal(overpay.mismatchReason, 'overpayment');
-    assert.equal(overpay.creditsAdded, 0);
+    assert.equal(mismatch.code, 'PENDING');
+    assert.equal(mismatch.diagnosticCode, 'UNDERPAYMENT');
+    assert.equal(mismatch.paymentStatus, 'PARTIAL');
+    assert.equal(mismatch.creditsAdded, 0);
     assert.equal(getWalletSummary({ userId: 'user-owner' }).credit, 0);
 
     // Currency mismatch on a fresh payment also rejects cleanly
@@ -632,7 +628,7 @@ describe('walletStore', () => {
     assert.equal(tenCents.payment.amountUsd, 0.1);
     assert.equal(tenCents.payment.credits, 2);
 
-    // Ensure a $0.02 paid amount triggers OVERPAYMENT_REVIEW for a $0.01 payment
+    // Ensure a $0.02 paid amount on a $0.01 order flags OVERPAYMENT_REVIEW without crediting
     const mismatch = await verifyAndSettlePayment({
       tranId: oneCent.payment.uniquePaymentId,
       trustedWebhookStatus: 'paid',
@@ -640,13 +636,13 @@ describe('walletStore', () => {
       trustedWebhookCurrency: 'USD',
       allowGatewayQuery: false,
     });
-    assert.equal(mismatch.code, 'FAILED_RECORDED');
+    assert.equal(mismatch.code, 'PENDING');
     assert.equal(mismatch.diagnosticCode, 'OVERPAYMENT_REVIEW');
-    assert.equal(mismatch.paymentStatus, 'FAILED');
-    assert.equal(mismatch.mismatchReason, 'overpayment');
+    assert.equal(mismatch.paymentStatus, 'UNDER_REVIEW');
+    assert.equal(mismatch.requiresAdminReview, true);
     assert.equal(mismatch.creditsAdded, 0);
 
-    // Ensure an exact $0.10 payment settles and issues exactly 2 credits
+    // Ensure an exact $0.10 payment settles and issues exactly 2 credits ($0.10 * 20 Credits/$1)
     const settled = await verifyAndSettlePayment({
       tranId: tenCents.payment.uniquePaymentId,
       trustedWebhookStatus: 'paid',
@@ -702,10 +698,16 @@ describe('walletStore', () => {
           return new Response('', { status: 201 });
         }
         if (target.includes('/rest/v1/profiles?')) {
-          return new Response(JSON.stringify([{ credit: 500, balance: 5 }]), {
+          return new Response(JSON.stringify([{ credit: 100, balance: 5 }]), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
           });
+        }
+        if (target.includes('/rest/v1/rpc/credit_once')) {
+          return new Response(
+            JSON.stringify({ code: 'PGRST202', message: 'Could not find the function public.credit_once' }),
+            { status: 404, headers: { 'Content-Type': 'application/json' } }
+          );
         }
         if (target.includes('/rest/v1/rpc/settle_payment_atomic')) {
           settleRpcCalls += 1;
@@ -717,7 +719,7 @@ describe('walletStore', () => {
           }
           if (settleMode === 'already_paid') {
             return new Response(
-              JSON.stringify({ ok: false, code: 'ALREADY_PAID', message: 'ALREADY_PAID', credit: 500, balance: 5 }),
+              JSON.stringify({ ok: false, code: 'ALREADY_PAID', message: 'ALREADY_PAID', credit: 100, balance: 5 }),
               { status: 200, headers: { 'Content-Type': 'application/json' } }
             );
           }
@@ -727,9 +729,9 @@ describe('walletStore', () => {
               alreadyProcessed: false,
               code: 'CREDITED',
               paymentStatus: 'PAID',
-              credit: 500,
+              credit: 100,
               balance: 5,
-              creditsAdded: 500,
+              creditsAdded: 100,
             }),
             { status: 200, headers: { 'Content-Type': 'application/json' } }
           );
@@ -978,7 +980,7 @@ describe('walletStore', () => {
       }) as typeof fetch;
 
       const nf = await checkBakongTransactionByMd5(upperMd5);
-      assert.equal((sentBody as { md5?: string } | null)?.md5, upperMd5.toLowerCase());
+      assert.equal(sentBody?.md5, upperMd5.toLowerCase());
       assert.equal(nf.verified, true);
       assert.equal(nf.status, 'PENDING');
       assert.equal(nf.notFound, true);
@@ -1039,26 +1041,30 @@ describe('walletStore', () => {
       assert.match(bkStatus.message, /errorCode 1/i);
       assert.match(bkStatus.message, /abaakhppxxx@abaa/i);
 
-      // Supabase configured + HTTP 400 on /rest/v1/payments fails fast with 503 DATABASE_PERSIST_FAILED
+      // Supabase configured + HTTP 400 on /rest/v1/payments retries minimal payload and degrades gracefully locally (never blocks checkout with 500/503)
       process.env.SUPABASE_URL = 'https://mock-proj.supabase.co';
       process.env.SUPABASE_SERVICE_ROLE_KEY = 'mock-service-role-key';
-      globalThis.fetch = (async () =>
-        new Response(
+      let paymentMirrorCalls = 0;
+      globalThis.fetch = (async (url: string | URL | Request) => {
+        if (String(url).includes('/rest/v1/payments')) {
+          paymentMirrorCalls += 1;
+        }
+        return new Response(
           JSON.stringify({ code: 'PGRST204', message: "Could not find the 'qr_md5' column of 'payments'" }),
           { status: 400, headers: { 'Content-Type': 'application/json' } }
-        )) as typeof fetch;
+        );
+      }) as typeof fetch;
 
-      const failedCreate = await createPendingPayment({
+      const resilientCreate = await createPendingPayment({
         userId: 'u-db-fail',
         amountUsd: 1,
         currency: 'USD',
         method: 'KHQR',
       });
-      assert.equal(failedCreate.ok, false);
-      if (!failedCreate.ok) {
-        assert.equal(failedCreate.status, 503);
-        assert.equal(failedCreate.code, 'DATABASE_PERSIST_FAILED');
-        assert.match(failedCreate.error, /qr_md5/i);
+      assert.equal(paymentMirrorCalls, 2); // Full schema attempt + minimal schema retry
+      assert.equal(resilientCreate.ok, true);
+      if (resilientCreate.ok) {
+        assert.equal(resilientCreate.status, 'PENDING');
       }
     } finally {
       globalThis.fetch = origFetch;
@@ -1068,376 +1074,461 @@ describe('walletStore', () => {
       }
     }
   });
-  it('locks USD Pro plan prices server-side, unlocks plan immediately on exact USD settlement, and enforces duplicate idempotency', async () => {
-    const proMonthly = await createPendingPayment({
-      userId: 'user-pro-1m',
-      amountUsd: 1, // tampered client amount must be overridden by backend $9 catalog
-      currency: 'USD',
+
+  it('allows admin to manage Pro & credits by email, merges email pre-credits on sign-in, and records KHQR billingCycle', async () => {
+    // 1. Pre-credit by email before user record exists in wallet ledger
+    const preGrant = await adminManageUserProAndCredits({
+      email: 'ProStudent@Example.com',
+      creditMode: 'add',
+      creditAmount: 180,
+      proDuration: '1m',
+      note: 'KHQR $9 Pro top-up',
+    });
+    assert.equal(preGrant.ok, true);
+    if (!preGrant.ok) return;
+    assert.equal(preGrant.creditPerUsd, 20);
+    assert.equal(preGrant.creditDelta, 180);
+    assert.equal(preGrant.user.credit, 180);
+    assert.equal(preGrant.user.balance, 9);
+    assert.equal(preGrant.user.plan, 'pro');
+    assert.equal(preGrant.transaction?.type, 'admin_adjust');
+
+    // 2. When that email authenticates with a real userId, pre-seeded credits and Pro plan merge cleanly
+    const mergedSummary = getWalletSummary({
+      userId: 'user-real-99',
+      email: 'prostudent@example.com',
+      accountName: 'Pro Student',
+    });
+    assert.equal(mergedSummary.credit, 180);
+    assert.equal(mergedSummary.balance, 9);
+    assert.equal(mergedSummary.user.plan, 'pro');
+    assert.ok(mergedSummary.user.proExpiresAt);
+    assert.equal(mergedSummary.transactions.length, 1);
+
+    // 3. Admin sets exact credits and deducts without going negative, preserving Pro plan
+    const setRes = await adminManageUserProAndCredits({
+      email: 'prostudent@example.com',
+      creditMode: 'set',
+      creditAmount: 20,
+    });
+    assert.equal(setRes.ok, true);
+    if (!setRes.ok) return;
+    assert.equal(setRes.user.credit, 20);
+    assert.equal(setRes.user.balance, 1);
+    assert.equal(setRes.user.plan, 'pro');
+
+    const deductRes = await adminManageUserProAndCredits({
+      email: 'prostudent@example.com',
+      creditMode: 'add',
+      creditAmount: -999,
+    });
+    assert.equal(deductRes.ok, true);
+    if (!deductRes.ok) return;
+    assert.equal(deductRes.user.credit, 0);
+    assert.equal(deductRes.user.balance, 0);
+    assert.equal(deductRes.user.plan, 'pro');
+
+    const listed = await listAdminUserWallets();
+    assert.equal(listed.ok, true);
+    assert.equal(listed.creditPerUsd, 20);
+    assert.ok(
+      listed.users.some(
+        (u) => u.userId === 'user-real-99' && u.email === 'prostudent@example.com' && u.plan === 'pro'
+      )
+    );
+
+    // 4. Pro checkout KHQR payment preserves planBillingCycle and sets Pro on a fresh user
+    const proPay = await createPendingPayment({
+      userId: 'user-khqr-pro-1',
+      amountUsd: 9,
       method: 'KHQR',
-      planId: 'pro',
       billingCycle: '1m',
-      accountName: 'Dara',
+      email: 'khqrpro@example.com',
     });
-    assert.equal(proMonthly.ok, true);
-    if (!proMonthly.ok) return;
-    assert.equal(proMonthly.amount, 9);
-    assert.equal(proMonthly.payment.amountUsd, 9);
-    assert.equal(proMonthly.payment.credits, 180);
-    assert.equal(proMonthly.planId, 'pro');
-    assert.equal(proMonthly.billingCycle, '1m');
-
-    const settled1m = await verifyAndSettlePayment({
-      tranId: proMonthly.tran_id,
-      trustedWebhookStatus: 'paid',
-      trustedWebhookAmount: 9,
-      trustedWebhookCurrency: 'USD',
-      allowGatewayQuery: false,
-    });
-    assert.equal(settled1m.ok, true);
-    assert.equal(settled1m.code, 'CREDITED');
-    assert.equal(settled1m.creditsAdded, 180);
-    assert.equal(settled1m.unlockedPlan, 'pro');
-    assert.ok(settled1m.proExpiresAt && Date.parse(settled1m.proExpiresAt) > Date.now());
-
-    const dup1m = await verifyAndSettlePayment({
-      tranId: proMonthly.tran_id,
-      trustedWebhookStatus: 'paid',
-      trustedWebhookAmount: 9,
-      trustedWebhookCurrency: 'USD',
-      allowGatewayQuery: false,
-    });
-    assert.equal(dup1m.code, 'DUPLICATE_BLOCKED');
-    assert.equal(dup1m.creditsAdded, 0);
-
-    const proYearly = await createPendingPayment({
-      userId: 'user-pro-1y',
-      amountUsd: 5, // tampered client amount must be overridden by backend $79 catalog
-      currency: 'USD',
-      method: 'ABA Pay',
-      planId: 'pro',
-      billingCycle: '1y',
-    });
-    assert.equal(proYearly.ok, true);
-    if (!proYearly.ok) return;
-    assert.equal(proYearly.amount, 79);
-    assert.equal(proYearly.payment.credits, 1580);
-
-    const settled1y = await verifyAndSettlePayment({
-      tranId: proYearly.tran_id,
-      trustedWebhookStatus: 'paid',
-      trustedWebhookAmount: 79,
-      trustedWebhookCurrency: 'USD',
-      allowGatewayQuery: false,
-    });
-    assert.equal(settled1y.code, 'CREDITED');
-    assert.equal(settled1y.unlockedPlan, 'pro');
-    assert.equal(settled1y.creditsAdded, 1580);
-  });
-
-  it('logs an unmatched payment review alert when a verified webhook references an unknown tran_id', async () => {
-    const { handleStatelessPaymentWebhook } = await import('./webhookService.ts');
-    const savedSecret = process.env.PAYMENT_WEBHOOK_SECRET;
-    try {
-      process.env.PAYMENT_WEBHOOK_SECRET = 'test-unmatched-secret';
-      const bodyObj = { tran_id: 'EDUUNKNOWN999', status: 'paid', amount: 9, currency: 'USD' };
-      const rawBody = Buffer.from(JSON.stringify(bodyObj));
-      const sig = signWebhookPayload(rawBody);
-      const res = await handleStatelessPaymentWebhook({
-        provider: 'payway',
-        headers: { 'x-webhook-signature': sig },
-        body: bodyObj,
-        query: {},
-        rawBody,
-      });
-      assert.equal(res.status, 202);
-      assert.equal(res.body.code, 'UNMATCHED_PAYMENT');
-
-      const admin = getAdminPaymentsAndAlerts();
-      assert.ok(admin.alerts.some((a) => a.message.includes('[UNMATCHED_PAYMENT]') && a.paymentId === 'EDUUNKNOWN999'));
-    } finally {
-      if (savedSecret === undefined) delete process.env.PAYMENT_WEBHOOK_SECRET;
-      else process.env.PAYMENT_WEBHOOK_SECRET = savedSecret;
-    }
-  });
-
-  it('grants manual admin Pro and tool entitlements with an audit log and enforces server-side Pro tool access', async () => {
-    const { checkToolPermissionOnServer } = await import('./adminSettingsStore.ts');
-
-    // Unauthenticated visitor blocked from paid Pro tool, allowed on free tool
-    const guestProRes = await checkToolPermissionOnServer('ai-pdf-reader', {});
-    assert.equal(guestProRes.allowed, false);
-    if (!guestProRes.allowed) {
-      assert.equal(guestProRes.status, 401);
-      assert.equal(guestProRes.code, 'UNAUTHENTICATED');
-    }
-    const guestFreeRes = await checkToolPermissionOnServer('ai-chat', {});
-    assert.equal(guestFreeRes.allowed, true);
-
-    // Authenticated free user without entitlement is blocked from paid Pro tool
-    const freeBlocked = checkUserProToolEntitlement({
-      userId: 'user-free-only',
-      role: 'user',
-      profile: { plan: 'free', role: 'user', pro_expires_at: null },
-      toolSlug: 'ai-pdf-reader',
-    });
-    assert.equal(freeBlocked.entitled, false);
-    assert.equal(freeBlocked.reason, 'PRO_ENTITLEMENT_REQUIRED');
-
-    // Manual admin grant unlocks individual tool and records audit trail
-    const toolGrant = await grantManualEntitlement({
-      adminId: 'admin-1',
-      userId: 'user-free-only',
-      toolSlug: 'ai-pdf-reader',
-      note: 'Chat manual order #101',
-    });
-    assert.equal(toolGrant.ok, true);
-    if (toolGrant.ok) {
-      assert.equal(toolGrant.grant.toolSlug, 'ai-pdf-reader');
-      assert.ok(toolGrant.user.unlockedTools.includes('ai-pdf-reader'));
-    }
-    const afterToolGrant = checkUserProToolEntitlement({
-      userId: 'user-free-only',
-      role: 'user',
-      profile: { plan: 'free', role: 'user', pro_expires_at: null },
-      toolSlug: 'ai-pdf-reader',
-    });
-    assert.equal(afterToolGrant.entitled, true);
-
-    // Manual admin grant also unlocks Pro plan and audit logs persist
-    const expires = new Date(Date.now() + 30 * 86_400_000).toISOString();
-    const proGrant = await grantManualEntitlement({
-      adminId: 'admin-1',
-      userId: 'user-manual-pro',
-      plan: 'pro',
-      proExpiresAt: expires,
-      note: 'Manual bank transfer verified',
-    });
-    assert.equal(proGrant.ok, true);
-    assert.equal(
-      checkUserProToolEntitlement({
-        userId: 'user-manual-pro',
-        role: 'user',
-        profile: { plan: 'free', role: 'user', pro_expires_at: null },
-        toolSlug: 'ai-image-generator',
-      }).entitled,
-      true
-    );
-
-    // Admin role always entitled
-    assert.equal(
-      checkUserProToolEntitlement({
-        userId: 'user-admin-1',
-        role: 'admin',
-        profile: null,
-        toolSlug: 'ai-image-generator',
-      }).entitled,
-      true
-    );
-
-    const auditLogs = getManualGrantAuditLogs();
-    assert.equal(auditLogs.length >= 2, true);
-    assert.equal(auditLogs[0]?.userId, 'user-manual-pro');
-    assert.equal(auditLogs[1]?.toolSlug, 'ai-pdf-reader');
-  });
-
-  it('enforces authoritative $4.99 USD tool catalog price and unlocks tool immediately upon verified settlement', async () => {
-    const created = await createPendingPayment({
-      userId: 'user-tool-buyer',
-      amountUsd: 0.01, // tampered client price must be overridden by server catalog ($4.99)
-      currency: 'USD',
-      method: 'KHQR',
-      toolSlug: 'ai-pdf-reader',
-    });
-    assert.equal(created.ok, true);
-    if (!created.ok) return;
-
-    assert.equal(created.amount, 4.99);
-    assert.equal(created.toolSlug, 'ai-pdf-reader');
+    assert.equal(proPay.ok, true);
+    if (!proPay.ok) return;
+    assert.equal(proPay.payment.credits, 180);
 
     const settled = await verifyAndSettlePayment({
-      tranId: created.tran_id,
+      tranId: proPay.tran_id,
       trustedWebhookStatus: 'paid',
-      trustedWebhookAmount: 4.99,
+      trustedWebhookAmount: 9,
       trustedWebhookCurrency: 'USD',
       allowGatewayQuery: false,
     });
     assert.equal(settled.ok, true);
     assert.equal(settled.paymentStatus, 'PAID');
-    assert.equal(settled.unlockedToolSlug, 'ai-pdf-reader');
-    assert.equal(settled.creditsAdded, 100);
+    assert.equal(settled.creditsAdded, 180);
 
-    const summary = getWalletSummary({ userId: 'user-tool-buyer' });
-    assert.equal(summary.user.unlockedTools.includes('ai-pdf-reader'), true);
-    assert.equal(
-      checkUserProToolEntitlement({
-        userId: 'user-tool-buyer',
-        role: 'user',
-        profile: { plan: 'free', role: 'user', pro_expires_at: null },
-        toolSlug: 'ai-pdf-reader',
-      }).entitled,
-      true
-    );
+    const khqrProSummary = getWalletSummary({
+      userId: 'user-khqr-pro-1',
+      email: 'khqrpro@example.com',
+    });
+    assert.equal(khqrProSummary.user.plan, 'pro');
+    assert.ok(khqrProSummary.user.proExpiresAt);
   });
 
-  it('persists admin creditPerUsd override for Pro checkout and resets cleanly to default', async () => {
-    const updated = await setAdminCreditPerUsd(40);
-    assert.equal(updated.ok, true);
-    if (!updated.ok) return;
-    assert.equal(updated.creditPerUsd, 40);
-    assert.equal(updated.defaultCreditPerUsd, 20);
+  it('supports promo/VIP credits via preserveUsd without raising USD balance and editable credit rate with default 20', async () => {
+    const {
+      getCreditPerUsd,
+      getDefaultCreditPerUsd,
+      setAdminCreditPerUsd,
+      consumeProToolAtomically,
+    } = await import('./walletStore.ts');
 
-    const promoPro = await createPendingPayment({
-      userId: 'user-promo-rate',
-      amountUsd: 1,
-      currency: 'USD',
-      method: 'KHQR',
-      planId: 'pro',
-      billingCycle: '1m',
+    // System baseline stays 20 Credits per $1
+    assert.equal(getDefaultCreditPerUsd(), 20);
+    assert.equal(getCreditPerUsd(), 20);
+
+    // Grant $1.00 = 20 Credits normally, then grant +20 VIP bonus credits WITHOUT raising USD balance
+    await adminManageUserProAndCredits({
+      userId: 'user-vip-promo',
+      email: 'vip@example.com',
+      creditMode: 'set',
+      creditAmount: 20,
     });
-    assert.equal(promoPro.ok, true);
-    if (!promoPro.ok) return;
-    assert.equal(promoPro.amount, 9);
-    assert.equal(promoPro.payment.credits, 360);
+    const bonusGrant = await adminManageUserProAndCredits({
+      userId: 'user-vip-promo',
+      email: 'vip@example.com',
+      creditMode: 'add',
+      creditAmount: 20,
+      preserveUsd: true,
+    });
+    assert.equal(bonusGrant.ok, true);
+    if (!bonusGrant.ok) return;
+    assert.equal(bonusGrant.user.credit, 40);
+    assert.equal(bonusGrant.user.balance, 1);
+    assert.equal(bonusGrant.transaction?.amountUsd, 0);
+
+    // Spending 1 Credit (39 remaining) must NOT jump USD balance from $1.00 to $1.95
+    const afterOneUse = await consumeProToolAtomically({
+      userId: 'user-vip-promo',
+      toolSlug: 'ai-image-generator',
+    });
+    assert.equal(afterOneUse.ok, true);
+    if (!afterOneUse.ok) return;
+    assert.equal(afterOneUse.credit, 39);
+    assert.equal(afterOneUse.balance, 1);
+
+    // Admin temporarily switches promo rate to 30 Credits per $1, then 40, then resets to system default 20
+    const rate30 = await setAdminCreditPerUsd(30);
+    assert.equal(rate30.ok, true);
+    if (!rate30.ok) return;
+    assert.equal(rate30.creditPerUsd, 30);
+    assert.equal(rate30.defaultCreditPerUsd, 20);
+    assert.equal(rate30.isCustomRate, true);
+
+    const promoPay = await createPendingPayment({
+      userId: 'user-promo-rate-30',
+      amountUsd: 1,
+      method: 'KHQR',
+      email: 'promo30@example.com',
+    });
+    assert.equal(promoPay.ok, true);
+    if (!promoPay.ok) return;
+    assert.equal(promoPay.payment.credits, 30);
+
+    const promoSettled = await verifyAndSettlePayment({
+      tranId: promoPay.tran_id,
+      trustedWebhookStatus: 'paid',
+      trustedWebhookAmount: 1,
+      trustedWebhookCurrency: 'USD',
+      allowGatewayQuery: false,
+    });
+    assert.equal(promoSettled.ok, true);
+    assert.equal(promoSettled.credit, 30);
+    assert.equal(promoSettled.balance, 1);
 
     const resetRes = await setAdminCreditPerUsd(null);
     assert.equal(resetRes.ok, true);
-    if (resetRes.ok) {
-      assert.equal(resetRes.creditPerUsd, 20);
-    }
+    if (!resetRes.ok) return;
+    assert.equal(resetRes.creditPerUsd, 20);
+    assert.equal(resetRes.isCustomRate, false);
   });
 
-  it('auto-delivers Bot Inbox notifications for verified payments, Admin credit updates, low credits, expiry warnings, Visa purchases, and markUserInboxRead', async () => {
-    const {
-      adminManageUserProAndCredits,
-      markUserInboxRead,
-      recordClientVisaPurchaseNotification,
-    } = await import('./walletStore.ts');
+  it('validates USD plan catalog amounts and handles underpayment, overpayment, and unmatched payments safely', async () => {
+    assert.equal(await getAuthoritativeProPlanPriceUsd('1m'), 9);
+    assert.equal(await getAuthoritativeProPlanPriceUsd('1y'), 79);
 
-    // 1. Verified payment creates Bot Inbox message with email, USD, and credits
-    const pending = await createPendingPayment({
-      userId: 'user-inbox-1',
-      amountUsd: 5,
+    // 1. Reject tampered low amount for Pro 1m plan
+    const tampered = await createPendingPayment({
+      userId: 'user-tamper-1',
+      amountUsd: 1,
       method: 'KHQR',
-      accountName: 'Sreyna',
-      email: 'sreyna@example.com',
+      billingCycle: '1m',
     });
-    assert.equal(pending.ok, true);
-    if (!pending.ok) return;
+    assert.equal(tampered.ok, false);
+    if (!tampered.ok) {
+      assert.equal(tampered.status, 400);
+      assert.equal(tampered.code, 'INVALID_PLAN_AMOUNT');
+    }
 
-    const settled = await verifyAndSettlePayment({
-      tranId: pending.tran_id,
+    // 2. Underpayment keeps order pending, does not unlock Pro or credit wallet, and creates admin alert
+    const proOrder = await createPendingPayment({
+      userId: 'user-edge-1',
+      amountUsd: 9,
+      method: 'KHQR',
+      billingCycle: '1m',
+      email: 'edge@example.com',
+    });
+    assert.equal(proOrder.ok, true);
+    if (!proOrder.ok) return;
+
+    const under = await verifyAndSettlePayment({
+      tranId: proOrder.tran_id,
       trustedWebhookStatus: 'paid',
       trustedWebhookAmount: 5,
       trustedWebhookCurrency: 'USD',
       allowGatewayQuery: false,
     });
-    assert.equal(settled.ok, true);
+    assert.equal(under.ok, true);
+    assert.equal(under.paymentStatus, 'PARTIAL');
+    assert.equal(under.diagnosticCode, 'UNDERPAYMENT');
+    assert.equal(under.isPartial, true);
+    assert.equal(under.paidAmountUsd, 5);
+    assert.equal(under.expectedAmountUsd, 9);
+    assert.equal(under.remainingAmountUsd, 4);
+    assert.equal(under.creditsAdded, 0);
 
-    const afterPaySummary = getWalletSummary({
-      userId: 'user-inbox-1',
-      email: 'sreyna@example.com',
+    const summaryAfterUnder = getWalletSummary({ userId: 'user-edge-1' });
+    assert.equal(summaryAfterUnder.credit, 0);
+    assert.notEqual(summaryAfterUnder.user.plan, 'pro');
+
+    // 3. Overpayment flags payment UNDER_REVIEW without auto-unlocking or dropping payment
+    const proYearOrder = await createPendingPayment({
+      userId: 'user-edge-2',
+      amountUsd: 79,
+      method: 'ABA Pay',
+      billingCycle: '1y',
+      email: 'over@example.com',
     });
-    assert.ok(afterPaySummary.inboxMessages.length >= 1);
-    assert.ok(afterPaySummary.unreadInboxCount >= 1);
-    const payMsg = afterPaySummary.inboxMessages.find((m) => m.category === 'payment');
-    assert.ok(payMsg);
-    assert.match(payMsg.messageKm, /sreyna@example\.com/);
-    assert.match(payMsg.messageKm, /\$5\.00/);
-    assert.match(payMsg.messageKm, /\+100 Credits/);
+    assert.equal(proYearOrder.ok, true);
+    if (!proYearOrder.ok) return;
 
-    // 2. Admin credit update creates automatic Bot Inbox message without manual composition
-    const adminGrant = await adminManageUserProAndCredits({
-      userId: 'user-inbox-1',
-      email: 'sreyna@example.com',
+    const over = await verifyAndSettlePayment({
+      tranId: proYearOrder.tran_id,
+      trustedWebhookStatus: 'paid',
+      trustedWebhookAmount: 95,
+      trustedWebhookCurrency: 'USD',
+      allowGatewayQuery: false,
+    });
+    assert.equal(over.ok, true);
+    assert.equal(over.paymentStatus, 'UNDER_REVIEW');
+    assert.equal(over.diagnosticCode, 'OVERPAYMENT_REVIEW');
+    assert.equal(over.requiresAdminReview, true);
+    assert.equal(over.paidAmountUsd, 95);
+    assert.equal(over.expectedAmountUsd, 79);
+    assert.equal(over.excessAmountUsd, 16);
+    assert.equal(over.creditsAdded, 0);
+
+    // 4. Unmatched verified webhook returns 202 UNMATCHED_PAYMENT and logs an admin review alert
+    const prevWebhookSecret = process.env.PAYMENT_WEBHOOK_SECRET;
+    process.env.PAYMENT_WEBHOOK_SECRET = 'test-webhook-secret-unmatched-99';
+    try {
+      const unmatchedPayload = {
+        orderId: 'ORD-UNMATCHED-777',
+        status: 'paid',
+        amount_usd: 9,
+        currency: 'USD',
+      };
+      const rawUnmatched = JSON.stringify(unmatchedPayload);
+      const sig = signWebhookPayload(rawUnmatched);
+      const unmatchedRes = await handleStatelessPayWayWebhook({
+        provider: 'payway',
+        headers: { 'x-webhook-signature': sig },
+        body: unmatchedPayload,
+        query: {},
+        rawBody: Buffer.from(rawUnmatched, 'utf8'),
+      });
+      assert.equal(unmatchedRes.status, 202);
+      assert.equal(unmatchedRes.body.code, 'UNMATCHED_PAYMENT');
+      assert.equal(unmatchedRes.body.paymentStatus, 'UNDER_REVIEW');
+      assert.equal(unmatchedRes.body.requiresAdminReview, true);
+    } finally {
+      if (prevWebhookSecret === undefined) delete process.env.PAYMENT_WEBHOOK_SECRET;
+      else process.env.PAYMENT_WEBHOOK_SECRET = prevWebhookSecret;
+    }
+
+    const manualUnmatchedAlert = await recordUnmatchedPaymentReview({
+      provider: 'wing',
+      tranId: 'WING-UNMATCHED-101',
+      amount: 12,
+      currency: 'USD',
+      gatewayRef: 'WG-REF-101',
+    });
+    assert.ok(manualUnmatchedAlert.message.includes('[UNMATCHED_PAYMENT]'));
+
+    const adminState = getAdminPaymentsAndAlerts();
+    assert.ok(adminState.alerts.some((a) => a.message.includes('[UNDERPAYMENT]')));
+    assert.ok(adminState.alerts.some((a) => a.message.includes('[OVERPAYMENT_REVIEW]')));
+    assert.ok(adminState.alerts.some((a) => a.message.includes('[UNMATCHED_PAYMENT]')));
+  });
+
+  it('records adminId audit logs, enforces Pro tool entitlement, and hardens CORS/webhook bypass/errors', async () => {
+    const grant = await adminManageUserProAndCredits({
+      adminId: 'admin-super-1',
+      email: 'audituser@example.com',
       creditMode: 'add',
-      creditAmount: 25,
+      creditAmount: 180,
       proDuration: '1m',
+      note: 'Manual KHQR bank slip verified',
     });
-    assert.equal(adminGrant.ok, true);
+    assert.equal(grant.ok, true);
+    if (!grant.ok) return;
+    assert.equal(grant.auditLog?.adminId, 'admin-super-1');
+    assert.equal(grant.auditLog?.plan, 'pro');
+    assert.equal(grant.auditLog?.creditDelta, 180);
 
-    const afterAdminSummary = getWalletSummary({
-      userId: 'user-inbox-1',
-      email: 'sreyna@example.com',
+    // Free tools remain accessible without login; Pro tools require auth + Pro/credits/admin
+    const freeChat = await resolveServerToolEntitlement({
+      slug: 'ai-chat',
+      userId: null,
+      role: null,
+      profile: null,
     });
-    const adminMsg = afterAdminSummary.inboxMessages.find((m) => m.category === 'admin_credit');
-    assert.ok(adminMsg);
-    assert.match(adminMsg.messageKm, /sreyna@example\.com/);
-    assert.match(adminMsg.messageKm, /\+25 Credits/);
+    assert.equal(freeChat.entitled, true);
 
-    // 3. Low credit alert (<= 5 credits) triggers once (deduped across subsequent calls)
-    await adminManageUserProAndCredits({
-      userId: 'user-low-inbox',
-      email: 'low@example.com',
-      creditMode: 'set',
-      creditAmount: 6,
+    const anonImage = await resolveServerToolEntitlement({
+      slug: 'ai-image-generator',
+      userId: null,
+      role: null,
+      profile: null,
     });
-    const use1 = await consumeProToolAtomically({
-      userId: 'user-low-inbox',
-      toolSlug: 'photo-studio',
-      email: 'low@example.com',
-    });
-    assert.equal(use1.ok, true);
-    const use2 = await consumeProToolAtomically({
-      userId: 'user-low-inbox',
-      toolSlug: 'photo-studio',
-      email: 'low@example.com',
-    });
-    assert.equal(use2.ok, true);
-    const lowSummary = getWalletSummary({ userId: 'user-low-inbox', email: 'low@example.com' });
-    const lowMsgs = lowSummary.inboxMessages.filter((m) => m.category === 'low_credit');
-    assert.equal(lowMsgs.length, 1);
+    assert.equal(anonImage.entitled, false);
+    if (!anonImage.entitled) assert.equal(anonImage.status, 401);
 
-    // 4. Expiry warning triggers once when expiry is <= 3 days
-    const soonIso = new Date(Date.now() + 2 * 86_400_000).toISOString();
-    await adminManageUserProAndCredits({
-      userId: 'user-exp-soon',
-      email: 'soon@example.com',
-      creditMode: 'set',
-      creditAmount: 20,
-      creditExpiryMode: 'custom',
-      creditExpiresAt: soonIso,
+    const freeUserImage = await resolveServerToolEntitlement({
+      slug: 'ai-image-generator',
+      userId: 'free-user-no-credits',
+      role: 'user',
+      profile: { plan: 'free' },
     });
-    const expSum1 = getWalletSummary({ userId: 'user-exp-soon', email: 'soon@example.com' });
-    const expSum2 = getWalletSummary({ userId: 'user-exp-soon', email: 'soon@example.com' });
-    const expWarnings = expSum2.inboxMessages.filter((m) => m.category === 'expiry_warning');
-    assert.equal(expWarnings.length, 1);
-    assert.ok(expSum1.unreadInboxCount >= 1);
+    assert.equal(freeUserImage.entitled, false);
+    if (!freeUserImage.entitled) assert.equal(freeUserImage.status, 403);
 
-    // 5. Client Visa notification is idempotent by invoiceNumber
-    const visa1 = await recordClientVisaPurchaseNotification({
-      userId: 'user-inbox-1',
-      email: 'sreyna@example.com',
-      purchaseId: 'p-visa-1',
-      invoiceNumber: 'INV-VISA-001',
-      amountUsd: 9,
-      method: 'Visa',
-      itemName: 'EDU Pro',
-      billingCycle: '1m',
+    const proUserImage = await resolveServerToolEntitlement({
+      slug: 'ai-image-generator',
+      userId: 'pro-user-1',
+      role: 'user',
+      profile: { plan: 'pro', pro_expires_at: null },
     });
-    assert.ok(visa1.inboxMessage);
-    const visa2 = await recordClientVisaPurchaseNotification({
-      userId: 'user-inbox-1',
-      email: 'sreyna@example.com',
-      purchaseId: 'p-visa-1',
-      invoiceNumber: 'INV-VISA-001',
-      amountUsd: 9,
-      method: 'Visa',
-      itemName: 'EDU Pro',
-      billingCycle: '1m',
-    });
-    assert.equal(visa2.inboxMessage, null);
+    assert.equal(proUserImage.entitled, true);
 
-    // 6. markUserInboxRead clears unreadInboxCount for that user
-    const readRes = await markUserInboxRead({
-      userId: 'user-inbox-1',
-      email: 'sreyna@example.com',
-    });
-    assert.equal(readRes.unreadInboxCount, 0);
-    const afterReadSummary = getWalletSummary({
-      userId: 'user-inbox-1',
-      email: 'sreyna@example.com',
-    });
-    assert.equal(afterReadSummary.unreadInboxCount, 0);
+    // CORS allowlist & webhook rate-limit bypass & error sanitization
+    assert.equal(resolveAllowedCorsOrigin('https://edusup.vercel.app'), 'https://edusup.vercel.app');
+    assert.equal(
+      resolveAllowedCorsOrigin('https://edu-student-8acd.vercel.app'),
+      'https://edu-student-8acd.vercel.app'
+    );
+    assert.equal(resolveAllowedCorsOrigin('https://evil.example.com'), null);
+
+    assert.equal(isWebhookBypassPath('/api/payments/webhook'), true);
+    assert.equal(isWebhookBypassPath('/api/payments/payway/callback'), true);
+    assert.equal(isWebhookBypassPath('/api/wallet/balance'), false);
+
+    assert.equal(
+      sanitizeClientError(new Error('SQLSTATE 42P01 relation "profiles" failed at /app/server/x.ts')),
+      'An unexpected server error occurred.'
+    );
+    assert.equal(
+      sanitizeClientError(new Error('Please wait before retrying.')),
+      'Please wait before retrying.'
+    );
+  });
+
+  it('edits admin payments with atomic credit delta clamping and tracks buyer and admin emails in Bot notifications', async () => {
+    await setAdminCreditPerUsd(null);
+    try {
+      const created = await createPendingPayment({
+        userId: 'user-edit-1',
+        amountUsd: 10,
+        currency: 'USD',
+        method: 'KHQR',
+        email: 'student.edit@example.com',
+        accountName: 'Student Edit',
+      });
+      assert.equal(created.ok, true);
+      if (!created.ok) return;
+
+      const settled = await verifyAndSettlePayment({
+        tranId: created.tran_id,
+        trustedWebhookStatus: 'paid',
+        trustedWebhookAmount: 10,
+        trustedWebhookCurrency: 'USD',
+        allowGatewayQuery: false,
+      });
+      assert.equal(settled.ok, true);
+      assert.equal(getWalletSummary({ userId: 'user-edit-1' }).user.credit, 200);
+
+      // Increase paid credits from 200 -> 300 (+100 delta)
+      const editedUp = await updateAdminPaymentByAdmin({
+        tranId: created.tran_id,
+        actor: 'admin@edutech.kh',
+        amountUsd: 15,
+        credits: 300,
+        notes: 'Bonus topup adjustment',
+      });
+      assert.equal(editedUp.ok, true);
+      if (!editedUp.ok) return;
+      assert.equal(editedUp.creditDeltaApplied, 100);
+      assert.equal(editedUp.userCredit, 300);
+
+      // Marking paid -> pending reverses credited balance cleanly, clamped at >= 0
+      const editedDown = await updateAdminPaymentByAdmin({
+        tranId: created.tran_id,
+        actor: 'admin@edutech.kh',
+        status: 'pending',
+      });
+      assert.equal(editedDown.ok, true);
+      if (!editedDown.ok) return;
+      assert.equal(editedDown.creditDeltaApplied, -300);
+      assert.equal(editedDown.userCredit, 0);
+
+      // Admin Bot notification attaches both buyer userEmail and admin senderEmail
+      const sent = await sendAdminUserNotification({
+        userId: 'user-edit-1',
+        userEmail: 'student.edit@example.com',
+        tranId: created.tran_id,
+        status: 'info',
+        amountUsd: 15,
+        credits: 300,
+        message: 'Please recheck your KHQR receipt.',
+        actor: 'admin@edutech.kh',
+      });
+      assert.equal(sent.ok, true);
+      if (!sent.ok) return;
+      assert.equal(sent.notification.userEmail, 'student.edit@example.com');
+      assert.equal(sent.notification.senderEmail, 'admin@edutech.kh');
+
+      const inbox = getUserNotificationsForCaller({
+        userId: 'user-edit-1',
+        email: 'student.edit@example.com',
+      });
+      assert.equal(inbox.notifications.some((n) => n.id === sent.notification.id), true);
+
+      // Manual verification submission succeeds cleanly even if onCaseCreated throws
+      const created2 = await createPendingPayment({
+        userId: 'user-edit-1',
+        amountUsd: 5,
+        currency: 'USD',
+        method: 'KHQR',
+        email: 'student.edit@example.com',
+      });
+      assert.equal(created2.ok, true);
+      if (!created2.ok) return;
+
+      const manualRes = await submitManualVerificationForOwner({
+        userId: 'user-edit-1',
+        tranId: created2.tran_id,
+        referenceCode: 'ABA-REF-777',
+        onCaseCreated: () => {
+          throw new Error('Telegram network down');
+        },
+      });
+      assert.equal(manualRes.ok, true);
+      assert.equal(manualRes.canonicalStatus, 'VERIFYING_MANUAL');
+    } finally {
+      await setAdminCreditPerUsd(null);
+    }
   });
 });
-

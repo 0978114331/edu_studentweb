@@ -113,17 +113,21 @@ export default function AnalyticsPage() {
       {/* Unified EDU Top Header + Compact Dashboard Back Link */}
       <header
         data-testid="analytics-top-header"
+        style={{
+          paddingLeft: 'env(safe-area-inset-left, 0px)',
+          paddingRight: 'env(safe-area-inset-right, 0px)',
+        }}
         className="sticky top-0 z-40 pwa-safe-top border-b border-slate-200/80 bg-white dark:bg-[#040711] md:bg-white/85 md:dark:bg-[#040711]/80 md:backdrop-blur-xl dark:border-white/[0.08]"
       >
-        <div className="mx-auto flex h-14 md:h-16 max-w-6xl items-center justify-between gap-2 sm:gap-3 px-3 sm:px-6">
+        <div className="mx-auto flex min-h-[3.5rem] md:min-h-[4rem] h-14 md:h-16 max-w-6xl items-center justify-between gap-2 sm:gap-3 px-3 sm:px-6 overflow-visible">
           <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <Link to="/" className="flex items-center gap-2 sm:gap-2.5 font-extrabold whitespace-nowrap shrink-0 min-w-0">
               <img
                 src="/assets/aistudio/c27be6ea-8cd8-4d42-82c5-7d46549d0957_0d84879e.png"
                 alt={isKm ? 'និមិត្តសញ្ញា EDU' : 'EDU Logo'}
-                className="w-10 h-10 md:w-11 md:h-11 object-contain shrink-0"
+                className="block w-8 h-8 sm:w-9 sm:h-9 md:w-10 md:h-10 object-contain shrink-0"
               />
-              <span className="text-brand-600 dark:text-brand-400 tracking-tight text-base sm:text-lg">
+              <span className="text-brand-600 dark:text-brand-400 tracking-tight text-base sm:text-lg leading-normal">
                 EDU
               </span>
             </Link>
@@ -131,11 +135,11 @@ export default function AnalyticsPage() {
             <Link
               to="/dashboard"
               data-testid="analytics-back-dashboard-btn"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200/80 bg-slate-50 px-2 sm:px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 dark:border-white/[0.1] dark:bg-[#1E1E1E] dark:text-zinc-200 dark:hover:bg-[#262626] whitespace-nowrap"
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200/80 bg-slate-50 px-2 sm:px-2.5 py-1.5 text-xs font-semibold leading-normal text-slate-700 transition hover:bg-slate-100 dark:border-white/[0.1] dark:bg-[#1E1E1E] dark:text-zinc-200 dark:hover:bg-[#262626] whitespace-nowrap"
             >
               <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
-              <span className="sm:hidden">{isKm ? 'ផ្ទាំង' : 'Back'}</span>
-              <span className="hidden sm:inline">{isKm ? 'ត្រឡប់ទៅផ្ទាំងគ្រប់គ្រង' : 'Back to project'}</span>
+              <span className="sm:hidden leading-normal">{isKm ? 'ផ្ទាំង' : 'Back'}</span>
+              <span className="hidden sm:inline leading-normal">{isKm ? 'ត្រឡប់ទៅផ្ទាំងគ្រប់គ្រង' : 'Back to project'}</span>
             </Link>
           </div>
 
@@ -144,10 +148,10 @@ export default function AnalyticsPage() {
               type="button"
               onClick={toggleLang}
               aria-label={isKm ? 'ប្តូរភាសា' : 'Toggle language'}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-xs font-bold text-slate-700 transition hover:bg-slate-100 dark:text-zinc-200 dark:hover:bg-white/[0.06]"
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-bold leading-normal text-slate-700 transition hover:bg-slate-100 dark:text-zinc-200 dark:hover:bg-white/[0.06]"
             >
               <WavingFlagIcon lang={lang} />
-              <span>{lang === 'km' ? 'KH' : 'EN'}</span>
+              <span className="leading-normal">{lang === 'km' ? 'KH' : 'EN'}</span>
             </button>
 
             <div ref={accountRef} className="relative">

@@ -102,9 +102,9 @@ export const CONTENT_SECURITY_POLICY_DIRECTIVES = [
   "script-src 'self' https://accounts.google.com https://apis.google.com",
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com",
   "font-src 'self' data: https://fonts.gstatic.com",
-  "img-src 'self' data: blob: https://*.supabase.co https://lh3.googleusercontent.com https://images.pexels.com https://www.gravatar.com https://api.qrserver.com",
-  "media-src 'self' blob: data:",
-  "connect-src 'self' wss: https://*.supabase.co wss://*.supabase.co https://accounts.google.com https://www.googleapis.com https://generativelanguage.googleapis.com https://api.openai.com https://api.anthropic.com https://api-bakong.nbc.gov.kh https://sit-api-bakong.nbc.gov.kh https://checkout-sandbox.payway.com.kh https://checkout.payway.com.kh",
+  "img-src 'self' data: blob: https:",
+  "media-src 'self' blob: data: https:",
+  "connect-src 'self' wss: https://*.supabase.co wss://*.supabase.co https://accounts.google.com https://www.googleapis.com https://fonts.googleapis.com https://fonts.gstatic.com https://generativelanguage.googleapis.com https://api.openai.com https://api.anthropic.com https://api-bakong.nbc.gov.kh https://sit-api-bakong.nbc.gov.kh https://checkout-sandbox.payway.com.kh https://checkout.payway.com.kh",
   "frame-src 'self' https://accounts.google.com https://checkout-sandbox.payway.com.kh https://checkout.payway.com.kh",
   "worker-src 'self' blob:",
 ].join('; ');

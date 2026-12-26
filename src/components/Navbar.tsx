@@ -198,23 +198,23 @@ export default function Navbar() {
       data-testid="top-navbar"
       data-mobile-visible="true"
       style={{
-        paddingLeft: 'max(0px, env(safe-area-inset-left, 0px))',
-        paddingRight: 'max(0px, env(safe-area-inset-right, 0px))',
+        paddingLeft: 'env(safe-area-inset-left, 0px)',
+        paddingRight: 'env(safe-area-inset-right, 0px)',
       }}
-      className={`fixed top-0 inset-x-0 z-50 w-full max-w-full pwa-safe-top transition-[background-color,box-shadow] duration-200 ease-out ${
+      className={`fixed top-0 inset-x-0 z-50 w-full max-w-full pwa-safe-top transition-[background-color,border-color,box-shadow] duration-200 ease-out ${
         scrolled
           ? 'bg-white dark:bg-[#040711] md:bg-white/90 md:dark:bg-[#040711]/85 md:backdrop-blur-xl border-b border-slate-200/80 dark:border-slate-800/75 shadow-soft'
           : 'bg-white dark:bg-[#040711] md:bg-white/80 md:dark:bg-[#040711]/60 md:backdrop-blur-md border-b border-slate-200/50 dark:border-white/[0.06]'
       }`}
     >
-      <nav className="w-full min-w-0 px-3 sm:px-5 lg:px-8 flex items-center justify-between gap-1.5 sm:gap-2.5 lg:gap-4 h-14 md:h-16">
-        <Link to="/" className="flex items-center gap-1.5 sm:gap-2.5 font-extrabold leading-none whitespace-nowrap shrink-0 min-w-0">
+      <nav className="w-full min-w-0 max-w-full overflow-visible px-3 sm:px-5 lg:px-8 flex items-center justify-between gap-2 sm:gap-3 lg:gap-4 min-h-[3.5rem] md:min-h-[4rem] h-14 md:h-16">
+        <Link to="/" className="flex items-center gap-2 sm:gap-2.5 font-extrabold whitespace-nowrap shrink-0 min-w-0">
           <img
             src="/assets/aistudio/c27be6ea-8cd8-4d42-82c5-7d46549d0957_0d84879e.png"
             alt={isKm ? 'និមិត្តសញ្ញា EDU' : 'EDU Logo'}
-            className="w-8 h-8 sm:w-9 sm:h-9 md:w-11 md:h-11 object-contain shrink-0"
+            className="block w-8 h-8 sm:w-9 sm:h-9 md:w-10 md:h-10 object-contain shrink-0"
           />
-          <span className="text-brand-600 dark:text-brand-400 tracking-tight text-base sm:text-lg leading-none">
+          <span className="text-brand-600 dark:text-brand-400 tracking-tight text-base sm:text-lg leading-normal">
             EDU
           </span>
         </Link>
@@ -244,7 +244,7 @@ export default function Navbar() {
           })}
         </ul>
 
-        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0 min-w-0">
+        <div className="flex items-center justify-end gap-1.5 sm:gap-2 shrink-0 min-w-0">
           <div className="hidden lg:block">
             <PWAInstallButton compact />
           </div>
@@ -254,14 +254,14 @@ export default function Navbar() {
             <Link
               to="/dashboard"
               data-testid="header-dashboard-btn"
-              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-[12px] sm:text-sm font-semibold whitespace-nowrap shrink-0 transition ${
+              className={`inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 min-h-[34px] sm:min-h-[36px] py-1.5 rounded-xl text-xs sm:text-sm font-semibold leading-normal whitespace-nowrap shrink-0 transition ${
                 pathname.startsWith('/dashboard')
                   ? 'bg-brand-600 text-white shadow-sm'
                   : 'bg-brand-50 text-brand-700 hover:bg-brand-100 dark:bg-brand-950/60 dark:text-brand-300 dark:hover:bg-brand-900/60'
               }`}
             >
-              <LayoutDashboard className="w-4 h-4 shrink-0" />
-              <span>{isKm ? 'ផ្ទាំង' : 'Dashboard'}</span>
+              <LayoutDashboard className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+              <span className="leading-normal">{isKm ? 'ផ្ទាំង' : 'Dashboard'}</span>
             </Link>
           )}
 
@@ -269,14 +269,14 @@ export default function Navbar() {
             <Link
               to="/admin"
               data-testid="header-admin-btn"
-              className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-[12px] sm:text-sm font-semibold whitespace-nowrap shrink-0 transition ${
+              className={`inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 min-h-[34px] sm:min-h-[36px] py-1.5 rounded-xl text-xs sm:text-sm font-semibold leading-normal whitespace-nowrap shrink-0 transition ${
                 pathname.startsWith('/admin')
                   ? 'bg-brand-600 text-white shadow-sm'
                   : 'bg-brand-50 text-brand-700 hover:bg-brand-100 dark:bg-brand-950/60 dark:text-brand-300 dark:hover:bg-brand-900/60'
               }`}
             >
-              <Shield className="w-4 h-4 shrink-0" />
-              <span>{isKm ? 'អេដមីន' : 'Admin'}</span>
+              <Shield className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+              <span className="leading-normal">{isKm ? 'អេដមីន' : 'Admin'}</span>
             </Link>
           )}
 
@@ -285,12 +285,12 @@ export default function Navbar() {
             type="button"
             data-testid="header-lang-flag-btn"
             onClick={toggleLang}
-            className="inline-flex items-center gap-1.5 px-1.5 sm:px-2 py-1.5 min-h-[34px] sm:min-h-[36px] rounded-lg bg-transparent hover:bg-slate-100/70 dark:hover:bg-slate-800/60 text-slate-700 dark:text-slate-100 transition whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/40"
+            className="inline-flex items-center justify-center gap-1.5 px-2 min-h-[34px] sm:min-h-[36px] py-1.5 rounded-lg bg-transparent hover:bg-slate-100/70 dark:hover:bg-slate-800/60 text-slate-700 dark:text-slate-100 leading-normal transition whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/40"
             aria-label={isKm ? 'ប្តូរភាសាទៅជាអង់គ្លេស' : 'Switch language to Khmer'}
             title={lang === 'en' ? 'ប្តូរទៅភាសាខ្មែរ' : 'Switch to English'}
           >
             <WavingFlagIcon lang={lang} />
-            <span className="text-xs font-bold tracking-wide">
+            <span className="text-xs font-bold tracking-wide leading-normal">
               {lang === 'km' ? 'KH' : 'EN'}
             </span>
           </button>
@@ -304,7 +304,7 @@ export default function Navbar() {
                 }}
                 aria-expanded={profileOpen}
                 aria-label={t('nav.profile')}
-                className="relative flex items-center gap-1.5 pl-1 pr-2.5 py-1 rounded-full bg-white/90 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-700/80 hover:border-brand-500/40 transition shadow-sm"
+                className="relative inline-flex items-center gap-1.5 h-9 pl-1 pr-2.5 rounded-full bg-white/90 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-700/80 hover:border-brand-500/40 transition shadow-sm"
               >
                 <UserAvatar
                   email={userEmail}

@@ -387,6 +387,33 @@ export function UserPaymentAlertWatcher() {
       accessToken: session.access_token,
       userEmail: session.user?.email ?? null,
       onMessage: (msg) => {
+        if (msg.type === 'wallet_updated') {
+          const nextBalance =
+            typeof msg.balance === 'number'
+              ? msg.balance
+              : typeof msg.newBalance === 'number'
+                ? msg.newBalance
+                : undefined;
+          const nextCredit =
+            typeof msg.credit === 'number'
+              ? msg.credit
+              : typeof msg.newCredit === 'number'
+                ? msg.newCredit
+                : undefined;
+          dispatchWalletUpdated({
+            balance: nextBalance,
+            credit: nextCredit,
+            plan: msg.plan === 'pro' || msg.plan === 'free' ? msg.plan : undefined,
+            proExpiresAt:
+              typeof msg.proExpiresAt === 'string'
+                ? msg.proExpiresAt
+                : msg.proExpiresAt === null
+                  ? null
+                  : undefined,
+          });
+          void refreshProfile();
+          return;
+        }
         if (msg.type === 'user_notification') {
           window.dispatchEvent(new CustomEvent('edu:user-notifications-updated', { detail: msg }));
           void checkUpdates();

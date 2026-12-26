@@ -37,6 +37,7 @@ export default function HeroMediaSlideshow({
   const [isPaused, setIsPaused] = useState(false);
   const [progress, setProgress] = useState(0);
   const [failedVideoIds, setFailedVideoIds] = useState<Set<string>>(() => new Set());
+  const [failedImageUrls, setFailedImageUrls] = useState<Set<string>>(() => new Set());
   const [reducedMotion, setReducedMotion] = useState<boolean>(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return false;
     return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -44,6 +45,8 @@ export default function HeroMediaSlideshow({
 
   const activeVideoRef = useRef<HTMLVideoElement | null>(null);
   const imageElapsedMsRef = useRef<number>(0);
+  const autoAdvanceLockRef = useRef<string | null>(null);
+  const lastSingleLoopAtRef = useRef<number>(0);
   const [cachedSrcMap, setCachedSrcMap] = useState<Record<string, string>>({});
   const cachedObjectUrlsRef = useRef<Set<string>>(new Set());
 
@@ -86,13 +89,20 @@ export default function HeroMediaSlideshow({
     const handleUpdate = () => {
       setLocalVersion((v) => v + 1);
       setFailedVideoIds(new Set());
+      setFailedImageUrls(new Set());
       fetchSlidesFromApi();
+    };
+    const handleOnline = () => {
+      setFailedVideoIds(new Set());
+      setFailedImageUrls(new Set());
     };
     window.addEventListener('edu-hero-slides-updated', handleUpdate);
     window.addEventListener('edu-site-content-updated', handleUpdate);
+    window.addEventListener('online', handleOnline);
     return () => {
       window.removeEventListener('edu-hero-slides-updated', handleUpdate);
       window.removeEventListener('edu-site-content-updated', handleUpdate);
+      window.removeEventListener('online', handleOnline);
     };
   }, [fetchSlidesFromApi]);
 
@@ -150,15 +160,32 @@ export default function HeroMediaSlideshow({
   }, [activeIndex, activeSlide, cachedSrcMap, reducedMotion, slides]);
 
   const advanceToStep = useCallback(
-    (step: 1 | -1) => {
+    (step: 1 | -1, options?: { auto?: boolean }) => {
+      const slideKey = `${activeSlide?.id ?? ''}:${activeIndex}`;
+      if (options?.auto && slides.length > 1) {
+        if (autoAdvanceLockRef.current === slideKey) {
+          return;
+        }
+        autoAdvanceLockRef.current = slideKey;
+      }
+
       imageElapsedMsRef.current = 0;
       setProgress(0);
       if (slides.length <= 1) {
+        const now = Date.now();
+        if (options?.auto && now - lastSingleLoopAtRef.current < 350) {
+          return;
+        }
+        lastSingleLoopAtRef.current = now;
         const vid = activeVideoRef.current;
         if (vid && activeSlide?.mediaType === 'video') {
           try {
-            vid.currentTime = 0;
-            if (!isPaused && !reducedMotion) {
+            if (vid.currentTime > 0.25) {
+              vid.currentTime = 0;
+            }
+            if (!isPaused && !reducedMotion && vid.paused) {
+              vid.muted = true;
+              vid.defaultMuted = true;
               void vid.play().catch(() => {});
             }
           } catch {
@@ -177,11 +204,12 @@ export default function HeroMediaSlideshow({
         setActiveIndex(nextIdx);
       }
     },
-    [activeIndex, slides, failedVideoIds, activeSlide?.mediaType, isPaused, reducedMotion]
+    [activeIndex, slides, failedVideoIds, activeSlide?.id, activeSlide?.mediaType, isPaused, reducedMotion]
   );
 
-  // Reset per-slide clock when active slide changes
+  // Reset per-slide clock & auto-advance lock when active slide changes
   useEffect(() => {
+    autoAdvanceLockRef.current = null;
     imageElapsedMsRef.current = 0;
     setProgress(0);
   }, [activeSlide?.id, activeIndex]);
@@ -204,7 +232,7 @@ export default function HeroMediaSlideshow({
 
       if (imageElapsedMsRef.current >= durationMs) {
         imageElapsedMsRef.current = 0;
-        advanceToStep(1);
+        advanceToStep(1, { auto: true });
         return;
       }
       rafId = window.requestAnimationFrame(tick);
@@ -213,6 +241,8 @@ export default function HeroMediaSlideshow({
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
   }, [activeSlide, isPaused, reducedMotion, advanceToStep]);
+
+  const activeCachedSrc = activeSlide?.mediaUrl ? cachedSrcMap[activeSlide.mediaUrl] : undefined;
 
   // Sync play/pause & reduced motion state directly with active <video> element
   useEffect(() => {
@@ -227,11 +257,11 @@ export default function HeroMediaSlideshow({
       const p = video.play();
       if (p && typeof p.catch === 'function') {
         p.catch(() => {
-          // Headless or browser autoplay safeguard; stays ready if user clicks Play
+          // Headless or browser autoplay safeguard; stays ready if user clicks Play or onCanPlay fires
         });
       }
     }
-  }, [activeSlide?.id, activeSlide?.mediaType, isPaused, reducedMotion]);
+  }, [activeSlide?.id, activeSlide?.mediaType, activeIndex, activeCachedSrc, isPaused, reducedMotion]);
 
   // Keep progress smoothly synced with active video currentTime and enforce 15s max cap
   useEffect(() => {
@@ -249,7 +279,7 @@ export default function HeroMediaSlideshow({
         });
         setProgress(res.progress);
         if (res.shouldAdvance) {
-          advanceToStep(1);
+          advanceToStep(1, { auto: true });
           return;
         }
       }
@@ -352,12 +382,22 @@ export default function HeroMediaSlideshow({
                   ref={isCurrent ? activeVideoRef : undefined}
                   data-testid={isCurrent ? 'hero-slideshow-active-video' : `hero-slideshow-video-${idx}`}
                   src={cachedSrcMap[slide.mediaUrl] || slide.mediaUrl}
-                  poster={slide.posterUrl || undefined}
+                  poster={slide.posterUrl && !failedImageUrls.has(slide.posterUrl) ? slide.posterUrl : undefined}
                   muted
+                  loop={slides.length <= 1}
                   autoPlay={isCurrent && !reducedMotion && !isPaused}
                   playsInline
                   preload={isCurrent ? 'auto' : 'metadata'}
                   className="w-full h-full object-cover"
+                  onCanPlay={(e) => {
+                    if (!isCurrent || reducedMotion || isPaused) return;
+                    const el = e.currentTarget;
+                    if (el.paused) {
+                      el.defaultMuted = true;
+                      el.muted = true;
+                      void el.play().catch(() => {});
+                    }
+                  }}
                   onTimeUpdate={(e) => {
                     if (!isCurrent) return;
                     const el = e.currentTarget;
@@ -368,20 +408,41 @@ export default function HeroMediaSlideshow({
                     });
                     setProgress(res.progress);
                     if (res.shouldAdvance) {
-                      advanceToStep(1);
+                      advanceToStep(1, { auto: true });
                     }
                   }}
                   onEnded={() => {
-                    if (isCurrent) advanceToStep(1);
+                    if (isCurrent) advanceToStep(1, { auto: true });
                   }}
                   onError={() => {
+                    const cachedBlob = cachedSrcMap[slide.mediaUrl];
+                    if (cachedBlob) {
+                      if (cachedObjectUrlsRef.current.has(cachedBlob)) {
+                        URL.revokeObjectURL(cachedBlob);
+                        cachedObjectUrlsRef.current.delete(cachedBlob);
+                      }
+                      setCachedSrcMap((prev) => {
+                        const copy = { ...prev };
+                        delete copy[slide.mediaUrl];
+                        return copy;
+                      });
+                      return;
+                    }
                     handleVideoFailure(slide.id);
                   }}
                 />
-              ) : slide.posterUrl ? (
+              ) : slide.posterUrl && !failedImageUrls.has(slide.posterUrl) ? (
                 <img
                   data-testid={isCurrent ? 'hero-slideshow-poster-image' : undefined}
                   src={slide.posterUrl}
+                  referrerPolicy="no-referrer"
+                  onError={() => {
+                    setFailedImageUrls((prev) => {
+                      const next = new Set(prev);
+                      if (slide.posterUrl) next.add(slide.posterUrl);
+                      return next;
+                    });
+                  }}
                   alt={
                     (isKm ? slide.titleKm : slide.titleEn) ||
                     slide.titleEn ||
@@ -401,10 +462,40 @@ export default function HeroMediaSlideshow({
                   </span>
                 </div>
               )
+            ) : failedImageUrls.has(slide.mediaUrl) ? (
+              <div
+                data-testid={isCurrent ? 'hero-slideshow-image-fallback' : undefined}
+                className="w-full h-full bg-gradient-to-br from-slate-900 via-brand-900 to-slate-950 flex flex-col items-center justify-center text-white/85 px-4 text-center"
+              >
+                <span className="text-xs sm:text-sm font-bold">
+                  {(isKm ? slide.titleKm : slide.titleEn) || slide.titleEn || 'EDU Slide'}
+                </span>
+              </div>
             ) : (
               <img
                 data-testid={isCurrent ? 'hero-slideshow-active-image' : undefined}
                 src={cachedSrcMap[slide.mediaUrl] || slide.mediaUrl}
+                referrerPolicy="no-referrer"
+                onError={() => {
+                  const cachedBlob = cachedSrcMap[slide.mediaUrl];
+                  if (cachedBlob) {
+                    if (cachedObjectUrlsRef.current.has(cachedBlob)) {
+                      URL.revokeObjectURL(cachedBlob);
+                      cachedObjectUrlsRef.current.delete(cachedBlob);
+                    }
+                    setCachedSrcMap((prev) => {
+                      const copy = { ...prev };
+                      delete copy[slide.mediaUrl];
+                      return copy;
+                    });
+                    return;
+                  }
+                  setFailedImageUrls((prev) => {
+                    const next = new Set(prev);
+                    next.add(slide.mediaUrl);
+                    return next;
+                  });
+                }}
                 alt={
                   (isKm ? slide.titleKm : slide.titleEn) ||
                   slide.titleEn ||

@@ -315,23 +315,79 @@ export function clampImageDurationSeconds(raw: unknown): number {
   );
 }
 
+export function extractUrlFromHtmlOrText(rawInput: string | null | undefined): string {
+  if (!rawInput || typeof rawInput !== 'string') return '';
+  const trimmed = rawInput.trim();
+  if (!trimmed) return '';
+
+  // Support copied/dragged HTML <img> snippets
+  const imgSrcMatch = trimmed.match(/<img[^>]+src=["']([^"']+)["']/i);
+  if (imgSrcMatch?.[1]) {
+    return imgSrcMatch[1].trim();
+  }
+
+  // Support text/uri-list (multi-line comments starting with #)
+  const lines = trimmed
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith('#'));
+
+  let candidate = (lines[0] || trimmed).trim();
+  if (
+    (candidate.startsWith('"') && candidate.endsWith('"')) ||
+    (candidate.startsWith("'") && candidate.endsWith("'")) ||
+    (candidate.startsWith('<') && candidate.endsWith('>'))
+  ) {
+    candidate = candidate.slice(1, -1).trim();
+  }
+  return candidate;
+}
+
+export function normalizeExternalShareMediaUrl(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.toLowerCase();
+
+    // Google Drive share link -> direct view stream URL
+    if (host === 'drive.google.com') {
+      const fileIdMatch = parsed.pathname.match(/^\/file\/d\/([^/]+)/);
+      const queryId = parsed.searchParams.get('id');
+      const fileId = fileIdMatch?.[1] || queryId;
+      if (fileId && !parsed.pathname.startsWith('/uc')) {
+        return `https://drive.google.com/uc?export=view&id=${encodeURIComponent(fileId)}`;
+      }
+    }
+
+    // Dropbox share link -> raw direct stream URL
+    if (host === 'www.dropbox.com' || host === 'dropbox.com') {
+      parsed.searchParams.delete('dl');
+      parsed.searchParams.set('raw', '1');
+      return parsed.toString();
+    }
+
+    return parsed.toString();
+  } catch {
+    return rawUrl;
+  }
+}
+
 export function sanitizeHeroMediaUrl(
   rawUrl: string | null | undefined,
   options: { allowDataImage?: boolean } = { allowDataImage: true }
 ): string {
-  if (!rawUrl || typeof rawUrl !== 'string') return '';
-  const trimmed = rawUrl.trim();
+  const trimmed = extractUrlFromHtmlOrText(rawUrl);
   if (!trimmed) return '';
   // Explicitly block large raw data:video/* base64 strings from entering database/CMS state
   if (/^data:video\//i.test(trimmed)) return '';
-  if (/^data:image\/(?:jpeg|jpg|png|webp);base64,/i.test(trimmed)) {
+  if (/^data:image\/(?:jpeg|jpg|png|webp|gif|avif);base64,/i.test(trimmed)) {
     return options.allowDataImage !== false ? trimmed : '';
   }
   if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
     return trimmed;
   }
   try {
-    const parsed = new URL(trimmed);
+    const normalized = normalizeExternalShareMediaUrl(trimmed);
+    const parsed = new URL(normalized);
     if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
       return parsed.toString();
     }

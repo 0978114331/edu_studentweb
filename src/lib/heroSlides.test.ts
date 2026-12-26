@@ -266,4 +266,20 @@ test('sanitizeHeroMediaUrl preserves lightweight external MP4 links and blocks d
   assert.equal(isCacheableHeroMediaUrl('data:image/png;base64,abc'), false);
 });
 
+test('sanitizeHeroMediaUrl extracts HTML img src and normalizes Drive/Dropbox share links', () => {
+  assert.equal(
+    sanitizeHeroMediaUrl('<img src="https://images.unsplash.com/photo-1.jpg?w=1200" alt="hero" />'),
+    'https://images.unsplash.com/photo-1.jpg?w=1200'
+  );
+  assert.equal(
+    sanitizeHeroMediaUrl('https://drive.google.com/file/d/1AbCdEfGhIj/view?usp=sharing'),
+    'https://drive.google.com/uc?export=view&id=1AbCdEfGhIj'
+  );
+  assert.equal(
+    sanitizeHeroMediaUrl('https://www.dropbox.com/s/xyz/banner.mp4?dl=0'),
+    'https://www.dropbox.com/s/xyz/banner.mp4?raw=1'
+  );
+});
+
+
 

@@ -105,13 +105,13 @@
     ],
     "adminAlerts": {
       "enabled": true,
-      "adminChatId": "",
+      "adminChatId": "1322069632",
       "notifyOnNewUser": true,
       "notifyOnFeedback": true,
       "notifyOnSystemError": true,
       "notifyOnUserActivity": true
     },
-    "updatedAt": "2026-12-26T08:45:37.109Z"
+    "updatedAt": "2026-12-26T10:55:17.220Z"
   },
   "recentLogs": [],
   "recentChats": [],

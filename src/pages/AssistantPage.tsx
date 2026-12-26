@@ -25,6 +25,8 @@ import { useToolPermissions } from '@/lib/useToolPermissions';
 import { AiClientError, streamAssistantChat, type AiChatMessage, type WalletUpdateDetail } from '@/lib/aiClient';
 import { fetchWalletMe } from '@/lib/walletApi';
 import {
+  extractImageUrlFromTransfer,
+  fetchImageUrlAsFile,
   formatFileSize,
   MAX_ATTACHMENTS,
   readFileAsAttachment,
@@ -689,7 +691,22 @@ export default function AssistantPage() {
   async function handleDrop(e: React.DragEvent) {
     e.preventDefault();
     setIsDragging(false);
-    await appendFiles(Array.from(e.dataTransfer.files ?? []));
+    const files = Array.from(e.dataTransfer.files ?? []);
+    if (files.length > 0) {
+      await appendFiles(files);
+      return;
+    }
+    const droppedImageUrl = extractImageUrlFromTransfer(e.dataTransfer, {
+      requireExplicitImageShapeForPlainText: false,
+    });
+    if (droppedImageUrl) {
+      try {
+        const imgFile = await fetchImageUrlAsFile(droppedImageUrl);
+        await appendFiles([imgFile]);
+      } catch {
+        setInput((prev) => (prev.trim() ? `${prev.trimEnd()} ${droppedImageUrl}` : droppedImageUrl));
+      }
+    }
   }
 
   async function handlePaste(e: React.ClipboardEvent<HTMLTextAreaElement>) {
@@ -706,6 +723,19 @@ export default function AssistantPage() {
     if (pastedImages.length > 0) {
       e.preventDefault();
       await appendFiles(pastedImages);
+      return;
+    }
+    const pastedImageUrl = extractImageUrlFromTransfer(e.clipboardData, {
+      requireExplicitImageShapeForPlainText: true,
+    });
+    if (pastedImageUrl) {
+      e.preventDefault();
+      try {
+        const imgFile = await fetchImageUrlAsFile(pastedImageUrl);
+        await appendFiles([imgFile]);
+      } catch {
+        setInput((prev) => (prev.trim() ? `${prev.trimEnd()} ${pastedImageUrl}` : pastedImageUrl));
+      }
     }
   }
 

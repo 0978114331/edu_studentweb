@@ -91,10 +91,12 @@ export interface WalletUpdatedEventPayload {
   userEmail: string;
   credit: number;
   balance: number;
-  creditDelta: number;
   plan?: 'free' | 'pro';
   proExpiresAt?: string | null;
-  creditExpiresAt?: string | null;
+  role?: 'user' | 'teacher' | 'admin';
+  creditDelta: number;
+  source?: string;
+  reason?: string | null;
   updatedAt: string;
 }
 

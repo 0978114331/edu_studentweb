@@ -7,12 +7,14 @@ import {
   confirmAdminPaymentByTranId,
   createPendingPayment,
   creditOnce,
+  deleteAdminCreditTransaction,
   getAdminPaymentsAndAlerts,
   getManualCaseReceiptImage,
   getManualCaseReceiptImageAsync,
   getWalletSummary,
   listAdminUserWallets,
   listManualVerificationCases,
+  listManualVerificationCasesAsync,
   listUserNotificationsForOwner,
   processVerifiedPaymentWebhook,
   reconcilePendingBakongPayments,
@@ -762,131 +764,122 @@ describe('payment resilience & fallback flow', () => {
     );
   });
 
-  it('persists manualCase snapshot inside payment webhookPayload without auto-crediting on submit or inspect', async () => {
-    const validPngBuffer = Buffer.from(
-      '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
-      'hex'
-    );
-    const validPngDataUrl = `data:image/png;base64,${validPngBuffer.toString('base64')}`;
-
-    const created = await createPendingPayment({
-      userId: 'durable-manual-user',
-      amountUsd: 10,
-      method: 'KHQR',
-      accountName: 'Sophea',
-      email: 'sophea@example.com',
-    });
-    assert.equal(created.ok, true);
-    if (!created.ok) return;
-
-    const tranId = created.payment.tranId || created.payment.uniquePaymentId;
-    const sub = await submitManualVerificationForOwner({
-      userId: 'durable-manual-user',
-      tranId,
-      referenceCode: 'ABA-DURABLE-777',
-      receiptImageData: validPngDataUrl,
-      receiptFileName: 'aba-slip.png',
-      notes: 'Large payment awaiting manual inspection',
-      providerChecker: async () => ({ verified: false, status: 'PENDING' }),
-    });
-    assert.equal(sub.ok, true);
-    assert.equal(sub.creditsAdded, 0);
-    assert.equal(getWalletSummary({ userId: 'durable-manual-user' }).credit, 0);
-
-    // Snapshot is embedded inside payment webhookPayload for durable recovery across restarts
-    const snapshotPayload = sub.payment?.webhookPayload as { manualCase?: Record<string, unknown> } | undefined;
-    assert.ok(snapshotPayload?.manualCase);
-    assert.equal(snapshotPayload?.manualCase?.caseId, sub.case_id);
-    assert.equal(snapshotPayload?.manualCase?.referenceCode, 'ABA-DURABLE-777');
-    assert.equal(snapshotPayload?.manualCase?.status, 'open');
-
-    // Inspecting audit queue, cases, and receipt image NEVER auto-credits or approves
-    const auditBefore = getAdminPaymentsAndAlerts();
-    const casesBefore = listManualVerificationCases();
-    const imgBefore = await getManualCaseReceiptImageAsync(sub.case_id!);
-    assert.ok(imgBefore);
-    assert.equal(imgBefore.buffer.length, validPngBuffer.length);
-    assert.equal(auditBefore.payments.find((p) => p.uniquePaymentId === tranId)?.status, 'verifying_manual');
-    assert.equal(casesBefore.find((c) => c.caseId === sub.case_id)?.status, 'open');
-    assert.equal(getWalletSummary({ userId: 'durable-manual-user' }).credit, 0);
-
-    // Explicit Admin confirmation credits exactly once
-    const approved = await approveManualVerificationCase({
-      caseId: sub.case_id!,
-      actor: 'admin@example.com',
-      channel: 'admin_dashboard',
-    });
-    assert.equal(approved.ok, true);
-    if (!approved.ok) return;
-    assert.equal(approved.creditsAdded, created.payment.credits);
-    assert.equal(getWalletSummary({ userId: 'durable-manual-user' }).credit, created.payment.credits);
-  });
-
-  it('updates credits on add/set/deduct (never negative) and broadcasts wallet_updated SSE immediately', async () => {
-    const userEvents: PaymentRealtimeEvent[] = [];
+  it('keeps receipt inspection read-only, prevents duplicate approvals, and emits wallet_updated events on admin edits and reversals', async () => {
     const adminEvents: PaymentRealtimeEvent[] = [];
-    const unsubUser = subscribePaymentEvents({
-      userId: 'live-sync-user',
-      userEmail: 'livesync@example.com',
-      isAdmin: false,
-      send: (ev) => userEvents.push(ev),
-    });
+    const userEvents: PaymentRealtimeEvent[] = [];
     const unsubAdmin = subscribePaymentEvents({
-      userId: 'admin-watcher',
+      userId: 'admin-inspect-listener',
       isAdmin: true,
       send: (ev) => adminEvents.push(ev),
     });
+    const unsubUser = subscribePaymentEvents({
+      userId: 'inspect-only-user',
+      userEmail: 'inspect@example.com',
+      isAdmin: false,
+      send: (ev) => userEvents.push(ev),
+    });
 
     try {
-      const added = await adminManageUserProAndCredits({
-        adminId: 'admin@example.com',
-        userId: 'live-sync-user',
-        email: 'livesync@example.com',
-        fullName: 'Live Sync Student',
-        creditMode: 'add',
-        creditAmount: 50,
+      // $5 top-up must calculate 100 Credits ($1 = 20 Credits, 1 Credit = $0.05)
+      const created = await createPendingPayment({
+        userId: 'inspect-only-user',
+        amountUsd: 5,
+        method: 'KHQR',
+        accountName: 'Inspect User',
+        email: 'inspect@example.com',
       });
-      assert.equal(added.ok, true);
-      if (!added.ok) return;
-      assert.equal(added.user.credit, 50);
-      assert.equal(added.creditDelta, 50);
+      assert.equal(created.ok, true);
+      if (!created.ok) return;
+      assert.equal(created.payment.credits, 100);
 
-      const deducted = await adminManageUserProAndCredits({
-        adminId: 'admin@example.com',
-        userId: 'live-sync-user',
-        email: 'livesync@example.com',
-        creditMode: 'add',
-        creditAmount: -80, // Exceeds current 50 -> clamped at 0
+      const samplePng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+      const submitted = await submitManualVerificationForOwner({
+        userId: 'inspect-only-user',
+        tranId: created.payment.tranId || created.payment.uniquePaymentId,
+        referenceCode: 'ABA-INSPECT-99',
+        receiptImageData: samplePng,
+        receiptFileName: 'receipt.png',
+        receiptMimeType: 'image/png',
+        receiptSizeBytes: 68,
+        providerChecker: async () => ({ verified: false, status: 'PENDING' }),
       });
-      assert.equal(deducted.ok, true);
-      if (!deducted.ok) return;
-      assert.equal(deducted.user.credit, 0);
-      assert.equal(deducted.creditDelta, -50);
+      assert.equal(submitted.canonicalStatus, 'VERIFYING_MANUAL');
+      assert.ok(submitted.case_id);
 
-      const setExact = await adminManageUserProAndCredits({
-        adminId: 'admin@example.com',
-        userId: 'live-sync-user',
-        email: 'livesync@example.com',
-        creditMode: 'set',
-        creditAmount: 120,
+      // Inspecting list and receipt image must remain 100% read-only (status=open, credit=0)
+      const listed = await listManualVerificationCasesAsync();
+      const targetCase = listed.find((c) => c.caseId === submitted.case_id);
+      assert.equal(targetCase?.status, 'open');
+      assert.equal(targetCase?.credits, 100);
+
+      const imgRes = await getManualCaseReceiptImageAsync(submitted.case_id!);
+      assert.ok(imgRes);
+      assert.equal(imgRes.mime, 'image/png');
+      assert.ok(imgRes.buffer.length > 0);
+      assert.equal(getWalletSummary({ userId: 'inspect-only-user' }).credit, 0);
+
+      // Re-reading after inspection confirms case is still open & uncredited
+      const afterInspectList = listManualVerificationCases();
+      assert.equal(afterInspectList.find((c) => c.caseId === submitted.case_id)?.status, 'open');
+      assert.equal(getWalletSummary({ userId: 'inspect-only-user' }).credit, 0);
+
+      // Explicit admin approval adds +100 Credits exactly once
+      const approve1 = await approveManualVerificationCase({
+        caseId: submitted.case_id!,
+        actor: 'admin@example.com',
+        channel: 'admin_dashboard',
       });
-      assert.equal(setExact.ok, true);
-      if (!setExact.ok) return;
-      assert.equal(setExact.user.credit, 120);
-
-      const walletUserEvents = userEvents.filter((e) => e.type === 'wallet_updated');
-      const walletAdminEvents = adminEvents.filter((e) => e.type === 'wallet_updated');
-      assert.equal(walletUserEvents.length, 3);
-      assert.equal(walletAdminEvents.length, 3);
-      const lastEvent = walletUserEvents[walletUserEvents.length - 1];
-      if (lastEvent?.type === 'wallet_updated') {
-        assert.equal(lastEvent.credit, 120);
-        assert.equal(lastEvent.userId, 'live-sync-user');
+      assert.equal(approve1.ok, true);
+      if (approve1.ok) {
+        assert.equal(approve1.alreadyProcessed, false);
+        assert.equal(approve1.creditsAdded, 100);
+        assert.equal(getWalletSummary({ userId: 'inspect-only-user' }).credit, 100);
       }
+
+      // Duplicate approval attempt must add 0 Credits
+      const approve2 = await approveManualVerificationCase({
+        caseId: submitted.case_id!,
+        actor: 'admin@example.com',
+        channel: 'admin_dashboard',
+      });
+      assert.equal(approve2.ok, true);
+      if (approve2.ok) {
+        assert.equal(approve2.alreadyProcessed, true);
+        assert.equal(approve2.creditsAdded, 0);
+        assert.equal(getWalletSummary({ userId: 'inspect-only-user' }).credit, 100);
+      }
+
+      // Admin grant +40 credits emits wallet_updated immediately
+      const grantRes = await adminManageUserProAndCredits({
+        adminId: 'admin@example.com',
+        userId: 'inspect-only-user',
+        email: 'inspect@example.com',
+        creditMode: 'add',
+        creditAmount: 40,
+        note: 'VIP bonus',
+      });
+      assert.equal(grantRes.ok, true);
+      assert.equal(grantRes.user.credit, 140);
+      assert.ok(userEvents.some((e) => e.type === 'wallet_updated' && e.credit === 140));
+      assert.ok(adminEvents.some((e) => e.type === 'wallet_updated' && e.credit === 140));
+
+      // Deleting the mistaken grant reverses the 40 credits back to 100 and emits wallet_updated
+      const walletDetail = getWalletSummary({ userId: 'inspect-only-user' });
+      const bonusTx = walletDetail.transactions.find((t) => t.creditDelta === 40);
+      assert.ok(bonusTx);
+      const delRes = await deleteAdminCreditTransaction({
+        transactionId: bonusTx!.id,
+        userId: 'inspect-only-user',
+        adminEmail: 'admin@example.com',
+      });
+      assert.equal(delRes.ok, true);
+      if (delRes.ok) {
+        assert.equal(delRes.user.credit, 100);
+      }
+      assert.ok(userEvents.some((e) => e.type === 'wallet_updated' && e.credit === 100));
     } finally {
-      unsubUser();
       unsubAdmin();
+      unsubUser();
     }
   });
 });
-

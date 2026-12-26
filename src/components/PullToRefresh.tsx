@@ -21,6 +21,13 @@ function hasScrolledAncestor(target: EventTarget | null): boolean {
   return false;
 }
 
+function isInteractiveTouchTarget(target: EventTarget | null): boolean {
+  const el = target instanceof Element ? target : null;
+  return Boolean(
+    el?.closest('header, nav, button, a, input, textarea, select, [role="button"], [data-no-pull-refresh]')
+  );
+}
+
 export default function PullToRefresh() {
   const [pullPx, setPullPx] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
@@ -32,11 +39,22 @@ export default function PullToRefresh() {
   const refreshingRef = useRef(false);
 
   useEffect(() => {
+    function resetPull() {
+      startYRef.current = null;
+      startXRef.current = null;
+      activeRef.current = false;
+      if (pullPxRef.current !== 0) {
+        pullPxRef.current = 0;
+        setPullPx(0);
+      }
+    }
+
     function onTouchStart(e: TouchEvent) {
       const path = window.location.pathname;
       if (path === '/assistant' || path.startsWith('/tools/')) return;
       if (refreshingRef.current || e.touches.length !== 1) return;
-      if (window.scrollY > 2) return;
+      if (window.scrollY > 1) return;
+      if (isInteractiveTouchTarget(e.target)) return;
       if (hasScrolledAncestor(e.target)) return;
 
       startYRef.current = e.touches[0].clientY;
@@ -46,13 +64,8 @@ export default function PullToRefresh() {
 
     function onTouchMove(e: TouchEvent) {
       if (refreshingRef.current || startYRef.current === null || startXRef.current === null) return;
-      if (window.scrollY > 2) {
-        startYRef.current = null;
-        startXRef.current = null;
-        if (pullPxRef.current !== 0) {
-          pullPxRef.current = 0;
-          setPullPx(0);
-        }
+      if (window.scrollY > 1) {
+        resetPull();
         return;
       }
 
@@ -60,8 +73,8 @@ export default function PullToRefresh() {
       const dx = Math.abs(e.touches[0].clientX - startXRef.current);
 
       if (!activeRef.current) {
-        if (dy < 44 || dx > dy * 0.65) {
-          if (dy < -8) {
+        if (dy < 30 || dx > dy * 0.45) {
+          if (dy < -8 || dx > 24) {
             startYRef.current = null;
             startXRef.current = null;
           }
@@ -86,7 +99,7 @@ export default function PullToRefresh() {
       startXRef.current = null;
       activeRef.current = false;
 
-      const state = computePullProgress(finalPull, window.scrollY <= 2);
+      const state = computePullProgress(finalPull, window.scrollY <= 1);
       if (!refreshingRef.current && state.shouldTrigger) {
         refreshingRef.current = true;
         setRefreshing(true);
@@ -102,20 +115,30 @@ export default function PullToRefresh() {
       setPullPx(0);
     }
 
+    function onWindowScroll() {
+      if (!refreshingRef.current && window.scrollY > 2) {
+        resetPull();
+      }
+    }
+
     window.addEventListener('touchstart', onTouchStart, { passive: true });
     window.addEventListener('touchmove', onTouchMove, { passive: true });
     window.addEventListener('touchend', onTouchEnd, { passive: true });
     window.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    window.addEventListener('scroll', onWindowScroll, { passive: true });
+    window.addEventListener('blur', resetPull);
 
     return () => {
       window.removeEventListener('touchstart', onTouchStart);
       window.removeEventListener('touchmove', onTouchMove);
       window.removeEventListener('touchend', onTouchEnd);
       window.removeEventListener('touchcancel', onTouchEnd);
+      window.removeEventListener('scroll', onWindowScroll);
+      window.removeEventListener('blur', resetPull);
     };
   }, []);
 
-  if (!refreshing && pullPx < 56) return null;
+  if (!refreshing && pullPx < 42) return null;
 
   const { pullDistance, progress, shouldTrigger } = computePullProgress(pullPx, true);
   const translateY = refreshing ? 10 : Math.max(0, Math.round(pullDistance * 0.55) - 6);
