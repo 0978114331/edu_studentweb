@@ -610,7 +610,10 @@ export default function AdminPaymentsAuditPanel({
       )}
 
       {/* Payments Audit Table (Read/Audit view — no manual Approve button) */}
-      <div className="mt-4 overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+      <div
+        data-testid="admin-payment-audit-scrollbox"
+        className="mt-4 edu-table-scrollbox rounded-xl border border-slate-200 dark:border-slate-800"
+      >
         {loading && !data ? (
           <div className="flex items-center justify-center py-10">
             <Loader2 className="h-6 w-6 animate-spin text-[#0088FF]" />
@@ -620,16 +623,16 @@ export default function AdminPaymentsAuditPanel({
             {dict.admin.noPayments}
           </p>
         ) : (
-          <table className="w-full min-w-[820px] text-left text-xs">
-            <thead className="border-b border-slate-200 bg-slate-50 uppercase text-slate-500 dark:border-slate-800 dark:bg-[#0B1220] dark:text-slate-400">
+          <table className="w-full min-w-[900px] text-left text-xs border-collapse">
+            <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50 uppercase text-slate-500 dark:border-slate-800 dark:bg-[#0B1220] dark:text-slate-400">
               <tr>
-                <th className="px-4 py-3">{dict.admin.colPaymentId}</th>
-                <th className="px-4 py-3">{dict.admin.colUser}</th>
-                <th className="px-4 py-3 text-right">{dict.admin.colAmount}</th>
-                <th className="px-4 py-3 text-right">{dict.admin.colCredits}</th>
-                <th className="px-4 py-3">{dict.admin.colMethod}</th>
-                <th className="px-4 py-3">{dict.admin.colStatus}</th>
-                <th className="px-4 py-3">{dict.admin.colTime}</th>
+                <th className="px-4 py-3 whitespace-nowrap">{dict.admin.colPaymentId}</th>
+                <th className="px-4 py-3 whitespace-nowrap">{dict.admin.colUser}</th>
+                <th className="px-4 py-3 text-right whitespace-nowrap">{dict.admin.colAmount}</th>
+                <th className="px-4 py-3 text-right whitespace-nowrap">{dict.admin.colCredits}</th>
+                <th className="px-4 py-3 whitespace-nowrap">{dict.admin.colMethod}</th>
+                <th className="px-4 py-3 whitespace-nowrap">{dict.admin.colStatus}</th>
+                <th className="px-4 py-3 whitespace-nowrap">{dict.admin.colTime}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">

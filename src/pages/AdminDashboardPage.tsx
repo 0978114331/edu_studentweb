@@ -1770,7 +1770,7 @@ export default function AdminDashboardPage() {
         className="min-w-0 w-full min-[600px]:pl-52 lg:pl-64"
       >
         <div className="px-3.5 pt-5 pb-24 sm:px-6 lg:px-8 min-[600px]:pb-10">
-          <div className="max-w-7xl mx-auto">
+          <div className="max-w-7xl mx-auto min-w-0">
             {/* Compact Top Workspace Header */}
             <div className="flex flex-wrap items-center justify-between gap-3 pb-5 mb-6 border-b border-slate-200/80 dark:border-slate-800">
               <div className="flex items-center gap-3 min-w-0">
@@ -3118,7 +3118,7 @@ export default function AdminDashboardPage() {
                     )}
 
                     <div className="card overflow-hidden">
-                      <div className="px-4 py-2.5 bg-slate-50/70 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs text-slate-500">
+                      <div className="px-4 py-2.5 bg-slate-50/70 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
                         <span className="tabular-nums">
                           {lang === 'km'
                             ? `បង្ហាញ ${filteredCreditGrants.length} នៃប្រតិបត្តិការផ្តល់ Credit សរុប ${creditGrants.length}`
@@ -3129,7 +3129,10 @@ export default function AdminDashboardPage() {
                         </span>
                       </div>
 
-                      <div className="max-h-[480px] overflow-y-auto overflow-x-auto">
+                      <div
+                        data-testid="admin-credit-grants-scrollbox"
+                        className="edu-table-scrollbox"
+                      >
                         {creditGrantsLoading && creditGrants.length === 0 ? (
                           <div className="p-8 text-center text-sm text-slate-500 flex items-center justify-center gap-2">
                             <Loader2 className="w-4 h-4 animate-spin text-brand-500" />
@@ -3142,147 +3145,19 @@ export default function AdminDashboardPage() {
                               : 'No matching credit grant records found.'}
                           </div>
                         ) : (
-                          <>
-                            <table className="hidden md:table edu-excel-table">
-                              <thead>
-                                <tr>
-                                  <th className="w-11 text-center">#</th>
-                                  <th>{lang === 'km' ? 'កាលបរិច្ឆេទ' : 'Date'}</th>
-                                  <th>{lang === 'km' ? 'អ្នកទទួល' : 'Recipient'}</th>
-                                  <th>{lang === 'km' ? 'Credit ផ្តល់ / កែ' : 'Credit Delta'}</th>
-                                  <th>{lang === 'km' ? 'សម្គាល់' : 'Note'}</th>
-                                  <th>{t('common.actions')}</th>
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {filteredCreditGrants.map((grant, idx) => {
-                                  const isConfirming = confirmDeleteGrantId === grant.id;
-                                  const isDeleting = deletingGrantId === grant.id;
-                                  const matchedUser = users.find(
-                                    (u) =>
-                                      u.id === grant.userId ||
-                                      (Boolean(grant.email) &&
-                                        (u.email || '').trim().toLowerCase() ===
-                                          (grant.email || '').trim().toLowerCase())
-                                  );
-                                  const currentCredits =
-                                    userWallets[grant.userId]?.credit ?? grant.currentUserCredit ?? 0;
-                                  return (
-                                    <tr key={grant.id} data-testid={`credit-grant-row-${grant.id}`}>
-                                      <td className="text-center font-mono text-[11px] text-slate-400 tabular-nums">
-                                        {idx + 1}
-                                      </td>
-                                      <td className="p-3 text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap tabular-nums">
-                                        {new Date(grant.createdAt).toLocaleString()}
-                                      </td>
-                                      <td className="p-3">
-                                        <div className="font-medium text-slate-900 dark:text-slate-100 text-sm">
-                                          {grant.accountName || matchedUser?.full_name || '—'}
-                                        </div>
-                                        <div className="text-xs font-medium text-brand-600 dark:text-brand-400 truncate max-w-[230px]">
-                                          {grant.email || matchedUser?.email || grant.userId}
-                                        </div>
-                                        <div className="text-[11px] text-slate-500 tabular-nums">
-                                          {lang === 'km'
-                                            ? `សល់បច្ចុប្បន្ន៖ ${currentCredits.toLocaleString()} Credit`
-                                            : `Current: ${currentCredits.toLocaleString()} Credits`}
-                                        </div>
-                                      </td>
-                                      <td className="p-3 text-xs tabular-nums whitespace-nowrap">
-                                        <div
-                                          className={`font-bold ${
-                                            grant.creditDelta >= 0
-                                              ? 'text-emerald-600 dark:text-emerald-400'
-                                              : 'text-rose-600 dark:text-rose-400'
-                                          }`}
-                                        >
-                                          {grant.creditDelta >= 0 ? '+' : ''}
-                                          {grant.creditDelta.toLocaleString()} Credit
-                                        </div>
-                                        <div className="text-slate-400">
-                                          {Number(grant.amountUsd ?? 0) === 0
-                                            ? 'Promo / VIP ($0.00)'
-                                            : `${Number(grant.amountUsd ?? 0) >= 0 ? '+' : '-'}$${Math.abs(Number(grant.amountUsd ?? 0)).toFixed(2)}`}
-                                        </div>
-                                      </td>
-                                      <td className="p-3 text-xs text-slate-600 dark:text-slate-300 max-w-[240px]">
-                                        <div className="truncate font-medium" title={grant.description}>
-                                          {grant.description || '—'}
-                                        </div>
-                                        <div className="text-[11px] text-slate-400 capitalize">
-                                          {grant.type === 'topup' ? 'Top-Up' : 'Admin Adjust'}
-                                        </div>
-                                      </td>
-                                      <td className="p-3">
-                                        <div className="flex items-center gap-1.5 flex-wrap">
-                                          <button
-                                            type="button"
-                                            data-testid={`edit-grant-${grant.id}`}
-                                            onClick={() => {
-                                              if (matchedUser) {
-                                                setEditingUser(matchedUser);
-                                                setShowUserModal(true);
-                                              } else {
-                                                setAdminEmailInput(grant.email || '');
-                                                setAdminCreditMode('set');
-                                                setAdminCreditInput(String(currentCredits));
-                                                setAdminProDuration('none');
-                                                setUsersSubTab('topup');
-                                              }
-                                            }}
-                                            className="btn-outline !py-1 !px-2.5 text-xs whitespace-nowrap"
-                                          >
-                                            <Pencil className="w-3.5 h-3.5" />
-                                            <span>{lang === 'km' ? 'កែ' : 'Edit'}</span>
-                                          </button>
-                                          {isConfirming ? (
-                                            <div className="flex items-center gap-1">
-                                              <button
-                                                type="button"
-                                                disabled={isDeleting}
-                                                data-testid={`confirm-delete-grant-${grant.id}`}
-                                                onClick={() => void handleDeleteCreditGrant(grant)}
-                                                className="px-2.5 py-1 rounded-lg bg-rose-600 text-white text-xs font-bold hover:bg-rose-700 transition whitespace-nowrap"
-                                              >
-                                                {isDeleting ? (
-                                                  <Loader2 className="w-3.5 h-3.5 animate-spin inline" />
-                                                ) : lang === 'km' ? (
-                                                  'បញ្ជាក់លុប'
-                                                ) : (
-                                                  'Confirm'
-                                                )}
-                                              </button>
-                                              <button
-                                                type="button"
-                                                disabled={isDeleting}
-                                                onClick={() => setConfirmDeleteGrantId(null)}
-                                                className="btn-ghost !py-1 !px-2 text-xs whitespace-nowrap"
-                                              >
-                                                {t('common.cancel')}
-                                              </button>
-                                            </div>
-                                          ) : (
-                                            <button
-                                              type="button"
-                                              data-testid={`delete-grant-${grant.id}`}
-                                              onClick={() => setConfirmDeleteGrantId(grant.id)}
-                                              className="px-2.5 py-1 rounded-lg border border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-semibold transition whitespace-nowrap inline-flex items-center gap-1"
-                                            >
-                                              <Trash2 className="w-3.5 h-3.5" />
-                                              <span>{lang === 'km' ? 'លុបច្រឡំ' : 'Reverse'}</span>
-                                            </button>
-                                          )}
-                                        </div>
-                                      </td>
-                                    </tr>
-                                  );
-                                })}
-                              </tbody>
-                            </table>
-
-                            {/* Mobile Credit Grant Audit List */}
-                            <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
-                              {filteredCreditGrants.map((grant) => {
+                          <table className="edu-excel-table min-w-[880px]">
+                            <thead>
+                              <tr>
+                                <th className="w-11 text-center">#</th>
+                                <th>{lang === 'km' ? 'កាលបរិច្ឆេទ' : 'Date'}</th>
+                                <th>{lang === 'km' ? 'អ្នកទទួល' : 'Recipient'}</th>
+                                <th>{lang === 'km' ? 'Credit ផ្តល់ / កែ' : 'Credit Delta'}</th>
+                                <th>{lang === 'km' ? 'សម្គាល់' : 'Note'}</th>
+                                <th>{t('common.actions')}</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {filteredCreditGrants.map((grant, idx) => {
                                 const isConfirming = confirmDeleteGrantId === grant.id;
                                 const isDeleting = deletingGrantId === grant.id;
                                 const matchedUser = users.find(
@@ -3295,96 +3170,117 @@ export default function AdminDashboardPage() {
                                 const currentCredits =
                                   userWallets[grant.userId]?.credit ?? grant.currentUserCredit ?? 0;
                                 return (
-                                  <div key={grant.id} className="p-3.5 space-y-2">
-                                    <div className="flex items-start justify-between gap-2">
-                                      <div className="min-w-0">
-                                        <div className="font-semibold text-sm truncate">
-                                          {grant.accountName || matchedUser?.full_name || grant.email || grant.userId}
-                                        </div>
-                                        <div className="text-xs text-brand-600 dark:text-brand-400 truncate">
-                                          {grant.email || matchedUser?.email || grant.userId}
-                                        </div>
-                                        <div className="text-[11px] text-slate-400 tabular-nums mt-0.5">
-                                          {new Date(grant.createdAt).toLocaleString()} ·{' '}
-                                          {lang === 'km' ? `សល់ ${currentCredits.toLocaleString()}` : `Now: ${currentCredits.toLocaleString()}`}
-                                        </div>
+                                  <tr key={grant.id} data-testid={`credit-grant-row-${grant.id}`}>
+                                    <td className="text-center font-mono text-[11px] text-slate-400 tabular-nums">
+                                      {idx + 1}
+                                    </td>
+                                    <td className="p-3 text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap tabular-nums">
+                                      {new Date(grant.createdAt).toLocaleString()}
+                                    </td>
+                                    <td className="p-3 whitespace-nowrap">
+                                      <div className="font-medium text-slate-900 dark:text-slate-100 text-sm">
+                                        {grant.accountName || matchedUser?.full_name || '—'}
                                       </div>
-                                      <div className="text-right tabular-nums shrink-0">
-                                        <div
-                                          className={`text-sm font-bold ${
-                                            grant.creditDelta >= 0
-                                              ? 'text-emerald-600 dark:text-emerald-400'
-                                              : 'text-rose-600 dark:text-rose-400'
-                                          }`}
-                                        >
-                                          {grant.creditDelta >= 0 ? '+' : ''}
-                                          {grant.creditDelta.toLocaleString()} Cr
-                                        </div>
-                                        <div className="text-[11px] text-slate-400">
-                                          {Number(grant.amountUsd ?? 0) === 0 ? '$0.00' : `$${Math.abs(Number(grant.amountUsd ?? 0)).toFixed(2)}`}
-                                        </div>
+                                      <div className="text-xs font-medium text-brand-600 dark:text-brand-400 truncate max-w-[230px]">
+                                        {grant.email || matchedUser?.email || grant.userId}
                                       </div>
-                                    </div>
-                                    {grant.description && (
-                                      <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                                        {grant.description}
+                                      <div className="text-[11px] text-slate-500 tabular-nums">
+                                        {lang === 'km'
+                                          ? `សល់បច្ចុប្បន្ន៖ ${currentCredits.toLocaleString()} Credit`
+                                          : `Current: ${currentCredits.toLocaleString()} Credits`}
                                       </div>
-                                    )}
-                                    <div className="flex items-center gap-2 pt-1 flex-wrap">
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          if (matchedUser) {
-                                            setEditingUser(matchedUser);
-                                            setShowUserModal(true);
-                                          } else {
-                                            setAdminEmailInput(grant.email || '');
-                                            setAdminCreditMode('set');
-                                            setAdminCreditInput(String(currentCredits));
-                                            setAdminProDuration('none');
-                                            setUsersSubTab('topup');
-                                          }
-                                        }}
-                                        className="btn-outline !py-1.5 !px-3 text-xs"
+                                    </td>
+                                    <td className="p-3 text-xs tabular-nums whitespace-nowrap">
+                                      <div
+                                        className={`font-bold ${
+                                          grant.creditDelta >= 0
+                                            ? 'text-emerald-600 dark:text-emerald-400'
+                                            : 'text-rose-600 dark:text-rose-400'
+                                        }`}
                                       >
-                                        <Pencil className="w-3.5 h-3.5" />
-                                        {lang === 'km' ? 'កែ' : 'Edit'}
-                                      </button>
-                                      {isConfirming ? (
-                                        <>
-                                          <button
-                                            type="button"
-                                            disabled={isDeleting}
-                                            onClick={() => void handleDeleteCreditGrant(grant)}
-                                            className="px-3 py-1.5 rounded-lg bg-rose-600 text-white text-xs font-bold"
-                                          >
-                                            {lang === 'km' ? 'បញ្ជាក់លុប' : 'Confirm'}
-                                          </button>
-                                          <button
-                                            type="button"
-                                            disabled={isDeleting}
-                                            onClick={() => setConfirmDeleteGrantId(null)}
-                                            className="btn-ghost !py-1.5 !px-2.5 text-xs"
-                                          >
-                                            {t('common.cancel')}
-                                          </button>
-                                        </>
-                                      ) : (
+                                        {grant.creditDelta >= 0 ? '+' : ''}
+                                        {grant.creditDelta.toLocaleString()} Credit
+                                      </div>
+                                      <div className="text-slate-400">
+                                        {Number(grant.amountUsd ?? 0) === 0
+                                          ? 'Promo / VIP ($0.00)'
+                                          : `${Number(grant.amountUsd ?? 0) >= 0 ? '+' : '-'}$${Math.abs(Number(grant.amountUsd ?? 0)).toFixed(2)}`}
+                                      </div>
+                                    </td>
+                                    <td className="p-3 text-xs text-slate-600 dark:text-slate-300 max-w-[240px]">
+                                      <div className="truncate font-medium" title={grant.description}>
+                                        {grant.description || '—'}
+                                      </div>
+                                      <div className="text-[11px] text-slate-400 capitalize whitespace-nowrap">
+                                        {grant.type === 'topup' ? 'Top-Up' : 'Admin Adjust'}
+                                      </div>
+                                    </td>
+                                    <td className="p-3 whitespace-nowrap">
+                                      <div className="flex items-center gap-1.5 flex-nowrap">
                                         <button
                                           type="button"
-                                          onClick={() => setConfirmDeleteGrantId(grant.id)}
-                                          className="px-3 py-1.5 rounded-lg border border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 text-xs font-semibold inline-flex items-center gap-1"
+                                          data-testid={`edit-grant-${grant.id}`}
+                                          onClick={() => {
+                                            if (matchedUser) {
+                                              setEditingUser(matchedUser);
+                                              setShowUserModal(true);
+                                            } else {
+                                              setAdminEmailInput(grant.email || '');
+                                              setAdminCreditMode('set');
+                                              setAdminCreditInput(String(currentCredits));
+                                              setAdminProDuration('none');
+                                              setUsersSubTab('topup');
+                                            }
+                                          }}
+                                          className="btn-outline !py-1 !px-2.5 text-xs whitespace-nowrap"
                                         >
-                                          <Trash2 className="w-3.5 h-3.5" />
-                                          {lang === 'km' ? 'លុបច្រឡំ' : 'Reverse'}
+                                          <Pencil className="w-3.5 h-3.5" />
+                                          <span>{lang === 'km' ? 'កែ' : 'Edit'}</span>
                                         </button>
-                                      )}
-                                    </div>
-                                  </div>
+                                        {isConfirming ? (
+                                          <div className="flex items-center gap-1">
+                                            <button
+                                              type="button"
+                                              disabled={isDeleting}
+                                              data-testid={`confirm-delete-grant-${grant.id}`}
+                                              onClick={() => void handleDeleteCreditGrant(grant)}
+                                              className="px-2.5 py-1 rounded-lg bg-rose-600 text-white text-xs font-bold hover:bg-rose-700 transition whitespace-nowrap"
+                                            >
+                                              {isDeleting ? (
+                                                <Loader2 className="w-3.5 h-3.5 animate-spin inline" />
+                                              ) : lang === 'km' ? (
+                                                'បញ្ជាក់លុប'
+                                              ) : (
+                                                'Confirm'
+                                              )}
+                                            </button>
+                                            <button
+                                              type="button"
+                                              disabled={isDeleting}
+                                              onClick={() => setConfirmDeleteGrantId(null)}
+                                              className="btn-ghost !py-1 !px-2 text-xs whitespace-nowrap"
+                                            >
+                                              {t('common.cancel')}
+                                            </button>
+                                          </div>
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            data-testid={`delete-grant-${grant.id}`}
+                                            onClick={() => setConfirmDeleteGrantId(grant.id)}
+                                            className="px-2.5 py-1 rounded-lg border border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-semibold transition whitespace-nowrap inline-flex items-center gap-1"
+                                          >
+                                            <Trash2 className="w-3.5 h-3.5" />
+                                            <span>{lang === 'km' ? 'លុបច្រឡំ' : 'Reverse'}</span>
+                                          </button>
+                                        )}
+                                      </div>
+                                    </td>
+                                  </tr>
                                 );
                               })}
-                            </div>
-                          </>
+                            </tbody>
+                          </table>
                         )}
                       </div>
                     </div>
@@ -3721,9 +3617,9 @@ export default function AdminDashboardPage() {
                       </div>
                       <div
                         data-testid="admin-users-scrollbox"
-                        className="max-h-[460px] overflow-y-auto overflow-x-auto"
+                        className="edu-table-scrollbox"
                       >
-                        <table className="hidden md:table edu-excel-table">
+                        <table className="edu-excel-table min-w-[960px]">
                           <thead>
                             <tr>
                               <th className="w-11 text-center">#</th>
@@ -3762,7 +3658,7 @@ export default function AdminDashboardPage() {
                                     <td className="text-center font-mono text-[11px] text-slate-400 tabular-nums">
                                       {rowIdx + 1}
                                     </td>
-                                    <td>
+                                    <td className="whitespace-nowrap">
                                       <div className="font-medium text-slate-900 dark:text-slate-100">{u.full_name || '—'}</div>
                                       {u.email && (
                                         <div className="text-xs font-medium text-brand-600 dark:text-brand-400 truncate max-w-[240px]">
@@ -3773,10 +3669,10 @@ export default function AdminDashboardPage() {
                                         {u.id.slice(0, 8)}... · {userInfo?.usageCount ?? 0} {lang === 'km' ? 'ដង' : 'runs'}
                                       </div>
                                     </td>
-                                    <td className="p-3">
+                                    <td className="p-3 whitespace-nowrap">
                                       {u.plan === 'pro' ? <span className="badge-pro">{t('common.pro')}</span> : <span className="badge-free">{t('common.free')}</span>}
                                     </td>
-                                    <td className="p-3 text-xs tabular-nums">
+                                    <td className="p-3 text-xs tabular-nums whitespace-nowrap">
                                       <div className="font-bold text-emerald-600 dark:text-emerald-400">
                                         {(wallet?.credit ?? 0).toLocaleString()} Credit
                                       </div>
@@ -3791,7 +3687,7 @@ export default function AdminDashboardPage() {
                                         ).toFixed(2)}
                                       </div>
                                     </td>
-                                    <td className="p-3 text-xs tabular-nums">
+                                    <td className="p-3 text-xs tabular-nums whitespace-nowrap">
                                       <div className="font-semibold text-slate-700 dark:text-slate-200">
                                         {u.plan === 'pro'
                                           ? u.pro_expires_at
@@ -3825,7 +3721,7 @@ export default function AdminDashboardPage() {
                                               : 'Free tier'}
                                       </div>
                                     </td>
-                                    <td className="p-3">
+                                    <td className="p-3 whitespace-nowrap">
                                       <span
                                         className={`badge capitalize ${
                                           u.role === 'admin'
@@ -3838,8 +3734,8 @@ export default function AdminDashboardPage() {
                                         {translateRoleLabel(u.role, lang)}
                                       </span>
                                     </td>
-                                    <td className="p-3">
-                                      <div className="flex items-center gap-1.5 flex-wrap">
+                                    <td className="p-3 whitespace-nowrap">
+                                      <div className="flex items-center gap-1.5 flex-nowrap">
                                         <button
                                           type="button"
                                           data-testid={`edit-user-${u.id}`}
@@ -3847,7 +3743,7 @@ export default function AdminDashboardPage() {
                                             setEditingUser(u);
                                             setShowUserModal(true);
                                           }}
-                                          className="btn-ghost !p-2"
+                                          className="btn-ghost !p-2 shrink-0"
                                           aria-label={`${t('common.edit')} ${u.full_name || u.email || u.id}`}
                                         >
                                           <Pencil className="w-4 h-4" />
@@ -3858,7 +3754,7 @@ export default function AdminDashboardPage() {
                                             data-testid={`delete-user-${u.id}`}
                                             disabled={deletingUserId === u.id}
                                             onClick={() => setPendingDeleteUser(u)}
-                                            className="btn-ghost !p-2 text-rose-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10"
+                                            className="btn-ghost !p-2 shrink-0 text-rose-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10"
                                             aria-label={`${t('common.delete')} ${u.full_name || u.email || u.id}`}
                                             title={lang === 'km' ? 'លុបអ្នកប្រើ' : 'Delete User'}
                                           >
@@ -3874,7 +3770,7 @@ export default function AdminDashboardPage() {
                                               setAdminProDuration('none');
                                               setUsersSubTab('topup');
                                             }}
-                                            className="btn-outline !py-1 !px-2 text-[11px] whitespace-nowrap"
+                                            className="btn-outline !py-1 !px-2 text-[11px] whitespace-nowrap shrink-0"
                                             title={lang === 'km' ? 'បញ្ចូល ឬកែ Credit' : 'Manage Credits'}
                                           >
                                             <Coins className="w-3 h-3 text-amber-500" />
@@ -3882,18 +3778,18 @@ export default function AdminDashboardPage() {
                                           </button>
                                         )}
                                         {u.plan === 'free' ? (
-                                          <button onClick={() => updateUserPlan(u.id, 'pro')} className="btn-ghost !py-1 !px-2 text-xs whitespace-nowrap">
+                                          <button onClick={() => updateUserPlan(u.id, 'pro')} className="btn-ghost !py-1 !px-2 text-xs whitespace-nowrap shrink-0">
                                             {t('admin.makePro')}
                                           </button>
                                         ) : (
-                                          <button onClick={() => updateUserPlan(u.id, 'free')} className="btn-ghost !py-1 !px-2 text-xs whitespace-nowrap">
+                                          <button onClick={() => updateUserPlan(u.id, 'free')} className="btn-ghost !py-1 !px-2 text-xs whitespace-nowrap shrink-0">
                                             {t('admin.makeFree')}
                                           </button>
                                         )}
                                         <button
                                           type="button"
                                           onClick={() => extendUserPro(u, '1m')}
-                                          className="btn-outline !py-1 !px-2 text-[11px] whitespace-nowrap"
+                                          className="btn-outline !py-1 !px-2 text-[11px] whitespace-nowrap shrink-0"
                                           title={lang === 'km' ? 'បន្ថែម ១ ខែ Pro' : 'Grant or extend +1 Month Pro'}
                                         >
                                           +1M
@@ -3901,7 +3797,7 @@ export default function AdminDashboardPage() {
                                         <button
                                           type="button"
                                           onClick={() => extendUserPro(u, '1y')}
-                                          className="btn-outline !py-1 !px-2 text-[11px] whitespace-nowrap"
+                                          className="btn-outline !py-1 !px-2 text-[11px] whitespace-nowrap shrink-0"
                                           title={lang === 'km' ? 'បន្ថែម ១ ឆ្នាំ Pro' : 'Grant or extend +1 Year Pro'}
                                         >
                                           +1Y
@@ -3910,7 +3806,7 @@ export default function AdminDashboardPage() {
                                           aria-label={`${lang === 'km' ? 'ប្តូរតួនាទីសម្រាប់' : 'Change role for'} ${u.full_name || u.email || u.id}`}
                                           value={u.role}
                                           onChange={(e) => updateUserRole(u.id, e.target.value as Role)}
-                                          className="input !w-auto !py-1 !px-2 text-xs"
+                                          className="input !w-auto !py-1 !px-2 text-xs shrink-0"
                                         >
                                           <option value="user">{translateRoleLabel('user', lang)}</option>
                                           <option value="teacher">{translateRoleLabel('teacher', lang)}</option>
@@ -3924,143 +3820,6 @@ export default function AdminDashboardPage() {
                             )}
                           </tbody>
                         </table>
-
-                        {/* Mobile Stacked User List */}
-                        <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
-                          {filteredUsers.length === 0 ? (
-                            <div className="p-6 text-center text-sm text-slate-500">
-                              {lang === 'km'
-                                ? 'រកមិនឃើញអ្នកប្រើដែលត្រូវនឹង Email ឬឈ្មោះនេះទេ។'
-                                : 'No users matched that email, name, or ID.'}
-                            </div>
-                          ) : (
-                            filteredUsers.map((u) => {
-                              const userInfo = userCohortAnalysis.perUser.get(u.id);
-                              const wallet = findWalletForUser(u);
-                              const daysLeft = computeDaysRemaining(u.pro_expires_at);
-                              const mobileUserCap =
-                                u.plan === 'pro'
-                                  ? typeof u.pro_daily_limit === 'number' && u.pro_daily_limit >= 0
-                                    ? u.pro_daily_limit
-                                    : (toolSettings.userDailyLimits[u.id] ?? null)
-                                  : (toolSettings.userDailyLimits[u.id] ?? null);
-                              return (
-                                <div key={u.id} className="p-3.5 space-y-2.5">
-                                  <div className="flex items-start justify-between gap-2">
-                                    <div className="min-w-0">
-                                      <div className="font-semibold text-sm truncate">{u.full_name || '—'}</div>
-                                      {u.email && (
-                                        <div className="text-xs font-medium text-brand-600 dark:text-brand-400 truncate mt-0.5">
-                                          {u.email}
-                                        </div>
-                                      )}
-                                      <div className="text-xs text-slate-400 tabular-nums mt-0.5">
-                                        <span className="font-semibold text-emerald-600 dark:text-emerald-400">
-                                          {(wallet?.credit ?? 0).toLocaleString()} Credit ($
-                                          {(wallet?.balance ?? 0).toFixed(2)})
-                                        </span>
-                                        {' · '}
-                                        <span className="font-semibold text-sky-600 dark:text-sky-400">
-                                          {lang === 'km' ? 'ទិញសរុប ' : 'Total: '}$
-                                          {Math.max(
-                                            Number(wallet?.totalPurchasedUsd ?? 0),
-                                            purchaseTotalUsdByUserId.get(u.id) ?? 0
-                                          ).toFixed(2)}
-                                        </span>
-                                        {' · '}
-                                        {userInfo?.usageCount ?? 0} {lang === 'km' ? 'ដង' : 'runs'} ·{' '}
-                                        {u.plan === 'pro'
-                                          ? daysLeft !== null && daysLeft > 0
-                                            ? `${daysLeft}d`
-                                            : 'Pro'
-                                          : 'Free'}
-                                        {mobileUserCap !== null && mobileUserCap >= 0 && (
-                                          <span className={mobileUserCap === 0 ? ' text-rose-500 font-bold' : ''}>
-                                            {' · '}
-                                            {mobileUserCap === 0
-                                              ? lang === 'km'
-                                                ? '0/ថ្ងៃ (បិទ)'
-                                                : '0/day (Blocked)'
-                                              : `${mobileUserCap}/day`}
-                                          </span>
-                                        )}
-                                      </div>
-                                    </div>
-                                    <div className="flex items-center gap-1.5 shrink-0">
-                                      {u.plan === 'pro' ? <span className="badge-pro">{t('common.pro')}</span> : <span className="badge-free">{t('common.free')}</span>}
-                                      <span className="badge bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 capitalize">
-                                        {translateRoleLabel(u.role, lang)}
-                                      </span>
-                                    </div>
-                                  </div>
-                                  <div className="flex items-center gap-1.5 flex-wrap">
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setEditingUser(u);
-                                        setShowUserModal(true);
-                                      }}
-                                      className="btn-outline !py-1.5 !px-2.5 text-xs"
-                                    >
-                                      <Pencil className="w-3.5 h-3.5" />
-                                      {t('common.edit')}
-                                    </button>
-                                    {u.id !== profile?.id && (
-                                      <button
-                                        type="button"
-                                        disabled={deletingUserId === u.id}
-                                        onClick={() => setPendingDeleteUser(u)}
-                                        className="btn-outline !py-1.5 !px-2.5 text-xs text-rose-600 dark:text-rose-400 border-rose-200 dark:border-rose-500/30"
-                                        aria-label={`${t('common.delete')} ${u.full_name || u.email || u.id}`}
-                                      >
-                                        <Trash2 className="w-3.5 h-3.5" />
-                                      </button>
-                                    )}
-                                    {u.email && (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          setAdminEmailInput(u.email || '');
-                                          setAdminCreditMode('add');
-                                          setAdminProDuration('none');
-                                          setUsersSubTab('topup');
-                                        }}
-                                        className="btn-outline !py-1.5 !px-2.5 text-xs"
-                                      >
-                                        <Coins className="w-3.5 h-3.5 text-amber-500" />
-                                        Credit
-                                      </button>
-                                    )}
-                                    <button
-                                      type="button"
-                                      onClick={() => extendUserPro(u, '1m')}
-                                      className="btn-outline !py-1.5 !px-2.5 text-xs"
-                                    >
-                                      +1M
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => extendUserPro(u, '1y')}
-                                      className="btn-outline !py-1.5 !px-2.5 text-xs"
-                                    >
-                                      +1Y
-                                    </button>
-                                    <select
-                                      aria-label={`${lang === 'km' ? 'ប្តូរតួនាទីសម្រាប់' : 'Change role for'} ${u.full_name || u.email || u.id}`}
-                                      value={u.role}
-                                      onChange={(e) => updateUserRole(u.id, e.target.value as Role)}
-                                      className="input !w-auto !py-1.5 !px-2 text-xs"
-                                    >
-                                      <option value="user">{translateRoleLabel('user', lang)}</option>
-                                      <option value="teacher">{translateRoleLabel('teacher', lang)}</option>
-                                      <option value="admin">{translateRoleLabel('admin', lang)}</option>
-                                    </select>
-                                  </div>
-                                </div>
-                              );
-                            })
-                          )}
-                        </div>
                       </div>
                     </div>
                   );
@@ -5734,9 +5493,9 @@ function PurchaseTable({
 
       <div
         data-testid="admin-purchases-scrollbox"
-        className="max-h-[430px] overflow-y-auto overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800"
+        className="edu-table-scrollbox rounded-xl border border-slate-200 dark:border-slate-800"
       >
-        <table className="hidden md:table edu-excel-table min-w-[780px]">
+        <table className="edu-excel-table min-w-[900px]">
           <thead>
             <tr>
               {enableSelection && (
@@ -5791,14 +5550,14 @@ function PurchaseTable({
                     <td className="text-center font-mono text-[11px] text-slate-400 tabular-nums">
                       {rowIdx + 1}
                     </td>
-                    <td className="font-medium">
+                    <td className="font-medium whitespace-nowrap">
                       <div>{toolName}</div>
                       {p.invoice_number && (
                         <div className="text-[11px] font-mono text-slate-400">{p.invoice_number}</div>
                       )}
                     </td>
                     {users && (
-                      <td>
+                      <td className="whitespace-nowrap">
                         <div className="font-semibold text-slate-800 dark:text-slate-100 truncate max-w-[180px]">
                           {buyer?.full_name || '—'}
                         </div>
@@ -5809,8 +5568,8 @@ function PurchaseTable({
                         )}
                       </td>
                     )}
-                    <td className="font-semibold tabular-nums">${Number(p.amount).toFixed(2)}</td>
-                    <td>
+                    <td className="font-semibold tabular-nums whitespace-nowrap">${Number(p.amount).toFixed(2)}</td>
+                    <td className="whitespace-nowrap">
                       <span
                         className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${
                           payMeta.kind === 'prepaid'
@@ -5828,12 +5587,12 @@ function PurchaseTable({
                     <td className="text-slate-500 tabular-nums whitespace-nowrap">
                       {new Date(p.created_at).toLocaleDateString()}
                     </td>
-                    <td>
-                      <div className="flex items-center gap-1.5">
+                    <td className="whitespace-nowrap">
+                      <div className="flex items-center gap-1.5 flex-nowrap">
                         <button
                           type="button"
                           onClick={() => onViewInvoice(p)}
-                          className="btn-outline !py-1.5 !px-2.5 text-xs whitespace-nowrap"
+                          className="btn-outline !py-1.5 !px-2.5 text-xs whitespace-nowrap shrink-0"
                         >
                           <Receipt className="w-3.5 h-3.5 text-brand-500" />
                           {isKm ? 'វិក្កយបត្រ' : 'Invoice'}
@@ -5846,7 +5605,7 @@ function PurchaseTable({
                               setDeleteError(null);
                               setConfirmDeleteIds([p.id]);
                             }}
-                            className="btn-outline !py-1.5 !px-2 text-xs text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
+                            className="btn-outline !py-1.5 !px-2 text-xs text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40 shrink-0"
                             title={isKm ? 'លុប' : 'Delete'}
                             aria-label={`${isKm ? 'លុប' : 'Delete'} ${p.invoice_number || p.id}`}
                           >
@@ -5857,7 +5616,7 @@ function PurchaseTable({
                           <button
                             type="button"
                             onClick={() => onEditInvoice(p)}
-                            className="btn-outline !py-1.5 !px-2 text-xs whitespace-nowrap"
+                            className="btn-outline !py-1.5 !px-2 text-xs whitespace-nowrap shrink-0"
                             title={isKm ? 'កែប្រែវិក្កយបត្រ' : 'Edit Invoice'}
                             aria-label={isKm ? 'កែប្រែវិក្កយបត្រ' : 'Edit Invoice'}
                           >
@@ -5869,7 +5628,7 @@ function PurchaseTable({
                             type="button"
                             data-testid={`admin-purchase-manage-user-${p.id}`}
                             onClick={() => onManageCustomer(p)}
-                            className="btn-outline !py-1.5 !px-2.5 text-xs whitespace-nowrap"
+                            className="btn-outline !py-1.5 !px-2.5 text-xs whitespace-nowrap shrink-0"
                             title={isKm ? 'កែប្រែភ្ញៀវ (Credit / Pro)' : 'Edit Customer (Credit / Pro)'}
                           >
                             <Users className="w-3.5 h-3.5 text-sky-500" />
@@ -5884,87 +5643,6 @@ function PurchaseTable({
             )}
           </tbody>
         </table>
-
-        {/* Mobile Compact Purchases List */}
-        <div className="md:hidden divide-y divide-slate-100 dark:divide-slate-800">
-          {filtered.map(({ p, payMeta, toolName, buyer }) => {
-            const isSelected = selectedIds.has(p.id);
-            return (
-              <div
-                key={p.id}
-                className={`p-3.5 flex items-center justify-between gap-2.5 ${
-                  isSelected ? 'bg-brand-50/70 dark:bg-brand-950/30' : ''
-                }`}
-              >
-                {enableSelection && (
-                  <input
-                    type="checkbox"
-                    aria-label={`${isKm ? 'ជ្រើសរើស' : 'Select'} ${p.invoice_number || p.id}`}
-                    checked={isSelected}
-                    onChange={() => toggleSelectRow(p.id)}
-                    className="h-4 w-4 shrink-0 rounded border-slate-300 text-brand-600 focus:ring-brand-500"
-                  />
-                )}
-                <div className="min-w-0 flex-1">
-                  <div className="font-semibold text-sm truncate">{toolName}</div>
-                  {buyer && (
-                    <div className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
-                      {buyer.full_name || buyer.email}
-                    </div>
-                  )}
-                  <div className="text-xs text-slate-500 tabular-nums mt-0.5">
-                    ${Number(p.amount).toFixed(2)} · {payMeta.badgeLabel} ·{' '}
-                    {new Date(p.created_at).toLocaleDateString()}
-                  </div>
-                </div>
-                <div className="flex items-center gap-1 shrink-0 flex-wrap justify-end">
-                  <button
-                    type="button"
-                    onClick={() => onViewInvoice(p)}
-                    className="btn-outline !py-1.5 !px-2 text-xs whitespace-nowrap"
-                  >
-                    <Receipt className="w-3.5 h-3.5 text-brand-500" />
-                    {isKm ? 'វិក្កយបត្រ' : 'Invoice'}
-                  </button>
-                  {onDeletePurchases && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDeleteError(null);
-                        setConfirmDeleteIds([p.id]);
-                      }}
-                      className="btn-outline !py-1.5 !px-2 text-xs text-rose-600 dark:text-rose-400"
-                      aria-label={isKm ? 'លុប' : 'Delete'}
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                  {onEditInvoice && (
-                    <button
-                      type="button"
-                      onClick={() => onEditInvoice(p)}
-                      className="btn-outline !py-1.5 !px-2 text-xs"
-                      aria-label={isKm ? 'កែប្រែវិក្កយបត្រ' : 'Edit Invoice'}
-                    >
-                      <Pencil className="w-3.5 h-3.5 text-amber-500" />
-                    </button>
-                  )}
-                  {onManageCustomer && (
-                    <button
-                      type="button"
-                      data-testid={`admin-purchase-manage-user-mobile-${p.id}`}
-                      onClick={() => onManageCustomer(p)}
-                      className="btn-outline !py-1.5 !px-2 text-xs whitespace-nowrap"
-                    >
-                      <Users className="w-3.5 h-3.5 text-sky-500" />
-                      <span>{isKm ? 'កែប្រែភ្ញៀវ' : 'Edit User'}</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
       </div>
 
       {/* Purchase Delete Confirmation Modal */}

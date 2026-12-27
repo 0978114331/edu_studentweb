@@ -489,6 +489,16 @@ html.dark .home-bg-blob-purple {
   }
 }
 
+/* Responsive two-axis scrollable wrapper for Admin Dashboard tables */
+.edu-table-scrollbox {
+  width: 100%;
+  max-height: clamp(340px, 58vh, 520px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x pan-y;
+}
+
 /* Excel-like Spreadsheet Table Styling for Admin Lists */
 .edu-excel-table {
   width: 100%;
@@ -499,7 +509,7 @@ html.dark .home-bg-blob-purple {
   position: sticky;
   top: 0;
   z-index: 10;
-  background-color: rgb(241 245 249 / 0.98);
+  background-color: rgb(241 245 249);
   color: rgb(51 65 85);
   font-size: 11px;
   font-weight: 700;
@@ -514,7 +524,7 @@ html.dark .home-bg-blob-purple {
   border-right: none;
 }
 html.dark .edu-excel-table thead th {
-  background-color: rgb(15 23 42 / 0.98);
+  background-color: rgb(15 23 42);
   color: rgb(203 213 225);
   border-bottom-color: rgb(51 65 85);
   border-right-color: rgb(30 41 59);

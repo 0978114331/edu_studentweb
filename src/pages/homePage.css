@@ -190,6 +190,31 @@ html.dark .home-cta-secondary {
   }
 }
 
+.home-tape-line {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  padding-block: 0.14em;
+  clip-path: inset(-6px 100% -6px 0);
+  animation: homeTapeReveal 6.2s cubic-bezier(0.45, 0, 0.25, 1) infinite;
+  will-change: clip-path;
+}
+
+@keyframes homeTapeReveal {
+  0% {
+    clip-path: inset(-6px 100% -6px 0);
+  }
+  34% {
+    clip-path: inset(-6px 0% -6px 0);
+  }
+  64% {
+    clip-path: inset(-6px 0% -6px 0);
+  }
+  92%, 100% {
+    clip-path: inset(-6px 100% -6px 0);
+  }
+}
+
 /* CSS Fallback Robot Silhouette (shown when WebGL unavailable) */
 @keyframes homeFallbackHover {
   0%, 100% {
@@ -222,6 +247,10 @@ html.dark .home-cta-secondary {
   .home-glass-chip,
   .home-robot-fallback-float {
     animation: none !important;
+  }
+  .home-tape-line {
+    animation: none !important;
+    clip-path: none !important;
   }
   .home-scroll-reveal {
     opacity: 1 !important;

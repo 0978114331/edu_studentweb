@@ -95,6 +95,26 @@ const SUBJECT_ICON_MAP = {
   khmer: BookOpen,
 } as const;
 
+function WelcomeEduWaveHeading({ testId }: { testId?: string }) {
+  return (
+    <h1
+      data-testid={testId}
+      aria-label="សូមស្វាគមន៍មកកាន់ EDU បច្ចេកវិទ្យា"
+      className="font-extrabold tracking-tight select-none space-y-0.5 py-1"
+    >
+      <span className="home-tape-line text-[clamp(1.18rem,4.9vw,1.7rem)] sm:text-4xl xl:text-[2.85rem] leading-[1.3] text-slate-900 dark:text-white">
+        <span className="home-gradient-text"></span>
+      </span>
+      <span
+        className="home-tape-line text-[clamp(1.02rem,4.1vw,1.45rem)] sm:text-[1.85rem] xl:text-[2.35rem] leading-[1.48] text-slate-900 dark:text-white"
+        style={{ animationDelay: '240ms' }}
+      >
+        សូមស្វាគមន៍មកកាន់ <span className="home-gradient-text">EDU បច្ចេកវិទ្យា</span>
+      </span>
+    </h1>
+  );
+}
+
 export default function LandingPage() {
   const { lang, t } = useLang();
   const { get: c, content } = useSiteContent();
@@ -617,12 +637,7 @@ export default function LandingPage() {
             </div>
 
             <div>
-              <h1 className="text-[2.35rem] sm:text-6xl xl:text-[4.1rem] font-extrabold tracking-tight leading-[1.06]">
-                <span className="home-gradient-text block">EDU</span>
-                <span className="text-slate-900 dark:text-white block">
-                  {isKm ? 'បច្ចេកវិទ្យា' : 'TECHNOLOGY'}
-                </span>
-              </h1>
+              <WelcomeEduWaveHeading testId="home-welcome-heading-desktop" />
               <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300">
                 <span className="inline-flex items-center gap-1.5">
                   <span className="w-1.5 h-1.5 rounded-full bg-sky-500 dark:bg-sky-400" aria-hidden="true" />
@@ -711,7 +726,10 @@ export default function LandingPage() {
       </section>
 
       {/* MOBILE APP SEARCH, GREETING, AI TUTOR & SUBJECT STRIP */}
-      <section className="md:hidden section pt-1 pb-4 space-y-3.5 bg-transparent">
+      <section className="md:hidden section pt-2 pb-4 space-y-3.5 bg-transparent">
+        <div className="pt-1 pb-0.5">
+          <WelcomeEduWaveHeading testId="home-welcome-heading-mobile" />
+        </div>
         <div className="card relative overflow-hidden p-4">
           <img
             src="/assets/aistudio/image_f1d7f28c.png"
