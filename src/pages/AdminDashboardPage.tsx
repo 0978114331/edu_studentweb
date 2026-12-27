@@ -44,7 +44,6 @@ import {
   Gift,
   Building2,
   AlertTriangle,
-  Film,
 } from 'lucide-react';
 import type { AITool, Resource, Profile, Purchase, Testimonial, SiteContentRow, Role, UsageLog } from '@/lib/supabase';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
@@ -72,7 +71,6 @@ import AdminSignaturePad from '@/components/AdminSignaturePad';
 import AdminInvoiceEditModal from '@/components/AdminInvoiceEditModal';
 import StudioTemplatesManagerCard from '@/components/StudioTemplatesManagerCard';
 import AdminTelegramBotManager from '@/components/AdminTelegramBotManager';
-import HeroSlidesManagerCard from '@/components/HeroSlidesManagerCard';
 import {
   applyInvoicePurchaseOverride,
   classifyInvoicePayment,
@@ -161,7 +159,6 @@ type Tab =
   | 'pricing'
   | 'moderation'
   | 'testimonials'
-  | 'slides'
   | 'content'
   | 'telegram'
   | 'system';
@@ -189,11 +186,9 @@ export default function AdminDashboardPage() {
   const [tab, setTab] = useState<Tab>(() =>
     initialTabParam === 'telegram'
       ? 'telegram'
-      : initialTabParam === 'slides'
-        ? 'slides'
-        : initialTabParam === 'purchases' || initialTabParam === 'payments'
-          ? 'purchases'
-          : 'overview'
+      : initialTabParam === 'purchases' || initialTabParam === 'payments'
+        ? 'purchases'
+        : 'overview'
   );
   const [purchasesBadgeCount, setPurchasesBadgeCount] = useState<number>(0);
   const [purchasesSubTab, setPurchasesSubTab] = useState<PurchasesSubTab>('audit');
@@ -215,8 +210,6 @@ export default function AdminDashboardPage() {
       setTab('purchases');
     } else if (param === 'telegram') {
       setTab('telegram');
-    } else if (param === 'slides') {
-      setTab('slides');
     }
   }, [searchParams]);
 
@@ -1291,7 +1284,6 @@ export default function AdminDashboardPage() {
     { key: 'pricing', label: lang === 'km' ? 'កែតម្លៃ & Credit' : 'Pricing & Credits', icon: Coins },
     { key: 'moderation', label: t('admin.moderation'), icon: Flag },
     { key: 'testimonials', label: t('admin.testimonials'), icon: Star },
-    { key: 'slides', label: lang === 'km' ? 'ស្លាយទំព័រដើម' : 'Hero Slides', icon: Film },
     { key: 'content', label: t('admin.content'), icon: FileText },
     { key: 'telegram', label: 'Telegram Bot', icon: Send },
     { key: 'system', label: t('admin.system'), icon: Cpu },
@@ -1620,7 +1612,7 @@ export default function AdminDashboardPage() {
       titleKm: 'ការទូទាត់ អ្នកប្រើ និងតម្លៃ',
       keys: ['purchases', 'users', 'pricing'],
     },
-    { titleEn: 'Platform & CMS', titleKm: 'ខ្លឹមសារ និងប្រព័ន្ធ', keys: ['slides', 'content', 'telegram', 'system'] },
+    { titleEn: 'Platform & CMS', titleKm: 'ខ្លឹមសារ និងប្រព័ន្ធ', keys: ['content', 'telegram', 'system'] },
   ];
 
   const activeTabItem = tabs.find((item) => item.key === tab) ?? tabs[0];
@@ -4780,24 +4772,6 @@ export default function AdminDashboardPage() {
               </div>
             )}
 
-            {/* Hero Media Slides */}
-            {tab === 'slides' && (
-              <HeroSlidesManagerCard
-                content={content}
-                lang={lang}
-                onSaved={() => {
-                  refreshContent();
-                  window.dispatchEvent(new Event('edu-site-content-updated'));
-                }}
-                authHeaders={{
-                  accessToken: session.access_token,
-                  userEmail: profile?.email,
-                  userName: profile?.full_name,
-                  adminCode: verifiedAdminCode,
-                }}
-              />
-            )}
-
             {/* Content CMS */}
             {tab === 'content' && (
               <ContentCMSEditor
@@ -6498,18 +6472,6 @@ function ContentCMSEditor({
         </div>
       )}
 
-      {contentSection === 'hero' && (
-        <HeroSlidesManagerCard
-          content={content}
-          lang={lang}
-          onSaved={() => {
-            onRefreshContent();
-            window.dispatchEvent(new Event('edu-site-content-updated'));
-          }}
-          authHeaders={authHeaders}
-        />
-      )}
-
       {contentSection === 'pricing' && (
         <AdminPricingPlansEditor
           content={content}
@@ -6524,7 +6486,7 @@ function ContentCMSEditor({
         data-testid="admin-cms-scrollbox"
         className="max-h-[480px] overflow-y-auto pr-1 space-y-3"
       >
-        {sectionRows.length === 0 && contentSection !== 'pricing' && contentSection !== 'hero' && (
+        {sectionRows.length === 0 && contentSection !== 'pricing' && (
           <div className="card p-6 text-center text-sm text-slate-500">
             {lang === 'km' ? 'មិនមានខ្លឹមសារសម្រាប់ផ្នែកនេះទេ។' : 'No content for this section.'}
           </div>

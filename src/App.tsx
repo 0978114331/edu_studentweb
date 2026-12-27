@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { BrowserRouter, Routes, Route, useLocation, useNavigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from '@/context/AuthContext';
 import { ThemeProvider } from '@/context/ThemeContext';
@@ -13,28 +13,29 @@ import FloatingAiTutor from '@/components/FloatingAiTutor';
 import PullToRefresh from '@/components/PullToRefresh';
 import { PWAConnectivityAndUpdate } from '@/components/PWAControls';
 import { AdminReviewAlertWatcher, UserPaymentAlertWatcher } from '@/components/PaymentAlertCenter';
-import SpaceBackground from '@/components/SpaceBackground';
+import HomeAnimatedBackground from '@/components/HomeAnimatedBackground';
 import { isAdminRole } from '@/lib/rbac';
 import { sanitizeInternalRedirect } from '@/lib/pricingConfig';
 import LandingPage from '@/pages/LandingPage';
-import CoursesPage from '@/pages/CoursesPage';
-import CourseDetailPage from '@/pages/CourseDetailPage';
-import CommunityPage from './pages/Community';
-import ToolMore from '@/pages/ToolMore';
-import TeacherPortalPage from '@/pages/TeacherPortalPage';
-import ToolsPage from '@/pages/ToolsPage';
-import ToolDetailPage from '@/pages/ToolDetailPage';
-import ResourcesPage from '@/pages/ResourcesPage';
-import ResourceDetailPage from '@/pages/ResourceDetailPage';
-import AssistantPage from '@/pages/AssistantPage';
-import PhotoStudioPage from '@/pages/PhotoStudioPage';
-import PricingPage from '@/pages/PricingPage';
-import AuthPage from '@/pages/AuthPage';
-import DashboardPage from '@/pages/DashboardPage';
-import AdminDashboardPage from '@/pages/AdminDashboardPage';
-import AnalyticsPage from '@/pages/AnalyticsPage';
-import TelegramBotPage from '@/pages/TelegramBotPage';
-import VideoDownloaderPage from '@/pages/VideoDownloaderPage';
+
+const CoursesPage = lazy(() => import('@/pages/CoursesPage'));
+const CourseDetailPage = lazy(() => import('@/pages/CourseDetailPage'));
+const CommunityPage = lazy(() => import('./pages/Community'));
+const ToolMore = lazy(() => import('@/pages/ToolMore'));
+const TeacherPortalPage = lazy(() => import('@/pages/TeacherPortalPage'));
+const ToolsPage = lazy(() => import('@/pages/ToolsPage'));
+const ToolDetailPage = lazy(() => import('@/pages/ToolDetailPage'));
+const ResourcesPage = lazy(() => import('@/pages/ResourcesPage'));
+const ResourceDetailPage = lazy(() => import('@/pages/ResourceDetailPage'));
+const AssistantPage = lazy(() => import('@/pages/AssistantPage'));
+const PhotoStudioPage = lazy(() => import('@/pages/PhotoStudioPage'));
+const PricingPage = lazy(() => import('@/pages/PricingPage'));
+const AuthPage = lazy(() => import('@/pages/AuthPage'));
+const DashboardPage = lazy(() => import('@/pages/DashboardPage'));
+const AdminDashboardPage = lazy(() => import('@/pages/AdminDashboardPage'));
+const AnalyticsPage = lazy(() => import('@/pages/AnalyticsPage'));
+const TelegramBotPage = lazy(() => import('@/pages/TelegramBotPage'));
+const VideoDownloaderPage = lazy(() => import('@/pages/VideoDownloaderPage'));
 
 function ScrollToTop() {
   const { pathname, search, hash } = useLocation();
@@ -89,7 +90,7 @@ function AppShell() {
 
   return (
     <div className="relative min-h-screen flex flex-col">
-      <SpaceBackground />
+      <HomeAnimatedBackground />
       <div className="relative z-10 min-h-screen flex flex-col flex-1">
         <ScrollToTop />
         {!hideGlobalNavbar && !isAdminRoute && <PullToRefresh />}
@@ -99,30 +100,32 @@ function AppShell() {
           !hideGlobalNavbar && !isWorkspaceRoute ? 'pt-[env(safe-area-inset-top,0px)]' : ''
         }`}
       >
-        <Routes>
-          <Route path="/" element={<LandingPage />} />
-          <Route path="/courses" element={<CoursesPage />} />
-          <Route path="/courses/:id" element={<CourseDetailPage />} />
-          <Route path="/community" element={<CommunityPage />} />
-          <Route path="/community/" element={<CommunityPage />} />
-          <Route path="/toolmore" element={<ToolMore />} />
-          <Route path="/teacher" element={<TeacherPortalPage />} />
-          <Route path="/tools" element={<ToolsPage />} />
-          <Route path="/toolai" element={<ToolsPage />} />
-          <Route path="/tools/:slug" element={<ToolDetailPage />} />
-          <Route path="/resources" element={<ResourcesPage />} />
-          <Route path="/resources/:id" element={<ResourceDetailPage />} />
-          <Route path="/assistant" element={<AssistantPage />} />
-          <Route path="/photo-studio" element={<PhotoStudioPage />} />
-          <Route path="/pricing" element={<PricingPage />} />
-          <Route path="/login" element={<AuthPage mode="login" />} />
-          <Route path="/signup" element={<AuthPage mode="signup" />} />
-          <Route path="/dashboard" element={<DashboardPage />} />
-          <Route path="/analytics" element={<AnalyticsPage />} />
-          <Route path="/telegram-bot" element={<TelegramBotPage />} />
-          <Route path="/video-downloader" element={<VideoDownloaderPage />} />
-          <Route path="/admin" element={<AdminDashboardPage />} />
-        </Routes>
+        <Suspense fallback={<div className="min-h-[60vh]" aria-hidden="true" />}>
+          <Routes>
+            <Route path="/" element={<LandingPage />} />
+            <Route path="/courses" element={<CoursesPage />} />
+            <Route path="/courses/:id" element={<CourseDetailPage />} />
+            <Route path="/community" element={<CommunityPage />} />
+            <Route path="/community/" element={<CommunityPage />} />
+            <Route path="/toolmore" element={<ToolMore />} />
+            <Route path="/teacher" element={<TeacherPortalPage />} />
+            <Route path="/tools" element={<ToolsPage />} />
+            <Route path="/toolai" element={<ToolsPage />} />
+            <Route path="/tools/:slug" element={<ToolDetailPage />} />
+            <Route path="/resources" element={<ResourcesPage />} />
+            <Route path="/resources/:id" element={<ResourceDetailPage />} />
+            <Route path="/assistant" element={<AssistantPage />} />
+            <Route path="/photo-studio" element={<PhotoStudioPage />} />
+            <Route path="/pricing" element={<PricingPage />} />
+            <Route path="/login" element={<AuthPage mode="login" />} />
+            <Route path="/signup" element={<AuthPage mode="signup" />} />
+            <Route path="/dashboard" element={<DashboardPage />} />
+            <Route path="/analytics" element={<AnalyticsPage />} />
+            <Route path="/telegram-bot" element={<TelegramBotPage />} />
+            <Route path="/video-downloader" element={<VideoDownloaderPage />} />
+            <Route path="/admin" element={<AdminDashboardPage />} />
+          </Routes>
+        </Suspense>
       </main>
       {!isWorkspaceRoute && !hideGlobalNavbar && !isAdminRoute && !isTelegramRoute && <Footer />}
       {!hideGlobalNavbar && !isTelegramRoute && <FloatingAiTutor />}

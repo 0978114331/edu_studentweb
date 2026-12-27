@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import {
   Check,
   ChevronDown,
@@ -36,6 +37,43 @@ import {
 } from '@/lib/photoStudio';
 
 export type NodePopoverKind = 'outfits' | 'hairstyle' | 'glasses' | 'manual' | null;
+
+function SafePopoverImg({
+  src,
+  alt,
+  className,
+}: {
+  src: string;
+  alt: string;
+  className: string;
+}) {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  if (failed || !src) {
+    return (
+      <div
+        aria-label={alt}
+        className="w-full h-full grid place-items-center text-slate-400 dark:text-slate-500"
+      >
+        <Shirt className="w-5 h-5 opacity-60" />
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={src}
+      alt={alt}
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      className={className}
+    />
+  );
+}
 
 interface NodeStylePopoverProps {
   activePopover: NodePopoverKind;
@@ -300,7 +338,7 @@ export default function NodeStylePopover({
                   }`}
                 >
                   <div className="aspect-[3/3.4] w-full overflow-hidden bg-slate-100 dark:bg-slate-800">
-                    <img
+                    <SafePopoverImg
                       src={tpl.imageUrl}
                       alt={isKm ? tpl.labelKm : tpl.labelEn}
                       className="w-full h-full object-cover object-top"
@@ -324,7 +362,7 @@ export default function NodeStylePopover({
                 }`}
               >
                 <div className="aspect-[3/3.4] w-full overflow-hidden bg-slate-100">
-                  <img src={customOutfitUrl} alt="Custom suit" className="w-full h-full object-cover" />
+                  <SafePopoverImg src={customOutfitUrl} alt="Custom suit" className="w-full h-full object-cover" />
                 </div>
                 <div className="px-1.5 py-1 text-[10px] font-semibold truncate">
                   {isKm ? 'ឈុតផ្ទាល់ខ្លួន' : 'Custom'}
@@ -413,7 +451,7 @@ export default function NodeStylePopover({
                   }`}
                 >
                   <div className="aspect-square w-full overflow-hidden bg-slate-100 dark:bg-slate-800">
-                    <img
+                    <SafePopoverImg
                       src={hair.imageUrl}
                       alt={isKm ? hair.labelKm : hair.labelEn}
                       className="w-full h-full object-cover object-top"
@@ -463,7 +501,7 @@ export default function NodeStylePopover({
                   }`}
                 >
                   <div className="h-12 w-full bg-amber-50/70 dark:bg-slate-800 flex items-center justify-center p-1.5">
-                    <img
+                    <SafePopoverImg
                       src={gl.imageUrl}
                       alt={isKm ? gl.labelKm : gl.labelEn}
                       className="max-h-full max-w-full object-contain"

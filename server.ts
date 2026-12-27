@@ -160,7 +160,7 @@ import {
   parseHeroSlidesJson,
   validateHeroMediaDescriptor,
   validateHeroMediaMagicBytes,
-} from './api/_lib/heroSlidesServer.ts';
+} from './server/heroSlidesServer.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -183,18 +183,18 @@ async function startServer() {
   const cspDirectives = [
     "default-src 'self'",
     isProd
-      ? "script-src 'self' 'sha256-OrcwgLqoAvtFOo3SmZdxwyw/8/5t0ieLuTfCxheIhfM='"
-      : "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
+      ? "script-src 'self' 'sha256-OrcwgLqoAvtFOo3SmZdxwyw/8/5t0ieLuTfCxheIhfM=' 'wasm-unsafe-eval' blob: https://accounts.google.com https://apis.google.com https://www.gstatic.com https://cdn.jsdelivr.net"
+      : "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: https://accounts.google.com https://apis.google.com https://www.gstatic.com https://cdn.jsdelivr.net",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' data: https://fonts.gstatic.com",
     "img-src 'self' data: blob: https:",
     "media-src 'self' data: blob: https:",
-    "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://api.openai.com https://generativelanguage.googleapis.com https://api.anthropic.com https://api-bakong.nbc.gov.kh https://checkout-sandbox.payway.com.kh https://checkout.payway.com.kh https://api.telegram.org ws://localhost:* wss://localhost:*",
-    "frame-src 'self' https://www.youtube-nocookie.com https://www.youtube.com https://www.tiktok.com https://www.facebook.com https://www.instagram.com https://open.spotify.com",
+    "connect-src 'self' ws: wss: https://*.supabase.co wss://*.supabase.co https://fonts.googleapis.com https://fonts.gstatic.com https://storage.googleapis.com https://api.openai.com https://generativelanguage.googleapis.com https://api.anthropic.com https://api-bakong.nbc.gov.kh https://checkout-sandbox.payway.com.kh https://checkout.payway.com.kh https://api.telegram.org https://accounts.google.com https://www.googleapis.com https://cdn.jsdelivr.net",
+    "frame-src 'self' https://accounts.google.com https://www.youtube-nocookie.com https://www.youtube.com https://www.tiktok.com https://www.facebook.com https://www.instagram.com https://open.spotify.com",
     "worker-src 'self' blob:",
     "object-src 'none'",
     "base-uri 'self'",
-    "frame-ancestors 'self' https://aistudio.google.com https://*.googleusercontent.com",
+    "frame-ancestors 'self' https://aistudio.google.com https://*.aistudio.google.com https://makersuite.google.com https://*.googleusercontent.com https://*.usercontent.goog https://*.google.com https://*.run.app",
   ].join('; ');
 
   const allowedCorsOrigins = new Set<string>();
@@ -4445,7 +4445,7 @@ async function startServer() {
     });
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);

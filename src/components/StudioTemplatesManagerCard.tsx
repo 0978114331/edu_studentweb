@@ -154,6 +154,43 @@ function buildAutoLabel(
   }
 }
 
+function SafeThumbImg({
+  src,
+  alt,
+  className,
+}: {
+  src: string;
+  alt: string;
+  className: string;
+}) {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  if (failed || !src) {
+    return (
+      <div
+        aria-label={alt}
+        className={`${className} grid place-items-center text-slate-400 dark:text-slate-500`}
+      >
+        <Camera className="w-4 h-4 opacity-70" />
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={src}
+      alt={alt}
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      className={className}
+    />
+  );
+}
+
 export default function StudioTemplatesManagerCard({
   content,
   lang,
@@ -222,7 +259,14 @@ export default function StudioTemplatesManagerCard({
         if (!upErr) {
           const { data: urlData } = supabase.storage.from('studio-assets').getPublicUrl(storagePath);
           if (urlData?.publicUrl) {
-            return urlData.publicUrl;
+            try {
+              const probe = await fetch(urlData.publicUrl, { method: 'HEAD' });
+              if (probe.ok) {
+                return urlData.publicUrl;
+              }
+            } catch {
+              // Fall back to embedded dataUrl if public bucket URL is unreachable
+            }
           }
         }
       } catch {
@@ -582,10 +626,10 @@ export default function StudioTemplatesManagerCard({
 
             {activePreviewUrl && (
               <div className="inline-flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-1.5 pr-2.5">
-                <img
+                <SafeThumbImg
                   src={activePreviewUrl}
                   alt="Preview"
-                  className="w-10 h-10 rounded-lg object-cover bg-slate-100"
+                  className="w-10 h-10 rounded-lg object-cover bg-slate-100 dark:bg-slate-800"
                 />
                 <div className="text-[11px] max-w-[160px] truncate font-medium text-slate-700 dark:text-slate-200">
                   {uploadedPreview ? uploadedPreview.fileName : isKm ? 'រូបភាពពី URL' : 'URL Preview'}
@@ -752,7 +796,7 @@ export default function StudioTemplatesManagerCard({
                       className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40"
                     >
                       <td className="p-2 pl-3.5 w-14">
-                        <img
+                        <SafeThumbImg
                           src={item.imageUrl}
                           alt={isKm ? item.labelKm : item.labelEn}
                           className="w-11 h-11 rounded-lg object-cover bg-slate-100 dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700"
@@ -807,7 +851,7 @@ export default function StudioTemplatesManagerCard({
                     data-testid={`admin-studio-item-mobile-${item.id}`}
                     className="p-3 flex items-center gap-3"
                   >
-                    <img
+                    <SafeThumbImg
                       src={item.imageUrl}
                       alt={isKm ? item.labelKm : item.labelEn}
                       className="w-12 h-12 rounded-xl object-cover bg-slate-100 dark:bg-slate-800 shrink-0"
@@ -855,7 +899,7 @@ export default function StudioTemplatesManagerCard({
                     className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden flex flex-col"
                   >
                     <div className="aspect-square bg-slate-100 dark:bg-slate-800 flex items-center justify-center p-1.5 overflow-hidden relative">
-                      <img
+                      <SafeThumbImg
                         src={item.imageUrl}
                         alt={isKm ? item.labelKm : item.labelEn}
                         className="w-full h-full object-cover rounded-lg"

@@ -763,7 +763,7 @@ export default function AssistantPage() {
       }}
       onDragLeave={() => setIsDragging(false)}
       onDrop={handleDrop}
-      className={`fixed inset-x-0 top-[calc(3.5rem+env(safe-area-inset-top,0px))] md:static md:mt-[calc(4rem+env(safe-area-inset-top,0px))] flex flex-col h-[calc(100dvh-3.5rem-env(safe-area-inset-top,0px))] md:h-[calc(100dvh-4rem-env(safe-area-inset-top,0px))] bg-white dark:bg-slate-950 overflow-hidden transition-colors ${
+      className={`fixed inset-x-0 top-[calc(3.5rem+env(safe-area-inset-top,0px))] md:static md:mt-[calc(4rem+env(safe-area-inset-top,0px))] flex flex-col h-[calc(100dvh-3.5rem-env(safe-area-inset-top,0px))] md:h-[calc(100dvh-4rem-env(safe-area-inset-top,0px))] bg-transparent overflow-hidden transition-colors ${
         isDragging ? 'bg-brand-50/40 dark:bg-brand-950/20' : ''
       }`}
     >

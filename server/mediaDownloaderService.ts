@@ -21,7 +21,7 @@ import {
   type MediaDownloadMode,
   type ParsedMediaLink,
   type VideoQualityOption,
-} from '../src/lib/mediaDownloader';
+} from '../src/lib/mediaDownloader.ts';
 
 const execFileAsync = promisify(execFile);
 

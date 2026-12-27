@@ -970,7 +970,12 @@ export function buildOutfitGarmentCanvas(
   if (!ctx) return canvas;
 
   ctx.drawImage(img, 0, startY, srcW, cropH, 0, 0, srcW, cropH);
-  const imgData = ctx.getImageData(0, 0, srcW, cropH);
+  let imgData: ImageData;
+  try {
+    imgData = ctx.getImageData(0, 0, srcW, cropH);
+  } catch {
+    return canvas;
+  }
   const data = imgData.data;
 
   // Sample average studio backdrop color & alpha from top-left and top-right corners

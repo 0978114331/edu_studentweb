@@ -11,7 +11,7 @@
     root.classList.toggle('pwa-standalone', isStandalone);
     var metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) {
-      metaTheme.setAttribute('content', isDark ? '#111b2e' : '#ffffff');
+      metaTheme.setAttribute('content', isDark ? '#060d20' : '#f8fbff');
     }
   } catch (e) {
     document.documentElement.classList.add('dark');

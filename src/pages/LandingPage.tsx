@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   Search,
@@ -34,11 +34,11 @@ import {
 } from 'lucide-react';
 import mascotAiTutorImg from '@/assets/images/mascot_ai_tutor_1796999803142.jpg';
 import HeroAiTutorCard from '@/components/HeroAiTutorCard';
-import HeroMediaSlideshow from '@/components/HeroMediaSlideshow';
-import { computeHeroScrollTransform } from '@/lib/heroSlides';
+const HomeHeroRobot3D = lazy(() => import('@/components/HomeHeroRobot3D'));
 import CountUpNumber from '@/components/CountUpNumber';
 import SubjectMarqueeStrip, { type MarqueeExtraItem } from '@/components/SubjectMarqueeStrip';
 import UserAvatar from '@/components/UserAvatar';
+import './homePage.css';
 import { TESTIMONIALS as FALLBACK_CREATORS, getToolIcon } from '@/data/catalog';
 import { SUBJECTS } from '@/data/lmsCatalog';
 import { translateCreator, translateTool } from '@/lib/i18nCatalog';
@@ -94,93 +94,6 @@ const SUBJECT_ICON_MAP = {
   history: Landmark,
   khmer: BookOpen,
 } as const;
-
-function HeroSlideshowBanner() {
-  const [isDesktop, setIsDesktop] = useState<boolean>(() => {
-    if (typeof window === 'undefined' || !window.matchMedia) return true;
-    return window.matchMedia('(min-width: 768px)').matches;
-  });
-  const clipRef = useRef<HTMLDivElement | null>(null);
-  const motionRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (typeof window === 'undefined' || !window.matchMedia) return;
-    const mq = window.matchMedia('(min-width: 768px)');
-    const sync = () => setIsDesktop(mq.matches);
-    sync();
-    mq.addEventListener?.('change', sync);
-    return () => mq.removeEventListener?.('change', sync);
-  }, []);
-
-  // Scroll-linked zoom / scale / parallax / opacity effect (compositor-only, 0 React re-renders)
-  useEffect(() => {
-    if (!isDesktop || typeof window === 'undefined') return;
-    const motionEl = motionRef.current;
-    const clipEl = clipRef.current;
-    if (!motionEl || !clipEl) return;
-
-    const reduceMq = window.matchMedia?.('(prefers-reduced-motion: reduce)');
-    let rafId = 0;
-
-    const apply = () => {
-      rafId = 0;
-      if (reduceMq?.matches) {
-        motionEl.style.transform = 'none';
-        motionEl.style.opacity = '1';
-        return;
-      }
-      const heroHeight = clipEl.offsetHeight || 580;
-      const { scale, opacity, translateY } = computeHeroScrollTransform({
-        scrollY: window.scrollY || window.pageYOffset || 0,
-        heroHeight,
-        maxScale: 1.2,
-        minOpacity: 0.06,
-        parallaxFactor: 0.42,
-      });
-      motionEl.style.transform = `translate3d(0, ${translateY}px, 0) scale(${scale})`;
-      motionEl.style.opacity = String(opacity);
-    };
-
-    const schedule = () => {
-      if (rafId) return;
-      rafId = window.requestAnimationFrame(apply);
-    };
-
-    apply();
-    window.addEventListener('scroll', schedule, { passive: true });
-    window.addEventListener('resize', schedule, { passive: true });
-    reduceMq?.addEventListener?.('change', schedule);
-
-    return () => {
-      if (rafId) window.cancelAnimationFrame(rafId);
-      window.removeEventListener('scroll', schedule);
-      window.removeEventListener('resize', schedule);
-      reduceMq?.removeEventListener?.('change', schedule);
-    };
-  }, [isDesktop]);
-
-  if (!isDesktop) return null;
-
-  return (
-    <div
-      ref={clipRef}
-      data-testid="hero-scroll-stage"
-      className="relative w-full overflow-hidden bg-transparent"
-    >
-      <div
-        ref={motionRef}
-        data-testid="hero-scroll-motion"
-        className="w-full origin-center will-change-[transform,opacity]"
-      >
-        <HeroMediaSlideshow
-          hideControls
-          hideProgress
-          className="w-full md:max-h-[580px] xl:max-h-[640px]"
-        />
-      </div>
-    </div>
-  );
-}
 
 export default function LandingPage() {
   const { lang, t } = useLang();
@@ -282,6 +195,33 @@ export default function LandingPage() {
       window.removeEventListener('edu-tool-settings-updated', handleSync);
       window.removeEventListener('edu-site-content-updated', handleSync);
     };
+  }, []);
+
+  useEffect(() => {
+    const targets = Array.from(document.querySelectorAll('.home-scroll-reveal'));
+    if (targets.length === 0) return;
+    if (
+      typeof IntersectionObserver === 'undefined' ||
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    ) {
+      for (const el of targets) el.classList.add('is-visible');
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            entry.target.classList.add('is-visible');
+            observer.unobserve(entry.target);
+          }
+        }
+      },
+      { threshold: 0.08, rootMargin: '0px 0px -32px 0px' }
+    );
+
+    for (const el of targets) observer.observe(el);
+    return () => observer.disconnect();
   }, []);
 
   function handleSearch(e: React.FormEvent) {
@@ -648,122 +588,142 @@ export default function LandingPage() {
       : []),
   ];
 
+  const learnersCount = Math.max(0, Number(stats.students ?? 0));
+  const lessonsAndToolsCount =
+    Math.max(Number(stats.tools ?? 0), allCatalogToolsMap.size) +
+    Math.max(
+      Number(stats.lessons ?? 0),
+      courses.reduce(
+        (sum, item) => sum + (Array.isArray(item.lessons) ? item.lessons.length : 0),
+        0
+      )
+    ) +
+    Math.max(0, Number(stats.resources ?? 0));
+
   return (
-    <div className="pt-14 md:pt-16 pb-20 md:pb-0">
-      {/* FULL-BLEED EDGE-TO-EDGE HERO VIDEO/SLIDESHOW (tablet & desktop only; hidden on phone) */}
-      <section
-        data-testid="desktop-hero-full-video-card"
-        className="hidden md:block relative w-full overflow-hidden"
-      >
-        <div className="w-full bg-transparent overflow-hidden">
-          <HeroSlideshowBanner />
-        </div>
+    <div className="home-page-root relative min-h-screen pt-14 md:pt-16 pb-20 md:pb-0">
+      {/* PRIMARY INTERACTIVE 3D ROBOT HERO (Desktop & Tablet Only) */}
+      <section className="hidden md:block relative bg-transparent section pt-5 sm:pt-8 md:pt-10 pb-8 md:pb-12">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-center">
+          {/* Left Copy, CTAs & Live Glass Stats */}
+          <div className="lg:col-span-6 space-y-5 text-left">
+            <div className="home-glass-card inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 max-w-full">
+              <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" aria-hidden="true" />
+              <span className="truncate">
+                {isKm
+                  ? 'ជំនួយការ AI ២៤/៧ · គណិត · អង់គ្លេស · កូដ · PDF'
+                  : '24/7 AI Companion · Math · English · Code · PDF'}
+              </span>
+            </div>
 
-        {/* Blue Footer Bar stays centered at the same .section width as the rest of the page */}
-        {(() => {
-          const learnersCount = Math.max(0, Number(stats.students ?? 0));
-          const lessonsAndToolsCount =
-            Math.max(Number(stats.tools ?? 0), allCatalogToolsMap.size) +
-            Math.max(
-              Number(stats.lessons ?? 0),
-              courses.reduce(
-                (sum, item) => sum + (Array.isArray(item.lessons) ? item.lessons.length : 0),
-                0
-              )
-            ) +
-            Math.max(0, Number(stats.resources ?? 0));
+            <div>
+              <h1 className="text-[2.35rem] sm:text-6xl xl:text-[4.1rem] font-extrabold tracking-tight leading-[1.06]">
+                <span className="home-gradient-text block">EDU</span>
+                <span className="text-slate-900 dark:text-white block">
+                  {isKm ? 'បច្ចេកវិទ្យា' : 'TECHNOLOGY'}
+                </span>
+              </h1>
+              <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-1.5 h-1.5 rounded-full bg-sky-500 dark:bg-sky-400" aria-hidden="true" />
+                  {isKm ? 'ពង្រឹងការអប់រំ' : 'Empowering Education'}
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-1.5 h-1.5 rounded-full bg-sky-500 dark:bg-sky-400" aria-hidden="true" />
+                  {isKm ? 'បំផុសគំនិតច្នៃប្រឌិត' : 'Inspiring Innovation'}
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-1.5 h-1.5 rounded-full bg-sky-500 dark:bg-sky-400" aria-hidden="true" />
+                  {isKm ? 'កសាងអនាគត' : 'Building Tomorrow'}
+                </span>
+              </div>
+            </div>
 
-          return (
-            <div
-              data-testid="hero-video-footer-stats"
-              className="hidden md:block w-full bg-brand-600 text-white relative z-20 shadow-[0_10px_30px_rgba(15,23,42,0.12)] dark:shadow-black/35"
-            >
-              <div
-                data-testid="hero-video-footer-content"
-                className="section py-3.5 lg:py-4 flex flex-wrap lg:flex-nowrap items-center justify-between gap-4"
+            <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 max-w-xl leading-relaxed">
+              {isKm
+                ? 'រៀនឆ្លាតជាមួយបច្ចេកវិទ្យា AI — មេរៀន លំហាត់ និងជំនួយការផ្ទាល់ខ្លួន សម្រាប់សិស្សគ្រប់រូប គ្រប់ពេលវេលា។'
+                : 'Learn smarter with AI technology — structured lessons, guided practice, and your 24/7 personal study companion anytime, anywhere.'}
+            </p>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <Link
+                to="/courses"
+                className="home-cta-primary inline-flex items-center justify-center gap-2 rounded-2xl px-6 py-3 min-h-[44px] text-sm font-bold whitespace-nowrap"
               >
-                <Link
-                  to="/assistant"
-                  className="flex items-center gap-3 min-w-0 shrink-0 group"
-                >
-                  <img
-                    src={mascotAiTutorImg}
-                    alt={isKm ? 'AI Tutor របស់ EDU' : 'EDU AI Tutor'}
-                    className="w-10 h-10 rounded-xl object-cover shrink-0 ring-2 ring-white/30 transition-transform duration-200 group-hover:scale-105"
-                  />
-                  <div className="min-w-0">
-                    <div className="text-sm sm:text-[15px] font-extrabold text-white truncate group-hover:underline">
-                      {isKm ? 'ជំនួយការ AI ២៤/៧' : '24/7 AI Companion'}
-                    </div>
-                    <div className="text-xs text-blue-100 truncate">
-                      {isKm ? 'គណិត · អង់គ្លេស · កូដ · PDF' : 'Math · English · Code · PDF'}
-                    </div>
-                  </div>
-                </Link>
+                <span>{isKm ? 'ចាប់ផ្តើមរៀន' : 'Start Learning'}</span>
+                <ArrowRight className="w-4 h-4" />
+              </Link>
+              <Link
+                to="/assistant"
+                className="home-cta-secondary inline-flex items-center justify-center gap-2 rounded-2xl px-6 py-3 min-h-[44px] text-sm font-bold whitespace-nowrap"
+              >
+                <span>{isKm ? 'សាកល្បង AI' : 'Try AI Tutor'}</span>
+              </Link>
+            </div>
 
-                <div
-                  data-testid="hero-proof-banner"
-                  className="flex items-center gap-2.5 sm:gap-3 lg:gap-4 w-full sm:w-auto justify-between sm:justify-end"
-                >
-                  <div className="flex items-center gap-2.5 rounded-2xl bg-white/15 border border-white/15 px-3.5 py-2 sm:px-4 sm:py-2.5 min-w-0 flex-1 sm:flex-none">
-                    <span className="grid h-8 w-8 place-items-center rounded-xl bg-white/15 shrink-0">
-                      <Users className="w-4 h-4 text-white" />
-                    </span>
-                    <div className="min-w-0 leading-tight">
-                      <div className="text-lg sm:text-xl font-extrabold tabular-nums text-white">
-                        <CountUpNumber target={learnersCount} />
-                      </div>
-                      <div className="text-[11px] font-medium text-blue-100 truncate">
-                        {isKm ? 'អ្នកប្រើប្រាស់' : 'Learners'}
-                      </div>
-                    </div>
-                  </div>
+            <div
+              data-testid="hero-proof-banner"
+              className="grid grid-cols-3 gap-2 sm:gap-3.5 pt-2 max-w-lg"
+            >
+              <div className="home-glass-card rounded-2xl p-2.5 sm:p-4 min-w-0">
+                <div className="text-lg sm:text-2xl font-extrabold tabular-nums text-sky-600 dark:text-sky-400">
+                  <CountUpNumber target={learnersCount} />
+                </div>
+                <div className="text-[10.5px] sm:text-xs font-medium text-slate-600 dark:text-slate-300 leading-tight mt-0.5">
+                  {isKm ? 'អ្នកប្រើប្រាស់' : 'Learners'}
+                </div>
+              </div>
 
-                  <div className="flex items-center gap-2.5 rounded-2xl bg-white/15 border border-white/15 px-3.5 py-2 sm:px-4 sm:py-2.5 min-w-0 flex-1 sm:flex-none">
-                    <span className="grid h-8 w-8 place-items-center rounded-xl bg-white/15 shrink-0">
-                      <BookOpen className="w-4 h-4 text-white" />
-                    </span>
-                    <div className="min-w-0 leading-tight">
-                      <div className="text-lg sm:text-xl font-extrabold tabular-nums text-white">
-                        <CountUpNumber target={lessonsAndToolsCount} />
-                      </div>
-                      <div className="text-[11px] font-medium text-blue-100 truncate">
-                        {isKm ? 'មេរៀន & ឧបករណ៍' : 'Resources'}
-                      </div>
-                    </div>
-                  </div>
+              <div className="home-glass-card rounded-2xl p-2.5 sm:p-4 min-w-0">
+                <div className="text-lg sm:text-2xl font-extrabold tabular-nums text-sky-600 dark:text-sky-400">
+                  <CountUpNumber target={lessonsAndToolsCount} />
+                </div>
+                <div className="text-[10.5px] sm:text-xs font-medium text-slate-600 dark:text-slate-300 leading-tight mt-0.5">
+                  {isKm ? 'មេរៀន & ឧបករណ៍' : 'Resources'}
+                </div>
+              </div>
 
-                  <div className="flex items-center gap-2.5 rounded-2xl bg-white/15 border border-white/15 px-3.5 py-2 sm:px-4 sm:py-2.5 min-w-0 flex-1 sm:flex-none">
-                    <span className="grid h-8 w-8 place-items-center rounded-xl bg-white/15 shrink-0">
-                      <Zap className="w-4 h-4 text-white" />
-                    </span>
-                    <div className="min-w-0 leading-tight">
-                      <div className="text-lg sm:text-xl font-extrabold tabular-nums text-white">
-                        24/7
-                      </div>
-                      <div className="text-[11px] font-medium text-blue-100 truncate">
-                        {isKm ? 'ជំនួយ AI' : 'AI Support'}
-                      </div>
-                    </div>
-                  </div>
+              <div className="home-glass-card rounded-2xl p-2.5 sm:p-4 min-w-0">
+                <div className="text-lg sm:text-2xl font-extrabold tabular-nums text-sky-600 dark:text-sky-400">
+                  24/7
+                </div>
+                <div className="text-[10.5px] sm:text-xs font-medium text-slate-600 dark:text-slate-300 leading-tight mt-0.5">
+                  {isKm ? 'ជំនួយ AI' : 'AI Support'}
                 </div>
               </div>
             </div>
-          );
-        })()}
+          </div>
+
+          {/* Right 3D Animated Robot + 6 Floating Khmer Glass Chips */}
+          <div className="lg:col-span-6">
+            <Suspense
+              fallback={
+                <div
+                  className="relative mx-auto w-full max-w-[540px] min-h-[300px] sm:min-h-[360px] lg:min-h-[440px]"
+                  aria-hidden="true"
+                />
+              }
+            >
+              <HomeHeroRobot3D isKm={isKm} />
+            </Suspense>
+          </div>
+        </div>
       </section>
 
-      {/* MOBILE FIRST APP HERO */}
-      <section className="md:hidden section pt-3 pb-4 space-y-3.5">
-        {/* Greeting Banner Card with subtle background image */}
-        <div className="relative rounded-2xl bg-gradient-to-r from-[#EEF5FF] via-[#E5F0FF] to-[#DBEAFE] dark:from-brand-950/70 dark:via-slate-900 dark:to-slate-900 border border-brand-100 dark:border-brand-900/50 p-4 overflow-hidden">
+      {/* MOBILE APP SEARCH, GREETING, AI TUTOR & SUBJECT STRIP */}
+      <section className="md:hidden section pt-1 pb-4 space-y-3.5 bg-transparent">
+        <div className="card relative overflow-hidden p-4">
           <img
-            src="/assets/aistudio/image_2ab57d82.png"
-            alt={isKm ? 'ផ្ទៃរូបភាពស្វាគមន៍ EDU' : 'EDU Learning Visual'}
-            className="absolute inset-0 w-full h-full object-cover opacity-20 dark:opacity-15 pointer-events-none select-none"
+            src="/assets/aistudio/image_f1d7f28c.png"
+            alt=""
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 h-full w-full object-cover object-right opacity-25 dark:opacity-20"
           />
-          <div className="absolute inset-0 bg-gradient-to-r from-[#EEF5FF]/90 via-[#E5F0FF]/75 to-transparent dark:from-slate-950/90 dark:via-slate-900/75 dark:to-transparent pointer-events-none" />
-          <div className="relative z-10 pr-16">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 bg-gradient-to-r from-white/95 via-white/80 to-white/35 dark:from-slate-900/95 dark:via-slate-900/80 dark:to-slate-900/40"
+          />
+          <div className="relative z-10">
             <p className="text-sm font-bold text-slate-800 dark:text-slate-100">
               {profile?.full_name
                 ? isKm
@@ -771,34 +731,32 @@ export default function LandingPage() {
                   : `Hi ${profile.full_name.split(' ')[0]}! 👋`
                 : t('mobile.greeting')}
             </p>
-            <h1
-              className={`text-lg font-extrabold text-slate-900 dark:text-white mt-0.5 ${
+            <p
+              className={`text-base font-extrabold text-slate-900 dark:text-white mt-0.5 ${
                 isKm ? 'leading-[1.45]' : 'leading-snug'
               }`}
             >
               {t('mobile.question')}
-            </h1>
+            </p>
           </div>
         </div>
 
-        {/* Rounded Mobile Search Pill */}
         <form onSubmit={handleSearch} className="relative">
           <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={t('mobile.searchPlaceholder')}
-            className="w-full h-12 pl-10 pr-20 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-brand-500/30"
+            className="w-full h-12 pl-10 pr-20 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-soft text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-brand-500"
           />
           <button
             type="submit"
-            className="absolute right-1.5 top-1/2 -translate-y-1/2 px-3 py-1.5 rounded-xl bg-brand-600 text-white text-xs font-bold min-h-[36px]"
+            className="btn-primary absolute right-1.5 top-1/2 -translate-y-1/2 !px-3.5 !py-1.5 !min-h-[36px] text-xs font-bold"
           >
             {t('common.search')}
           </button>
         </form>
 
-        {/* Cobalt AI Tutor Hero Box with Portfolio forward/backward showcase */}
         <HeroAiTutorCard
           isKm={isKm}
           bannerTitle={t('mobile.aiBannerTitle')}
@@ -806,7 +764,6 @@ export default function LandingPage() {
           mascotSrc={mascotAiTutorImg}
         />
 
-        {/* Continuous Auto-Scrolling Subject & Popular Tools Strip */}
         <SubjectMarqueeStrip
           ariaLabel={t('hero.subjectsTitle')}
           subjects={SUBJECTS}
@@ -815,12 +772,12 @@ export default function LandingPage() {
         />
       </section>
 
-      <section className="section py-8 md:py-10" aria-label={isKm ? 'ឧបករណ៍ AI' : 'AI tools'}>
-        <div className="mb-4 flex items-center justify-between gap-3">
-          <h2 className="text-xl font-extrabold text-slate-900 dark:text-white sm:text-2xl">
+      <section className="section py-8 md:py-10 bg-transparent home-scroll-reveal" aria-label={isKm ? 'ឧបករណ៍ AI' : 'AI tools'}>
+        <div className="mb-5 flex items-center justify-between gap-3">
+          <h2 className="text-slate-900 dark:text-white home-desktop-gradient-text text-xl font-extrabold sm:text-2xl">
             {isKm ? 'ឧបករណ៍ AI' : 'AI Tools'}
           </h2>
-          <Link to="/tools" className="btn-dark !py-1.5 !px-3.5 !min-h-[34px] text-xs rounded-xl">
+          <Link to="/tools" className="btn-dark home-desktop-cta-secondary !py-2 !px-3.5 !min-h-[36px] text-xs font-bold">
             <span>{isKm ? 'មើលទាំងអស់' : 'All Tools'}</span>
             <ArrowRight className="w-3.5 h-3.5" />
           </Link>
@@ -833,31 +790,31 @@ export default function LandingPage() {
                 key={item.key}
                 to={item.to}
                 style={{ animationDelay: `${idx * 35}ms` }}
-                className="relative card edu-desktop-lift animate-edu-reveal flex min-h-[116px] flex-col items-center justify-center p-3 text-center hover:border-brand-500 active:scale-[0.98] group sm:min-h-[144px] sm:p-4"
+                className="card home-desktop-glass relative edu-desktop-lift animate-edu-reveal flex min-h-[116px] flex-col items-center justify-center rounded-2xl p-3 text-center hover:-translate-y-1 active:scale-[0.98] group sm:min-h-[144px] sm:p-4"
               >
                 {item.isPro && (
                   <span
                     aria-hidden="true"
-                    className="absolute top-2.5 right-2.5 text-brand-600 dark:text-brand-400"
+                    className="absolute top-2.5 right-2.5 text-brand-600 dark:text-brand-400 md:text-sky-600 md:dark:text-sky-400"
                   >
                     <Lock className="w-3.5 h-3.5" />
                   </span>
                 )}
-                <div className={`grid h-10 w-10 place-items-center rounded-2xl ${item.tone} ring-1 ring-inset ring-brand-500/15 dark:ring-brand-400/25 mb-2 transition-transform duration-200 group-hover:scale-110 sm:h-12 sm:w-12`}>
+                <div className={`grid h-10 w-10 place-items-center rounded-2xl ${item.tone} ring-1 ring-inset ring-slate-200/70 dark:ring-slate-700/60 md:ring-sky-400/20 mb-2 transition-transform duration-200 group-hover:scale-110 sm:h-12 sm:w-12`}>
                   <Icon className="h-5 w-5 sm:h-6 sm:w-6" />
                 </div>
                 <h3 className="text-[11px] font-bold leading-tight text-slate-900 dark:text-slate-100 line-clamp-2 sm:text-sm">
                   {isKm ? item.titleKm : item.titleEn}
                 </h3>
-                <div className="mt-1.5 flex items-center justify-center gap-1 text-[10px] sm:text-[11px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                  <Star className="w-3 h-3 fill-brand-500 text-brand-500 shrink-0" />
+                <div className="mt-1.5 flex items-center justify-center gap-1 text-[10px] sm:text-[11px] font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                  <Star className="w-3 h-3 fill-brand-500 text-brand-500 md:fill-sky-500 md:text-sky-500 shrink-0" />
                   <span className="tabular-nums">{item.rating.toFixed(1)}</span>
                   <span aria-hidden="true">·</span>
                   <span
                     className={
                       item.isPro
-                        ? 'text-brand-700 dark:text-brand-400 font-semibold'
-                        : 'text-sky-600 dark:text-sky-400 font-semibold'
+                        ? 'text-brand-700 dark:text-brand-300 md:text-indigo-600 md:dark:text-indigo-300 font-semibold'
+                        : 'text-brand-600 dark:text-brand-400 md:text-sky-600 md:dark:text-sky-400 font-semibold'
                     }
                   >
                     {item.isPro ? t('common.pro') : t('common.free')}
@@ -869,17 +826,15 @@ export default function LandingPage() {
         </div>
       </section>
 
-     
-
-      {/* Creator Team (Preserved intact) */}
-      <section id="creators" className="section py-14">
+      {/* Creator Team (Crsp card on mobile, Glassmorphism on desktop) */}
+      <section id="creators" className="section py-14 bg-transparent home-scroll-reveal">
         <div className="text-center max-w-2xl mx-auto mb-10">
-          <div className="inline-flex items-center gap-2 text-xs font-semibold tracking-wide text-brand-600 dark:text-brand-400 mb-2">
+          <div className="inline-flex items-center gap-2 text-xs font-semibold tracking-wide text-brand-600 dark:text-brand-400 md:text-sky-600 md:dark:text-sky-400 mb-2">
             <Code2 className="w-4 h-4" />
             <span>{isKm ? 'កម្មវិធី EDU Web App' : 'EDU Web App'}</span>
           </div>
-          <h2 className="text-2xl sm:text-3xl font-extrabold">{t('section.creators')}</h2>
-          <p className="text-sm sm:text-base text-slate-500 dark:text-slate-400 mt-2">
+          <h2 className="text-slate-900 dark:text-white home-desktop-gradient-text text-2xl sm:text-3xl font-extrabold">{t('section.creators')}</h2>
+          <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 mt-2">
             {t('section.creators.desc')}
           </p>
         </div>
@@ -890,29 +845,29 @@ export default function LandingPage() {
             return (
               <article
                 key={member.id ?? `${member.name}-${idx}`}
-                className="group relative rounded-2xl bg-white/90 dark:bg-slate-900/80 border border-slate-200/80 dark:border-slate-800 p-6 shadow-soft hover:shadow-glass hover:-translate-y-1 transition-all duration-300 flex flex-col"
+                className="card home-desktop-glass group relative rounded-2xl p-6 hover:-translate-y-1 flex flex-col"
               >
                 <div className="flex items-center gap-4">
                   <UserAvatar
                     fullName={member.name}
                     profileAvatarUrl={member.avatar_url || undefined}
                     size="lg"
-                    className="!w-16 !h-16 !rounded-2xl ring-2 ring-brand-500/20"
+                    className="!w-16 !h-16 !rounded-2xl md:ring-2 md:ring-sky-400/30"
                   />
                   <div className="min-w-0 flex-1">
-                    <div className="text-xs font-mono tabular-nums text-slate-400 dark:text-slate-500">
+                    <div className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
                       0{idx + 1} · {isKm ? 'អ្នកបង្កើតស្នូល' : 'Core Creator'}
                     </div>
                     <h3 className="font-bold text-lg text-slate-900 dark:text-slate-100 truncate mt-0.5">
                       {member.name}
                     </h3>
-                    <p className="text-xs font-medium text-brand-600 dark:text-brand-400 truncate">
+                    <p className="text-xs font-medium text-brand-600 dark:text-brand-400 md:text-sky-600 md:dark:text-sky-400 truncate">
                       {trMember.role}
                     </p>
                   </div>
                 </div>
 
-                <div className="mt-4 pt-4 border-t border-slate-100 dark:border-slate-800/80 text-sm text-slate-600 dark:text-slate-300 leading-relaxed flex-1">
+                <div className="mt-4 pt-4 border-t border-slate-200/60 dark:border-white/10 text-sm text-slate-600 dark:text-slate-300 leading-relaxed flex-1">
                   {trMember.text}
                 </div>
               </article>
@@ -925,11 +880,11 @@ export default function LandingPage() {
       {(() => {
         const homePricing = resolvePricingConfig(content, lang, '1m', DEFAULT_CREDITS_PER_USD);
         return (
-          <section className="section py-12">
-            <div className="glass-strong rounded-3xl p-8 sm:p-12 text-center relative overflow-hidden">
+          <section className="section py-12 bg-transparent home-scroll-reveal">
+            <div className="card home-desktop-glass rounded-3xl p-8 sm:p-12 text-center relative overflow-hidden">
               <div className="relative">
-                <h2 className="text-2xl sm:text-3xl font-extrabold">{homePricing.badge}</h2>
-                <p className="text-slate-500 dark:text-slate-400 mt-2 max-w-2xl mx-auto">
+                <h2 className="text-slate-900 dark:text-white home-desktop-gradient-text text-2xl sm:text-3xl font-extrabold">{homePricing.badge}</h2>
+                <p className="text-slate-600 dark:text-slate-300 mt-2 max-w-2xl mx-auto">
                   {homePricing.subtitle}
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 max-w-4xl mx-auto mt-8 items-stretch">
@@ -964,7 +919,7 @@ export default function LandingPage() {
                     );
                   })}
                 </div>
-                <Link to="/pricing" className="btn-primary mt-8 inline-flex">
+                <Link to="/pricing" className="btn-primary home-desktop-cta-primary mt-8 inline-flex items-center gap-2 rounded-2xl px-6 py-3 min-h-[44px] text-sm font-bold">
                   {homePricing.title} <ArrowRight className="w-4 h-4" />
                 </Link>
               </div>
@@ -973,57 +928,57 @@ export default function LandingPage() {
         );
       })()}
 
-      {/* Contact (Preserved intact) */}
-      <section id="contact" className="section py-12">
+      {/* Contact */}
+      <section id="contact" className="section py-12 bg-transparent home-scroll-reveal">
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-10">
           <div>
-            <h2 className="text-2xl sm:text-3xl font-extrabold">{c('contact', 'title', t('section.contact'))}</h2>
-            <p className="text-slate-500 dark:text-slate-400 mt-2">{c('contact', 'desc', t('section.contact.desc'))}</p>
+            <h2 className="text-slate-900 dark:text-white home-desktop-gradient-text text-2xl sm:text-3xl font-extrabold">{c('contact', 'title', t('section.contact'))}</h2>
+            <p className="text-slate-600 dark:text-slate-300 mt-2">{c('contact', 'desc', t('section.contact.desc'))}</p>
             <div className="space-y-4 mt-8">
               <a href={`mailto:${c('contact', 'email', t('contact.info.emailValue'))}`} className="flex items-center gap-3 group">
-                <div className="grid place-items-center w-10 h-10 rounded-lg glass text-brand-600 group-hover:bg-brand-600 group-hover:text-white transition">
+                <div className="card home-desktop-glass grid place-items-center w-10 h-10 rounded-xl text-brand-600 dark:text-brand-400 md:text-sky-600 md:dark:text-sky-400 group-hover:scale-105 transition">
                   <Mail className="w-5 h-5" />
                 </div>
                 <div>
                   <div className="text-sm font-medium">{t('contact.info.email')}</div>
-                  <div className="text-sm text-slate-500 dark:text-slate-400 group-hover:text-brand-600 dark:group-hover:text-brand-400 transition">{c('contact', 'email', t('contact.info.emailValue'))}</div>
+                  <div className="text-sm text-slate-600 dark:text-slate-300 group-hover:text-brand-600 md:group-hover:text-sky-600 dark:group-hover:text-sky-400 transition">{c('contact', 'email', t('contact.info.emailValue'))}</div>
                 </div>
               </a>
               <a href={`tel:${c('contact', 'phone', t('contact.info.phoneValue')).replace(/\s/g, '')}`} className="flex items-center gap-3 group">
-                <div className="grid place-items-center w-10 h-10 rounded-lg glass text-brand-600 group-hover:bg-brand-600 group-hover:text-white transition">
+                <div className="card home-desktop-glass grid place-items-center w-10 h-10 rounded-xl text-brand-600 dark:text-brand-400 md:text-sky-600 md:dark:text-sky-400 group-hover:scale-105 transition">
                   <Phone className="w-5 h-5" />
                 </div>
                 <div>
                   <div className="text-sm font-medium">{t('contact.info.phone')}</div>
-                  <div className="text-sm text-slate-500 dark:text-slate-400 group-hover:text-brand-600 dark:group-hover:text-brand-400 transition">{c('contact', 'phone', t('contact.info.phoneValue'))}</div>
+                  <div className="text-sm text-slate-600 dark:text-slate-300 group-hover:text-brand-600 md:group-hover:text-sky-600 dark:group-hover:text-sky-400 transition">{c('contact', 'phone', t('contact.info.phoneValue'))}</div>
                 </div>
               </a>
               <a href="https://maps.app.goo.gl/tfqKcsGUQm9jWZ7W9" target="_blank" rel="noopener noreferrer" className="flex items-center gap-3 group">
-                <div className="grid place-items-center w-10 h-10 rounded-lg glass text-brand-600 group-hover:bg-brand-600 group-hover:text-white transition">
+                <div className="card home-desktop-glass grid place-items-center w-10 h-10 rounded-xl text-brand-600 dark:text-brand-400 md:text-sky-600 md:dark:text-sky-400 group-hover:scale-105 transition">
                   <MapPin className="w-5 h-5" />
                 </div>
                 <div>
                   <div className="text-sm font-medium">{t('contact.info.address')}</div>
-                  <div className="text-sm text-slate-500 dark:text-slate-400 group-hover:text-brand-600 dark:group-hover:text-brand-400 transition">{c('contact', 'address', t('contact.info.addressValue'))}</div>
+                  <div className="text-sm text-slate-600 dark:text-slate-300 group-hover:text-brand-600 md:group-hover:text-sky-600 dark:group-hover:text-sky-400 transition">{c('contact', 'address', t('contact.info.addressValue'))}</div>
                 </div>
               </a>
             </div>
             <div className="mt-6">
               <div className="text-sm font-medium mb-1.5">{t('contact.payments')}</div>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
+              <p className="text-xs text-slate-600 dark:text-slate-300">
                 {PAYMENTS.join(' · ')}
               </p>
             </div>
           </div>
 
-          <form onSubmit={handleContact} className="card p-6 space-y-4">
+          <form onSubmit={handleContact} className="card home-desktop-glass rounded-2xl p-6 space-y-4">
             <div>
               <label className="text-sm font-medium block mb-1.5">{t('contact.name')}</label>
               <input
                 required
                 value={contactForm.name}
                 onChange={(e) => setContactForm({ ...contactForm, name: e.target.value })}
-                className="input"
+                className="w-full rounded-xl border border-slate-300/60 dark:border-white/15 bg-white/75 dark:bg-slate-950/45 px-4 py-2.5 min-h-[44px] text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-brand-500 md:focus:ring-sky-400/60 transition"
                 placeholder={t('contact.namePlaceholder')}
               />
             </div>
@@ -1034,7 +989,7 @@ export default function LandingPage() {
                 type="email"
                 value={contactForm.email}
                 onChange={(e) => setContactForm({ ...contactForm, email: e.target.value })}
-                className="input"
+                className="w-full rounded-xl border border-slate-300/60 dark:border-white/15 bg-white/75 dark:bg-slate-950/45 px-4 py-2.5 min-h-[44px] text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-brand-500 md:focus:ring-sky-400/60 transition"
                 placeholder={t('contact.emailPlaceholder')}
               />
             </div>
@@ -1045,11 +1000,11 @@ export default function LandingPage() {
                 value={contactForm.message}
                 onChange={(e) => setContactForm({ ...contactForm, message: e.target.value })}
                 rows={4}
-                className="input resize-none"
+                className="w-full rounded-xl border border-slate-300/60 dark:border-white/15 bg-white/75 dark:bg-slate-950/45 px-4 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-brand-500 md:focus:ring-sky-400/60 transition resize-none"
                 placeholder={t('contact.messagePlaceholder')}
               />
             </div>
-            <button type="submit" className="btn-primary w-full">
+            <button type="submit" className="btn-primary home-desktop-cta-primary w-full inline-flex items-center justify-center gap-2 rounded-xl px-5 py-2.5 min-h-[44px] text-sm font-bold">
               {sent ? <CheckCircle2 className="w-4 h-4" /> : null}
               {sent ? t('contact.sent') : t('contact.send')}
             </button>
@@ -1057,23 +1012,13 @@ export default function LandingPage() {
         </div>
       </section>
 
-      {/* Mobile Proof Banner Strip (desktop displays inside Hero directly below CTAs) */}
-      <section className="md:hidden section pb-12">
+      {/* Mobile Proof Banner Strip */}
+      <section className="md:hidden section pb-12 bg-transparent home-scroll-reveal">
         <ProofBannerStrip
           title={c('banner', 'title', isKm ? 'រៀនជាមួយ EDU អភិវឌ្ឍជំនាញជារៀងរាល់ថ្ងៃ' : 'Learn with EDU. Grow Every Day.')}
           subtitle={c('banner', 'subtitle', t('hero.slogan'))}
-          learnersCount={Math.max(0, Number(stats.students ?? 0))}
-          lessonsAndToolsCount={
-            Math.max(Number(stats.tools ?? 0), allCatalogToolsMap.size) +
-            Math.max(
-              Number(stats.lessons ?? 0),
-              courses.reduce(
-                (sum, item) => sum + (Array.isArray(item.lessons) ? item.lessons.length : 0),
-                0
-              )
-            ) +
-            Math.max(0, Number(stats.resources ?? 0))
-          }
+          learnersCount={learnersCount}
+          lessonsAndToolsCount={lessonsAndToolsCount}
           isKm={isKm}
         />
       </section>
@@ -1094,49 +1039,47 @@ function ProofBannerStrip({
 }) {
   return (
     <div
-      data-testid="hero-proof-banner"
-      className="grid grid-cols-3 gap-3 sm:gap-4"
+      data-testid="mobile-proof-banner"
+      className="grid grid-cols-3 gap-2.5 sm:gap-4"
     >
-      {/* Signature GoAgri-inspired solid EDU Blue highlight KPI card */}
-      <div className="rounded-3xl bg-brand-600 text-white p-4 sm:p-6 shadow-md shadow-brand-600/20 flex flex-col justify-between min-h-[108px] sm:min-h-[124px]">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-xs sm:text-sm font-semibold text-blue-100 truncate">
+      <div className="bg-gradient-to-br from-brand-600 to-blue-600 text-white shadow-soft rounded-2xl p-3.5 sm:p-5 flex flex-col justify-between min-h-[102px] sm:min-h-[120px]">
+        <div className="flex items-center justify-between gap-1.5">
+          <span className="text-[11px] sm:text-sm font-semibold text-blue-50 truncate">
             {isKm ? 'អ្នកប្រើប្រាស់' : 'Learners'}
           </span>
-          <span className="grid h-8 w-8 place-items-center rounded-xl bg-white/15 shrink-0">
-            <Users className="w-4 h-4 text-white" />
+          <span className="grid h-7 w-7 place-items-center rounded-lg bg-white/20 shrink-0">
+            <Users className="w-3.5 h-3.5 text-white" />
           </span>
         </div>
-        <div className="text-2xl sm:text-4xl font-extrabold tabular-nums tracking-tight mt-2">
+        <div className="text-xl sm:text-3xl font-extrabold tabular-nums tracking-tight mt-2">
           <CountUpNumber target={learnersCount} />
         </div>
       </div>
 
-      {/* Neutral white KPI cards matching reference contrast */}
-      <div className="rounded-3xl bg-white/90 dark:bg-slate-900/75 backdrop-blur-md border border-slate-200/80 dark:border-slate-700/50 p-4 sm:p-6 shadow-[0_1px_3px_rgba(15,23,42,0.04)] flex flex-col justify-between min-h-[108px] sm:min-h-[124px]">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-xs sm:text-sm font-semibold text-slate-500 dark:text-slate-400 truncate">
+      <div className="card home-desktop-glass rounded-2xl p-3.5 sm:p-5 flex flex-col justify-between min-h-[102px] sm:min-h-[120px]">
+        <div className="flex items-center justify-between gap-1.5">
+          <span className="text-[11px] sm:text-sm font-semibold text-slate-600 dark:text-slate-300 truncate">
             {isKm ? 'មេរៀន & ឧបករណ៍' : 'Resources'}
           </span>
-          <span className="grid h-8 w-8 place-items-center rounded-xl bg-brand-50 dark:bg-brand-950/60 shrink-0">
-            <BookOpen className="w-4 h-4 text-brand-600 dark:text-brand-400" />
+          <span className="grid h-7 w-7 place-items-center rounded-lg bg-brand-500/10 shrink-0">
+            <BookOpen className="w-3.5 h-3.5 text-brand-600 dark:text-brand-400" />
           </span>
         </div>
-        <div className="text-2xl sm:text-4xl font-extrabold tabular-nums tracking-tight text-slate-900 dark:text-white mt-2">
+        <div className="text-xl sm:text-3xl font-extrabold tabular-nums tracking-tight text-slate-900 dark:text-white mt-2">
           <CountUpNumber target={lessonsAndToolsCount} />
         </div>
       </div>
 
-      <div className="rounded-3xl bg-white/90 dark:bg-slate-900/75 backdrop-blur-md border border-slate-200/80 dark:border-slate-700/50 p-4 sm:p-6 shadow-[0_1px_3px_rgba(15,23,42,0.04)] flex flex-col justify-between min-h-[108px] sm:min-h-[124px]">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-xs sm:text-sm font-semibold text-slate-500 dark:text-slate-400 truncate">
+      <div className="card home-desktop-glass rounded-2xl p-3.5 sm:p-5 flex flex-col justify-between min-h-[102px] sm:min-h-[120px]">
+        <div className="flex items-center justify-between gap-1.5">
+          <span className="text-[11px] sm:text-sm font-semibold text-slate-600 dark:text-slate-300 truncate">
             {isKm ? 'ជំនួយ AI' : 'AI Support'}
           </span>
-          <span className="grid h-8 w-8 place-items-center rounded-xl bg-sky-50 dark:bg-sky-950/60 shrink-0">
-            <Zap className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+          <span className="grid h-7 w-7 place-items-center rounded-lg bg-brand-500/10 shrink-0">
+            <Zap className="w-3.5 h-3.5 text-brand-600 dark:text-brand-400" />
           </span>
         </div>
-        <div className="text-2xl sm:text-4xl font-extrabold tabular-nums tracking-tight text-slate-900 dark:text-white mt-2">
+        <div className="text-xl sm:text-3xl font-extrabold tabular-nums tracking-tight text-slate-900 dark:text-white mt-2">
           24/7
         </div>
       </div>
@@ -1167,8 +1110,8 @@ function PlanCard({
     <div
       className={`rounded-2xl p-6 text-left flex flex-col ${
         highlighted
-          ? 'bg-gradient-to-br from-brand-600 to-brand-700 text-white shadow-xl shadow-brand-600/30'
-          : 'glass'
+          ? 'bg-brand-600 text-white shadow-lg shadow-brand-600/25 home-desktop-cta-primary'
+          : 'card home-desktop-glass'
       }`}
     >
       <div className="text-sm font-bold opacity-90">{name}</div>

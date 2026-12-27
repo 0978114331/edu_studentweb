@@ -46,7 +46,20 @@ export default {
         },
       },
       fontFamily: {
-        sans: ['Kantumruy Pro', 'Plus Jakarta Sans', 'Inter', 'Noto Sans Khmer', 'ui-sans-serif', 'system-ui', 'sans-serif'],
+        sans: [
+          'Kantumruy Pro',
+          'Plus Jakarta Sans',
+          'Inter',
+          'Noto Sans Khmer',
+          'ui-sans-serif',
+          'system-ui',
+          '-apple-system',
+          'BlinkMacSystemFont',
+          'Segoe UI',
+          'Roboto',
+          'Arial',
+          'sans-serif',
+        ],
         mono: ['JetBrains Mono', 'ui-monospace', 'SFMono-Regular', 'monospace'],
       },
       boxShadow: {

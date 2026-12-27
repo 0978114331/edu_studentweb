@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Kantumruy+Pro:wght@400;500;600;700&family=Noto+Sans+Khmer:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Kantumruy+Pro:wght@400;500;600;700&family=Noto+Sans+Khmer:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap');
 
 @tailwind base;
 @tailwind components;
@@ -9,13 +9,18 @@
     color-scheme: light;
     --edu-safe-top: env(safe-area-inset-top, 0px);
     --edu-safe-bottom: env(safe-area-inset-bottom, 0px);
+    --app-bg-base: #f8fbff;
+    --app-grid-line: rgba(37, 99, 235, 0.055);
   }
   html {
-    background-color: #ffffff;
+    background-color: #f8fbff;
+    font-family: 'Kantumruy Pro', 'Plus Jakarta Sans', 'Inter', 'Noto Sans Khmer', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;
   }
   html.dark {
     color-scheme: dark;
-    background-color: #040711;
+    background-color: #060d20;
+    --app-bg-base: #060d20;
+    --app-grid-line: rgba(56, 189, 248, 0.065);
   }
   html,
   body {
@@ -28,7 +33,19 @@
     touch-action: pan-x pan-y;
   }
   body {
-    @apply antialiased bg-[#E5EAF2] text-slate-900 dark:bg-slate-950 dark:text-slate-100;
+    @apply antialiased bg-[#f8fbff] text-slate-900 dark:bg-[#060d20] dark:text-slate-100 font-medium;
+    font-family: 'Kantumruy Pro', 'Plus Jakarta Sans', 'Inter', 'Noto Sans Khmer', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;
+  }
+  p {
+    font-weight: 400;
+  }
+  h2,
+  h3,
+  h4 {
+    font-weight: 600;
+  }
+  h1 {
+    font-weight: 700;
   }
   .pwa-safe-top {
     padding-top: var(--edu-safe-top);
@@ -40,12 +57,12 @@
     left: 0;
     right: 0;
     height: calc(120px + var(--edu-safe-top));
-    background-color: #ffffff;
+    background-color: #f8fbff;
     pointer-events: none;
     z-index: -1;
   }
   html.dark .pwa-safe-top::before {
-    background-color: #040711;
+    background-color: #060d20;
   }
   ::selection {
     @apply bg-brand-500/25;
@@ -347,7 +364,129 @@ html {
 }
 
 .katex .mtext {
-  font-family: 'Kantumruy Pro', 'Plus Jakarta Sans', system-ui, sans-serif;
+  font-family: 'Kantumruy Pro', 'Plus Jakarta Sans', 'Inter', system-ui, sans-serif;
+}
+
+/* Global App Animated Backdrop */
+.home-bg-stage {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+  background-color: var(--app-bg-base);
+  transition: background-color 300ms ease;
+}
+
+.home-bg-blob {
+  position: absolute;
+  border-radius: 9999px;
+  pointer-events: none;
+  will-change: transform;
+  filter: blur(88px);
+}
+
+.home-bg-blob-blue {
+  width: 58vw;
+  height: 58vw;
+  max-width: 760px;
+  max-height: 760px;
+  top: -14%;
+  left: -12%;
+  background: radial-gradient(circle, rgba(59, 130, 246, 0.26) 0%, rgba(37, 99, 235, 0.06) 65%, transparent 100%);
+  animation: homeBlobDriftA 22s ease-in-out infinite alternate;
+}
+
+.home-bg-blob-cyan {
+  width: 52vw;
+  height: 52vw;
+  max-width: 680px;
+  max-height: 680px;
+  top: 12%;
+  right: -10%;
+  background: radial-gradient(circle, rgba(6, 182, 212, 0.22) 0%, rgba(14, 165, 233, 0.06) 65%, transparent 100%);
+  animation: homeBlobDriftB 26s ease-in-out infinite alternate;
+}
+
+.home-bg-blob-purple {
+  width: 56vw;
+  height: 56vw;
+  max-width: 720px;
+  max-height: 720px;
+  bottom: -18%;
+  left: 22%;
+  background: radial-gradient(circle, rgba(139, 92, 246, 0.2) 0%, rgba(99, 102, 241, 0.05) 68%, transparent 100%);
+  animation: homeBlobDriftC 28s ease-in-out infinite alternate;
+}
+
+html.dark .home-bg-blob-blue {
+  background: radial-gradient(circle, rgba(37, 99, 235, 0.42) 0%, rgba(29, 78, 216, 0.14) 65%, transparent 100%);
+}
+
+html.dark .home-bg-blob-cyan {
+  background: radial-gradient(circle, rgba(20, 184, 166, 0.34) 0%, rgba(6, 182, 212, 0.12) 65%, transparent 100%);
+}
+
+html.dark .home-bg-blob-purple {
+  background: radial-gradient(circle, rgba(124, 58, 237, 0.3) 0%, rgba(79, 70, 229, 0.1) 68%, transparent 100%);
+}
+
+.home-bg-grid {
+  position: absolute;
+  inset: -48px;
+  background-image:
+    linear-gradient(to right, var(--app-grid-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--app-grid-line) 1px, transparent 1px);
+  background-size: 48px 48px;
+  mask-image: radial-gradient(ellipse 85% 80% at 50% 40%, #000 50%, transparent 100%);
+  -webkit-mask-image: radial-gradient(ellipse 85% 80% at 50% 40%, #000 50%, transparent 100%);
+  animation: homeGridPan 32s linear infinite;
+  will-change: transform;
+}
+
+@media (max-width: 767px) {
+  .home-bg-blob {
+    filter: blur(46px);
+  }
+  .home-bg-blob-purple {
+    opacity: 0.72;
+  }
+}
+
+@keyframes homeBlobDriftA {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    transform: translate3d(6vw, 5vh, 0) scale(1.1);
+  }
+}
+
+@keyframes homeBlobDriftB {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1.04);
+  }
+  100% {
+    transform: translate3d(-7vw, 6vh, 0) scale(0.95);
+  }
+}
+
+@keyframes homeBlobDriftC {
+  0% {
+    transform: translate3d(0, 0, 0) scale(0.98);
+  }
+  100% {
+    transform: translate3d(5vw, -6vh, 0) scale(1.08);
+  }
+}
+
+@keyframes homeGridPan {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(48px, 48px, 0);
+  }
 }
 
 /* Excel-like Spreadsheet Table Styling for Admin Lists */

@@ -100,7 +100,10 @@ async function assetUrlToJpegDataUrl(url: string): Promise<string | undefined> {
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const im = new Image();
-      im.crossOrigin = 'anonymous';
+      im.referrerPolicy = 'no-referrer';
+      if (!url.startsWith('data:')) {
+        im.crossOrigin = 'anonymous';
+      }
       im.onload = () => resolve(im);
       im.onerror = () => reject(new Error('Could not load image asset'));
       im.src = url;
@@ -713,46 +716,54 @@ export default function PhotoStudioPage() {
         isUserUpload?: boolean;
       }
     ) => {
-      const img = new Image();
-      if (!url.startsWith('data:')) {
-        img.crossOrigin = 'anonymous';
-      }
-      img.onload = () => {
-        if (options?.isUserUpload === true) {
-          setHasUploadedPhoto(true);
-        } else if (options?.isUserUpload === false) {
-          setHasUploadedPhoto(false);
+      const attemptLoad = (useCors: boolean) => {
+        const img = new Image();
+        img.referrerPolicy = 'no-referrer';
+        if (useCors && !url.startsWith('data:')) {
+          img.crossOrigin = 'anonymous';
         }
-        if (options?.resetCharge) {
-          hasChargedCurrentPhotoRef.current = false;
-          setAiResultReady(false);
-        }
-        if (options?.updateNodePreview !== false) {
-          setSourcePreviewUrl(url);
-        }
-        setSourceImg(img);
-        setSourceName(label);
-        setCutoutMask(null);
-        setCutoutCanvas(null);
-        setCutoutPreviewUrl(null);
-        setBgError(null);
-        setToolMode('locked');
-        setZoom(1);
-        setPanX(0);
-        setPanY(0);
+        img.onload = () => {
+          if (options?.isUserUpload === true) {
+            setHasUploadedPhoto(true);
+          } else if (options?.isUserUpload === false) {
+            setHasUploadedPhoto(false);
+          }
+          if (options?.resetCharge) {
+            hasChargedCurrentPhotoRef.current = false;
+            setAiResultReady(false);
+          }
+          if (options?.updateNodePreview !== false) {
+            setSourcePreviewUrl(url);
+          }
+          setSourceImg(img);
+          setSourceName(label);
+          setCutoutMask(null);
+          setCutoutCanvas(null);
+          setCutoutPreviewUrl(null);
+          setBgError(null);
+          setToolMode('locked');
+          setZoom(1);
+          setPanX(0);
+          setPanY(0);
 
-        if (options?.autoRemoveBg !== false) {
-          void runFreeBgCutout(img);
-        }
+          if (options?.autoRemoveBg !== false) {
+            void runFreeBgCutout(img);
+          }
+        };
+        img.onerror = () => {
+          if (useCors && /^https?:\/\//i.test(url)) {
+            attemptLoad(false);
+            return;
+          }
+          setBgError(
+            isKm
+              ? 'មិនអាចបើកឯកសាររូបភាពនេះបានទេ។ សូមសាកល្បង PNG ឬ JPG។'
+              : 'Could not read that image file. Please try a PNG or JPG.'
+          );
+        };
+        img.src = url;
       };
-      img.onerror = () => {
-        setBgError(
-          isKm
-            ? 'មិនអាចបើកឯកសាររូបភាពនេះបានទេ។ សូមសាកល្បង PNG ឬ JPG។'
-            : 'Could not read that image file. Please try a PNG or JPG.'
-        );
-      };
-      img.src = url;
+      attemptLoad(true);
     },
     [isKm, runFreeBgCutout]
   );
@@ -798,15 +809,26 @@ export default function PhotoStudioPage() {
     }
 
     let cancelled = false;
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => {
-      if (!cancelled) setGlassesImage(img);
+    const loadGlasses = (useCors: boolean) => {
+      const img = new Image();
+      img.referrerPolicy = 'no-referrer';
+      if (useCors && !targetUrl.startsWith('data:')) {
+        img.crossOrigin = 'anonymous';
+      }
+      img.onload = () => {
+        if (!cancelled) setGlassesImage(img);
+      };
+      img.onerror = () => {
+        if (cancelled) return;
+        if (useCors && /^https?:\/\//i.test(targetUrl)) {
+          loadGlasses(false);
+          return;
+        }
+        setGlassesImage(null);
+      };
+      img.src = targetUrl;
     };
-    img.onerror = () => {
-      if (!cancelled) setGlassesImage(null);
-    };
-    img.src = targetUrl;
+    loadGlasses(true);
 
     return () => {
       cancelled = true;
@@ -823,24 +845,35 @@ export default function PhotoStudioPage() {
     }
 
     let cancelled = false;
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => {
-      if (cancelled) return;
-      const topFrac = selectedTemplate?.collarTopFrac ?? 0.06;
-      const dropFrac = selectedTemplate?.throatDropFrac ?? 0.17;
-      const garment = buildOutfitGarmentCanvas(
-        img,
-        topFrac,
-        dropFrac,
-        selectedTemplate?.isPreCutout ?? false
-      );
-      setOutfitGarmentCanvas(garment);
+    const loadOutfit = (useCors: boolean) => {
+      const img = new Image();
+      img.referrerPolicy = 'no-referrer';
+      if (useCors && !targetUrl.startsWith('data:')) {
+        img.crossOrigin = 'anonymous';
+      }
+      img.onload = () => {
+        if (cancelled) return;
+        const topFrac = selectedTemplate?.collarTopFrac ?? 0.06;
+        const dropFrac = selectedTemplate?.throatDropFrac ?? 0.17;
+        const garment = buildOutfitGarmentCanvas(
+          img,
+          topFrac,
+          dropFrac,
+          selectedTemplate?.isPreCutout ?? false
+        );
+        setOutfitGarmentCanvas(garment);
+      };
+      img.onerror = () => {
+        if (cancelled) return;
+        if (useCors && /^https?:\/\//i.test(targetUrl)) {
+          loadOutfit(false);
+          return;
+        }
+        setOutfitGarmentCanvas(null);
+      };
+      img.src = targetUrl;
     };
-    img.onerror = () => {
-      if (!cancelled) setOutfitGarmentCanvas(null);
-    };
-    img.src = targetUrl;
+    loadOutfit(true);
 
     return () => {
       cancelled = true;
@@ -1936,6 +1969,7 @@ export default function PhotoStudioPage() {
                     <img
                       src={sample.imageUrl}
                       alt={shortLabel}
+                      referrerPolicy="no-referrer"
                       className="w-6 h-6 rounded-md object-cover object-top border border-white/50"
                     />
                     <span>{shortLabel}</span>
@@ -2055,6 +2089,7 @@ export default function PhotoStudioPage() {
                     <img
                       src={sourcePreviewUrl}
                       alt={sourceName}
+                      referrerPolicy="no-referrer"
                       className="w-full h-full object-cover object-top"
                     />
                   </div>
@@ -2121,6 +2156,7 @@ export default function PhotoStudioPage() {
                   <div className="w-11 h-11 rounded-lg bg-slate-100 dark:bg-slate-800 overflow-hidden shrink-0 border border-slate-200/70 dark:border-slate-700">
                     <img
                       data-testid="node-thumb-outfit"
+                      referrerPolicy="no-referrer"
                       src={
                         selectedTemplateId === 'custom' && customOutfitUrl
                           ? customOutfitUrl
@@ -2170,6 +2206,7 @@ export default function PhotoStudioPage() {
                   <div className="w-11 h-11 rounded-lg bg-slate-100 dark:bg-slate-800 overflow-hidden shrink-0 border border-slate-200/70 dark:border-slate-700">
                     <img
                       data-testid="node-thumb-hairstyle"
+                      referrerPolicy="no-referrer"
                       src={
                         hairstyleId === 'custom' && customHairstyleUrl
                           ? customHairstyleUrl
@@ -2223,6 +2260,7 @@ export default function PhotoStudioPage() {
                   <div className="w-11 h-11 rounded-lg bg-amber-50/80 dark:bg-slate-800 flex items-center justify-center overflow-hidden shrink-0 border border-slate-200/70 dark:border-slate-700 p-1">
                     <img
                       data-testid="node-thumb-glasses"
+                      referrerPolicy="no-referrer"
                       src={
                         glassesId !== 'none' && selectedGlassesPreset?.imageUrl
                           ? selectedGlassesPreset.imageUrl
@@ -2419,6 +2457,7 @@ export default function PhotoStudioPage() {
                       data-testid="node-bg-cutout-img"
                       src={cutoutPreviewUrl || sourcePreviewUrl}
                       alt=""
+                      referrerPolicy="no-referrer"
                       className="hidden"
                     />
                     <div className="pointer-events-none absolute bottom-1.5 inset-x-1.5 flex items-center justify-center">
