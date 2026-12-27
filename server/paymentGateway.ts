@@ -204,6 +204,8 @@ export interface GatewayVerifyResult {
   notFound?: boolean;
   errorCode?: number | string | null;
   gatewayMessage?: string | null;
+  unavailable?: boolean;
+  retryAfterMs?: number;
   raw: Record<string, unknown> | null;
   error?: string;
 }
@@ -1346,6 +1348,8 @@ export async function checkPayWayTransaction(tranId: string): Promise<GatewayVer
 
 const BAKONG_RATE_LIMIT_MIN_COOLDOWN_MS = 60 * 60_000;
 const BAKONG_RATE_LIMIT_MAX_COOLDOWN_MS = 24 * 60 * 60_000;
+const BAKONG_UNAVAILABLE_COOLDOWN_MS = 60_000;
+const BAKONG_HTTP_429_RETRY_AFTER_MS = 30_000;
 const CAMBODIA_UTC_OFFSET_MS = 7 * 60 * 60_000;
 
 interface BakongDailyLimitState {
@@ -1355,8 +1359,17 @@ interface BakongDailyLimitState {
   errorCode: number | string | null;
 }
 
+interface BakongUnavailableState {
+  tokenKey: string;
+  untilMs: number;
+  httpStatus: number | null;
+  errorCode: number | string | null;
+  message: string;
+}
+
 let bakongDailyLimitState: BakongDailyLimitState | null = null;
 let bakongDailyLimitLoadedFromDisk = false;
+let bakongUnavailableState: BakongUnavailableState | null = null;
 
 function getBakongRateLimitFilePath(): string {
   const dataDir = process.env.VERCEL
@@ -1478,6 +1491,51 @@ export function isBakongDailyLimitPaused(nowMs = Date.now()): boolean {
 export function resetBakongRateLimitCacheForTests(): void {
   bakongDailyLimitState = null;
   bakongDailyLimitLoadedFromDisk = false;
+  bakongUnavailableState = null;
+}
+
+export function getBakongUnavailableStatus(nowMs = Date.now(), tokenKey?: string): {
+  paused: boolean;
+  untilMs: number | null;
+  retryAfterMs: number;
+  httpStatus: number | null;
+  errorCode: number | string | null;
+  message: string | null;
+} {
+  if (!bakongUnavailableState) {
+    return {
+      paused: false,
+      untilMs: null,
+      retryAfterMs: 0,
+      httpStatus: null,
+      errorCode: null,
+      message: null,
+    };
+  }
+  if (
+    (tokenKey && bakongUnavailableState.tokenKey !== tokenKey) ||
+    nowMs >= bakongUnavailableState.untilMs
+  ) {
+    if (nowMs >= bakongUnavailableState.untilMs) {
+      bakongUnavailableState = null;
+    }
+    return {
+      paused: false,
+      untilMs: null,
+      retryAfterMs: 0,
+      httpStatus: null,
+      errorCode: null,
+      message: null,
+    };
+  }
+  return {
+    paused: true,
+    untilMs: bakongUnavailableState.untilMs,
+    retryAfterMs: Math.max(1_000, bakongUnavailableState.untilMs - nowMs),
+    httpStatus: bakongUnavailableState.httpStatus,
+    errorCode: bakongUnavailableState.errorCode,
+    message: bakongUnavailableState.message,
+  };
 }
 
 function isBakongDailyLimitError(
@@ -1487,6 +1545,21 @@ function isBakongDailyLimitError(
   if (errorCode === 17 || String(errorCode ?? '') === '17') return true;
   const msg = (gatewayMessage || '').toLowerCase();
   return msg.includes('daily request limit') || /limit of \d+ exceeded/.test(msg);
+}
+
+export function isBakongTemporaryUnavailableError(
+  httpStatus: number,
+  errorCode: number | string | null,
+  gatewayMessage: string | null
+): boolean {
+  if (httpStatus === 502 || httpStatus === 503 || httpStatus === 504) return true;
+  if (errorCode === 20 || String(errorCode ?? '') === '20') return true;
+  const msg = (gatewayMessage || '').toLowerCase();
+  return (
+    msg.includes('service is currently unavailable') ||
+    msg.includes('service temporarily unavailable') ||
+    msg.includes('temporarily unavailable')
+  );
 }
 
 /**
@@ -1538,9 +1611,32 @@ export async function checkBakongTransactionByMd5(md5: string): Promise<GatewayV
       notFound: false,
       errorCode: dailyLimitStatus.errorCode,
       gatewayMessage: dailyLimitStatus.message,
+      unavailable: true,
+      retryAfterMs: 60_000,
       raw: null,
       error:
         'Bakong Open API daily request limit reached (errorCode 17). Auto-checking is temporarily paused until tomorrow — please upload your receipt photo for manual Admin verification.',
+    };
+  }
+
+  const unavailableStatus = getBakongUnavailableStatus(Date.now(), tokenKey);
+  if (unavailableStatus.paused) {
+    const waitSeconds = Math.max(1, Math.ceil(unavailableStatus.retryAfterMs / 1000));
+    const statusLabel = unavailableStatus.httpStatus ? `HTTP ${unavailableStatus.httpStatus}` : 'unavailable';
+    return {
+      verified: false,
+      provider: 'bakong',
+      status: 'PENDING',
+      amount: null,
+      currency: null,
+      gatewayRef: null,
+      notFound: false,
+      errorCode: unavailableStatus.errorCode,
+      gatewayMessage: unavailableStatus.message,
+      unavailable: true,
+      retryAfterMs: unavailableStatus.retryAfterMs,
+      raw: null,
+      error: `Bakong Open API is temporarily unavailable (${statusLabel}). Auto-checking will retry in ~${waitSeconds}s — please upload your receipt photo or contact Admin for fast verification.`,
     };
   }
 
@@ -1565,6 +1661,40 @@ export async function checkBakongTransactionByMd5(md5: string): Promise<GatewayV
 
     const contentType = res.headers.get('content-type') || '';
     if (!contentType.includes('application/json')) {
+      if (isBakongTemporaryUnavailableError(res.status, null, null)) {
+        const nowMs = Date.now();
+        const untilMs = nowMs + BAKONG_UNAVAILABLE_COOLDOWN_MS;
+        const shouldLog =
+          !bakongUnavailableState ||
+          bakongUnavailableState.tokenKey !== tokenKey ||
+          nowMs >= bakongUnavailableState.untilMs;
+        bakongUnavailableState = {
+          tokenKey,
+          untilMs,
+          httpStatus: res.status,
+          errorCode: 20,
+          message: 'Service is currently unavailable. Please try again later.',
+        };
+        if (shouldLog) {
+          console.info(
+            `[bakong] Open API temporarily unavailable on ${baseUrlHost} (HTTP ${res.status}, non-JSON); pausing auto-checks for 60s. Manual receipt verification remains active.`
+          );
+        }
+        return {
+          verified: false,
+          provider: 'bakong',
+          status: 'PENDING',
+          amount: null,
+          currency: null,
+          gatewayRef: null,
+          notFound: false,
+          errorCode: 20,
+          unavailable: true,
+          retryAfterMs: BAKONG_UNAVAILABLE_COOLDOWN_MS,
+          raw: null,
+          error: `Bakong Open API is temporarily unavailable (HTTP ${res.status}). Auto-checking will retry in ~60s — please upload your receipt photo or contact Admin for fast verification.`,
+        };
+      }
       console.error(
         JSON.stringify({
           scope: 'bakong_check',
@@ -1581,6 +1711,7 @@ export async function checkBakongTransactionByMd5(md5: string): Promise<GatewayV
         amount: null,
         currency: null,
         gatewayRef: null,
+        retryAfterMs: 15_000,
         raw: null,
         error: `Unexpected non-JSON response (${res.status}) from Bakong Open API.`,
       };
@@ -1606,6 +1737,9 @@ export async function checkBakongTransactionByMd5(md5: string): Promise<GatewayV
     if (json?.responseCode === 0 && json?.data) {
       if (loadBakongDailyLimitState()?.tokenKey === tokenKey) {
         saveBakongDailyLimitState(null);
+      }
+      if (bakongUnavailableState?.tokenKey === tokenKey) {
+        bakongUnavailableState = null;
       }
       const rawAmount = json.data.amount;
       const hasAmount = rawAmount !== undefined && rawAmount !== null && String(rawAmount).trim() !== '';
@@ -1660,9 +1794,47 @@ export async function checkBakongTransactionByMd5(md5: string): Promise<GatewayV
         notFound: false,
         errorCode: errorCode ?? 17,
         gatewayMessage,
+        unavailable: true,
+        retryAfterMs: 60_000,
         raw: json as unknown as Record<string, unknown>,
         error:
           'Bakong Open API daily request limit reached (errorCode 17). Auto-checking is temporarily paused until tomorrow — please upload your receipt photo for manual Admin verification.',
+      };
+    }
+
+    if (isBakongTemporaryUnavailableError(res.status, errorCode, gatewayMessage)) {
+      const nowMs = Date.now();
+      const untilMs = nowMs + BAKONG_UNAVAILABLE_COOLDOWN_MS;
+      const shouldLog =
+        !bakongUnavailableState ||
+        bakongUnavailableState.tokenKey !== tokenKey ||
+        nowMs >= bakongUnavailableState.untilMs;
+      bakongUnavailableState = {
+        tokenKey,
+        untilMs,
+        httpStatus: res.status,
+        errorCode: errorCode ?? 20,
+        message: gatewayMessage || 'Service is currently unavailable. Please try again later.',
+      };
+      if (shouldLog) {
+        console.info(
+          `[bakong] Open API temporarily unavailable on ${baseUrlHost} (HTTP ${res.status}, errorCode ${errorCode ?? 'n/a'}); pausing auto-checks for 60s. Manual receipt verification remains active.`
+        );
+      }
+      return {
+        verified: false,
+        provider: 'bakong',
+        status: 'PENDING',
+        amount: null,
+        currency: null,
+        gatewayRef: null,
+        notFound: false,
+        errorCode: errorCode ?? 20,
+        gatewayMessage,
+        unavailable: true,
+        retryAfterMs: BAKONG_UNAVAILABLE_COOLDOWN_MS,
+        raw: json as unknown as Record<string, unknown>,
+        error: `Bakong Open API is temporarily unavailable (HTTP ${res.status}). Auto-checking will retry in ~60s — please upload your receipt photo or contact Admin for fast verification.`,
       };
     }
 
@@ -1703,6 +1875,7 @@ export async function checkBakongTransactionByMd5(md5: string): Promise<GatewayV
         gatewayRef: null,
         errorCode,
         gatewayMessage,
+        retryAfterMs: res.status === 429 ? BAKONG_HTTP_429_RETRY_AFTER_MS : 15_000,
         raw: json as unknown as Record<string, unknown>,
         error:
           res.status === 429
@@ -1720,6 +1893,9 @@ export async function checkBakongTransactionByMd5(md5: string): Promise<GatewayV
         msg.includes('not be found') ||
         msg.includes('not found'));
 
+    if (bakongUnavailableState?.tokenKey === tokenKey) {
+      bakongUnavailableState = null;
+    }
     return {
       verified: true,
       provider: 'bakong',

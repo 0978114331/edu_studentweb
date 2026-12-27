@@ -50,8 +50,8 @@ import {
 const USER_POLL_FAST_MS = 6_000;
 const USER_POLL_IDLE_MS = 30_000;
 const ADMIN_WATCH_POLL_MS = 8_000;
-const ADMIN_REMINDER_DELAY_MS = 20_000;
-const USER_ALERT_DURATION_MS = 10_000;
+const ADMIN_LOUD_REPEAT_MS = 6_000;
+const USER_ALERT_DURATION_MS = 14_000;
 const USER_STORAGE_PREFIX = 'edu-user-payment-statuses:';
 
 function readStoredUserStatuses(userId: string): Record<string, string> | null {
@@ -291,8 +291,10 @@ export function UserPaymentAlertWatcher() {
       const top = fresh[0];
       if (top.kind === 'confirmed') {
         showBrowserNotificationIfAllowed(
-          isKm ? 'បញ្ចូល Credit ជោគជ័យ!' : 'Top-up successful!',
-          `${formatAlertAmount(top.amountUsd, top.currency)} · +${Number(top.credits ?? 0).toLocaleString()} Credits`
+          isKm ? 'Admin បានបញ្ជាក់ការទូទាត់!' : 'Payment confirmed by Admin!',
+          isKm
+            ? `${formatAlertAmount(top.amountUsd, top.currency)} · +${Number(top.credits ?? 0).toLocaleString()} Credits — សូមពិនិត្យគណនីរបស់អ្នក!`
+            : `${formatAlertAmount(top.amountUsd, top.currency)} · +${Number(top.credits ?? 0).toLocaleString()} Credits — please check your credit balance!`
         );
       } else {
         showBrowserNotificationIfAllowed(
@@ -507,6 +509,11 @@ export function UserPaymentAlertWatcher() {
                   <div className="mt-1 space-y-0.5 text-xs">
                     <p className="font-mono font-bold tabular-nums text-emerald-600 dark:text-emerald-300">
                       {formatAlertAmount(alert.amountUsd, alert.currency)} · +{Number(alert.credits ?? 0).toLocaleString()} Credits
+                    </p>
+                    <p className="font-medium text-emerald-700/90 dark:text-emerald-200/90">
+                      {isKm
+                        ? 'Admin បានបញ្ជាក់ហើយ! សូមពិនិត្យ Credit ក្នុងគណនីរបស់អ្នក។'
+                        : 'Confirmed! Please check your credited balance in your account.'}
                     </p>
                     {(typeof alert.newCredit === 'number' || typeof alert.newBalance === 'number') && (
                       <p className="font-medium text-slate-600 dark:text-slate-300">
@@ -725,18 +732,17 @@ export function AdminReviewAlertWatcher({
     };
   }, [isKm, session?.access_token, syncOpenCases]);
 
-  // Bounded calm chime: play once per new batch, plus at most 1 gentle follow-up reminder after 20s
+  // LOUD repeating chime every 6s while any pending payment report awaits Admin review
   useEffect(() => {
     if (openCases.length === 0 || !soundOn || popupDismissed) return;
     const batchKey = openCases.map((c) => c.caseId).sort().join(',');
-    if (chimedBatchKeyRef.current === batchKey) return;
     chimedBatchKeyRef.current = batchKey;
     playAdminReviewAlertSound();
-    const reminderId = window.setTimeout(() => {
+    const repeatId = window.setInterval(() => {
       playAdminReviewAlertSound();
-    }, ADMIN_REMINDER_DELAY_MS);
+    }, ADMIN_LOUD_REPEAT_MS);
     return () => {
-      window.clearTimeout(reminderId);
+      window.clearInterval(repeatId);
     };
   }, [openCases, soundOn, popupDismissed]);
 

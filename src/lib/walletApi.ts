@@ -83,6 +83,8 @@ export interface PaymentStatusResponse {
   message?: string;
   error?: string;
   verificationError?: string | null;
+  unavailable?: boolean;
+  retryAfterMs?: number;
   mismatchReason?: 'amount_mismatch' | 'currency_mismatch' | 'recipient_mismatch' | null;
   balance?: number;
   balanceUsd?: number;

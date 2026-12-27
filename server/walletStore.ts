@@ -2381,6 +2381,8 @@ export interface WebhookProcessResult {
   md5?: string | null;
   message: string;
   verificationError?: string | null;
+  unavailable?: boolean;
+  retryAfterMs?: number;
   mismatchReason?: 'amount_mismatch' | 'currency_mismatch' | 'recipient_mismatch' | 'underpayment' | 'overpayment' | null;
   payment?: PaymentRecord;
   balance?: number;
@@ -2476,6 +2478,8 @@ export async function verifyAndSettlePayment(params: {
   let gatewayErrorCode: number | string | null = null;
   let rawGatewayPayload: Record<string, unknown> | null = params.webhookPayload ?? null;
   let verificationError: string | null = null;
+  let gatewayUnavailable = false;
+  let gatewayRetryAfterMs: number | undefined;
 
   // Step 2: If payment is still pending (or awaiting manual verification) and a live gateway is selected, verify server-to-server.
   if (
@@ -2533,6 +2537,8 @@ export async function verifyAndSettlePayment(params: {
     } else if (check && !check.verified) {
       gatewayVerifiedStatus = 'pending';
       verificationError = check.error || 'Unable to verify payment with gateway right now.';
+      gatewayUnavailable = Boolean(check.unavailable);
+      gatewayRetryAfterMs = check.retryAfterMs;
     }
   }
 
@@ -2797,6 +2803,10 @@ export async function verifyAndSettlePayment(params: {
             ? bakongDetailParts.join(' ')
             : 'Payment is still pending confirmation.'),
         verificationError,
+        ...(gatewayUnavailable ? { unavailable: true } : {}),
+        ...(typeof gatewayRetryAfterMs === 'number' && gatewayRetryAfterMs > 0
+          ? { retryAfterMs: gatewayRetryAfterMs }
+          : {}),
         payment,
         balance: user.balance,
         balanceUsd: user.balance,
