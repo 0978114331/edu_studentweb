@@ -1663,23 +1663,13 @@ export async function checkBakongTransactionByMd5(md5: string): Promise<GatewayV
     if (!contentType.includes('application/json')) {
       if (isBakongTemporaryUnavailableError(res.status, null, null)) {
         const nowMs = Date.now();
-        const untilMs = nowMs + BAKONG_UNAVAILABLE_COOLDOWN_MS;
-        const shouldLog =
-          !bakongUnavailableState ||
-          bakongUnavailableState.tokenKey !== tokenKey ||
-          nowMs >= bakongUnavailableState.untilMs;
         bakongUnavailableState = {
           tokenKey,
-          untilMs,
+          untilMs: nowMs + BAKONG_UNAVAILABLE_COOLDOWN_MS,
           httpStatus: res.status,
           errorCode: 20,
           message: 'Service is currently unavailable. Please try again later.',
         };
-        if (shouldLog) {
-          console.info(
-            `[bakong] Open API temporarily unavailable on ${baseUrlHost} (HTTP ${res.status}, non-JSON); pausing auto-checks for 60s. Manual receipt verification remains active.`
-          );
-        }
         return {
           verified: false,
           provider: 'bakong',
@@ -1804,23 +1794,13 @@ export async function checkBakongTransactionByMd5(md5: string): Promise<GatewayV
 
     if (isBakongTemporaryUnavailableError(res.status, errorCode, gatewayMessage)) {
       const nowMs = Date.now();
-      const untilMs = nowMs + BAKONG_UNAVAILABLE_COOLDOWN_MS;
-      const shouldLog =
-        !bakongUnavailableState ||
-        bakongUnavailableState.tokenKey !== tokenKey ||
-        nowMs >= bakongUnavailableState.untilMs;
       bakongUnavailableState = {
         tokenKey,
-        untilMs,
+        untilMs: nowMs + BAKONG_UNAVAILABLE_COOLDOWN_MS,
         httpStatus: res.status,
         errorCode: errorCode ?? 20,
         message: gatewayMessage || 'Service is currently unavailable. Please try again later.',
       };
-      if (shouldLog) {
-        console.info(
-          `[bakong] Open API temporarily unavailable on ${baseUrlHost} (HTTP ${res.status}, errorCode ${errorCode ?? 'n/a'}); pausing auto-checks for 60s. Manual receipt verification remains active.`
-        );
-      }
       return {
         verified: false,
         provider: 'bakong',

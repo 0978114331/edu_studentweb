@@ -92,7 +92,7 @@ describe('Bakong Open API 503/errorCode 20 circuit breaker', () => {
     assert.equal(fetchCalls, 1);
     assert.equal(warnCalls, 0);
     assert.equal(errorCalls, 0);
-    assert.equal(infoCalls, 1);
+    assert.equal(infoCalls, 0);
 
     assert.equal(getBakongUnavailableStatus().paused, true);
 
@@ -103,7 +103,7 @@ describe('Bakong Open API 503/errorCode 20 circuit breaker', () => {
     assert.equal(fetchCalls, 1);
     assert.equal(warnCalls, 0);
     assert.equal(errorCalls, 0);
-    assert.equal(infoCalls, 1);
+    assert.equal(infoCalls, 0);
     assert.ok(typeof second.retryAfterMs === 'number' && second.retryAfterMs > 0);
   });
 
