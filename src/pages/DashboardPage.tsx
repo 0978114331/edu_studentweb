@@ -72,6 +72,7 @@ import {
   type WalletTransaction,
 } from '@/lib/walletApi';
 import { sortUserNotificationsChronological } from '@/lib/botPaymentChat';
+import { subscribePaymentEventsStream } from '@/lib/paymentRealtimeClient';
 import { UserPaymentChatBubble } from '@/components/BotPaymentChatMessages';
 import EverydayToolDialog, {
   type EverydayToolId,
@@ -550,6 +551,48 @@ export default function DashboardPage() {
     window.addEventListener('edu-wallet-updated', handleWalletUpdated);
     return () => window.removeEventListener('edu-wallet-updated', handleWalletUpdated);
   }, [session?.access_token, loadWallet]);
+
+  useEffect(() => {
+    const token = session?.access_token;
+    if (!token) return;
+    return subscribePaymentEventsStream({
+      accessToken: token,
+      onEvent: (evt) => {
+        if (evt.type === 'wallet_updated') {
+          if (typeof evt.credit === 'number') setCredit(evt.credit);
+          if (typeof evt.balance === 'number') setBalanceUsd(evt.balance);
+          if (typeof evt.creditPerUsd === 'number' && evt.creditPerUsd > 0) {
+            setCreditPerUsd(evt.creditPerUsd);
+          }
+          void loadWallet(1);
+          void refreshProfile();
+        } else if (evt.type === 'payments_updated') {
+          void loadWallet(1);
+          if (userId) {
+            void supabase
+              .from('purchases')
+              .select('*')
+              .eq('user_id', userId)
+              .order('created_at', { ascending: false })
+              .then(({ data }) => {
+                if (data) setPurchases(data as Purchase[]);
+              });
+          }
+        } else if (evt.type === 'system_settings_updated') {
+          if (typeof evt.creditPerUsd === 'number' && evt.creditPerUsd > 0) {
+            setCreditPerUsd(evt.creditPerUsd);
+          }
+          if (typeof evt.defaultCreditExpiryDays === 'number' && evt.defaultCreditExpiryDays >= 0) {
+            setDefaultCreditExpiryDays(Math.round(evt.defaultCreditExpiryDays));
+          }
+          window.dispatchEvent(new Event('edu-tool-settings-updated'));
+          void loadWallet(1);
+        } else if (evt.type === 'user_deleted' && userId && evt.userId === userId) {
+          void signOut();
+        }
+      },
+    });
+  }, [session?.access_token, userId, loadWallet, refreshProfile, signOut]);
 
   useEffect(() => {
     if (!session?.access_token) {

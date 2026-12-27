@@ -6,11 +6,12 @@ import {
   getGatewayReadiness,
   isExplicitLiveProvider,
 } from './paymentGateway';
+import { sanitizeClientError } from './security';
 import {
-  createUnmatchedPaymentReviewAlert,
   findStoredPaymentSnapshot,
   hasConfiguredWebhookSecret,
   processVerifiedPaymentWebhook,
+  recordUnmatchedPaymentReview,
   verifyAndSettlePayment,
   verifyWebhookSignature,
   type WebhookProcessResult,
@@ -184,19 +185,36 @@ export function extractTranIdFromWebhookPayload(
       body.unique_payment_id ??
       body.uniquePaymentId ??
       body.reference ??
+      body.referenceId ??
+      body.reference_id ??
+      body.billNumber ??
+      body.bill_number ??
       body.orderId ??
+      body.order_id ??
+      body.order_no ??
       data.tran_id ??
       data.tranId ??
       data.tran_no ??
       data.transaction_id ??
       data.unique_payment_id ??
       data.reference ??
+      data.referenceId ??
+      data.reference_id ??
+      data.billNumber ??
+      data.bill_number ??
       data.orderId ??
+      data.order_id ??
+      data.order_no ??
       query.tran_id ??
       query.tranId ??
       query.unique_payment_id ??
       query.reference ??
+      query.referenceId ??
+      query.reference_id ??
+      query.billNumber ??
+      query.bill_number ??
       query.orderId ??
+      query.order_id ??
       ''
   ).trim();
 }
@@ -278,6 +296,8 @@ function isDuplicateOutcome(result: WebhookProcessResult): boolean {
 
 function classifyOutcome(result: WebhookProcessResult): string {
   if (isDuplicateOutcome(result)) return 'webhook_duplicate';
+  if (result.diagnosticCode === 'UNDERPAYMENT') return 'partial_underpayment';
+  if (result.diagnosticCode === 'OVERPAYMENT_REVIEW') return 'overpayment_review';
   if (result.code === 'CREDITED') return 'credited';
   if (result.code === 'FAILED_RECORDED') return 'failed';
   return String(result.paymentStatus || result.code || 'processed').toLowerCase();
@@ -427,14 +447,46 @@ export async function handleStatelessPayWayWebhook(
         logDuplicateAlert: true,
       });
 
-      if (result.code === 'PAYMENT_NOT_FOUND') {
-        await createUnmatchedPaymentReviewAlert({
-          provider,
-          tranId: tranId || null,
+      if (result.code === 'PAYMENT_NOT_FOUND' && check.status === 'PAID') {
+        const unmatchedAlert = await recordUnmatchedPaymentReview({
+          provider: 'payway',
+          tranId,
           amount: check.amount ?? null,
-          currency: check.currency ?? null,
+          currency: check.currency ?? 'USD',
+          gatewayRef: check.gatewayRef ?? null,
         });
+        const unmatchedResponse: WebhookRouteOutput = {
+          status: 202,
+          body: {
+            ok: false,
+            status: 202,
+            code: 'UNMATCHED_PAYMENT',
+            diagnosticCode: 'UNMATCHED_PAYMENT',
+            paymentStatus: 'UNDER_REVIEW',
+            requiresAdminReview: true,
+            alreadyProcessed: false,
+            tran_id: tranId,
+            amount: check.amount ?? null,
+            currency: check.currency ?? 'USD',
+            gatewayRef: check.gatewayRef ?? null,
+            creditsAdded: 0,
+            alert: unmatchedAlert,
+            message: 'Verified PayWay payment had no matching order and was flagged for Admin review.',
+          },
+        };
+        await logWebhookEvent({
+          provider,
+          tranId,
+          eventType,
+          signatureValid: hasValidSignature ? true : null,
+          outcome: 'unmatched_review',
+          httpStatus: unmatchedResponse.status,
+          payload: payloadForLog,
+          errorMessage: result.message ?? 'Unmatched PayWay payment flagged for Admin review.',
+        });
+        return unmatchedResponse;
       }
+
       const response = buildWebhookResponse(result);
       await logWebhookEvent({
         provider,
@@ -451,15 +503,45 @@ export async function handleStatelessPayWayWebhook(
 
     // Sandbox signed-webhook fallback (only when live PayWay credentials are absent and not explicit live mode).
     if (hasValidSignature && !isExplicitLiveProvider()) {
-      const result = await processVerifiedPaymentWebhook(body);
+      const result = await processVerifiedPaymentWebhook({
+        ...body,
+        tran_id: tranId,
+      });
       if (result.code === 'PAYMENT_NOT_FOUND') {
-        const rawAmount = typeof body.amount === 'number' ? body.amount : Number(body.amount);
-        await createUnmatchedPaymentReviewAlert({
-          provider,
-          tranId: tranId || null,
-          amount: Number.isFinite(rawAmount) ? rawAmount : null,
-          currency: typeof body.currency === 'string' ? body.currency : null,
+        const rawAmt = Number(body.amount_usd ?? body.amount);
+        const unmatchedAlert = await recordUnmatchedPaymentReview({
+          provider: 'payway',
+          tranId,
+          amount: Number.isFinite(rawAmt) ? rawAmt : null,
+          currency: typeof body.currency === 'string' ? body.currency : 'USD',
+          gatewayRef: typeof body.gateway_ref === 'string' ? body.gateway_ref : null,
         });
+        await logWebhookEvent({
+          provider,
+          tranId,
+          eventType,
+          signatureValid: true,
+          outcome: 'unmatched_review',
+          httpStatus: 202,
+          payload: payloadForLog,
+          errorMessage: result.message ?? 'Unmatched payment flagged for Admin review.',
+        });
+        return {
+          status: 202,
+          body: {
+            ok: false,
+            status: 202,
+            code: 'UNMATCHED_PAYMENT',
+            diagnosticCode: 'UNMATCHED_PAYMENT',
+            paymentStatus: 'UNDER_REVIEW',
+            requiresAdminReview: true,
+            alreadyProcessed: false,
+            tran_id: tranId,
+            creditsAdded: 0,
+            alert: unmatchedAlert,
+            message: 'Verified webhook payment had no matching order and was flagged for Admin review.',
+          },
+        };
       }
       const response = buildWebhookResponse(result);
       await logWebhookEvent({
@@ -520,7 +602,7 @@ export async function handleStatelessPayWayWebhook(
       },
     };
   } catch (err) {
-    const errorMessage = err instanceof Error ? err.message : 'Unable to process payment webhook.';
+    const safeError = sanitizeClientError(err, 'Unable to process payment webhook.');
     await logWebhookEvent({
       provider,
       tranId: tranId || null,
@@ -529,14 +611,14 @@ export async function handleStatelessPayWayWebhook(
       outcome: 'error',
       httpStatus: 500,
       payload: payloadForLog,
-      errorMessage,
+      errorMessage: err instanceof Error ? err.message : safeError,
     });
     return {
       status: 500,
       body: {
         ok: false,
         code: 'WEBHOOK_ERROR',
-        error: errorMessage,
+        error: safeError,
       },
     };
   }
@@ -630,14 +712,42 @@ export async function handleStatelessBakongWebhook(
           tran_id: resolvedTranId,
         });
         if (result.code === 'PAYMENT_NOT_FOUND') {
-          const rawAmount = typeof body.amount === 'number' ? body.amount : Number(body.amount);
-          await createUnmatchedPaymentReviewAlert({
-            provider,
-            tranId: resolvedTranId || null,
+          const rawAmt = Number(body.amount_usd ?? body.amount);
+          const unmatchedAlert = await recordUnmatchedPaymentReview({
+            provider: 'bakong',
+            tranId: resolvedTranId,
             md5: resolvedMd5 || null,
-            amount: Number.isFinite(rawAmount) ? rawAmount : null,
-            currency: typeof body.currency === 'string' ? body.currency : null,
+            amount: Number.isFinite(rawAmt) ? rawAmt : null,
+            currency: typeof body.currency === 'string' ? body.currency : 'USD',
+            gatewayRef: typeof body.gateway_ref === 'string' ? body.gateway_ref : null,
           });
+          await logWebhookEvent({
+            provider,
+            tranId: resolvedTranId,
+            eventType,
+            signatureValid: true,
+            outcome: 'unmatched_review',
+            httpStatus: 202,
+            payload: payloadForLog,
+            errorMessage: result.message ?? 'Unmatched payment flagged for Admin review.',
+          });
+          return {
+            status: 202,
+            body: {
+              ok: false,
+              status: 202,
+              code: 'UNMATCHED_PAYMENT',
+              diagnosticCode: 'UNMATCHED_PAYMENT',
+              paymentStatus: 'UNDER_REVIEW',
+              requiresAdminReview: true,
+              alreadyProcessed: false,
+              tran_id: resolvedTranId,
+              md5: resolvedMd5 || undefined,
+              creditsAdded: 0,
+              alert: unmatchedAlert,
+              message: 'Verified Bakong webhook had no matching order and was flagged for Admin review.',
+            },
+          };
         }
         const response = buildWebhookResponse(result);
         await logWebhookEvent({
@@ -771,14 +881,46 @@ export async function handleStatelessBakongWebhook(
       logDuplicateAlert: true,
     });
 
-    if (result.code === 'PAYMENT_NOT_FOUND') {
-      await createUnmatchedPaymentReviewAlert({
-        provider,
+    if (result.code === 'PAYMENT_NOT_FOUND' && check.status === 'PAID') {
+      const unmatchedAlert = await recordUnmatchedPaymentReview({
+        provider: 'bakong',
         tranId: resolvedTranId || null,
         md5: resolvedMd5 || null,
         amount: check.amount ?? null,
-        currency: check.currency ?? null,
+        currency: check.currency ?? 'USD',
+        gatewayRef: check.gatewayRef ?? null,
       });
+      const unmatchedResponse: WebhookRouteOutput = {
+        status: 202,
+        body: {
+          ok: false,
+          status: 202,
+          code: 'UNMATCHED_PAYMENT',
+          diagnosticCode: 'UNMATCHED_PAYMENT',
+          paymentStatus: 'UNDER_REVIEW',
+          requiresAdminReview: true,
+          alreadyProcessed: false,
+          tran_id: resolvedTranId || undefined,
+          md5: resolvedMd5,
+          amount: check.amount ?? null,
+          currency: check.currency ?? 'USD',
+          gatewayRef: check.gatewayRef ?? null,
+          creditsAdded: 0,
+          alert: unmatchedAlert,
+          message: 'Verified Bakong KHQR payment had no matching order and was flagged for Admin review.',
+        },
+      };
+      await logWebhookEvent({
+        provider,
+        tranId: resolvedTranId || null,
+        eventType,
+        signatureValid: hasValidSignature ? true : null,
+        outcome: 'unmatched_review',
+        httpStatus: unmatchedResponse.status,
+        payload: payloadForLog,
+        errorMessage: result.message ?? 'Unmatched Bakong payment flagged for Admin review.',
+      });
+      return unmatchedResponse;
     }
 
     const response = buildWebhookResponse(result);
@@ -794,7 +936,7 @@ export async function handleStatelessBakongWebhook(
     });
     return response;
   } catch (err) {
-    const errorMessage = err instanceof Error ? err.message : 'Unable to process Bakong webhook.';
+    const safeError = sanitizeClientError(err, 'Unable to process Bakong webhook.');
     await logWebhookEvent({
       provider,
       tranId: tranId || null,
@@ -803,14 +945,14 @@ export async function handleStatelessBakongWebhook(
       outcome: 'error',
       httpStatus: 500,
       payload: payloadForLog,
-      errorMessage,
+      errorMessage: err instanceof Error ? err.message : safeError,
     });
     return {
       status: 500,
       body: {
         ok: false,
         code: 'WEBHOOK_ERROR',
-        error: errorMessage,
+        error: safeError,
       },
     };
   }

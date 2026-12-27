@@ -23,12 +23,16 @@ export interface PaymentResolvedEventDetail {
   creditsAdded?: number;
   newBalance?: number;
   newCredit?: number;
+  plan?: 'free' | 'pro';
+  proExpiresAt?: string | null;
   rejectedReason?: string | null;
 }
 
 export interface WalletUpdatedEventDetail {
   balance?: number;
   credit?: number;
+  plan?: 'free' | 'pro';
+  proExpiresAt?: string | null;
 }
 
 export interface AdminSnapshotLike {
@@ -86,6 +90,8 @@ export interface UserPaymentSnapshotItem {
   updatedAt?: string | null;
   newBalance?: number;
   newCredit?: number;
+  plan?: 'free' | 'pro';
+  proExpiresAt?: string | null;
 }
 
 export interface UserPaymentTransitionEvent {
@@ -99,6 +105,8 @@ export interface UserPaymentTransitionEvent {
   rejectedReason: string | null;
   newBalance?: number;
   newCredit?: number;
+  plan?: 'free' | 'pro';
+  proExpiresAt?: string | null;
   updatedAt?: string | null;
 }
 
@@ -249,6 +257,8 @@ export function detectUserPaymentTransitions(
         rejectedReason: null,
         newBalance: typeof item.newBalance === 'number' ? item.newBalance : undefined,
         newCredit: typeof item.newCredit === 'number' ? item.newCredit : undefined,
+        plan: item.plan,
+        proExpiresAt: item.proExpiresAt,
         updatedAt: item.updatedAt ?? null,
       });
     } else if (curr === 'failed' && item.rejectedReason) {

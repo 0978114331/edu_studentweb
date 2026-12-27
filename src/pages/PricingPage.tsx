@@ -84,12 +84,12 @@ export default function PricingPage() {
           </p>
 
           {/* 1 Month vs 1 Year Billing Cycle Switcher */}
-          <div className="mt-7 inline-flex items-center rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-1.5 shadow-sm">
+          <div className="mt-7 inline-flex flex-wrap items-center justify-center gap-1 max-w-full rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-1.5 shadow-sm">
             <button
               type="button"
               data-testid="pricing-cycle-1m"
               onClick={() => setBillingCycle('1m')}
-              className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-bold whitespace-nowrap transition tabular-nums ${
+              className={`px-3 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-bold whitespace-nowrap transition tabular-nums ${
                 billingCycle === '1m'
                   ? 'bg-brand-600 text-white shadow-sm'
                   : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -103,7 +103,7 @@ export default function PricingPage() {
               type="button"
               data-testid="pricing-cycle-1y"
               onClick={() => setBillingCycle('1y')}
-              className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-bold whitespace-nowrap transition flex items-center gap-1.5 tabular-nums ${
+              className={`px-3 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-bold whitespace-nowrap transition flex items-center gap-1.5 tabular-nums ${
                 billingCycle === '1y'
                   ? 'bg-brand-600 text-white shadow-sm'
                   : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'

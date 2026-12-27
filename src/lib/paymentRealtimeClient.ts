@@ -7,18 +7,25 @@
 export interface PaymentSseMessage {
   type:
     | 'connected'
+    | 'pending_purchase_created'
     | 'manual_case_created'
     | 'manual_case_resolved'
     | 'payment_approved'
     | 'payment_rejected'
-    | 'user_notification';
+    | 'user_notification'
+    | 'wallet_updated'
+    | 'user_deleted'
+    | 'payments_updated'
+    | 'system_settings_updated';
   [key: string]: unknown;
 }
 
 export function subscribePaymentEventsStream(params: {
   accessToken: string;
   userEmail?: string | null;
-  onMessage: (event: PaymentSseMessage) => void;
+  adminCode?: string | null;
+  onMessage?: (event: PaymentSseMessage) => void;
+  onEvent?: (event: PaymentSseMessage) => void;
   onConnectionChange?: (connected: boolean) => void;
 }): () => void {
   let closed = false;
@@ -50,6 +57,9 @@ export function subscribePaymentEventsStream(params: {
       };
       if (params.userEmail && params.userEmail.trim()) {
         headers['x-user-email'] = params.userEmail.trim();
+      }
+      if (params.adminCode && params.adminCode.trim()) {
+        headers['x-admin-code'] = params.adminCode.trim();
       }
       const resp = await fetch(`/api/payments/events?_=${Date.now()}`, {
         method: 'GET',
@@ -90,7 +100,8 @@ export function subscribePaymentEventsStream(params: {
             try {
               const parsed = JSON.parse(jsonText) as PaymentSseMessage;
               if (parsed && typeof parsed.type === 'string') {
-                params.onMessage(parsed);
+                params.onMessage?.(parsed);
+                params.onEvent?.(parsed);
               }
             } catch {
               // Ignore malformed SSE payload

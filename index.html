@@ -8,7 +8,7 @@
     <meta property="og:title" content="EDUCATION" />
     <meta property="og:description" content="Learn Smarter. Grow Further. Study, practice, teach, and grow with AI tools, structured courses, and Khmer & English learning." />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="theme-color" content="#040711" />
+    <meta name="theme-color" content="#111b2e" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -16,32 +16,7 @@
     <meta name="application-name" content="EDU" />
     <meta name="msapplication-TileColor" content="#ffffff" />
     <meta name="msapplication-TileImage" content="/pwa-192x192.png" />
-    <script>
-      (function () {
-        try {
-          var stored = localStorage.getItem('edu-theme');
-          var isDark = stored === 'light' ? false : true;
-          var root = document.documentElement;
-          root.classList.toggle('dark', isDark);
-          root.style.colorScheme = isDark ? 'dark' : 'light';
-          root.style.backgroundColor = isDark ? '#040711' : '#ffffff';
-          var isStandalone =
-            (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
-            Boolean(window.navigator && window.navigator.standalone === true);
-          root.classList.toggle('pwa-standalone', isStandalone);
-          var metaTheme = document.querySelector('meta[name="theme-color"]');
-          if (metaTheme) {
-            metaTheme.setAttribute('content', isDark ? '#040711' : '#ffffff');
-          }
-          var metaIosStatus = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
-          if (metaIosStatus) {
-            metaIosStatus.setAttribute('content', isDark ? 'black-translucent' : 'default');
-          }
-        } catch (e) {
-          document.documentElement.classList.add('dark');
-        }
-      })();
-    </script>
+    <script src="/theme-init.js"></script>
     <link rel="shortcut icon" href="/favicon.ico" />
     <link rel="icon" type="image/x-icon" href="/favicon.ico" />
     <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png" />

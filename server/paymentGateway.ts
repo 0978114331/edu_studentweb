@@ -326,6 +326,239 @@ export function evaluatePaidAmountAndCurrency(params: {
   return { ok: false, reason: 'currency_mismatch', mismatchKind: 'currency_mismatch' };
 }
 
+export interface AmountCurrencyClassification {
+  kind: 'exact_match' | 'underpayment' | 'overpayment' | 'currency_mismatch';
+  expectedAmountUsd: number;
+  paidAmountUsd: number | null;
+  remainingAmountUsd: number;
+  excessAmountUsd: number;
+  expectedCurrency: 'USD' | 'KHR';
+  actualCurrency: string;
+}
+
+function roundUsd(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+export function classifyPaidAmountAndCurrency(params: {
+  expectedAmount: number;
+  expectedCurrency: string;
+  paidAmount: number | undefined;
+  paidCurrency: string | undefined;
+}): AmountCurrencyClassification {
+  const expectedCurrNorm = normalizeBakongCurrency(params.expectedCurrency || 'USD');
+  const expectedCurr: 'USD' | 'KHR' = expectedCurrNorm === 'KHR' ? 'KHR' : 'USD';
+  const rawActualCurr = String(params.paidCurrency || expectedCurr).trim();
+  const actualCurrNorm = normalizeBakongCurrency(rawActualCurr);
+  const expectedUsd =
+    expectedCurr === 'KHR' ? roundUsd(params.expectedAmount / 4000) : roundUsd(params.expectedAmount);
+
+  if (!actualCurrNorm) {
+    return {
+      kind: 'currency_mismatch',
+      expectedAmountUsd: expectedUsd,
+      paidAmountUsd: null,
+      remainingAmountUsd: expectedUsd,
+      excessAmountUsd: 0,
+      expectedCurrency: expectedCurr,
+      actualCurrency: rawActualCurr || expectedCurr,
+    };
+  }
+
+  const paid = params.paidAmount;
+  if (paid === undefined) {
+    return {
+      kind: actualCurrNorm === expectedCurr ? 'exact_match' : 'currency_mismatch',
+      expectedAmountUsd: expectedUsd,
+      paidAmountUsd: actualCurrNorm === expectedCurr ? expectedUsd : null,
+      remainingAmountUsd: actualCurrNorm === expectedCurr ? 0 : expectedUsd,
+      excessAmountUsd: 0,
+      expectedCurrency: expectedCurr,
+      actualCurrency: actualCurrNorm,
+    };
+  }
+
+  if (!Number.isFinite(paid) || paid < 0) {
+    return {
+      kind: 'underpayment',
+      expectedAmountUsd: expectedUsd,
+      paidAmountUsd: 0,
+      remainingAmountUsd: expectedUsd,
+      excessAmountUsd: 0,
+      expectedCurrency: expectedCurr,
+      actualCurrency: actualCurrNorm,
+    };
+  }
+
+  const paidUsd = actualCurrNorm === 'KHR' ? roundUsd(paid / 4000) : roundUsd(paid);
+
+  if (actualCurrNorm === expectedCurr) {
+    if (expectedCurr === 'USD') {
+      const diffCents = Math.round(paid * 100) - Math.round(params.expectedAmount * 100);
+      if (Math.abs(diffCents) <= 0) {
+        return {
+          kind: 'exact_match',
+          expectedAmountUsd: expectedUsd,
+          paidAmountUsd: paidUsd,
+          remainingAmountUsd: 0,
+          excessAmountUsd: 0,
+          expectedCurrency: expectedCurr,
+          actualCurrency: actualCurrNorm,
+        };
+      }
+      if (diffCents < 0) {
+        return {
+          kind: 'underpayment',
+          expectedAmountUsd: expectedUsd,
+          paidAmountUsd: paidUsd,
+          remainingAmountUsd: roundUsd(Math.max(0.01, expectedUsd - paidUsd)),
+          excessAmountUsd: 0,
+          expectedCurrency: expectedCurr,
+          actualCurrency: actualCurrNorm,
+        };
+      }
+      return {
+        kind: 'overpayment',
+        expectedAmountUsd: expectedUsd,
+        paidAmountUsd: paidUsd,
+        remainingAmountUsd: 0,
+        excessAmountUsd: roundUsd(Math.max(0.01, paidUsd - expectedUsd)),
+        expectedCurrency: expectedCurr,
+        actualCurrency: actualCurrNorm,
+      };
+    }
+
+    const diffKhr = Math.round(paid) - Math.round(params.expectedAmount);
+    if (Math.abs(diffKhr) <= 100) {
+      return {
+        kind: 'exact_match',
+        expectedAmountUsd: expectedUsd,
+        paidAmountUsd: paidUsd,
+        remainingAmountUsd: 0,
+        excessAmountUsd: 0,
+        expectedCurrency: expectedCurr,
+        actualCurrency: actualCurrNorm,
+      };
+    }
+    if (diffKhr < 0) {
+      return {
+        kind: 'underpayment',
+        expectedAmountUsd: expectedUsd,
+        paidAmountUsd: paidUsd,
+        remainingAmountUsd: roundUsd(Math.max(0.01, expectedUsd - paidUsd)),
+        excessAmountUsd: 0,
+        expectedCurrency: expectedCurr,
+        actualCurrency: actualCurrNorm,
+      };
+    }
+    return {
+      kind: 'overpayment',
+      expectedAmountUsd: expectedUsd,
+      paidAmountUsd: paidUsd,
+      remainingAmountUsd: 0,
+      excessAmountUsd: roundUsd(Math.max(0.01, paidUsd - expectedUsd)),
+      expectedCurrency: expectedCurr,
+      actualCurrency: actualCurrNorm,
+    };
+  }
+
+  // Cross-currency settlement is disabled by default (strict currency match) unless ALLOW_KHR_FX_CONVERSION=true
+  if (process.env.ALLOW_KHR_FX_CONVERSION !== 'true') {
+    return {
+      kind: 'currency_mismatch',
+      expectedAmountUsd: expectedUsd,
+      paidAmountUsd: paidUsd,
+      remainingAmountUsd: expectedUsd,
+      excessAmountUsd: 0,
+      expectedCurrency: expectedCurr,
+      actualCurrency: actualCurrNorm,
+    };
+  }
+
+  // Explicitly configured FX conversion tolerance between USD (840) and KHR (116)
+  if (expectedCurr === 'USD' && actualCurrNorm === 'KHR') {
+    const minKhr = params.expectedAmount * 3900;
+    const maxKhr = params.expectedAmount * 4350;
+    if (paid >= minKhr && paid <= maxKhr) {
+      return {
+        kind: 'exact_match',
+        expectedAmountUsd: expectedUsd,
+        paidAmountUsd: expectedUsd,
+        remainingAmountUsd: 0,
+        excessAmountUsd: 0,
+        expectedCurrency: expectedCurr,
+        actualCurrency: actualCurrNorm,
+      };
+    }
+    if (paid < minKhr) {
+      return {
+        kind: 'underpayment',
+        expectedAmountUsd: expectedUsd,
+        paidAmountUsd: paidUsd,
+        remainingAmountUsd: roundUsd(Math.max(0.01, expectedUsd - paidUsd)),
+        excessAmountUsd: 0,
+        expectedCurrency: expectedCurr,
+        actualCurrency: actualCurrNorm,
+      };
+    }
+    return {
+      kind: 'overpayment',
+      expectedAmountUsd: expectedUsd,
+      paidAmountUsd: paidUsd,
+      remainingAmountUsd: 0,
+      excessAmountUsd: roundUsd(Math.max(0.01, paidUsd - expectedUsd)),
+      expectedCurrency: expectedCurr,
+      actualCurrency: actualCurrNorm,
+    };
+  }
+
+  if (expectedCurr === 'KHR' && actualCurrNorm === 'USD') {
+    const minUsd = params.expectedAmount / 4350;
+    const maxUsd = params.expectedAmount / 3900;
+    if (paid >= minUsd - 0.01 && paid <= maxUsd + 0.01) {
+      return {
+        kind: 'exact_match',
+        expectedAmountUsd: expectedUsd,
+        paidAmountUsd: expectedUsd,
+        remainingAmountUsd: 0,
+        excessAmountUsd: 0,
+        expectedCurrency: expectedCurr,
+        actualCurrency: actualCurrNorm,
+      };
+    }
+    if (paid < minUsd - 0.01) {
+      return {
+        kind: 'underpayment',
+        expectedAmountUsd: expectedUsd,
+        paidAmountUsd: paidUsd,
+        remainingAmountUsd: roundUsd(Math.max(0.01, expectedUsd - paidUsd)),
+        excessAmountUsd: 0,
+        expectedCurrency: expectedCurr,
+        actualCurrency: actualCurrNorm,
+      };
+    }
+    return {
+      kind: 'overpayment',
+      expectedAmountUsd: expectedUsd,
+      paidAmountUsd: paidUsd,
+      remainingAmountUsd: 0,
+      excessAmountUsd: roundUsd(Math.max(0.01, paidUsd - expectedUsd)),
+      expectedCurrency: expectedCurr,
+      actualCurrency: actualCurrNorm,
+    };
+  }
+
+  return {
+    kind: 'currency_mismatch',
+    expectedAmountUsd: expectedUsd,
+    paidAmountUsd: paidUsd,
+    remainingAmountUsd: expectedUsd,
+    excessAmountUsd: 0,
+    expectedCurrency: expectedCurr,
+    actualCurrency: actualCurrNorm,
+  };
+}
+
 const DEFAULT_PAYWAY_SANDBOX_URL = 'https://checkout-sandbox.payway.com.kh';
 const DEFAULT_BAKONG_PRODUCTION_URL = 'https://api-bakong.nbc.gov.kh';
 const DEFAULT_BAKONG_SIT_URL = 'https://sit-api-bakong.nbc.gov.kh';
@@ -339,21 +572,37 @@ export const DEFAULT_BAKONG_ACQUIRING_BANK = 'ABA Bank';
  * Reads server-side payment gateway configuration strictly from process.env.
  * Never references VITE_* or client-exposed environment variables.
  */
+function normalizeGatewayBaseUrl(raw: string | undefined, fallback: string): string {
+  const input = (raw || '').trim();
+  if (!input) return fallback;
+  const mdMatch = input.match(/\((https?:\/\/[^)\s]+)\)/i);
+  const candidate = (mdMatch ? mdMatch[1] : input.split('](')[0].replace(/^\[/, '')).trim();
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.origin;
+    }
+  } catch {
+    // Fall through to safe fallback URL
+  }
+  return fallback;
+}
+
 export function getGatewayConfig(): GatewayConfig {
   const paywayMerchantId = (process.env.PAYWAY_MERCHANT_ID || '').trim();
   const paywayApiKey = (process.env.PAYWAY_API_KEY || '').trim();
-  const paywayBaseUrl = (process.env.PAYWAY_BASE_URL || DEFAULT_PAYWAY_SANDBOX_URL)
-    .trim()
-    .replace(/\/+$/, '');
+  const paywayBaseUrl = normalizeGatewayBaseUrl(
+    process.env.PAYWAY_BASE_URL,
+    DEFAULT_PAYWAY_SANDBOX_URL
+  );
   const paywayReturnUrl = (process.env.PAYWAY_RETURN_URL || '').trim();
 
   const bakongToken = (process.env.BAKONG_API_TOKEN || '').trim();
   const useSit = (process.env.BAKONG_USE_SIT || '').trim().toLowerCase() === 'true';
-  const bakongBaseUrl = (
-    process.env.BAKONG_BASE_URL || (useSit ? DEFAULT_BAKONG_SIT_URL : DEFAULT_BAKONG_PRODUCTION_URL)
-  )
-    .trim()
-    .replace(/\/+$/, '');
+  const bakongBaseUrl = normalizeGatewayBaseUrl(
+    process.env.BAKONG_BASE_URL,
+    useSit ? DEFAULT_BAKONG_SIT_URL : DEFAULT_BAKONG_PRODUCTION_URL
+  );
   const bakongAccountId = (process.env.BAKONG_ACCOUNT_ID || '').trim();
   const bakongMerchantName = (process.env.BAKONG_MERCHANT_NAME || DEFAULT_BAKONG_MERCHANT_NAME)
     .trim()
@@ -775,6 +1024,14 @@ export async function initiateGatewayPayment(params: {
   const cfg = getGatewayConfig();
   const readiness = getGatewayReadiness();
 
+  const safeGenerateKhqr = (khqrParams: Parameters<typeof generateDynamicKhqr>[0]) => {
+    try {
+      return generateDynamicKhqr(khqrParams);
+    } catch {
+      return null;
+    }
+  };
+
   // Explicit Bakong mode without valid credentials: never invent a Bakong account ID or emit an invalid QR.
   if (cfg.provider === 'bakong' && !readiness.configured) {
     const validAccountId =
@@ -782,7 +1039,7 @@ export async function initiateGatewayPayment(params: {
         ? cfg.bakongAccountId
         : null;
     const partialQr = validAccountId
-      ? generateDynamicKhqr({
+      ? safeGenerateKhqr({
           tranId: params.tranId,
           amount: params.amount,
           currency: params.currency,
@@ -824,7 +1081,7 @@ export async function initiateGatewayPayment(params: {
   const fallbackKhqr =
     (cfg.bakongAccountId && isValidBakongAccountId(cfg.bakongAccountId).valid) ||
     cfg.provider === 'sandbox'
-      ? generateDynamicKhqr({
+      ? safeGenerateKhqr({
           tranId: params.tranId,
           amount: params.amount,
           currency: params.currency,

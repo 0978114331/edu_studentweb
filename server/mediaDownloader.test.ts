@@ -1,0 +1,50 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { getActiveExtractorMode, inspectMediaLink } from './mediaDownloaderService.ts';
+import { parseMediaLink } from '../src/lib/mediaDownloader.ts';
+
+test('getActiveExtractorMode enables native-youtube for YouTube videos/shorts without external cobalt/yt-dlp', async () => {
+  const savedCobalt = process.env.COBALT_API_URL;
+  const savedYtdlp = process.env.YTDLP_BINARY_PATH;
+  try {
+    delete process.env.COBALT_API_URL;
+    delete process.env.YTDLP_BINARY_PATH;
+
+    const ytVideo = parseMediaLink('https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+    assert.ok(ytVideo);
+    const mode = await getActiveExtractorMode(ytVideo);
+    assert.equal(mode, 'native-youtube');
+
+    const ytPlaylist = parseMediaLink('https://www.youtube.com/playlist?list=PL1234567890');
+    assert.ok(ytPlaylist);
+    assert.equal(await getActiveExtractorMode(ytPlaylist), 'metadata_only');
+  } finally {
+    if (savedCobalt !== undefined) process.env.COBALT_API_URL = savedCobalt;
+    if (savedYtdlp !== undefined) process.env.YTDLP_BINARY_PATH = savedYtdlp;
+  }
+});
+
+test('inspectMediaLink returns direct-download readiness for YouTube and rejects unsafe URLs', async () => {
+  const invalid = await inspectMediaLink('http://127.0.0.1/watch?v=dQw4w9WgXcQ');
+  assert.equal(invalid.ok, false);
+  if (!invalid.ok) {
+    assert.equal(invalid.status, 400);
+    assert.equal(invalid.code, 'UNSUPPORTED_URL');
+  }
+
+  const savedCobalt = process.env.COBALT_API_URL;
+  try {
+    delete process.env.COBALT_API_URL;
+    const yt = await inspectMediaLink('https://youtu.be/dQw4w9WgXcQ');
+    assert.equal(yt.ok, true);
+    if (yt.ok) {
+      assert.equal(yt.parsed.platform, 'youtube');
+      assert.equal(yt.extractorMode, 'native-youtube');
+      assert.equal(yt.extractorConfigured, true);
+      assert.equal(yt.canDirectDownload, true);
+      assert.ok(yt.thumbnailUrl?.includes('dQw4w9WgXcQ'));
+    }
+  } finally {
+    if (savedCobalt !== undefined) process.env.COBALT_API_URL = savedCobalt;
+  }
+});

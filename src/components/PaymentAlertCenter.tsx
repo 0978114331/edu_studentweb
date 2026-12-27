@@ -247,11 +247,13 @@ export function UserPaymentAlertWatcher() {
           creditsAdded: ev.credits,
           newBalance: ev.newBalance,
           newCredit: ev.newCredit,
+          plan: ev.plan,
+          proExpiresAt: ev.proExpiresAt,
           rejectedReason: ev.rejectedReason,
         });
       }
 
-      // 2) Update wallet balance immediately without refresh & play LOUD sound
+      // 2) Update wallet balance & Pro plan immediately without refresh & play LOUD sound
       const confirmedEv = fresh.find((ev) => ev.kind === 'confirmed');
       const rejectedEv = fresh.find((ev) => ev.kind === 'rejected');
 
@@ -259,6 +261,8 @@ export function UserPaymentAlertWatcher() {
         dispatchWalletUpdated({
           balance: confirmedEv.newBalance,
           credit: confirmedEv.newCredit,
+          plan: confirmedEv.plan,
+          proExpiresAt: confirmedEv.proExpiresAt,
         });
         void refreshProfile();
         playUserConfirmedSound();
@@ -340,6 +344,8 @@ export function UserPaymentAlertWatcher() {
         ...u,
         newBalance: typeof u.newBalance === 'number' ? u.newBalance : summary.balance,
         newCredit: typeof u.newCredit === 'number' ? u.newCredit : summary.credit,
+        plan: summary.user?.plan,
+        proExpiresAt: summary.user?.proExpiresAt ?? null,
       }));
 
       const { nextStatuses, events } = detectUserPaymentTransitions(statusMapRef.current, enriched);
@@ -406,6 +412,13 @@ export function UserPaymentAlertWatcher() {
               rejectedReason: null,
               newBalance: typeof msg.newBalance === 'number' ? msg.newBalance : undefined,
               newCredit: typeof msg.newCredit === 'number' ? msg.newCredit : undefined,
+              plan: msg.plan === 'pro' || msg.plan === 'free' ? msg.plan : undefined,
+              proExpiresAt:
+                typeof msg.proExpiresAt === 'string'
+                  ? msg.proExpiresAt
+                  : msg.proExpiresAt === null
+                    ? null
+                    : undefined,
               updatedAt: typeof msg.updatedAt === 'string' ? msg.updatedAt : null,
             },
           ]);

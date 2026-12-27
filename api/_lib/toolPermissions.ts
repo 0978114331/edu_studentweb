@@ -49,12 +49,12 @@ export const DEFAULT_ADMIN_PLATFORM_SETTINGS: AdminPlatformSettings = {
 };
 
 const DEFAULT_PRO_TOOL_COSTS: Record<string, number> = {
-  'ai-pdf-reader': 2,
-  'ai-doc-summarizer': 2,
+  'ai-pdf-reader': 1,
+  'ai-doc-summarizer': 1,
   'ai-image-generator': 1,
   'ai-logo-generator': 1,
-  'ai-presentation': 3,
-  'ai-research': 2,
+  'ai-presentation': 1,
+  'ai-research': 1,
   'photo-studio': 1,
 };
 

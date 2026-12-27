@@ -65,9 +65,9 @@ export interface PaymentStatusResponse {
     | 'EXPIRED'
     | 'GATEWAY_NOT_CONFIGURED'
     | string;
-  status?: 'PENDING' | 'VERIFYING_MANUAL' | 'PAID' | 'CREDITED' | 'FAILED' | 'EXPIRED' | number;
-  paymentStatus: 'PENDING' | 'PAID' | 'FAILED' | 'EXPIRED';
-  canonicalStatus?: 'PENDING' | 'VERIFYING_MANUAL' | 'CREDITED' | 'FAILED' | 'EXPIRED' | string;
+  status?: 'PENDING' | 'VERIFYING_MANUAL' | 'PAID' | 'CREDITED' | 'PARTIAL' | 'UNDER_REVIEW' | 'FAILED' | 'EXPIRED' | number;
+  paymentStatus: 'PENDING' | 'PAID' | 'PARTIAL' | 'UNDER_REVIEW' | 'FAILED' | 'EXPIRED';
+  canonicalStatus?: 'PENDING' | 'VERIFYING_MANUAL' | 'CREDITED' | 'PARTIAL' | 'UNDER_REVIEW' | 'FAILED' | 'EXPIRED' | string;
   verifiedBy?: string | null;
   retryOrManual?: boolean;
   guidance?: string | null;
@@ -89,6 +89,12 @@ export interface PaymentStatusResponse {
   credit?: number;
   credits?: number;
   creditsAdded?: number;
+  plan?: 'free' | 'pro';
+  proExpiresAt?: string | null;
+  paidAmountUsd?: number;
+  expectedAmountUsd?: number;
+  remainingAmountUsd?: number;
+  excessAmountUsd?: number;
   payment?: PendingPayment;
 }
 
@@ -178,8 +184,11 @@ export interface AdminPaymentRow {
   status: 'pending' | 'verifying_manual' | 'paid' | 'credited' | 'failed' | 'expired';
   verifiedBy?: string | null;
   rejectedReason?: string | null;
+  adminNote?: string | null;
   manualCaseId?: string | null;
   referenceCode?: string | null;
+  invoiceNumber?: string | null;
+  billingCycle?: '1m' | '1y' | null;
   webhookStatus: string;
   webhookVerifiedAt: string | null;
   createdAt: string;
@@ -872,6 +881,44 @@ export async function markUserTelegramNotificationsRead(
   return data;
 }
 
+export async function updateAdminPaymentApi(
+  auth: AuthHeadersInput,
+  payload: {
+    tranId: string;
+    amountUsd?: number;
+    credits?: number;
+    status?: AdminPaymentRow['status'];
+    method?: PaymentMethod;
+    userEmail?: string;
+    userName?: string;
+    notes?: string | null;
+  }
+): Promise<{
+  ok: true;
+  tranId: string;
+  creditDeltaApplied: number;
+  userCredit: number | null;
+  userBalance: number | null;
+  payment: AdminPaymentRow;
+}> {
+  const { res, data, parseError } = await safeFetchJson<{
+    ok: true;
+    tranId: string;
+    creditDeltaApplied: number;
+    userCredit: number | null;
+    userBalance: number | null;
+    payment: AdminPaymentRow;
+  }>('/api/admin/payments/update', {
+    method: 'POST',
+    headers: buildHeaders(auth),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok || !data) {
+    throw new Error(extractApiError(data, parseError, 'Failed to update payment record'));
+  }
+  return data;
+}
+
 export async function deleteAdminPaymentsApi(
   auth: AuthHeadersInput,
   ids: string[]
@@ -959,6 +1006,8 @@ export interface AdminUserWalletItem {
   pro_expires_at?: string | null;
   pro_daily_limit?: number | null;
   role?: 'user' | 'teacher' | 'admin';
+  totalPurchasedUsd?: number;
+  purchasesCount?: number;
   updatedAt: string;
 }
 
@@ -1144,4 +1193,63 @@ export async function deleteAdminCreditGrantApi(
     throw new Error(extractApiError(data, parseError, 'Failed to reverse mistaken credit grant'));
   }
   return data;
+}
+
+export interface DeleteAdminUserResponse {
+  ok: true;
+  deletedUserId: string;
+  deletedEmail: string;
+  supabaseDeleted: boolean;
+}
+
+export async function deleteAdminUserApi(
+  auth: AuthHeadersInput,
+  payload: { userId: string; email?: string }
+): Promise<DeleteAdminUserResponse> {
+  const { res, data, parseError } = await safeFetchJson<DeleteAdminUserResponse>(
+    '/api/admin/users/delete',
+    {
+      method: 'POST',
+      headers: buildHeaders(auth),
+      body: JSON.stringify(payload),
+    }
+  );
+  if (!res.ok || !data) {
+    throw new Error(extractApiError(data, parseError, 'Failed to delete user'));
+  }
+  return data;
+}
+
+export async function saveAdminPaymentOverrideApi(
+  auth: AuthHeadersInput,
+  payload: {
+    id: string;
+    amount?: number;
+    status?: 'pending' | 'completed' | 'failed';
+    payment_method?: string;
+    created_at?: string;
+    expires_at?: string | null;
+    note?: string | null;
+    invoice_number?: string | null;
+  }
+): Promise<{ ok: boolean }> {
+  const mappedStatus =
+    payload.status === 'completed' ? 'credited' : payload.status === 'failed' ? 'failed' : payload.status;
+  const { res } = await safeFetchJson<{ ok: boolean }>(
+    `/api/admin/payments/${encodeURIComponent(payload.id)}`,
+    {
+      method: 'PATCH',
+      headers: buildHeaders(auth),
+      body: JSON.stringify({
+        amountUsd: payload.amount,
+        status: mappedStatus,
+        method: payload.payment_method,
+        notes: payload.note ?? undefined,
+        invoiceNumber: payload.invoice_number ?? undefined,
+        expiresAt: payload.expires_at ?? undefined,
+        createdAt: payload.created_at ?? undefined,
+      }),
+    }
+  );
+  return { ok: res.ok };
 }

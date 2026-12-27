@@ -803,7 +803,6 @@ export async function detectRecentTelegramChats(options?: {
     saveTelegramBotSettings({ botToken: overrideToken });
   }
 
-  // Try getUpdates when webhook is not active; ignore Telegram 409 conflict cleanly
   const updRes = await callTelegramBotApi(token, 'getUpdates', { limit: 15, timeout: 0 }).catch(() => null);
   let conflictWebhookActive = false;
   if (updRes?.ok && Array.isArray(updRes.result)) {
@@ -1031,7 +1030,6 @@ export async function processTelegramWebhookUpdate(
   const callbackMessageId =
     typeof messageObj?.message_id === 'number' ? messageObj.message_id : undefined;
 
-  // Handle admin payment receipt review actions strictly authorized to the configured admin chat ID
   if (
     callbackData.startsWith('pay_ok:') ||
     callbackData.startsWith('pay_no:') ||

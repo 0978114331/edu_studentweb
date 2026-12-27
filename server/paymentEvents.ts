@@ -37,6 +37,8 @@ export interface PaymentApprovedEventPayload {
   creditsAdded: number;
   newBalance: number;
   newCredit: number;
+  plan?: 'free' | 'pro';
+  proExpiresAt?: string | null;
   verifiedBy: string | null;
   updatedAt: string;
 }
@@ -70,12 +72,69 @@ export interface UserNotificationEventPayload {
   createdAt: string;
 }
 
+export interface PendingPurchaseCreatedEventPayload {
+  type: 'pending_purchase_created';
+  tranId: string;
+  userId: string;
+  userName: string;
+  userEmail: string;
+  amountUsd: number;
+  currency: 'USD' | 'KHR';
+  credits: number;
+  method: string;
+  createdAt: string;
+}
+
+export interface WalletUpdatedEventPayload {
+  type: 'wallet_updated';
+  userId: string;
+  userEmail: string;
+  credit: number;
+  balance: number;
+  creditPerUsd: number;
+  plan?: 'free' | 'pro';
+  role?: 'user' | 'teacher' | 'admin';
+  fullName?: string | null;
+  proExpiresAt?: string | null;
+  creditExpiresAt?: string | null;
+  updatedAt: string;
+}
+
+export interface UserDeletedEventPayload {
+  type: 'user_deleted';
+  userId: string;
+  userEmail: string;
+  deletedAt: string;
+}
+
+export interface PaymentsUpdatedEventPayload {
+  type: 'payments_updated';
+  action: 'updated' | 'deleted' | 'grant_deleted' | 'granted' | 'purchases_deleted';
+  tranId?: string | null;
+  ids?: string[];
+  userId?: string | null;
+  updatedAt: string;
+}
+
+export interface SystemSettingsUpdatedEventPayload {
+  type: 'system_settings_updated';
+  scope: 'tool_settings' | 'credit_rate' | 'credit_expiry' | 'bank_info';
+  creditPerUsd?: number;
+  defaultCreditExpiryDays?: number;
+  updatedAt: string;
+}
+
 export type PaymentRealtimeEvent =
   | ManualCaseCreatedEventPayload
   | ManualCaseResolvedEventPayload
+  | PendingPurchaseCreatedEventPayload
   | PaymentApprovedEventPayload
   | PaymentRejectedEventPayload
-  | UserNotificationEventPayload;
+  | UserNotificationEventPayload
+  | WalletUpdatedEventPayload
+  | UserDeletedEventPayload
+  | PaymentsUpdatedEventPayload
+  | SystemSettingsUpdatedEventPayload;
 
 interface Subscriber {
   id: number;
@@ -110,8 +169,27 @@ export function subscribePaymentEvents(params: {
 export function publishPaymentEvent(event: PaymentRealtimeEvent): void {
   for (const sub of subscribers.values()) {
     try {
-      if (event.type === 'manual_case_created' || event.type === 'manual_case_resolved') {
+      if (event.type === 'system_settings_updated') {
+        sub.send(event);
+      } else if (
+        event.type === 'manual_case_created' ||
+        event.type === 'manual_case_resolved' ||
+        event.type === 'pending_purchase_created'
+      ) {
         if (sub.isAdmin) {
+          sub.send(event);
+        }
+      } else if (event.type === 'payments_updated') {
+        if (sub.isAdmin || (event.userId && sub.userId === event.userId)) {
+          sub.send(event);
+        }
+      } else if (event.type === 'wallet_updated' || event.type === 'user_deleted') {
+        const targetEmail = (event.userEmail || '').trim().toLowerCase();
+        if (
+          sub.isAdmin ||
+          (event.userId && sub.userId === event.userId) ||
+          (targetEmail && sub.userEmail && sub.userEmail === targetEmail)
+        ) {
           sub.send(event);
         }
       } else if (event.type === 'user_notification') {

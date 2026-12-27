@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import {
   Shield,
@@ -112,10 +112,12 @@ import {
   translateTool,
 } from '@/lib/i18nCatalog';
 import { DEFAULT_CREDITS_PER_USD } from '@/lib/pricingConfig';
+import { subscribePaymentEventsStream } from '@/lib/paymentRealtimeClient';
 import {
   adminManageUserProAndCredits,
   deleteAdminCreditGrantApi,
   deleteAdminPurchasesApi,
+  deleteAdminUserApi,
   fetchAdminCreditGrants,
   fetchAdminPayments,
   fetchAdminUserWallets,
@@ -123,6 +125,7 @@ import {
   updateAdminCreditRate,
   type AdminCreditGrantItem,
   type AdminManageUserResponse,
+  type AdminPaymentRow,
   type AdminUserWalletItem,
 } from '@/lib/walletApi';
 
@@ -201,6 +204,8 @@ export default function AdminDashboardPage() {
   const [users, setUsers] = useState<Profile[]>([]);
   const [usageLogs, setUsageLogs] = useState<UsageLog[]>([]);
   const [purchases, setPurchases] = useState<Purchase[]>([]);
+  const [adminPayments, setAdminPayments] = useState<AdminPaymentRow[]>([]);
+  const [invoiceOverridesVersion, setInvoiceOverridesVersion] = useState<number>(0);
   const [testimonials, setTestimonials] = useState<Testimonial[]>([]);
   const [dataLoading, setDataLoading] = useState(true);
 
@@ -242,7 +247,10 @@ export default function AdminDashboardPage() {
           { accessToken: session.access_token },
           { reconcile: false }
         );
-        if (active) setPurchasesBadgeCount(computeBadge(res.summary));
+        if (active) {
+          setPurchasesBadgeCount(computeBadge(res.summary));
+          setAdminPayments(Array.isArray(res.payments) ? res.payments : []);
+        }
       } catch {
         // Keep current badge count silently
       }
@@ -262,15 +270,17 @@ export default function AdminDashboardPage() {
       } | undefined>).detail;
       if (detail) {
         setPurchasesBadgeCount(computeBadge(detail));
-      } else {
-        void refreshPurchasesBadge();
       }
+      void refreshPurchasesBadge();
     };
+    const onOverridesUpdated = () => setInvoiceOverridesVersion((v) => v + 1);
     window.addEventListener('edu:admin-payments-updated', onUpdated);
+    window.addEventListener('edu-invoice-overrides-updated', onOverridesUpdated);
     return () => {
       active = false;
       window.clearInterval(timer);
       window.removeEventListener('edu:admin-payments-updated', onUpdated);
+      window.removeEventListener('edu-invoice-overrides-updated', onOverridesUpdated);
     };
   }, [session?.access_token]);
 
@@ -311,6 +321,8 @@ export default function AdminDashboardPage() {
   const [showCourseModal, setShowCourseModal] = useState(false);
   const [editingUser, setEditingUser] = useState<Profile | null>(null);
   const [showUserModal, setShowUserModal] = useState(false);
+  const [pendingDeleteUser, setPendingDeleteUser] = useState<Profile | null>(null);
+  const [deletingUserId, setDeletingUserId] = useState<string | null>(null);
   const [courseSearch, setCourseSearch] = useState('');
   const [userSearch, setUserSearch] = useState('');
   const [toolSearch, setToolSearch] = useState('');
@@ -428,13 +440,20 @@ export default function AdminDashboardPage() {
   }
 
   async function handleToggleToolPlan(tool: AITool) {
-    const effective = resolveEffectiveToolPlan(
-      tool,
-      toolSettings,
-      walletRate || DEFAULT_CREDITS_PER_USD
-    );
+    const rate = Math.max(1, Math.round(walletRate || DEFAULT_CREDITS_PER_USD));
+    const effective = resolveEffectiveToolPlan(tool, toolSettings, rate);
+    const existingOverride = toolSettings.toolPlanOverrides?.[tool.slug];
     const nextIsPro = !effective.is_pro;
-    const nextPrice = nextIsPro ? (effective.price > 0 ? effective.price : 0.05) : 0;
+    const nextCost = nextIsPro
+      ? typeof existingOverride?.cost === 'number' && existingOverride.cost > 0
+        ? Math.round(existingOverride.cost)
+        : effective.creditCost > 0
+          ? effective.creditCost
+          : 1
+      : 0;
+    const nextPrice = nextIsPro
+      ? Math.round((nextCost / rate) * 100) / 100
+      : 0;
 
     setTools((prev) =>
       prev.map((item) =>
@@ -453,7 +472,38 @@ export default function AdminDashboardPage() {
       ...toolSettings,
       toolPlanOverrides: {
         ...(toolSettings.toolPlanOverrides ?? {}),
-        [tool.slug]: { is_pro: nextIsPro, price: nextPrice },
+        [tool.slug]: { is_pro: nextIsPro, price: nextPrice, cost: nextCost },
+      },
+    });
+    window.dispatchEvent(new Event('edu-site-content-updated'));
+  }
+
+  async function handleUpdateToolCreditCost(tool: AITool, rawCredits: number) {
+    const rate = Math.max(1, Math.round(walletRate || DEFAULT_CREDITS_PER_USD));
+    const effective = resolveEffectiveToolPlan(tool, toolSettings, rate);
+    if (!effective.is_pro) return;
+    const nextCost = Math.max(1, Math.min(1000, Math.round(rawCredits || 1)));
+    if (nextCost === effective.creditCost && toolSettings.toolPlanOverrides?.[tool.slug]?.cost === nextCost) {
+      return;
+    }
+    const nextPrice = Math.round((nextCost / rate) * 100) / 100;
+
+    setTools((prev) =>
+      prev.map((item) => (item.slug === tool.slug ? { ...item, price: nextPrice } : item))
+    );
+
+    if (!isCatalogFallbackId(tool.id)) {
+      await supabase
+        .from('ai_tools')
+        .update({ is_pro: true, price: nextPrice })
+        .eq('id', tool.id);
+    }
+
+    await saveToolSettings({
+      ...toolSettings,
+      toolPlanOverrides: {
+        ...(toolSettings.toolPlanOverrides ?? {}),
+        [tool.slug]: { is_pro: true, price: nextPrice, cost: nextCost },
       },
     });
     window.dispatchEvent(new Event('edu-site-content-updated'));
@@ -546,6 +596,80 @@ export default function AdminDashboardPage() {
     });
   }, [session, profile]);
 
+  useEffect(() => {
+    const token = session?.access_token;
+    if (!token || profile?.role !== 'admin') return;
+    return subscribePaymentEventsStream({
+      accessToken: token,
+      adminCode: verifiedAdminCode,
+      onEvent: (evt) => {
+        if (evt.type === 'wallet_updated') {
+          void refreshUserWallets();
+          const targetId = typeof evt.userId === 'string' ? evt.userId : null;
+          if (targetId) {
+            const nextPlan = evt.plan === 'pro' || evt.plan === 'free' ? evt.plan : undefined;
+            const nextRole =
+              evt.role === 'admin' || evt.role === 'teacher' || evt.role === 'user'
+                ? evt.role
+                : undefined;
+            const nextName =
+              typeof evt.fullName === 'string' && evt.fullName.trim()
+                ? evt.fullName
+                : undefined;
+            const nextProExpiry =
+              typeof evt.proExpiresAt === 'string' || evt.proExpiresAt === null
+                ? evt.proExpiresAt
+                : undefined;
+            setUsers((prev) =>
+              prev.map((u) =>
+                u.id === targetId
+                  ? {
+                      ...u,
+                      ...(nextPlan !== undefined ? { plan: nextPlan } : {}),
+                      ...(nextRole !== undefined ? { role: nextRole } : {}),
+                      ...(nextName !== undefined ? { full_name: nextName } : {}),
+                      ...(nextProExpiry !== undefined ? { pro_expires_at: nextProExpiry } : {}),
+                    }
+                  : u
+              )
+            );
+          }
+        } else if (evt.type === 'user_deleted') {
+          const targetId = typeof evt.userId === 'string' ? evt.userId : null;
+          if (targetId) {
+            setUsers((prev) => prev.filter((u) => u.id !== targetId));
+            setUserWallets((prev) => {
+              const next = { ...prev };
+              delete next[targetId];
+              return next;
+            });
+          }
+        } else if (evt.type === 'payments_updated') {
+          void refreshUserWallets();
+          void supabase
+            .from('purchases')
+            .select('*')
+            .order('created_at', { ascending: false })
+            .then(({ data }) => {
+              if (data) setPurchases(data as Purchase[]);
+            });
+          window.dispatchEvent(new Event('edu:admin-purchases-updated'));
+        } else if (evt.type === 'system_settings_updated') {
+          if (typeof evt.creditPerUsd === 'number' && evt.creditPerUsd > 0) {
+            setWalletRate(evt.creditPerUsd);
+            setAdminRateInput(String(evt.creditPerUsd));
+          }
+          if (typeof evt.defaultCreditExpiryDays === 'number' && evt.defaultCreditExpiryDays >= 0) {
+            setCreditExpiryDays(evt.defaultCreditExpiryDays);
+            setAdminExpiryInput(String(evt.defaultCreditExpiryDays));
+          }
+          refreshContent();
+          window.dispatchEvent(new Event('edu-tool-settings-updated'));
+        }
+      },
+    });
+  }, [session?.access_token, profile?.role, verifiedAdminCode]);
+
   async function refreshCreditGrants() {
     if (!session?.user || profile?.role !== 'admin') return;
     setCreditGrantsLoading(true);
@@ -569,13 +693,18 @@ export default function AdminDashboardPage() {
 
   async function refreshUserWallets() {
     if (!session?.user || profile?.role !== 'admin') return;
-    try {
-      const res = await fetchAdminUserWallets({
-        accessToken: session.access_token,
-        userEmail: profile.email,
-        userName: profile.full_name,
-        adminCode: verifiedAdminCode,
-      });
+    const authPayload = {
+      accessToken: session.access_token,
+      userEmail: profile.email,
+      userName: profile.full_name,
+      adminCode: verifiedAdminCode,
+    };
+    const [walletsRes, paymentsRes] = await Promise.allSettled([
+      fetchAdminUserWallets(authPayload),
+      fetchAdminPayments(authPayload, { reconcile: false }),
+    ]);
+    if (walletsRes.status === 'fulfilled') {
+      const res = walletsRes.value;
       if (typeof res.creditPerUsd === 'number' && res.creditPerUsd > 0) {
         setWalletRate(res.creditPerUsd);
         setAdminRateInput(String(res.creditPerUsd));
@@ -589,8 +718,9 @@ export default function AdminDashboardPage() {
         nextMap[item.userId] = item;
       }
       setUserWallets(nextMap);
-    } catch {
-      // Wallet endpoint unavailable in purely static mode
+    }
+    if (paymentsRes.status === 'fulfilled') {
+      setAdminPayments(Array.isArray(paymentsRes.value.payments) ? paymentsRes.value.payments : []);
     }
     void refreshCreditGrants();
   }
@@ -669,6 +799,7 @@ export default function AdminDashboardPage() {
       );
       setCreditExpiryDays(res.defaultCreditExpiryDays);
       setAdminExpiryInput(String(res.defaultCreditExpiryDays));
+      window.dispatchEvent(new Event('edu-tool-settings-updated'));
       setAdminExpiryNotice({
         ok: true,
         text:
@@ -705,6 +836,7 @@ export default function AdminDashboardPage() {
       );
       setWalletRate(res.creditPerUsd);
       setAdminRateInput(String(res.creditPerUsd));
+      window.dispatchEvent(new Event('edu-tool-settings-updated'));
       await refreshUserWallets();
       setAdminRateNotice({
         ok: true,
@@ -803,6 +935,106 @@ export default function AdminDashboardPage() {
     void refreshCreditGrants();
   }
 
+  const mergedPurchases = useMemo(() => {
+    void invoiceOverridesVersion;
+    const overrides = loadLocalInvoiceOverrides();
+    const list: Purchase[] = [];
+    const seenIds = new Set<string>();
+    const seenInvoices = new Set<string>();
+
+    for (const rawP of purchases) {
+      const applied = applyInvoicePurchaseOverride(rawP, overrides[rawP.id]);
+      list.push(applied);
+      seenIds.add(applied.id);
+      if (applied.invoice_number) {
+        seenInvoices.add(applied.invoice_number.trim().toLowerCase());
+      }
+    }
+
+    for (const ap of adminPayments) {
+      if (ap.status !== 'paid' && ap.status !== 'credited') continue;
+      const canonicalTran = (ap.tran_id || ap.uniquePaymentId || ap.id || '').trim();
+      const canonicalInv = (ap.invoiceNumber || canonicalTran).trim();
+      const invLower = canonicalInv.toLowerCase();
+      if (
+        seenIds.has(ap.id) ||
+        (canonicalTran && seenIds.has(canonicalTran)) ||
+        (invLower && seenInvoices.has(invLower))
+      ) {
+        continue;
+      }
+      const rawUsd =
+        ap.currency === 'KHR'
+          ? Math.round((Number(ap.amountUsd || 0) / 4000) * 100) / 100
+          : Number(ap.amountUsd || 0);
+      const synthetic: Purchase = {
+        id: ap.id,
+        user_id: ap.userId,
+        item_type: ap.billingCycle ? 'plan' : 'tool',
+        item_id: null,
+        amount: rawUsd,
+        currency: 'USD',
+        payment_method: ap.method || 'KHQR',
+        status: 'completed',
+        card_last4: null,
+        billing_cycle: ap.billingCycle ?? null,
+        plan_months: ap.billingCycle === '1y' ? 12 : ap.billingCycle === '1m' ? 1 : null,
+        invoice_number: canonicalInv || null,
+        expires_at: ap.expiresAt ?? null,
+        note: ap.adminNote ?? null,
+        created_at: ap.webhookVerifiedAt || ap.createdAt,
+      };
+      const applied = applyInvoicePurchaseOverride(synthetic, overrides[synthetic.id]);
+      list.push(applied);
+      seenIds.add(applied.id);
+      if (canonicalTran) seenIds.add(canonicalTran);
+      if (invLower) seenInvoices.add(invLower);
+    }
+
+    return list.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
+  }, [purchases, adminPayments, invoiceOverridesVersion]);
+
+  const purchaseTotalUsdByUserId = useMemo(() => {
+    const totals = new Map<string, number>();
+    for (const p of mergedPurchases) {
+      if (p.status !== 'completed') continue;
+      totals.set(p.user_id, Number(((totals.get(p.user_id) ?? 0) + (Number(p.amount) || 0)).toFixed(2)));
+    }
+    return totals;
+  }, [mergedPurchases]);
+
+  function handleManagePurchaseCustomer(p: Purchase) {
+    const matchedProfile = users.find((u) => u.id === p.user_id);
+    if (matchedProfile) {
+      setEditingUser(matchedProfile);
+      setShowUserModal(true);
+      return;
+    }
+    const wallet = userWallets[p.user_id];
+    const ap = adminPayments.find((item) => item.id === p.id || item.userId === p.user_id);
+    const resolvedEmail = wallet?.email || ap?.userEmail || null;
+    const byEmail = resolvedEmail
+      ? users.find((u) => (u.email || '').trim().toLowerCase() === resolvedEmail.trim().toLowerCase())
+      : undefined;
+    if (byEmail) {
+      setEditingUser(byEmail);
+      setShowUserModal(true);
+      return;
+    }
+    setEditingUser({
+      id: p.user_id,
+      email: resolvedEmail,
+      full_name: wallet?.accountName || ap?.userName || null,
+      avatar_url: null,
+      plan: wallet?.plan ?? 'free',
+      role: wallet?.role ?? 'user',
+      pro_expires_at: wallet?.pro_expires_at ?? null,
+      pro_daily_limit: wallet?.pro_daily_limit ?? null,
+      created_at: p.created_at,
+    });
+    setShowUserModal(true);
+  }
+
   // Sync archived months from site_content and auto-rollover past months
   useEffect(() => {
     if (dataLoading) return;
@@ -821,7 +1053,7 @@ export default function AdminDashboardPage() {
 
     const rolled = rolloverMonthlyArchives({
       usageLogs,
-      purchases,
+      purchases: mergedPurchases,
       tools,
       existingArchives: seedArchives,
       currentMonthKey,
@@ -849,7 +1081,7 @@ export default function AdminDashboardPage() {
         })();
       }
     }
-  }, [dataLoading, usageLogs, purchases, tools, content, currentMonthKey, profile?.role, codeVerified]);
+  }, [dataLoading, usageLogs, mergedPurchases, tools, content, currentMonthKey, profile?.role, codeVerified]);
 
   if (loading) {
     return (
@@ -971,7 +1203,7 @@ export default function AdminDashboardPage() {
   const overviewLogs =
     selectedMonth === 'all' ? usageLogs : filterLogsByMonth(usageLogs, selectedMonth);
   const overviewPurchases =
-    selectedMonth === 'all' ? purchases : filterPurchasesByMonth(purchases, selectedMonth);
+    selectedMonth === 'all' ? mergedPurchases : filterPurchasesByMonth(mergedPurchases, selectedMonth);
 
   const analytics = computeAdminAnalytics({
     usageLogs: overviewLogs,
@@ -985,7 +1217,7 @@ export default function AdminDashboardPage() {
   const userCohortAnalysis = analyzeUserCohorts({
     profiles: users,
     usageLogs,
-    purchases,
+    purchases: mergedPurchases,
   });
 
   const availableArchiveMonths = Array.from(
@@ -993,14 +1225,14 @@ export default function AdminDashboardPage() {
       currentMonthKey,
       ...monthlyArchives.map((a) => a.monthKey),
       ...usageLogs.map((l) => getMonthKey(l.created_at)),
-      ...purchases.map((p) => getMonthKey(p.created_at)),
+      ...mergedPurchases.map((p) => getMonthKey(p.created_at)),
     ])
   ).sort((a, b) => b.localeCompare(a));
 
   async function archiveSelectedMonth() {
     const targetMonth = selectedMonth === 'all' ? currentMonthKey : selectedMonth;
     const monthLogs = filterLogsByMonth(usageLogs, targetMonth);
-    const monthPurchases = filterPurchasesByMonth(purchases, targetMonth).filter(
+    const monthPurchases = filterPurchasesByMonth(mergedPurchases, targetMonth).filter(
       (p) => p.status === 'completed'
     );
     const monthMetered = computeMeteredUsageBreakdown(monthLogs, tools);
@@ -1168,8 +1400,58 @@ export default function AdminDashboardPage() {
   }
 
   async function updateUserRole(uid: string, role: Role) {
+    const target = users.find((u) => u.id === uid);
     await supabase.from('profiles').update({ role }).eq('id', uid);
     setUsers((prev) => prev.map((u) => (u.id === uid ? { ...u, role } : u)));
+    try {
+      await adminManageUserProAndCredits(
+        {
+          accessToken: session?.access_token,
+          userEmail: profile?.email,
+          userName: profile?.full_name,
+          adminCode: verifiedAdminCode,
+        },
+        {
+          userId: uid,
+          email: target?.email || undefined,
+          role,
+          creditMode: 'none',
+        }
+      );
+    } catch {
+      // Supabase update already applied; ignore server mirror failure
+    }
+  }
+
+  async function handleConfirmDeleteUser() {
+    if (!pendingDeleteUser) return;
+    setDeletingUserId(pendingDeleteUser.id);
+    try {
+      await deleteAdminUserApi(
+        {
+          accessToken: session?.access_token,
+          userEmail: profile?.email,
+          userName: profile?.full_name,
+          adminCode: verifiedAdminCode,
+        },
+        { userId: pendingDeleteUser.id, email: pendingDeleteUser.email || undefined }
+      );
+      setUsers((prev) => prev.filter((u) => u.id !== pendingDeleteUser.id));
+      setUserWallets((prev) => {
+        const next = { ...prev };
+        delete next[pendingDeleteUser.id];
+        return next;
+      });
+      setPendingDeleteUser(null);
+    } catch (err) {
+      setAdminManageStatus({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Unable to delete user.',
+      });
+      setPendingDeleteUser(null);
+    } finally {
+      setDeletingUserId(null);
+    }
   }
 
   async function handleQuickEmailManage(e: React.FormEvent) {
@@ -1556,7 +1838,7 @@ export default function AdminDashboardPage() {
                   courses={courses}
                   allUsageLogs={usageLogs}
                   overviewLogs={overviewLogs}
-                  allPurchases={purchases}
+                  allPurchases={mergedPurchases}
                   analytics={analytics}
                   meteredBreakdown={meteredBreakdown}
                   selectedMonth={selectedMonth}
@@ -1576,8 +1858,11 @@ export default function AdminDashboardPage() {
                     purchases={overviewPurchases.slice(0, 10)}
                     tools={tools}
                     users={users}
+                    userWallets={userWallets}
+                    adminPayments={adminPayments}
                     onViewInvoice={(p) => setInvoicePurchase(p)}
                     onEditInvoice={(p) => setEditingInvoicePurchase(p)}
+                    onManageCustomer={handleManagePurchaseCustomer}
                   />
                 </div>
                 <div className="card p-6">
@@ -1937,7 +2222,7 @@ export default function AdminDashboardPage() {
                               <th>{t('common.plan')}</th>
                               <th>{lang === 'km' ? 'ស្ថានភាព / កម្រិតថ្ងៃ' : 'Access / Daily Cap'}</th>
                               <th>{lang === 'km' ? 'ប្រព័ន្ធ AI' : 'AI Engine'}</th>
-                              <th>{t('common.price')}</th>
+                              <th>{lang === 'km' ? 'កាត់ Credit / ដង' : 'Credit / Use'}</th>
                               <th>{t('common.actions')}</th>
                             </tr>
                           </thead>
@@ -2075,7 +2360,49 @@ export default function AdminDashboardPage() {
                                       <option value="anthropic">Claude</option>
                                     </select>
                                   </td>
-                                  <td className="p-3 font-semibold tabular-nums">${effectivePlan.price.toFixed(2)}</td>
+                                  <td className="p-3">
+                                    {effectivePlan.is_pro ? (
+                                      <div className="flex flex-col gap-0.5">
+                                        <div className="flex items-center gap-1">
+                                          <input
+                                            type="number"
+                                            min={1}
+                                            max={1000}
+                                            step={1}
+                                            key={`cost-${tool.slug}-${effectivePlan.creditCost}`}
+                                            defaultValue={effectivePlan.creditCost}
+                                            data-testid={`admin-tool-credit-${tool.slug}`}
+                                            aria-label={`${trTool.name} ${lang === 'km' ? 'កាត់ Credit ក្នុងមួយដង' : 'credit per use'}`}
+                                            disabled={toolSettingsSaving}
+                                            onKeyDown={(e) => {
+                                              if (e.key === 'Enter') {
+                                                e.currentTarget.blur();
+                                              }
+                                            }}
+                                            onBlur={(e) => {
+                                              const parsed = Number(e.target.value.trim());
+                                              if (!Number.isFinite(parsed) || parsed < 1) {
+                                                e.currentTarget.value = String(effectivePlan.creditCost);
+                                                return;
+                                              }
+                                              void handleUpdateToolCreditCost(tool, parsed);
+                                            }}
+                                            className="input !w-16 !py-1 !px-2 text-xs font-bold tabular-nums"
+                                          />
+                                          <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 whitespace-nowrap">
+                                            {lang === 'km' ? 'Credit/ដង' : 'Cr/use'}
+                                          </span>
+                                        </div>
+                                        <span className="text-[10px] text-slate-400 tabular-nums">
+                                          ${(effectivePlan.creditCost / Math.max(1, walletRate || DEFAULT_CREDITS_PER_USD)).toFixed(2)}
+                                        </span>
+                                      </div>
+                                    ) : (
+                                      <span className="text-xs font-medium text-slate-400">
+                                        {lang === 'km' ? 'ឥតគិតថ្លៃ' : 'Free'}
+                                      </span>
+                                    )}
+                                  </td>
                                   <td className="p-3">
                                     <div className="flex items-center gap-1">
                                       <button
@@ -2144,7 +2471,40 @@ export default function AdminDashboardPage() {
                                             <span className="badge-free">{t('common.free')}</span>
                                           )}
                                         </button>
-                                        <span className="tabular-nums font-semibold">${effectivePlan.price.toFixed(2)}</span>
+                                        {effectivePlan.is_pro ? (
+                                          <div className="inline-flex items-center gap-1">
+                                            <input
+                                              type="number"
+                                              min={1}
+                                              max={1000}
+                                              step={1}
+                                              key={`mobile-cost-${tool.slug}-${effectivePlan.creditCost}`}
+                                              defaultValue={effectivePlan.creditCost}
+                                              data-testid={`admin-mobile-tool-credit-${tool.slug}`}
+                                              aria-label={`${trTool.name} credit per use mobile`}
+                                              disabled={toolSettingsSaving}
+                                              onKeyDown={(e) => {
+                                                if (e.key === 'Enter') {
+                                                  e.currentTarget.blur();
+                                                }
+                                              }}
+                                              onBlur={(e) => {
+                                                const parsed = Number(e.target.value.trim());
+                                                if (!Number.isFinite(parsed) || parsed < 1) {
+                                                  e.currentTarget.value = String(effectivePlan.creditCost);
+                                                  return;
+                                                }
+                                                void handleUpdateToolCreditCost(tool, parsed);
+                                              }}
+                                              className="input !w-14 !py-0.5 !px-1.5 text-xs font-bold tabular-nums"
+                                            />
+                                            <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                                              {lang === 'km' ? 'Cr/ដង' : 'Cr'}
+                                            </span>
+                                          </div>
+                                        ) : (
+                                          <span className="text-xs text-slate-400">{lang === 'km' ? 'ឥតគិតថ្លៃ' : 'Free'}</span>
+                                        )}
                                       </div>
                                     </div>
                                   </div>
@@ -3250,6 +3610,15 @@ export default function AdminDashboardPage() {
                     </button>
                   </div>
 
+                  <div
+                    data-testid="admin-quick-topup-auto-bot-notice"
+                    className="rounded-xl border border-sky-500/25 bg-sky-500/10 px-3.5 py-2 text-[11px] font-medium text-sky-800 dark:text-sky-200"
+                  >
+                    {lang === 'km'
+                      ? 'ការជូនដំណឹងតាម Bot ស្វ័យប្រវត្តិ៖ ពេលរក្សាទុក ប្រព័ន្ធនឹងផ្ញើ Email ទឹកប្រាក់ និង Credit ទៅ Bot របស់អ្នកប្រើដោយស្វ័យប្រវត្តិ (រួមទាំងសារជូនដំណឹងពេល Credit ជិតអស់ ≤ 10 CR ឬ Pro ជិតផុតកំណត់ ≤ 3 ថ្ងៃ) ដោយមិនចាំបាច់វាយសារទេ។'
+                      : 'Automatic Bot Notification: On save, the Bot automatically notifies the user inbox with their Email, purchase amount, and credits—and alerts on low credits (≤ 10 CR) or Pro expiring (≤ 3 days) without typing.'}
+                  </div>
+
                   {adminManageStatus && (
                     <div
                       data-testid="admin-manage-status"
@@ -3422,6 +3791,13 @@ export default function AdminDashboardPage() {
                                       <div className="text-slate-400">
                                         ${(wallet?.balance ?? 0).toFixed(2)}
                                       </div>
+                                      <div className="text-[11px] font-semibold text-sky-600 dark:text-sky-400">
+                                        {lang === 'km' ? 'ទិញសរុប ' : 'Purchased: '}$
+                                        {Math.max(
+                                          Number(wallet?.totalPurchasedUsd ?? 0),
+                                          purchaseTotalUsdByUserId.get(u.id) ?? 0
+                                        ).toFixed(2)}
+                                      </div>
                                     </td>
                                     <td className="p-3 text-xs tabular-nums">
                                       <div className="font-semibold text-slate-700 dark:text-slate-200">
@@ -3484,6 +3860,19 @@ export default function AdminDashboardPage() {
                                         >
                                           <Pencil className="w-4 h-4" />
                                         </button>
+                                        {u.id !== profile?.id && (
+                                          <button
+                                            type="button"
+                                            data-testid={`delete-user-${u.id}`}
+                                            disabled={deletingUserId === u.id}
+                                            onClick={() => setPendingDeleteUser(u)}
+                                            className="btn-ghost !p-2 text-rose-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10"
+                                            aria-label={`${t('common.delete')} ${u.full_name || u.email || u.id}`}
+                                            title={lang === 'km' ? 'លុបអ្នកប្រើ' : 'Delete User'}
+                                          >
+                                            <Trash2 className="w-4 h-4" />
+                                          </button>
+                                        )}
                                         {u.email && (
                                           <button
                                             type="button"
@@ -3579,6 +3968,14 @@ export default function AdminDashboardPage() {
                                           {(wallet?.balance ?? 0).toFixed(2)})
                                         </span>
                                         {' · '}
+                                        <span className="font-semibold text-sky-600 dark:text-sky-400">
+                                          {lang === 'km' ? 'ទិញសរុប ' : 'Total: '}$
+                                          {Math.max(
+                                            Number(wallet?.totalPurchasedUsd ?? 0),
+                                            purchaseTotalUsdByUserId.get(u.id) ?? 0
+                                          ).toFixed(2)}
+                                        </span>
+                                        {' · '}
                                         {userInfo?.usageCount ?? 0} {lang === 'km' ? 'ដង' : 'runs'} ·{' '}
                                         {u.plan === 'pro'
                                           ? daysLeft !== null && daysLeft > 0
@@ -3616,6 +4013,17 @@ export default function AdminDashboardPage() {
                                       <Pencil className="w-3.5 h-3.5" />
                                       {t('common.edit')}
                                     </button>
+                                    {u.id !== profile?.id && (
+                                      <button
+                                        type="button"
+                                        disabled={deletingUserId === u.id}
+                                        onClick={() => setPendingDeleteUser(u)}
+                                        className="btn-outline !py-1.5 !px-2.5 text-xs text-rose-600 dark:text-rose-400 border-rose-200 dark:border-rose-500/30"
+                                        aria-label={`${t('common.delete')} ${u.full_name || u.email || u.id}`}
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
                                     {u.email && (
                                       <button
                                         type="button"
@@ -3699,8 +4107,8 @@ export default function AdminDashboardPage() {
                       {
                         key: 'invoices',
                         icon: Receipt,
-                        km: `អ្នកទិញ & វិក្កយបត្រ (${purchases.length})`,
-                        en: `Buyers & Invoices (${purchases.length})`,
+                        km: `អ្នកទិញ & វិក្កយបត្រ (${mergedPurchases.length})`,
+                        en: `Buyers & Invoices (${mergedPurchases.length})`,
                       },
                       {
                         key: 'bank',
@@ -3747,17 +4155,20 @@ export default function AdminDashboardPage() {
                   <div className="card overflow-hidden p-4 sm:p-5">
                     <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                       <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                        {t('admin.purchases')} ({purchases.length})
+                        {t('admin.purchases')} ({mergedPurchases.length})
                       </h3>
                     </div>
                     <PurchaseTable
-                      purchases={purchases}
+                      purchases={mergedPurchases}
                       tools={tools}
                       users={users}
+                      userWallets={userWallets}
+                      adminPayments={adminPayments}
                       enableSelection
                       onViewInvoice={(p) => setInvoicePurchase(p)}
                       onEditInvoice={(p) => setEditingInvoicePurchase(p)}
                       onDeletePurchases={handleDeletePurchases}
+                      onManageCustomer={handleManagePurchaseCustomer}
                     />
                   </div>
                 )}
@@ -4647,13 +5058,26 @@ export default function AdminDashboardPage() {
       {showToolModal && (
         <ToolModal
           tool={editingTool}
+          creditPerUsd={walletRate || DEFAULT_CREDITS_PER_USD}
+          initialCost={
+            editingTool
+              ? resolveEffectiveToolPlan(
+                  editingTool,
+                  toolSettings,
+                  walletRate || DEFAULT_CREDITS_PER_USD
+                ).creditCost
+              : 1
+          }
           onClose={() => setShowToolModal(false)}
-          onSave={async (saved) => {
+          onSave={async (saved, creditCost) => {
             if (editingTool) {
               setTools((prev) => prev.map((t) => (t.id === saved.id ? saved : t)));
             } else {
               setTools((prev) => [saved, ...prev]);
             }
+            const rate = Math.max(1, Math.round(walletRate || DEFAULT_CREDITS_PER_USD));
+            const nextCost = saved.is_pro ? Math.max(1, Math.min(1000, Math.round(creditCost || 1))) : 0;
+            const nextPrice = saved.is_pro ? Math.round((nextCost / rate) * 100) / 100 : 0;
             const wasDeleted = toolSettings.deletedTools?.includes(saved.slug);
             const hasCustomHome = Array.isArray(toolSettings.homeToolSlugs);
             const nextDeleted = wasDeleted
@@ -4671,7 +5095,8 @@ export default function AdminDashboardPage() {
                 ...(toolSettings.toolPlanOverrides ?? {}),
                 [saved.slug]: {
                   is_pro: Boolean(saved.is_pro),
-                  price: saved.is_pro ? Math.max(0.05, Number(saved.price) || 0.05) : 0,
+                  price: nextPrice,
+                  cost: nextCost,
                 },
               },
             });
@@ -4780,10 +5205,68 @@ export default function AdminDashboardPage() {
         />
       )}
 
+      {/* Delete User Confirmation Modal */}
+      {pendingDeleteUser && (
+        <div
+          className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm"
+          onClick={() => {
+            if (!deletingUserId) setPendingDeleteUser(null);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            data-testid="confirm-delete-user-modal"
+            className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-700 dark:bg-[#111A2E]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-500/10 text-rose-600 dark:text-rose-400">
+                <Trash2 className="h-5 w-5" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                  {lang === 'km' ? 'លុបអ្នកប្រើនេះមែនទេ?' : 'Delete this user?'}
+                </h3>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 break-all">
+                  {pendingDeleteUser.full_name || pendingDeleteUser.email || pendingDeleteUser.id}
+                </p>
+              </div>
+            </div>
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={Boolean(deletingUserId)}
+                onClick={() => setPendingDeleteUser(null)}
+                className="btn-outline !py-1.5 !px-3 text-xs"
+              >
+                {lang === 'km' ? 'បោះបង់' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                data-testid="confirm-delete-user-btn"
+                disabled={Boolean(deletingUserId)}
+                onClick={() => void handleConfirmDeleteUser()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-60"
+              >
+                {deletingUserId ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+                {lang === 'km' ? 'លុប' : 'Delete'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Invoice Modal */}
       {(() => {
         const matchedUser = invoicePurchase
           ? users.find((u) => u.id === invoicePurchase.user_id)
+          : undefined;
+        const matchedWallet = invoicePurchase ? userWallets[invoicePurchase.user_id] : undefined;
+        const matchedPayment = invoicePurchase
+          ? adminPayments.find(
+              (ap) => ap.id === invoicePurchase.id || ap.userId === invoicePurchase.user_id
+            )
           : undefined;
         const matchedTool =
           invoicePurchase?.item_type === 'tool'
@@ -4794,8 +5277,8 @@ export default function AdminDashboardPage() {
             open={Boolean(invoicePurchase)}
             onClose={() => setInvoicePurchase(null)}
             purchase={invoicePurchase}
-            customerName={matchedUser?.full_name}
-            customerEmail={matchedUser?.email}
+            customerName={matchedUser?.full_name ?? matchedWallet?.accountName ?? matchedPayment?.userName}
+            customerEmail={matchedUser?.email ?? matchedWallet?.email ?? matchedPayment?.userEmail}
             itemName={matchedTool ? translateTool(matchedTool, lang).name : undefined}
             defaultCreditExpiryDays={creditExpiryDays}
           />
@@ -4807,10 +5290,18 @@ export default function AdminDashboardPage() {
           purchase={editingInvoicePurchase}
           defaultCreditExpiryDays={creditExpiryDays}
           lang={lang}
+          authHeaders={{
+            accessToken: session.access_token,
+            userEmail: profile?.email,
+            userName: profile?.full_name,
+            adminCode: verifiedAdminCode,
+          }}
           onClose={() => setEditingInvoicePurchase(null)}
           onSaved={(updated) => {
             setPurchases((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+            setInvoiceOverridesVersion((v) => v + 1);
             setEditingInvoicePurchase(null);
+            void refreshUserWallets();
           }}
         />
       )}
@@ -5061,17 +5552,23 @@ function PurchaseTable({
   purchases,
   tools,
   users,
+  userWallets,
+  adminPayments,
   onViewInvoice,
   onEditInvoice,
   onDeletePurchases,
+  onManageCustomer,
   enableSelection = false,
 }: {
   purchases: Purchase[];
   tools: AITool[];
   users?: Profile[];
+  userWallets?: Record<string, AdminUserWalletItem>;
+  adminPayments?: AdminPaymentRow[];
   onViewInvoice: (p: Purchase) => void;
   onEditInvoice?: (p: Purchase) => void;
   onDeletePurchases?: (ids: string[]) => Promise<void>;
+  onManageCustomer?: (p: Purchase) => void;
   enableSelection?: boolean;
 }) {
   const { t, lang } = useLang();
@@ -5083,9 +5580,17 @@ function PurchaseTable({
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
-  const userById = new Map<string, Profile>();
+  const userById = new Map<string, { full_name?: string | null; email?: string | null }>();
+  for (const ap of adminPayments ?? []) {
+    if (ap.userId && (ap.userName || ap.userEmail)) {
+      userById.set(ap.userId, { full_name: ap.userName || null, email: ap.userEmail || null });
+    }
+  }
+  for (const w of Object.values(userWallets ?? {})) {
+    userById.set(w.userId, { full_name: w.accountName || null, email: w.email || null });
+  }
   for (const u of users ?? []) {
-    userById.set(u.id, u);
+    userById.set(u.id, { full_name: u.full_name, email: u.email });
   }
 
   useEffect(() => {
@@ -5359,17 +5864,6 @@ function PurchaseTable({
                           <Receipt className="w-3.5 h-3.5 text-brand-500" />
                           {isKm ? 'វិក្កយបត្រ' : 'Invoice'}
                         </button>
-                        {onEditInvoice && (
-                          <button
-                            type="button"
-                            onClick={() => onEditInvoice(p)}
-                            className="btn-outline !py-1.5 !px-2 text-xs whitespace-nowrap"
-                            title={isKm ? 'កែប្រែវិក្កយបត្រ' : 'Edit Invoice'}
-                            aria-label={isKm ? 'កែប្រែវិក្កយបត្រ' : 'Edit Invoice'}
-                          >
-                            <Pencil className="w-3.5 h-3.5 text-amber-500" />
-                          </button>
-                        )}
                         {onDeletePurchases && (
                           <button
                             type="button"
@@ -5383,6 +5877,29 @@ function PurchaseTable({
                             aria-label={`${isKm ? 'លុប' : 'Delete'} ${p.invoice_number || p.id}`}
                           >
                             <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {onEditInvoice && (
+                          <button
+                            type="button"
+                            onClick={() => onEditInvoice(p)}
+                            className="btn-outline !py-1.5 !px-2 text-xs whitespace-nowrap"
+                            title={isKm ? 'កែប្រែវិក្កយបត្រ' : 'Edit Invoice'}
+                            aria-label={isKm ? 'កែប្រែវិក្កយបត្រ' : 'Edit Invoice'}
+                          >
+                            <Pencil className="w-3.5 h-3.5 text-amber-500" />
+                          </button>
+                        )}
+                        {onManageCustomer && (
+                          <button
+                            type="button"
+                            data-testid={`admin-purchase-manage-user-${p.id}`}
+                            onClick={() => onManageCustomer(p)}
+                            className="btn-outline !py-1.5 !px-2.5 text-xs whitespace-nowrap"
+                            title={isKm ? 'កែប្រែភ្ញៀវ (Credit / Pro)' : 'Edit Customer (Credit / Pro)'}
+                          >
+                            <Users className="w-3.5 h-3.5 text-sky-500" />
+                            <span>{isKm ? 'កែប្រែភ្ញៀវ' : 'Edit User'}</span>
                           </button>
                         )}
                       </div>
@@ -5426,7 +5943,7 @@ function PurchaseTable({
                     {new Date(p.created_at).toLocaleDateString()}
                   </div>
                 </div>
-                <div className="flex items-center gap-1 shrink-0">
+                <div className="flex items-center gap-1 shrink-0 flex-wrap justify-end">
                   <button
                     type="button"
                     onClick={() => onViewInvoice(p)}
@@ -5435,16 +5952,6 @@ function PurchaseTable({
                     <Receipt className="w-3.5 h-3.5 text-brand-500" />
                     {isKm ? 'វិក្កយបត្រ' : 'Invoice'}
                   </button>
-                  {onEditInvoice && (
-                    <button
-                      type="button"
-                      onClick={() => onEditInvoice(p)}
-                      className="btn-outline !py-1.5 !px-2 text-xs"
-                      aria-label={isKm ? 'កែប្រែវិក្កយបត្រ' : 'Edit Invoice'}
-                    >
-                      <Pencil className="w-3.5 h-3.5 text-amber-500" />
-                    </button>
-                  )}
                   {onDeletePurchases && (
                     <button
                       type="button"
@@ -5456,6 +5963,27 @@ function PurchaseTable({
                       aria-label={isKm ? 'លុប' : 'Delete'}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                  {onEditInvoice && (
+                    <button
+                      type="button"
+                      onClick={() => onEditInvoice(p)}
+                      className="btn-outline !py-1.5 !px-2 text-xs"
+                      aria-label={isKm ? 'កែប្រែវិក្កយបត្រ' : 'Edit Invoice'}
+                    >
+                      <Pencil className="w-3.5 h-3.5 text-amber-500" />
+                    </button>
+                  )}
+                  {onManageCustomer && (
+                    <button
+                      type="button"
+                      data-testid={`admin-purchase-manage-user-mobile-${p.id}`}
+                      onClick={() => onManageCustomer(p)}
+                      className="btn-outline !py-1.5 !px-2 text-xs whitespace-nowrap"
+                    >
+                      <Users className="w-3.5 h-3.5 text-sky-500" />
+                      <span>{isKm ? 'កែប្រែភ្ញៀវ' : 'Edit User'}</span>
                     </button>
                   )}
                 </div>
@@ -5526,8 +6054,21 @@ function PurchaseTable({
   );
 }
 
-function ToolModal({ tool, onClose, onSave }: { tool: AITool | null; onClose: () => void; onSave: (t: AITool) => void }) {
+function ToolModal({
+  tool,
+  initialCost = 1,
+  creditPerUsd = DEFAULT_CREDITS_PER_USD,
+  onClose,
+  onSave,
+}: {
+  tool: AITool | null;
+  initialCost?: number;
+  creditPerUsd?: number;
+  onClose: () => void;
+  onSave: (t: AITool, creditCost: number) => void;
+}) {
   const { t, lang } = useLang();
+  const safeRate = Math.max(1, Math.round(creditPerUsd || DEFAULT_CREDITS_PER_USD));
   const [form, setForm] = useState({
     name: tool?.name ?? '',
     slug: tool?.slug ?? '',
@@ -5536,6 +6077,7 @@ function ToolModal({ tool, onClose, onSave }: { tool: AITool | null; onClose: ()
     category: tool?.category ?? 'Writing',
     is_pro: tool?.is_pro ?? false,
     usage_limit_free: tool?.usage_limit_free ?? 5,
+    creditCost: tool?.is_pro ? Math.max(1, Math.round(initialCost || 1)) : 0,
     price: tool?.price ?? 0,
     rating: tool?.rating ?? 0,
     reviews_count: tool?.reviews_count ?? 0,
@@ -5547,8 +6089,11 @@ function ToolModal({ tool, onClose, onSave }: { tool: AITool | null; onClose: ()
     e.preventDefault();
     setSaving(true);
     setError(null);
+    const normalizedCost = form.is_pro
+      ? Math.max(1, Math.min(1000, Math.round(Number(form.creditCost) || 1)))
+      : 0;
     const normalizedPrice = form.is_pro
-      ? Math.max(0.05, Number(form.price) || 0.05)
+      ? Math.round((normalizedCost / safeRate) * 100) / 100
       : 0;
     const payload = {
       name: form.name,
@@ -5564,7 +6109,7 @@ function ToolModal({ tool, onClose, onSave }: { tool: AITool | null; onClose: ()
     };
     if (tool && isCatalogFallbackId(tool.id)) {
       setSaving(false);
-      onSave({ ...tool, ...payload });
+      onSave({ ...tool, ...payload }, normalizedCost);
       return;
     }
     let result;
@@ -5578,7 +6123,10 @@ function ToolModal({ tool, onClose, onSave }: { tool: AITool | null; onClose: ()
       setError(result.error.message);
       return;
     }
-    onSave((result.data as AITool | null) ?? ({ ...(tool ?? {}), ...payload } as AITool));
+    onSave(
+      (result.data as AITool | null) ?? ({ ...(tool ?? {}), ...payload } as AITool),
+      normalizedCost
+    );
   }
 
   return (
@@ -5613,23 +6161,49 @@ function ToolModal({ tool, onClose, onSave }: { tool: AITool | null; onClose: ()
           <Field label={t('admin.toolUsageLimit')}>
             <input type="number" value={form.usage_limit_free} onChange={(e) => setForm({ ...form, usage_limit_free: Number(e.target.value) })} className="input" />
           </Field>
-          <Field label={t('admin.toolPrice')}>
-            <input type="number" step="0.01" min="0" value={form.price} onChange={(e) => setForm({ ...form, price: Number(e.target.value) })} className="input" />
+          <Field label={lang === 'km' ? 'កាត់ Credit / ដង' : 'Credit / use'}>
+            <input
+              type="number"
+              step="1"
+              min={form.is_pro ? 1 : 0}
+              max={1000}
+              disabled={!form.is_pro}
+              data-testid="admin-modal-credit-cost"
+              value={form.is_pro ? form.creditCost : 0}
+              onChange={(e) => {
+                const c = Math.max(0, Math.min(1000, Math.round(Number(e.target.value) || 0)));
+                setForm({
+                  ...form,
+                  creditCost: c,
+                  price: form.is_pro ? Math.round((Math.max(1, c) / safeRate) * 100) / 100 : 0,
+                });
+              }}
+              className="input disabled:opacity-50"
+            />
           </Field>
           <Field label={t('admin.toolRating')}>
             <input type="number" step="0.1" max="5" value={form.rating} onChange={(e) => setForm({ ...form, rating: Number(e.target.value) })} className="input" />
           </Field>
         </div>
+        {form.is_pro && (
+          <p className="text-[11px] text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 rounded-lg px-2.5 py-1.5 tabular-nums">
+            {lang === 'km'
+              ? `កាត់ ${Math.max(1, form.creditCost)} Credit ក្នុងមួយដង ($${(Math.max(1, form.creditCost) / safeRate).toFixed(2)} · 1 USD = ${safeRate} Credit)`
+              : `Deducts ${Math.max(1, form.creditCost)} Credit per result ($${(Math.max(1, form.creditCost) / safeRate).toFixed(2)} · 1 USD = ${safeRate} Credits)`}
+          </p>
+        )}
         <label className="flex items-center gap-2 text-sm">
           <input
             type="checkbox"
             checked={form.is_pro}
             onChange={(e) => {
               const checked = e.target.checked;
+              const nextCost = checked ? (form.creditCost > 0 ? form.creditCost : 1) : 0;
               setForm({
                 ...form,
                 is_pro: checked,
-                price: checked ? (Number(form.price) > 0 ? Number(form.price) : 0.05) : 0,
+                creditCost: nextCost,
+                price: checked ? Math.round((nextCost / safeRate) * 100) / 100 : 0,
               });
             }}
             className="rounded"

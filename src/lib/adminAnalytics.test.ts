@@ -223,6 +223,7 @@ test('computeSalesAndYearOverview aggregates monthly, yearly, and MoM sales metr
   const purchases = [
     { user_id: 'u1', amount: 9, status: 'completed', created_at: '2026-11-10T08:00:00' },
     { user_id: 'u2', amount: 18, status: 'completed', created_at: '2026-12-02T08:00:00' },
+    { user_id: 'u4', amount: 12, status: 'completed', created_at: '2026-12-15T09:30:00' },
     { user_id: 'u3', amount: 50, status: 'pending', created_at: '2026-12-05T08:00:00' },
     { user_id: 'u1', amount: 79, status: 'completed', created_at: '2025-12-20T08:00:00' },
   ];
@@ -239,15 +240,18 @@ test('computeSalesAndYearOverview aggregates monthly, yearly, and MoM sales metr
     activeMonthKey: '2026-12',
   });
 
-  assert.equal(overview.monthRevenue, 18);
-  assert.equal(overview.monthPurchasesCount, 1);
+  assert.equal(overview.todayKey, '2026-12-15');
+  assert.equal(overview.todayRevenue, 12);
+  assert.equal(overview.todayPurchasesCount, 1);
+  assert.equal(overview.monthRevenue, 30);
+  assert.equal(overview.monthPurchasesCount, 2);
   assert.equal(overview.prevMonthRevenue, 9);
-  assert.equal(overview.monthGrowthPercent, 100);
-  assert.equal(overview.yearRevenue, 27);
-  assert.equal(overview.yearPurchasesCount, 2);
-  assert.equal(overview.allTimeRevenue, 106);
+  assert.equal(Math.round(overview.monthGrowthPercent ?? 0), 233);
+  assert.equal(overview.yearRevenue, 39);
+  assert.equal(overview.yearPurchasesCount, 3);
+  assert.equal(overview.allTimeRevenue, 118);
   assert.equal(overview.monthlySeries.length, 12);
-  assert.equal(overview.monthlySeries[11].revenue, 18);
+  assert.equal(overview.monthlySeries[11].revenue, 30);
   assert.equal(overview.monthlySeries[11].usageCount, 2);
   assert.equal(overview.monthlySeries[11].activeUsersCount, 2);
   assert.equal(overview.peakMonth?.monthKey, '2026-12');

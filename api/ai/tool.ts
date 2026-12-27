@@ -14,12 +14,12 @@ import {
 } from '../_lib/multiAiCollab';
 import { verifyCallerIdentity } from '../_lib/adminSettingsStore';
 import { isOpenAiConfigured, runOpenAiPrompt } from '../_lib/openai';
+import { createRateLimiter, extractClientIp } from '../_lib/rateLimit';
+import { applyCorsHeaders, applySecurityHeaders } from '../_lib/security';
 import { assertToolEnabledForRequest } from '../_lib/toolPermissions';
-import {
-  checkUserProCreditsForTool,
-  consumeProToolAtomically,
-  getServerToolBySlug,
-} from '../_lib/walletStore';
+import { resolveServerToolEntitlement } from '../_lib/walletStore';
+
+const aiToolRateLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 40 });
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.statusCode = status;
@@ -52,6 +52,9 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
 export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
   let singleEngineHint: 'openai' | 'gemini' | 'anthropic' | undefined;
   try {
+    applySecurityHeaders(res, { isApiRoute: true });
+    applyCorsHeaders(req, res);
+
     if (req.method === 'OPTIONS') {
       res.statusCode = 204;
       res.end();
@@ -61,6 +64,18 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     if (req.method !== 'POST') {
       res.setHeader('Allow', 'POST');
       sendJson(res, 405, { error: 'Method Not Allowed', code: 'METHOD_NOT_ALLOWED' });
+      return;
+    }
+
+    const ip = extractClientIp(req.headers, req.socket?.remoteAddress);
+    const verdict = aiToolRateLimiter.check(ip);
+    res.setHeader('X-RateLimit-Remaining', String(verdict.remaining));
+    if (!verdict.allowed) {
+      res.setHeader('Retry-After', String(verdict.resetAfterSec));
+      sendJson(res, 429, {
+        error: `Too many AI requests. Please wait ${verdict.resetAfterSec}s before trying again.`,
+        code: 'RATE_LIMITED',
+      });
       return;
     }
 
@@ -125,82 +140,18 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       return;
     }
 
-    const proDef = getServerToolBySlug(slug, perm.settings);
-    const caller =
-      proDef?.is_pro && proDef.cost > 0
-        ? await verifyCallerIdentity(req.headers as Record<string, string | string[] | undefined>)
-        : null;
-    const creditCheck = await checkUserProCreditsForTool({
-      userId: caller?.userId,
-      toolSlug: slug,
-      accountName: caller?.accountName,
-      email: caller?.email,
-      settings: perm.settings,
+    const caller = await verifyCallerIdentity(req.headers);
+    const entitlement = await resolveServerToolEntitlement({
+      slug,
+      userId: caller.userId,
+      role: caller.role,
+      profile: caller.profile,
+      bearerToken: caller.bearerToken,
     });
-    if (!creditCheck.ok) {
-      sendJson(res, creditCheck.status, {
-        error: creditCheck.error,
-        code: creditCheck.code,
-        required: creditCheck.required,
-        credit: creditCheck.credit,
-        balance: creditCheck.balance,
-        toolName: creditCheck.toolName,
-        toolSlug: creditCheck.toolSlug,
-      });
+    if (!entitlement.entitled) {
+      sendJson(res, entitlement.status, { error: entitlement.error, code: entitlement.code });
       return;
     }
-
-    let clientDisconnected = false;
-    res.on('close', () => {
-      if (!res.writableEnded) {
-        clientDisconnected = true;
-      }
-    });
-
-    const settleProToolCredits = async (outputText: string) => {
-      if (!outputText.trim()) {
-        throw new Error('AI returned an empty output.');
-      }
-      if (!creditCheck.requiresCredits || !caller?.userId) {
-        return { ok: true as const, wallet: undefined };
-      }
-      if (clientDisconnected || req.aborted || req.destroyed) {
-        return { ok: false as const, aborted: true as const };
-      }
-      const consumed = await consumeProToolAtomically({
-        userId: caller.userId,
-        toolSlug: slug,
-        accountName: caller.accountName,
-        email: caller.email,
-        settings: perm.settings,
-      });
-      if (!consumed.ok) {
-        return {
-          ok: false as const,
-          aborted: false as const,
-          status: consumed.status,
-          payload: {
-            error: consumed.error,
-            code: consumed.code,
-            required: consumed.required,
-            credit: consumed.credit,
-            balance: consumed.balance,
-            toolName: consumed.toolName,
-            toolSlug: slug,
-          },
-        };
-      }
-      return {
-        ok: true as const,
-        wallet: {
-          charged: consumed.charged,
-          credit: consumed.credit,
-          balance: consumed.balance,
-          creditPerUsd: consumed.creditPerUsd,
-          toolSlug: consumed.tool.slug,
-        },
-      };
-    };
 
     const enabled = perm.settings.enabledEngines;
     const systemInstruction = getToolSystemInstruction(slug, name, description, lang);
@@ -256,22 +207,12 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         status,
         runners,
       });
-      const settled = await settleProToolCredits(collab.text);
-      if (!settled.ok) {
-        if (!settled.aborted) {
-          sendJson(res, settled.status, settled.payload);
-        } else if (!res.writableEnded) {
-          res.end();
-        }
-        return;
-      }
       sendJson(res, 200, {
         output: collab.text,
         engine: collab.primaryEngine,
         model: collab.model,
         enginesUsed: collab.enginesUsed,
         ...(collab.fallbackFrom ? { fallbackFrom: collab.fallbackFrom } : {}),
-        ...(settled.wallet ? { wallet: settled.wallet } : {}),
       });
       return;
     }
@@ -282,22 +223,12 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       input,
       runners,
     });
-    const settled = await settleProToolCredits(result.text);
-    if (!settled.ok) {
-      if (!settled.aborted) {
-        sendJson(res, settled.status, settled.payload);
-      } else if (!res.writableEnded) {
-        res.end();
-      }
-      return;
-    }
     sendJson(res, 200, {
       output: result.text,
       engine: result.engine,
       model: result.model,
       enginesUsed: [result.engine],
       ...(result.fallbackFrom ? { fallbackFrom: result.fallbackFrom } : {}),
-      ...(settled.wallet ? { wallet: settled.wallet } : {}),
     });
   } catch (err) {
     const mapped = mapGeminiError(

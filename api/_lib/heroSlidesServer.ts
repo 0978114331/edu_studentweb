@@ -277,20 +277,47 @@ export function clampImageDurationSeconds(raw: unknown): number {
   );
 }
 
+export function sanitizeHeroMediaUrl(
+  rawUrl: string | null | undefined,
+  options: { allowDataImage?: boolean } = { allowDataImage: true }
+): string {
+  if (!rawUrl || typeof rawUrl !== 'string') return '';
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  if (/^data:video\//i.test(trimmed)) return '';
+  if (/^data:image\/(?:jpeg|jpg|png|webp);base64,/i.test(trimmed)) {
+    return options.allowDataImage !== false ? trimmed : '';
+  }
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    return '';
+  }
+  return '';
+}
+
 export function normalizeHeroSlide(raw: Partial<HeroSlideItem>, fallbackIndex = 0): HeroSlideItem | null {
-  const mediaUrl = typeof raw.mediaUrl === 'string' ? raw.mediaUrl.trim() : '';
+  const mediaUrl = sanitizeHeroMediaUrl(typeof raw.mediaUrl === 'string' ? raw.mediaUrl : '', {
+    allowDataImage: true,
+  });
   if (!mediaUrl) return null;
 
   const inferredVideo =
     raw.mediaType === 'video' ||
-    /\.mp4(?:[?#].*)?$/i.test(mediaUrl) ||
-    /^data:video\/mp4/i.test(mediaUrl);
+    /\.mp4(?:[?#].*)?$/i.test(mediaUrl);
 
   const mediaType: HeroSlideMediaType = raw.mediaType === 'image' ? 'image' : inferredVideo ? 'video' : 'image';
-  const posterUrl =
-    mediaType === 'video' && typeof raw.posterUrl === 'string' && raw.posterUrl.trim()
-      ? raw.posterUrl.trim()
-      : undefined;
+  const rawPoster =
+    mediaType === 'video' && typeof raw.posterUrl === 'string'
+      ? sanitizeHeroMediaUrl(raw.posterUrl, { allowDataImage: true })
+      : '';
+  const posterUrl = rawPoster || undefined;
 
   return {
     id:
