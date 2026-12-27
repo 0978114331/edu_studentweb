@@ -32,7 +32,7 @@ import {
   getAdminUserWalletsAsync,
   getBankReceivingInfo,
   getCreditPerUsd,
-  getManualCaseReceiptImage,
+  getManualCaseReceiptImageAsync,
   getManualGrantAuditLogs,
   getPaymentStatusForOwner,
   getPublicToolCatalog,
@@ -1092,26 +1092,65 @@ app.get('/api/payments/events', async (req, res) => {
     res.flushHeaders?.();
     res.write(`data: ${JSON.stringify({ type: 'connected' })}\n\n`);
 
-    const unsubscribe = subscribePaymentEvents({
+    let closed = false;
+    let heartbeat: ReturnType<typeof setInterval> | null = null;
+    let maxStreamTimer: ReturnType<typeof setTimeout> | null = null;
+    let unsubscribe = () => {};
+
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      if (heartbeat) {
+        clearInterval(heartbeat);
+        heartbeat = null;
+      }
+      if (maxStreamTimer) {
+        clearTimeout(maxStreamTimer);
+        maxStreamTimer = null;
+      }
+      unsubscribe();
+    };
+
+    unsubscribe = subscribePaymentEvents({
       userId: caller.userId,
       userEmail: callerEmail,
       isAdmin: caller.role === 'admin',
       send: (event) => {
-        if (!res.writableEnded) {
+        if (closed || res.writableEnded) return;
+        try {
           res.write(`data: ${JSON.stringify(event)}\n\n`);
+        } catch {
+          cleanup();
         }
       },
     });
-    const heartbeat = setInterval(() => {
-      if (!res.writableEnded) {
-        res.write(': ping\n\n');
+    heartbeat = setInterval(() => {
+      if (closed || res.writableEnded) {
+        cleanup();
+        return;
       }
-    }, 25_000);
+      try {
+        res.write(': ping\n\n');
+      } catch {
+        cleanup();
+      }
+    }, 10_000);
 
-    req.on('close', () => {
-      clearInterval(heartbeat);
-      unsubscribe();
-    });
+    if (process.env.VERCEL) {
+      maxStreamTimer = setTimeout(() => {
+        if (!closed && !res.writableEnded) {
+          try {
+            res.end();
+          } catch {
+            // ignore close errors
+          }
+        }
+        cleanup();
+      }, 25_000);
+    }
+
+    req.on('close', cleanup);
+    res.on('close', cleanup);
   } catch {
     if (!res.headersSent) {
       res.status(503).json({ ok: false, error: 'Event stream unavailable.' });
@@ -1711,7 +1750,7 @@ app.get('/api/admin/manual-cases/:caseId/receipt', async (req, res) => {
       return;
     }
     const caseId = String(req.params.caseId || '').trim();
-    const img = getManualCaseReceiptImage(caseId);
+    const img = await getManualCaseReceiptImageAsync(caseId);
     if (!img) {
       res.status(404).json({ ok: false, error: 'Receipt image not found.' });
       return;

@@ -561,9 +561,30 @@ interface SupabasePaymentRow {
   credits: number | string;
   method?: string | null;
   status?: string | null;
+  verified_by?: string | null;
+  reference_code?: string | null;
+  manual_case_id?: string | null;
+  updated_at?: string | null;
   webhook_payload?: Record<string, unknown> | null;
   webhook_verified_at?: string | null;
   created_at?: string | null;
+}
+
+interface SupabaseManualCaseRow {
+  case_id: string;
+  tran_id: string;
+  user_id: string;
+  provider?: string | null;
+  reference_code?: string | null;
+  receipt_url?: string | null;
+  receipt_mime?: string | null;
+  receipt_size?: number | null;
+  notes?: string | null;
+  status?: string | null;
+  reviewed_by?: string | null;
+  reviewed_at?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
 }
 
 function extractCheckoutIntentFromPayload(payload: Record<string, unknown> | null | undefined): {
@@ -586,9 +607,95 @@ function extractCheckoutIntentFromPayload(payload: Record<string, unknown> | nul
   return { planId, billingCycle, toolSlug };
 }
 
+function extractManualMetaFromPayload(payload: Record<string, unknown> | null | undefined): {
+  manualCaseId: string | null;
+  referenceCode: string | null;
+  verifiedBy: string | null;
+  rejectedReason: string | null;
+  adminNote: string | null;
+  updatedAt: string | null;
+  webhookStatus: string | null;
+} {
+  if (!payload || typeof payload !== 'object') {
+    return {
+      manualCaseId: null,
+      referenceCode: null,
+      verifiedBy: null,
+      rejectedReason: null,
+      adminNote: null,
+      updatedAt: null,
+      webhookStatus: null,
+    };
+  }
+  const meta =
+    payload.manualMeta && typeof payload.manualMeta === 'object' && !Array.isArray(payload.manualMeta)
+      ? (payload.manualMeta as Record<string, unknown>)
+      : null;
+  const pick = (key: string): string | null => {
+    const val = meta?.[key];
+    return typeof val === 'string' && val.trim() ? val.trim() : null;
+  };
+  return {
+    manualCaseId: pick('manualCaseId'),
+    referenceCode: pick('referenceCode'),
+    verifiedBy: pick('verifiedBy'),
+    rejectedReason: pick('rejectedReason'),
+    adminNote: pick('adminNote'),
+    updatedAt: pick('updatedAt'),
+    webhookStatus: pick('webhookStatus'),
+  };
+}
+
+function buildPaymentWebhookPayloadWithMeta(payment: PaymentRecord): Record<string, unknown> | null {
+  const base: Record<string, unknown> =
+    payment.webhookPayload && typeof payment.webhookPayload === 'object' && !Array.isArray(payment.webhookPayload)
+      ? { ...payment.webhookPayload }
+      : {};
+  const hasMeta = Boolean(
+    payment.manualCaseId ||
+      payment.referenceCode ||
+      payment.verifiedBy ||
+      payment.rejectedReason ||
+      payment.adminNote ||
+      payment.updatedAt ||
+      payment.webhookStatus
+  );
+  if (hasMeta) {
+    base.manualMeta = {
+      manualCaseId: payment.manualCaseId ?? null,
+      referenceCode: payment.referenceCode ?? null,
+      verifiedBy: payment.verifiedBy ?? null,
+      rejectedReason: payment.rejectedReason ?? null,
+      adminNote: payment.adminNote ?? null,
+      updatedAt: payment.updatedAt ?? null,
+      webhookStatus: payment.webhookStatus ?? null,
+    };
+  }
+  return Object.keys(base).length > 0 ? base : null;
+}
+
+function normalizePersistedPaymentStatus(raw: string | null | undefined): PaymentStatus {
+  const s = String(raw || 'pending').toLowerCase();
+  if (s === 'paid' || s === 'credited') return s;
+  if (s === 'failed') return 'failed';
+  if (s === 'verifying_manual') return 'verifying_manual';
+  if (s === 'expired') return 'expired';
+  return 'pending';
+}
+
+function pickHigherPriorityPaymentStatus(a: PaymentStatus, b: PaymentStatus): PaymentStatus {
+  const rank = (s: PaymentStatus): number => {
+    if (s === 'paid' || s === 'credited') return 5;
+    if (s === 'failed') return 4;
+    if (s === 'verifying_manual') return 3;
+    if (s === 'expired') return 2;
+    return 1;
+  };
+  return rank(b) > rank(a) ? b : a;
+}
+
 function mapSupabasePaymentRow(row: SupabasePaymentRow): PaymentRecord {
-  const rawStatus = String(row.status || 'pending').toLowerCase();
-  const status: PaymentStatus = rawStatus === 'paid' ? 'paid' : rawStatus === 'failed' ? 'failed' : 'pending';
+  const status = normalizePersistedPaymentStatus(row.status);
   const rawCurrency = String(row.currency || 'USD').toUpperCase();
   const currency: 'USD' | 'KHR' = rawCurrency === 'KHR' ? 'KHR' : 'USD';
   const rawProvider = String(row.provider || 'sandbox').toLowerCase();
@@ -598,6 +705,18 @@ function mapSupabasePaymentRow(row: SupabasePaymentRow): PaymentRecord {
   const method: PaymentMethod = ALLOWED_PAYMENT_METHODS.has(rawMethod) ? rawMethod : 'KHQR';
   const tranId = String(row.tran_id || row.unique_payment_id).trim();
   const checkoutIntent = extractCheckoutIntentFromPayload(row.webhook_payload);
+  const manualMeta = extractManualMetaFromPayload(row.webhook_payload);
+  const derivedWebhookStatus =
+    manualMeta.webhookStatus ||
+    (status === 'paid' || status === 'credited'
+      ? 'verified_paid'
+      : status === 'failed'
+        ? 'failed'
+        : status === 'verifying_manual'
+          ? 'verifying_manual'
+          : status === 'expired'
+            ? 'expired'
+            : 'awaiting_webhook');
   return {
     id: row.id || crypto.randomUUID(),
     userId: row.user_id,
@@ -619,10 +738,16 @@ function mapSupabasePaymentRow(row: SupabasePaymentRow): PaymentRecord {
     credits: Number(row.credits) || 0,
     method,
     status,
+    verifiedBy: row.verified_by ?? manualMeta.verifiedBy ?? null,
+    referenceCode: row.reference_code ?? manualMeta.referenceCode ?? null,
+    manualCaseId: row.manual_case_id ?? manualMeta.manualCaseId ?? null,
+    rejectedReason: manualMeta.rejectedReason ?? null,
+    adminNote: manualMeta.adminNote ?? null,
+    updatedAt: row.updated_at ?? manualMeta.updatedAt ?? row.webhook_verified_at ?? row.created_at ?? null,
     planId: checkoutIntent.planId,
     billingCycle: checkoutIntent.billingCycle,
     toolSlug: checkoutIntent.toolSlug,
-    webhookStatus: status === 'paid' ? 'verified_paid' : status === 'failed' ? 'failed' : 'awaiting_webhook',
+    webhookStatus: derivedWebhookStatus as PaymentRecord['webhookStatus'],
     webhookPayload: row.webhook_payload ?? null,
     webhookVerifiedAt: row.webhook_verified_at ?? null,
     createdAt: row.created_at || new Date().toISOString(),
@@ -640,6 +765,7 @@ function upsertPaymentInStore(store: WalletLedgerStore, incoming: PaymentRecord)
     return incoming;
   }
   const existing = store.payments[idx];
+  const mergedStatus = pickHigherPriorityPaymentStatus(existing.status, incoming.status);
   const merged: PaymentRecord = {
     ...existing,
     ...incoming,
@@ -648,17 +774,259 @@ function upsertPaymentInStore(store: WalletLedgerStore, incoming: PaymentRecord)
     planId: existing.planId ?? incoming.planId ?? null,
     billingCycle: existing.billingCycle ?? incoming.billingCycle ?? null,
     toolSlug: existing.toolSlug ?? incoming.toolSlug ?? null,
-    status: existing.status === 'paid' || incoming.status === 'paid'
-      ? 'paid'
-      : existing.status === 'failed' || incoming.status === 'failed'
-        ? 'failed'
-        : 'pending',
+    status: mergedStatus,
+    manualCaseId: incoming.manualCaseId ?? existing.manualCaseId ?? null,
+    referenceCode: incoming.referenceCode ?? existing.referenceCode ?? null,
+    verifiedBy: incoming.verifiedBy ?? existing.verifiedBy ?? null,
+    rejectedReason: incoming.rejectedReason ?? existing.rejectedReason ?? null,
+    adminNote: incoming.adminNote ?? existing.adminNote ?? null,
+    updatedAt: incoming.updatedAt ?? existing.updatedAt ?? null,
+    webhookStatus:
+      mergedStatus === 'paid' || mergedStatus === 'credited'
+        ? existing.webhookStatus === 'verified_paid'
+          ? existing.webhookStatus
+          : incoming.webhookStatus
+        : mergedStatus === 'verifying_manual'
+          ? 'verifying_manual'
+          : incoming.webhookStatus || existing.webhookStatus,
     gatewayRef: incoming.gatewayRef ?? existing.gatewayRef ?? null,
     qrMd5: incoming.qrMd5 ?? existing.qrMd5 ?? null,
     qrString: incoming.qrString ?? existing.qrString ?? null,
   };
   store.payments[idx] = merged;
   return merged;
+}
+
+function mapSupabaseManualCaseRow(
+  row: SupabaseManualCaseRow,
+  userHint?: { userName?: string; userEmail?: string; amountUsd?: number; currency?: 'USD' | 'KHR'; credits?: number }
+): ManualVerificationCaseRecord {
+  const rawReceipt = typeof row.receipt_url === 'string' ? row.receipt_url.trim() : '';
+  const isDataUri = /^data:image\//i.test(rawReceipt);
+  const rawStatus = String(row.status || 'open').toLowerCase();
+  const status: 'open' | 'approved' | 'rejected' =
+    rawStatus === 'approved' || rawStatus === 'rejected' ? rawStatus : 'open';
+  const rawProvider = String(row.provider || 'bakong').toLowerCase();
+  const provider: PaymentGatewayProvider =
+    rawProvider === 'bakong' || rawProvider === 'payway' ? rawProvider : 'sandbox';
+  return {
+    caseId: String(row.case_id || '').trim(),
+    tranId: String(row.tran_id || '').trim(),
+    userId: String(row.user_id || '').trim(),
+    userName: userHint?.userName || 'Student',
+    userEmail: userHint?.userEmail || '',
+    amountUsd: userHint?.amountUsd ?? 0,
+    currency: userHint?.currency || 'USD',
+    credits: userHint?.credits ?? 0,
+    provider,
+    referenceCode: row.reference_code ?? null,
+    receiptUrl: isDataUri ? null : rawReceipt || null,
+    receiptImageData: isDataUri ? rawReceipt : null,
+    receiptFileName: null,
+    receiptMime: row.receipt_mime ?? null,
+    receiptSize: typeof row.receipt_size === 'number' ? row.receipt_size : null,
+    hasReceiptImage: isDataUri,
+    notes: row.notes ?? null,
+    status,
+    reviewedBy: row.reviewed_by ?? null,
+    reviewedAt: row.reviewed_at ?? null,
+    rejectedReason: null,
+    createdAt: row.created_at || new Date().toISOString(),
+    updatedAt: row.updated_at || row.created_at || new Date().toISOString(),
+  };
+}
+
+function upsertManualCaseInStore(
+  store: WalletLedgerStore,
+  incoming: ManualVerificationCaseRecord
+): ManualVerificationCaseRecord {
+  store.manualCases = store.manualCases ?? [];
+  const idx = store.manualCases.findIndex((c) => c.caseId === incoming.caseId);
+  if (idx === -1) {
+    store.manualCases.unshift(incoming);
+    if (store.manualCases.length > 300) store.manualCases.length = 300;
+    return incoming;
+  }
+  const existing = store.manualCases[idx];
+  const mergedStatus: 'open' | 'approved' | 'rejected' =
+    existing.status === 'approved' || incoming.status === 'approved'
+      ? 'approved'
+      : existing.status === 'rejected' || incoming.status === 'rejected'
+        ? 'rejected'
+        : 'open';
+  const merged: ManualVerificationCaseRecord = {
+    ...existing,
+    ...incoming,
+    userName: existing.userName && existing.userName !== 'Student' ? existing.userName : incoming.userName,
+    userEmail: existing.userEmail || incoming.userEmail,
+    amountUsd: incoming.amountUsd > 0 ? incoming.amountUsd : existing.amountUsd,
+    credits: incoming.credits > 0 ? incoming.credits : existing.credits,
+    currency: incoming.currency || existing.currency,
+    receiptImageData: incoming.receiptImageData || existing.receiptImageData || null,
+    receiptFileName: existing.receiptFileName || incoming.receiptFileName || null,
+    hasReceiptImage: Boolean(incoming.hasReceiptImage || existing.hasReceiptImage || incoming.receiptImageData || existing.receiptImageData),
+    status: mergedStatus,
+    reviewedBy: incoming.reviewedBy ?? existing.reviewedBy ?? null,
+    reviewedAt: incoming.reviewedAt ?? existing.reviewedAt ?? null,
+    rejectedReason: incoming.rejectedReason ?? existing.rejectedReason ?? null,
+  };
+  store.manualCases[idx] = merged;
+  return merged;
+}
+
+async function mirrorManualCaseToSupabase(record: ManualVerificationCaseRecord): Promise<void> {
+  const supa = getSupabaseServiceEnv();
+  if (!supa) return;
+  const maxInlineReceiptLen = 2_000_000;
+  const receiptUrlPayload =
+    record.receiptUrl ||
+    (record.receiptImageData && record.receiptImageData.length <= maxInlineReceiptLen
+      ? record.receiptImageData
+      : null);
+  try {
+    await fetch(`${supa.url}/rest/v1/manual_verification_cases?on_conflict=case_id`, {
+      method: 'POST',
+      headers: {
+        apikey: supa.serviceKey,
+        Authorization: `Bearer ${supa.serviceKey}`,
+        'Content-Type': 'application/json',
+        Prefer: 'resolution=merge-duplicates,return=minimal',
+      },
+      body: JSON.stringify([
+        {
+          case_id: record.caseId,
+          tran_id: record.tranId,
+          user_id: record.userId,
+          provider: record.provider || 'bakong',
+          reference_code: record.referenceCode ?? null,
+          receipt_url: receiptUrlPayload,
+          receipt_mime: record.receiptMime ?? null,
+          receipt_size: record.receiptSize ?? null,
+          notes: record.notes ?? null,
+          status: record.status,
+          reviewed_by: record.reviewedBy ?? null,
+          reviewed_at: record.reviewedAt ?? null,
+          created_at: record.createdAt,
+          updated_at: record.updatedAt,
+        },
+      ]),
+      signal: AbortSignal.timeout(4500),
+    });
+  } catch {
+    // Non-blocking mirror (payment.webhook_payload.manualMeta remains as backup)
+  }
+}
+
+async function hydrateManualCaseFromSupabase(
+  caseId: string
+): Promise<ManualVerificationCaseRecord | null> {
+  const supa = getSupabaseServiceEnv();
+  const cleanCaseId = String(caseId || '').trim();
+  if (!supa || !cleanCaseId) return null;
+  const headers = {
+    apikey: supa.serviceKey,
+    Authorization: `Bearer ${supa.serviceKey}`,
+  };
+  try {
+    const res = await fetch(
+      `${supa.url}/rest/v1/manual_verification_cases?case_id=eq.${encodeURIComponent(cleanCaseId)}&limit=1`,
+      { headers, signal: AbortSignal.timeout(4000) }
+    );
+    if (res.ok) {
+      const rows = (await res.json()) as SupabaseManualCaseRow[];
+      if (Array.isArray(rows) && rows.length > 0) {
+        const row = rows[0];
+        const payment = await hydratePaymentFromSupabase({ tranId: row.tran_id });
+        const store = loadLedger();
+        const user = store.users[row.user_id];
+        const mapped = mapSupabaseManualCaseRow(row, {
+          userName: payment?.userName || user?.accountName,
+          userEmail: payment?.userEmail || user?.email,
+          amountUsd: payment?.amountUsd,
+          currency: payment?.currency,
+          credits: payment?.credits,
+        });
+        if (payment?.rejectedReason && !mapped.rejectedReason) {
+          mapped.rejectedReason = payment.rejectedReason;
+        }
+        const merged = upsertManualCaseInStore(store, mapped);
+        saveLedger(store);
+        return merged;
+      }
+    }
+  } catch {
+    // Fallback below checks payments table directly
+  }
+
+  // Fallback: synthesize manual case from authoritative Supabase payments record
+  try {
+    let payment: PaymentRecord | null = null;
+    const directRes = await fetch(
+      `${supa.url}/rest/v1/payments?manual_case_id=eq.${encodeURIComponent(cleanCaseId)}&order=created_at.desc&limit=1`,
+      { headers, signal: AbortSignal.timeout(4000) }
+    );
+    if (directRes.ok) {
+      const rows = (await directRes.json()) as SupabasePaymentRow[];
+      if (Array.isArray(rows) && rows.length > 0) {
+        payment = mapSupabasePaymentRow(rows[0]);
+      }
+    }
+    if (!payment) {
+      const recentRes = await fetch(
+        `${supa.url}/rest/v1/payments?order=created_at.desc&limit=100`,
+        { headers, signal: AbortSignal.timeout(4000) }
+      );
+      if (recentRes.ok) {
+        const rows = (await recentRes.json()) as SupabasePaymentRow[];
+        const found = rows.find((r) => {
+          const meta = extractManualMetaFromPayload(r.webhook_payload);
+          return r.manual_case_id === cleanCaseId || meta.manualCaseId === cleanCaseId;
+        });
+        if (found) payment = mapSupabasePaymentRow(found);
+      }
+    }
+    if (!payment) return null;
+
+    const store = loadLedger();
+    const mergedPay = upsertPaymentInStore(store, payment);
+    const owner = store.users[mergedPay.userId];
+    const synthesizedStatus: 'open' | 'approved' | 'rejected' =
+      mergedPay.status === 'paid' || mergedPay.status === 'credited'
+        ? 'approved'
+        : mergedPay.status === 'failed'
+          ? 'rejected'
+          : 'open';
+    const synthesized: ManualVerificationCaseRecord = {
+      caseId: cleanCaseId,
+      tranId: mergedPay.tranId || mergedPay.uniquePaymentId,
+      userId: mergedPay.userId,
+      userName: mergedPay.userName || owner?.accountName || 'Student',
+      userEmail: mergedPay.userEmail || owner?.email || '',
+      amountUsd: mergedPay.amountUsd,
+      currency: mergedPay.currency || 'USD',
+      credits: mergedPay.credits,
+      provider: mergedPay.provider || 'bakong',
+      referenceCode: mergedPay.referenceCode ?? null,
+      receiptUrl: null,
+      receiptImageData: null,
+      receiptFileName: null,
+      receiptMime: null,
+      receiptSize: null,
+      hasReceiptImage: false,
+      notes: null,
+      status: synthesizedStatus,
+      reviewedBy: mergedPay.verifiedBy ?? null,
+      reviewedAt: mergedPay.webhookVerifiedAt ?? null,
+      rejectedReason: mergedPay.rejectedReason ?? null,
+      createdAt: mergedPay.createdAt,
+      updatedAt: mergedPay.updatedAt || mergedPay.createdAt,
+    };
+    const merged = upsertManualCaseInStore(store, synthesized);
+    saveLedger(store);
+    return merged;
+  } catch {
+    return null;
+  }
 }
 
 async function hydratePaymentFromSupabase(identifier: {
@@ -1021,7 +1389,7 @@ async function hydrateUserWalletFromSupabase(
         }
       ),
       fetch(
-        `${supa.url}/rest/v1/payments?user_id=eq.${encUser}&status=eq.pending&order=created_at.desc&limit=5`,
+        `${supa.url}/rest/v1/payments?user_id=eq.${encUser}&order=created_at.desc&limit=15`,
         {
           headers: { apikey: supa.serviceKey, Authorization: `Bearer ${supa.serviceKey}` },
           signal: AbortSignal.timeout(3500),
@@ -1151,7 +1519,7 @@ async function hydrateAllPaymentsAndAlertsFromSupabase(): Promise<void> {
       apikey: supa.serviceKey,
       Authorization: `Bearer ${supa.serviceKey}`,
     };
-    const [payRes, alertRes, profRes] = await Promise.all([
+    const [payRes, alertRes, profRes, caseRes] = await Promise.all([
       fetch(`${supa.url}/rest/v1/payments?order=created_at.desc&limit=150`, {
         headers,
         signal: AbortSignal.timeout(4500),
@@ -1164,6 +1532,13 @@ async function hydrateAllPaymentsAndAlertsFromSupabase(): Promise<void> {
         headers,
         signal: AbortSignal.timeout(4000),
       }),
+      fetch(
+        `${supa.url}/rest/v1/manual_verification_cases?select=case_id,tran_id,user_id,provider,reference_code,receipt_url,receipt_mime,receipt_size,notes,status,reviewed_by,reviewed_at,created_at,updated_at&order=created_at.desc&limit=100`,
+        {
+          headers,
+          signal: AbortSignal.timeout(4000),
+        }
+      ),
     ]);
 
     const store = loadLedger();
@@ -1223,7 +1598,9 @@ async function hydrateAllPaymentsAndAlertsFromSupabase(): Promise<void> {
         const existingIds = new Set(store.alerts.map((a) => a.id));
         for (const row of remoteAlerts) {
           const type: AdminAlertType =
-            row.type === 'payment_success' || row.type === 'webhook_duplicate'
+            row.type === 'payment_success' ||
+            row.type === 'webhook_duplicate' ||
+            row.type === 'manual_verification'
               ? row.type
               : 'payment_failed';
           const paymentId = String(row.payment_id || '').trim();
@@ -1250,6 +1627,31 @@ async function hydrateAllPaymentsAndAlertsFromSupabase(): Promise<void> {
         }
         store.alerts.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
         if (store.alerts.length > 200) store.alerts.length = 200;
+      }
+    }
+
+    if (caseRes.ok) {
+      const remoteCases = (await caseRes.json()) as SupabaseManualCaseRow[];
+      if (Array.isArray(remoteCases)) {
+        for (const row of remoteCases) {
+          if (!row?.case_id) continue;
+          const linkedPayment = findPaymentById(store, row.tran_id);
+          const mapped = mapSupabaseManualCaseRow(row, {
+            userName:
+              profileNames.get(row.user_id) ||
+              linkedPayment?.userName ||
+              store.users[row.user_id]?.accountName,
+            userEmail: linkedPayment?.userEmail || store.users[row.user_id]?.email,
+            amountUsd: linkedPayment?.amountUsd,
+            currency: linkedPayment?.currency,
+            credits: linkedPayment?.credits,
+          });
+          if (linkedPayment?.rejectedReason && !mapped.rejectedReason) {
+            mapped.rejectedReason = linkedPayment.rejectedReason;
+          }
+          upsertManualCaseInStore(store, mapped);
+          dirty = true;
+        }
       }
     }
 
@@ -1611,8 +2013,35 @@ async function mirrorPaymentToSupabase(
     payment.qrMd5 ??
     (persistedProvider === 'bakong' && payment.qrString ? computeKhqrMd5(payment.qrString) : null);
   const persistedQrMd5 = persistedQrMd5Raw ? persistedQrMd5Raw.trim().toLowerCase() : null;
-  try {
-    const res = await fetch(`${supa.url}/rest/v1/payments?on_conflict=unique_payment_id`, {
+  const enrichedWebhookPayload = buildPaymentWebhookPayloadWithMeta(payment);
+  const coreRow: Record<string, unknown> = {
+    user_id: payment.userId,
+    unique_payment_id: payment.uniquePaymentId || persistedTranId,
+    tran_id: persistedTranId,
+    amount_usd: payment.amountUsd,
+    currency: payment.currency || 'USD',
+    provider: persistedProvider,
+    qr_string: payment.qrString ?? null,
+    checkout_url: payment.checkoutUrl ?? null,
+    qr_md5: persistedQrMd5,
+    expires_at: payment.expiresAt ?? null,
+    gateway_ref: payment.gatewayRef ?? null,
+    credits: payment.credits,
+    method: payment.method,
+    status: payment.status,
+    webhook_payload: enrichedWebhookPayload,
+    webhook_verified_at: payment.webhookVerifiedAt,
+    created_at: payment.createdAt,
+  };
+  const extendedRow: Record<string, unknown> = {
+    ...coreRow,
+    verified_by: payment.verifiedBy ?? null,
+    reference_code: payment.referenceCode ?? null,
+    manual_case_id: payment.manualCaseId ?? null,
+    updated_at: payment.updatedAt ?? new Date().toISOString(),
+  };
+  const postRow = async (payloadRow: Record<string, unknown>) =>
+    fetch(`${supa.url}/rest/v1/payments?on_conflict=unique_payment_id`, {
       method: 'POST',
       headers: {
         apikey: supa.serviceKey,
@@ -1620,29 +2049,36 @@ async function mirrorPaymentToSupabase(
         'Content-Type': 'application/json',
         Prefer: 'resolution=merge-duplicates,return=minimal',
       },
-      body: JSON.stringify([
-        {
-          user_id: payment.userId,
-          unique_payment_id: payment.uniquePaymentId || persistedTranId,
-          tran_id: persistedTranId,
-          amount_usd: payment.amountUsd,
-          currency: payment.currency || 'USD',
-          provider: persistedProvider,
-          qr_string: payment.qrString ?? null,
-          checkout_url: payment.checkoutUrl ?? null,
-          qr_md5: persistedQrMd5,
-          expires_at: payment.expiresAt ?? null,
-          gateway_ref: payment.gatewayRef ?? null,
-          credits: payment.credits,
-          method: payment.method,
-          status: payment.status,
-          webhook_payload: payment.webhookPayload,
-          webhook_verified_at: payment.webhookVerifiedAt,
-          created_at: payment.createdAt,
-        },
-      ]),
+      body: JSON.stringify([payloadRow]),
       signal: AbortSignal.timeout(3500),
     });
+  try {
+    let res = await postRow(extendedRow);
+    if (!res.ok && res.status === 400) {
+      let detail = '';
+      try {
+        detail = (await res.text()).trim().slice(0, 240);
+      } catch {
+        // ignore body read error
+      }
+      if (/PGRST204|column .* does not exist|schema cache/i.test(detail)) {
+        res = await postRow(coreRow);
+      } else {
+        console.error(
+          JSON.stringify({
+            scope: 'supabase_mirror',
+            table: 'payments',
+            tranId: persistedTranId,
+            httpStatus: res.status,
+            detail: detail || null,
+          })
+        );
+        return {
+          ok: false,
+          error: `Supabase returned HTTP ${res.status}${detail ? `: ${detail}` : '.'}`,
+        };
+      }
+    }
     if (!res.ok) {
       let detail = '';
       try {
@@ -4458,7 +4894,11 @@ export async function submitManualVerificationForOwner(params: {
     txStore.userNotifications = [submittedNotif, ...(txStore.userNotifications ?? [])].slice(0, 300);
 
     saveLedger(txStore);
-    await mirrorPaymentToSupabase(targetPayment);
+    await Promise.all([
+      mirrorPaymentToSupabase(targetPayment),
+      mirrorManualCaseToSupabase(caseRecord),
+      mirrorAlertToSupabase(manualAlert),
+    ]);
 
     return {
       ok: true as const,
@@ -4528,6 +4968,16 @@ export function getManualCaseReceiptImage(caseId: string): DecodedManualReceiptI
   };
 }
 
+export async function getManualCaseReceiptImageAsync(
+  caseId: string
+): Promise<DecodedManualReceiptImage | null> {
+  const local = getManualCaseReceiptImage(caseId);
+  if (local) return local;
+  const hydrated = await hydrateManualCaseFromSupabase(caseId);
+  if (!hydrated?.receiptImageData) return null;
+  return getManualCaseReceiptImage(caseId);
+}
+
 export async function approveManualVerificationCase(params: {
   caseId: string;
   actor: string;
@@ -4549,8 +4999,12 @@ export async function approveManualVerificationCase(params: {
     }
   | { ok: false; status: number; error: string }
 > {
-  const store = loadLedger();
-  const mc = (store.manualCases ?? []).find((item) => item.caseId === params.caseId);
+  let store = loadLedger();
+  let mc = (store.manualCases ?? []).find((item) => item.caseId === params.caseId);
+  if (!mc) {
+    mc = (await hydrateManualCaseFromSupabase(params.caseId)) ?? undefined;
+    store = loadLedger();
+  }
   if (!mc) {
     return { ok: false, status: 404, error: 'Manual verification case not found.' };
   }
@@ -4649,6 +5103,9 @@ export async function approveManualVerificationCase(params: {
 
     const owner = latest.users[mc.userId];
     saveLedger(latest);
+    if (targetCase) {
+      await mirrorManualCaseToSupabase(targetCase);
+    }
     return {
       notification: notif,
       newBalance: settleRes.balance ?? owner?.balance ?? 0,
@@ -4697,6 +5154,11 @@ export async function rejectManualVerificationCase(params: {
     return { ok: false, status: 400, error: 'Rejection reason is required.' };
   }
 
+  const preStore = loadLedger();
+  if (!(preStore.manualCases ?? []).some((item) => item.caseId === params.caseId)) {
+    await hydrateManualCaseFromSupabase(params.caseId);
+  }
+
   return withTxLock(async () => {
     const store = loadLedger();
     const mc = (store.manualCases ?? []).find((item) => item.caseId === params.caseId);
@@ -4716,6 +5178,7 @@ export async function rejectManualVerificationCase(params: {
     mc.reviewedAt = now;
     mc.rejectedReason = cleanReason;
     mc.updatedAt = now;
+    await mirrorManualCaseToSupabase(mc);
 
     const payment = findPaymentById(store, mc.tranId);
     if (payment) {

@@ -71,7 +71,7 @@ import {
   getAdminUserWalletsAsync,
   getBankReceivingInfo,
   getCreditPerUsd,
-  getManualCaseReceiptImage,
+  getManualCaseReceiptImageAsync,
   getManualGrantAuditLogs,
   getPaymentStatusForOwner,
   getPublicToolCatalog,
@@ -2761,7 +2761,7 @@ async function startServer() {
         return;
       }
       const caseId = String(req.params.caseId || '').trim();
-      const img = getManualCaseReceiptImage(caseId);
+      const img = await getManualCaseReceiptImageAsync(caseId);
       if (!img) {
         res.status(404).json({ ok: false, error: 'Receipt image not found.' });
         return;
