@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import {
   Shield,
@@ -64,7 +64,7 @@ import AdminOverviewAnalytics from '@/components/AdminOverviewAnalytics';
 import AdminPaymentsAuditPanel, { AdminPaymentAlertsBell } from '@/components/AdminPaymentsAuditPanel';
 import BankReceivingCard from '@/components/BankReceivingCard';
 import AdminPricingPlansEditor from '@/components/AdminPricingPlansEditor';
-import InvoiceModal from '@/components/InvoiceModal';
+import InvoiceModal, { type InvoiceOptionItem } from '@/components/InvoiceModal';
 import AdminSignaturePad from '@/components/AdminSignaturePad';
 import AdminInvoiceEditModal from '@/components/AdminInvoiceEditModal';
 import StudioTemplatesManagerCard from '@/components/StudioTemplatesManagerCard';
@@ -110,9 +110,14 @@ import {
 import { DEFAULT_CREDITS_PER_USD } from '@/lib/pricingConfig';
 import { subscribePaymentEventsStream } from '@/lib/paymentRealtimeClient';
 import {
+  appendDeletionHistory,
   buildAllPurchaseIds,
+  collectPurchaseDeletionKeys,
+  creditsToUsdInput,
   filterUserAccounts,
   resolvePurchaseDeletionTargets,
+  usdToCreditsInput,
+  type DeletionHistoryEntry,
   type UsersRoleFilter,
 } from '@/lib/adminPurchaseControls';
 import {
@@ -134,6 +139,18 @@ import {
 } from '@/lib/walletApi';
 
 const MONTHLY_ARCHIVES_LS_KEY = 'edu_admin_monthly_archives_v1';
+const DELETION_HISTORY_LS_KEY = 'edu_admin_deletion_history_v1';
+
+function loadLocalDeletionHistory(): DeletionHistoryEntry[] {
+  try {
+    const raw = localStorage.getItem(DELETION_HISTORY_LS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as DeletionHistoryEntry[]) : [];
+  } catch {
+    return [];
+  }
+}
 
 function loadLocalArchives(): MonthlyAnalyticsArchive[] {
   try {
@@ -355,6 +372,10 @@ export default function AdminDashboardPage() {
   const [adminEmailInput, setAdminEmailInput] = useState('');
   const [adminCreditMode, setAdminCreditMode] = useState<'add' | 'deduct' | 'set' | 'none'>('add');
   const [adminCreditInput, setAdminCreditInput] = useState('20');
+  const [adminUsdInput, setAdminUsdInput] = useState(() =>
+    creditsToUsdInput('20', DEFAULT_CREDITS_PER_USD)
+  );
+  const adminLastCreditFieldRef = useRef<'credit' | 'usd'>('credit');
   const [adminProDuration, setAdminProDuration] = useState<
     'none' | '1m' | '1y' | 'permanent' | 'custom' | 'clear'
   >('1m');
@@ -378,9 +399,70 @@ export default function AdminDashboardPage() {
   const [creditGrants, setCreditGrants] = useState<AdminCreditGrantItem[]>([]);
   const [creditGrantsLoading, setCreditGrantsLoading] = useState(false);
   const [creditGrantSearch, setCreditGrantSearch] = useState('');
-  const [confirmDeleteGrantId, setConfirmDeleteGrantId] = useState<string | null>(null);
   const [deletingGrantId, setDeletingGrantId] = useState<string | null>(null);
   const [creditGrantNotice, setCreditGrantNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [deletionHistory, setDeletionHistory] = useState<DeletionHistoryEntry[]>(() =>
+    loadLocalDeletionHistory()
+  );
+  const deletedPurchaseKeysRef = useRef<Set<string>>(new Set());
+  const deletedGrantIdsRef = useRef<Set<string>>(new Set());
+
+  function recordDeletionHistory(entries: DeletionHistoryEntry[]) {
+    if (entries.length === 0) return;
+    setDeletionHistory((prev) => {
+      const next = appendDeletionHistory(prev, entries);
+      try {
+        localStorage.setItem(DELETION_HISTORY_LS_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  }
+
+  const adminCreditPairRef = useRef({ credit: '20', usd: creditsToUsdInput('20', DEFAULT_CREDITS_PER_USD) });
+
+  function handleAdminCreditInputChange(nextCreditRaw: string) {
+    adminLastCreditFieldRef.current = 'credit';
+    const nextUsd = creditsToUsdInput(nextCreditRaw, walletRate);
+    adminCreditPairRef.current = { credit: nextCreditRaw, usd: nextUsd };
+    setAdminCreditInput(nextCreditRaw);
+    setAdminUsdInput(nextUsd);
+  }
+
+  function handleAdminUsdInputChange(nextUsdRaw: string) {
+    adminLastCreditFieldRef.current = 'usd';
+    const nextCredit = usdToCreditsInput(nextUsdRaw, walletRate);
+    adminCreditPairRef.current = { credit: nextCredit, usd: nextUsdRaw };
+    setAdminUsdInput(nextUsdRaw);
+    setAdminCreditInput(nextCredit);
+    if (adminPreserveUsd) {
+      setAdminPreserveUsd(false);
+    }
+  }
+
+  useEffect(() => {
+    if (adminLastCreditFieldRef.current === 'usd') {
+      const nextCredit = usdToCreditsInput(adminCreditPairRef.current.usd, walletRate);
+      adminCreditPairRef.current.credit = nextCredit;
+      setAdminCreditInput(nextCredit);
+    } else {
+      const nextUsd = creditsToUsdInput(adminCreditPairRef.current.credit, walletRate);
+      adminCreditPairRef.current.usd = nextUsd;
+      setAdminUsdInput(nextUsd);
+    }
+  }, [walletRate]);
+
+  useEffect(() => {
+    const onRecorded = (event: Event) => {
+      const custom = event as CustomEvent<DeletionHistoryEntry[]>;
+      if (Array.isArray(custom.detail) && custom.detail.length > 0) {
+        recordDeletionHistory(custom.detail);
+      }
+    };
+    window.addEventListener('edu:admin-deletion-recorded', onRecorded);
+    return () => window.removeEventListener('edu:admin-deletion-recorded', onRecorded);
+  }, []);
 
   // Analytics rollover, hover tooltips, and invoices
   const currentMonthKey = getMonthKey();
@@ -684,7 +766,16 @@ export default function AdminDashboardPage() {
             .select('*')
             .order('created_at', { ascending: false })
             .then(({ data }) => {
-              if (data) setPurchases(data as Purchase[]);
+              if (data) {
+                const deleted = deletedPurchaseKeysRef.current;
+                setPurchases(
+                  (data as Purchase[]).filter(
+                    (p) =>
+                      !deleted.has(p.id) &&
+                      !(p.invoice_number && deleted.has(p.invoice_number))
+                  )
+                );
+              }
             });
           window.dispatchEvent(new Event('edu:admin-purchases-updated'));
         } else if (evt.type === 'system_settings_updated') {
@@ -716,7 +807,12 @@ export default function AdminDashboardPage() {
         },
         150
       );
-      setCreditGrants(Array.isArray(res.grants) ? res.grants : []);
+      const deletedGrants = deletedGrantIdsRef.current;
+      setCreditGrants(
+        Array.isArray(res.grants)
+          ? res.grants.filter((g) => !deletedGrants.has(g.id))
+          : []
+      );
     } catch {
       // Credit grants endpoint unavailable in purely static mode
     } finally {
@@ -755,14 +851,28 @@ export default function AdminDashboardPage() {
       setUserWallets(nextMap);
     }
     if (paymentsRes.status === 'fulfilled') {
-      setAdminPayments(Array.isArray(paymentsRes.value.payments) ? paymentsRes.value.payments : []);
+      const deleted = deletedPurchaseKeysRef.current;
+      setAdminPayments(
+        Array.isArray(paymentsRes.value.payments)
+          ? paymentsRes.value.payments.filter(
+              (ap) =>
+                !deleted.has(ap.id) &&
+                !(ap.uniquePaymentId && deleted.has(ap.uniquePaymentId)) &&
+                !(ap.tran_id && deleted.has(ap.tran_id)) &&
+                !(ap.invoiceNumber && deleted.has(ap.invoiceNumber))
+            )
+          : []
+      );
     }
     void refreshCreditGrants();
   }
 
   async function handleDeleteCreditGrant(grant: AdminCreditGrantItem) {
+    if (deletingGrantId) return;
+    deletedGrantIdsRef.current.add(grant.id);
     setDeletingGrantId(grant.id);
     setCreditGrantNotice(null);
+    setCreditGrants((prev) => prev.filter((item) => item.id !== grant.id));
     try {
       const res = await deleteAdminCreditGrantApi(
         {
@@ -778,8 +888,6 @@ export default function AdminDashboardPage() {
           creditDelta: grant.creditDelta,
         }
       );
-      setCreditGrants((prev) => prev.filter((item) => item.id !== grant.id));
-      setConfirmDeleteGrantId(null);
       setUserWallets((prev) => ({
         ...prev,
         [res.user.userId]: res.user,
@@ -796,12 +904,24 @@ export default function AdminDashboardPage() {
           };
         })
       );
+      recordDeletionHistory([
+        {
+          id: `grant:${grant.id}:${new Date().toISOString()}`,
+          recordType: 'credit_grant',
+          label: grant.description || (grant.type === 'topup' ? 'Top-Up' : 'Credit Adjustment'),
+          userEmail: res.user.email || grant.email || '',
+          userName: res.user.accountName || grant.accountName || 'Student',
+          amountUsd: grant.amountUsd ?? null,
+          creditDelta: grant.creditDelta,
+          deletedAt: new Date().toISOString(),
+        },
+      ]);
       setCreditGrantNotice({
         ok: true,
         text:
           lang === 'km'
-            ? `បានលុបប្រតិបត្តិការច្រឡំសម្រាប់ ${res.user.email || grant.email || grant.userId} · សមតុល្យថ្មី៖ ${res.user.credit.toLocaleString()} Credit ($${res.user.balance.toFixed(2)})`
-            : `Reversed mistaken grant for ${res.user.email || grant.email || grant.userId} · New balance: ${res.user.credit.toLocaleString()} Credits ($${res.user.balance.toFixed(2)})`,
+            ? `បានលុបប្រតិបត្តិការសម្រាប់ ${res.user.email || grant.email || grant.userId} · សមតុល្យថ្មី៖ ${res.user.credit.toLocaleString()} Credit ($${res.user.balance.toFixed(2)})`
+            : `Deleted grant for ${res.user.email || grant.email || grant.userId} · New balance: ${res.user.credit.toLocaleString()} Credits ($${res.user.balance.toFixed(2)})`,
       });
       void refreshCreditGrants();
     } catch (err) {
@@ -899,42 +1019,117 @@ export default function AdminDashboardPage() {
       adminCode: verifiedAdminCode,
     };
     const targets = resolvePurchaseDeletionTargets(ids, purchases, adminPayments);
+    const allDeletionKeys = collectPurchaseDeletionKeys(ids, purchases, adminPayments);
+    const removedKeySet = new Set(allDeletionKeys);
+    for (const k of allDeletionKeys) {
+      deletedPurchaseKeysRef.current.add(k);
+    }
+
+    const nowIso = new Date().toISOString();
+    const deletedEntries: DeletionHistoryEntry[] = [];
+    for (const row of mergedPurchases) {
+      if (
+        !removedKeySet.has(row.id) &&
+        !(row.invoice_number && removedKeySet.has(row.invoice_number))
+      ) {
+        continue;
+      }
+      const matchedUser = users.find((u) => u.id === row.user_id);
+      const matchedWallet = userWallets[row.user_id];
+      const matchedPayment = adminPayments.find(
+        (ap) =>
+          ap.id === row.id ||
+          (row.invoice_number &&
+            (ap.invoiceNumber === row.invoice_number || ap.tran_id === row.invoice_number))
+      );
+      deletedEntries.push({
+        id: `purchase:${row.id}:${nowIso}`,
+        recordType: 'purchase',
+        label: row.invoice_number || row.payment_method || row.id,
+        userEmail: matchedUser?.email || matchedWallet?.email || matchedPayment?.userEmail || '',
+        userName:
+          matchedUser?.full_name ||
+          matchedWallet?.accountName ||
+          matchedPayment?.userName ||
+          'Student',
+        amountUsd: Number(row.amount || 0),
+        creditDelta: Number(matchedPayment?.credits || 0) || null,
+        deletedAt: nowIso,
+      });
+    }
+
+    // Optimistically remove immediately on the first click so UI never bounces or stalls
+    setPurchases((prev) =>
+      prev.filter(
+        (item) =>
+          !removedKeySet.has(item.id) &&
+          !(item.invoice_number && removedKeySet.has(item.invoice_number))
+      )
+    );
+    setAdminPayments((prev) =>
+      prev.filter(
+        (item) =>
+          !removedKeySet.has(item.id) &&
+          !(item.uniquePaymentId && removedKeySet.has(item.uniquePaymentId)) &&
+          !(item.tran_id && removedKeySet.has(item.tran_id)) &&
+          !(item.invoiceNumber && removedKeySet.has(item.invoiceNumber))
+      )
+    );
+    if (invoicePurchase && removedKeySet.has(invoicePurchase.id)) {
+      setInvoicePurchase(null);
+    }
+    if (editingInvoicePurchase && removedKeySet.has(editingInvoicePurchase.id)) {
+      setEditingInvoicePurchase(null);
+    }
+    recordDeletionHistory(deletedEntries);
+
+    const invoiceTargets = Array.from(
+      new Set(
+        allDeletionKeys.filter(
+          (k) => !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(k)
+        )
+      )
+    );
+    const uuidTargets = Array.from(
+      new Set(
+        allDeletionKeys.filter((k) =>
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(k)
+        )
+      )
+    );
 
     const ops: Promise<unknown>[] = [];
-    if (targets.purchaseIds.length > 0) {
-      ops.push(deleteAdminPurchasesApi(authPayload, targets.purchaseIds));
-      if (isSupabaseConfigured) {
+    if (allDeletionKeys.length > 0) {
+      ops.push(deleteAdminPurchasesApi(authPayload, allDeletionKeys));
+    }
+    if (isSupabaseConfigured) {
+      if (uuidTargets.length > 0) {
         ops.push(
           Promise.resolve(
-            supabase.from('purchases').delete().in('id', targets.purchaseIds)
+            supabase.from('purchases').delete().in('id', uuidTargets)
+          ).catch(() => undefined)
+        );
+      }
+      if (invoiceTargets.length > 0) {
+        ops.push(
+          Promise.resolve(
+            supabase.from('purchases').delete().in('invoice_number', invoiceTargets)
           ).catch(() => undefined)
         );
       }
     }
     if (targets.paymentIds.length > 0) {
-      ops.push(deleteAdminPaymentsApi(authPayload, targets.paymentIds));
+      ops.push(deleteAdminPaymentsApi(authPayload, Array.from(new Set([...targets.paymentIds, ...allDeletionKeys]))));
     }
     await Promise.all(ops);
 
-    const removedPurchaseIds = new Set([...ids, ...targets.purchaseIds]);
-    const removedPaymentIds = new Set(targets.paymentIds);
-    setPurchases((prev) => prev.filter((item) => !removedPurchaseIds.has(item.id)));
-    if (removedPaymentIds.size > 0) {
-      setAdminPayments((prev) => prev.filter((item) => !removedPaymentIds.has(item.id)));
-    }
-    if (invoicePurchase && removedPurchaseIds.has(invoicePurchase.id)) {
-      setInvoicePurchase(null);
-    }
-    if (editingInvoicePurchase && removedPurchaseIds.has(editingInvoicePurchase.id)) {
-      setEditingInvoicePurchase(null);
-    }
     try {
       const rawOverrides = window.localStorage.getItem('edu-invoice-overrides-v1');
       if (rawOverrides) {
         const parsed = JSON.parse(rawOverrides) as Record<string, unknown>;
         if (parsed && typeof parsed === 'object') {
           let changed = false;
-          for (const id of removedPurchaseIds) {
+          for (const id of removedKeySet) {
             if (id in parsed) {
               delete parsed[id];
               changed = true;
@@ -1072,11 +1267,18 @@ export default function AdminDashboardPage() {
   const mergedPurchases = useMemo(() => {
     void invoiceOverridesVersion;
     const overrides = loadLocalInvoiceOverrides();
+    const deletedKeys = deletedPurchaseKeysRef.current;
     const list: Purchase[] = [];
     const seenIds = new Set<string>();
     const seenInvoices = new Set<string>();
 
     for (const rawP of purchases) {
+      if (
+        deletedKeys.has(rawP.id) ||
+        (rawP.invoice_number && deletedKeys.has(rawP.invoice_number))
+      ) {
+        continue;
+      }
       const applied = applyInvoicePurchaseOverride(rawP, overrides[rawP.id]);
       list.push(applied);
       seenIds.add(applied.id);
@@ -1089,6 +1291,16 @@ export default function AdminDashboardPage() {
       const canonicalTran = (ap.tran_id || ap.uniquePaymentId || ap.id || '').trim();
       const canonicalInv = (ap.invoiceNumber || canonicalTran).trim();
       const invLower = canonicalInv.toLowerCase();
+      if (
+        deletedKeys.has(ap.id) ||
+        (ap.uniquePaymentId && deletedKeys.has(ap.uniquePaymentId)) ||
+        (ap.tran_id && deletedKeys.has(ap.tran_id)) ||
+        (ap.invoiceNumber && deletedKeys.has(ap.invoiceNumber)) ||
+        (canonicalTran && deletedKeys.has(canonicalTran)) ||
+        (canonicalInv && deletedKeys.has(canonicalInv))
+      ) {
+        continue;
+      }
       if (
         seenIds.has(ap.id) ||
         (canonicalTran && seenIds.has(canonicalTran)) ||
@@ -1132,6 +1344,37 @@ export default function AdminDashboardPage() {
 
     return list.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
   }, [purchases, adminPayments, invoiceOverridesVersion]);
+
+  const adminInvoiceOptions = useMemo<InvoiceOptionItem[]>(() => {
+    const rate = Math.max(1, walletRate || DEFAULT_CREDITS_PER_USD);
+    const items: InvoiceOptionItem[] = mergedPurchases.slice(0, 80).map((p) => {
+      const exactPay = adminPayments.find(
+        (ap) =>
+          ap.id === p.id ||
+          (p.invoice_number &&
+            (ap.invoiceNumber === p.invoice_number || ap.tran_id === p.invoice_number))
+      );
+      const matchedUser = users.find((u) => u.id === p.user_id);
+      const matchedWallet = userWallets[p.user_id];
+      const matchedTool = p.item_type === 'tool' ? tools.find((tl) => tl.id === p.item_id) : undefined;
+      const amt = Number(p.amount) || 0;
+      const creditsVal = exactPay?.credits ?? Math.round(amt * rate);
+      const invCode = p.invoice_number || `INV-${p.id.slice(0, 8).toUpperCase()}`;
+      const ownerLabel =
+        matchedUser?.email ??
+        matchedWallet?.email ??
+        exactPay?.userEmail ??
+        matchedUser?.full_name ??
+        p.user_id.slice(0, 8);
+      return {
+        purchase: p,
+        credits: creditsVal,
+        itemName: matchedTool ? translateTool(matchedTool, lang).name : undefined,
+        label: `#${invCode} · ${ownerLabel} · $${amt.toFixed(2)} · ${creditsVal.toLocaleString()} CR`,
+      };
+    });
+    return items;
+  }, [adminPayments, lang, mergedPurchases, tools, userWallets, users, walletRate]);
 
   const purchaseTotalUsdByUserId = useMemo(() => {
     const totals = new Map<string, number>();
@@ -2088,6 +2331,39 @@ export default function AdminDashboardPage() {
                     setTab('purchases');
                   }}
                 />
+                <button
+                  type="button"
+                  data-testid="admin-header-invoice-btn"
+                  onClick={() => {
+                    if (mergedPurchases.length > 0) {
+                      setInvoicePurchase(mergedPurchases[0]);
+                    } else {
+                      const days = creditExpiryDays > 0 ? creditExpiryDays : 30;
+                      const rate = Math.max(1, walletRate || DEFAULT_CREDITS_PER_USD);
+                      const fallbackAmt = 5;
+                      setInvoicePurchase({
+                        id: 'admin-preview-inv-1',
+                        user_id: session?.user?.id ?? 'admin-preview',
+                        item_type: 'tool',
+                        item_id: null,
+                        amount: fallbackAmt,
+                        currency: 'USD',
+                        payment_method: 'khqr',
+                        card_last4: null,
+                        status: 'completed',
+                        billing_cycle: null,
+                        plan_months: null,
+                        invoice_number: `INV-${new Date().getFullYear()}-${rate}CR`,
+                        expires_at: new Date(Date.now() + days * 86400 * 1000).toISOString(),
+                        created_at: new Date().toISOString(),
+                      });
+                    }
+                  }}
+                  className="btn-outline !py-2 !px-3 text-xs transition-all duration-150 hover:-translate-y-0.5 hover:border-brand-400 active:scale-[0.98]"
+                >
+                  <Receipt className="w-4 h-4 text-brand-500" />
+                  <span>Invoice</span>
+                </button>
                 <Link
                   to="/dashboard"
                   className="btn-outline !py-2 !px-3 text-xs transition-all duration-150 hover:-translate-y-0.5 hover:border-brand-400 active:scale-[0.98]"
@@ -3568,8 +3844,8 @@ export default function AdminDashboardPage() {
                     </h2>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
                       {lang === 'km'
-                        ? `ប្រវត្តិទិញ ${mergedPurchases.length} · ប្រតិបត្តិការទូទាត់ ${adminPayments.length} · អត្រា $1 = ${walletRate} Credit`
-                        : `${mergedPurchases.length} purchase records · ${adminPayments.length} payment audits · Rate $1 = ${walletRate} Credits`}
+                        ? `ការទិញ ${mergedPurchases.length} · ការទូទាត់ ${adminPayments.length} · អត្រា $1 = ${walletRate} Credit`
+                        : `${mergedPurchases.length} purchases · ${adminPayments.length} payments · Rate $1 = ${walletRate} Credits`}
                     </p>
                   </div>
 
@@ -3590,13 +3866,13 @@ export default function AdminDashboardPage() {
                     >
                       <option value="invoices">
                         {lang === 'km'
-                          ? `ប្រវត្តិទិញ អ្នកទិញ & វិក្កយបត្រ (${mergedPurchases.length})`
-                          : `Buyers, Purchase History & Invoices (${mergedPurchases.length})`}
+                          ? `អ្នកទិញ & វិក្កយបត្រ (${mergedPurchases.length})`
+                          : `Buyers & Invoices (${mergedPurchases.length})`}
                       </option>
                       <option value="audit">
                         {lang === 'km'
                           ? `ប្រតិបត្តិការទូទាត់ & ត្រួតពិនិត្យ (${adminPayments.length})`
-                          : `Payments Audit & Approvals (${adminPayments.length})`}
+                          : `Payments & Approvals (${adminPayments.length})`}
                       </option>
                       <option value="benefits">
                         {lang === 'km'
@@ -3605,8 +3881,8 @@ export default function AdminDashboardPage() {
                       </option>
                       <option value="credit_audit">
                         {lang === 'km'
-                          ? `ប្រវត្តិផ្តល់ Credit & លុបច្រឡំ (${creditGrants.length})`
-                          : `Credit Grant History & Reversal (${creditGrants.length})`}
+                          ? `ប្រវត្តិការលុប (${deletionHistory.length + creditGrants.length})`
+                          : `Deletion History (${deletionHistory.length + creditGrants.length})`}
                       </option>
                       <option value="bank">
                         {lang === 'km'
@@ -3776,9 +4052,11 @@ export default function AdminDashboardPage() {
 
                           <div className="md:col-span-4">
                             <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                              {lang === 'km' ? 'សកម្មភាព Credit' : 'Credit Action'}
+                              {lang === 'km'
+                                ? `សកម្មភាព Credit & ប្រាក់ ($1 = ${walletRate} Credit)`
+                                : `Credit & Money Adjustment ($1 = ${walletRate} CR)`}
                             </label>
-                            <div className="flex gap-2">
+                            <div className="flex flex-wrap sm:flex-nowrap gap-2">
                               <select
                                 aria-label={lang === 'km' ? 'សកម្មភាព Credit' : 'Credit Action'}
                                 data-testid="admin-manage-credit-mode"
@@ -3788,24 +4066,47 @@ export default function AdminDashboardPage() {
                                     e.target.value as 'add' | 'deduct' | 'set' | 'none'
                                   )
                                 }
-                                className="input !w-auto text-xs sm:text-sm"
+                                className="input !w-auto text-xs sm:text-sm shrink-0"
                               >
                                 <option value="add">{lang === 'km' ? '+ បន្ថែម' : '+ Add'}</option>
                                 <option value="deduct">{lang === 'km' ? '- ដកចេញ' : '- Deduct'}</option>
                                 <option value="set">{lang === 'km' ? '= កំណត់' : '= Set Exact'}</option>
                                 <option value="none">{lang === 'km' ? 'រក្សាទុកដដែល' : 'No Change'}</option>
                               </select>
-                              <input
-                                type="number"
-                                min="0"
-                                step="1"
-                                disabled={adminCreditMode === 'none'}
-                                data-testid="admin-manage-credit-input"
-                                value={adminCreditInput}
-                                onChange={(e) => setAdminCreditInput(e.target.value)}
-                                placeholder="20"
-                                className="input flex-1 text-sm tabular-nums"
-                              />
+                              <div className="relative flex-1 min-w-[90px]">
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="1"
+                                  disabled={adminCreditMode === 'none'}
+                                  data-testid="admin-manage-credit-input"
+                                  aria-label={lang === 'km' ? 'ចំនួន Credit' : 'Credit Amount'}
+                                  value={adminCreditInput}
+                                  onChange={(e) => handleAdminCreditInputChange(e.target.value)}
+                                  placeholder="20"
+                                  className="input !pr-8 text-sm tabular-nums"
+                                />
+                                <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] font-bold text-slate-400">
+                                  CR
+                                </span>
+                              </div>
+                              <div className="relative flex-1 min-w-[90px]">
+                                <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">
+                                  $
+                                </span>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="0.01"
+                                  disabled={adminCreditMode === 'none'}
+                                  data-testid="admin-manage-usd-input"
+                                  aria-label={lang === 'km' ? 'ចំនួនទឹកប្រាក់ USD' : 'Money Amount (USD)'}
+                                  value={adminUsdInput}
+                                  onChange={(e) => handleAdminUsdInputChange(e.target.value)}
+                                  placeholder="1.00"
+                                  className="input !pl-6 text-sm tabular-nums"
+                                />
+                              </div>
                             </div>
                           </div>
 
@@ -3939,8 +4240,8 @@ export default function AdminDashboardPage() {
                                 type="button"
                                 onClick={() => {
                                   if (adminCreditMode === 'none') setAdminCreditMode('add');
-                                  setAdminCreditInput(String(preset.credits));
-                                  if (preset.bonusOnly) setAdminPreserveUsd(true);
+                                  handleAdminCreditInputChange(String(preset.credits));
+                                  setAdminPreserveUsd(Boolean(preset.bonusOnly));
                                 }}
                                 className={`btn-outline !py-1 !px-2.5 text-xs tabular-nums transition-all duration-150 active:scale-[0.97] ${
                                   preset.bonusOnly
@@ -3955,9 +4256,9 @@ export default function AdminDashboardPage() {
                               <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums ml-1">
                                 {adminPreserveUsd
                                   ? lang === 'km'
-                                    ? 'USD នៅដដែល ($0.00)'
-                                    : 'USD unchanged ($0.00)'
-                                  : `≈ $${usdPreview} USD`}
+                                    ? `ប្រាក់ក្នុងគណនីនៅដដែល ($0.00) · តម្លៃស្មើ $${usdPreview}`
+                                    : `USD balance unchanged ($0.00) · Value $${usdPreview}`
+                                  : `= $${usdPreview} USD (${numericCreditPreview.toLocaleString()} Credit)`}
                               </span>
                             )}
                           </div>
@@ -4327,6 +4628,111 @@ export default function AdminDashboardPage() {
 
                 {purchasesSubTab === 'credit_audit' && (
                   <div data-testid="admin-credit-audit-panel" className="space-y-4">
+                    {/* Deleted Records Display ("Deletion History") */}
+                    <div data-testid="admin-deletion-history-card" className="card overflow-hidden">
+                      <div className="px-4 py-3 bg-slate-50/70 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                            {lang === 'km' ? 'ប្រវត្តិការលុប (Deletion History)' : 'Deletion History'}
+                          </h3>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {lang === 'km'
+                              ? `កំណត់ត្រាទិញ និង Credit ដែលបានលុប (${deletionHistory.length})`
+                              : `Deleted purchase, payment & credit records (${deletionHistory.length})`}
+                          </p>
+                        </div>
+                        {deletionHistory.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDeletionHistory([]);
+                              try {
+                                localStorage.removeItem(DELETION_HISTORY_LS_KEY);
+                              } catch {
+                                // Ignore storage errors
+                              }
+                            }}
+                            className="btn-outline !py-1 !px-2.5 text-xs"
+                          >
+                            {lang === 'km' ? 'សម្អាតបញ្ជី' : 'Clear'}
+                          </button>
+                        )}
+                      </div>
+                      {deletionHistory.length === 0 ? (
+                        <div className="p-5 text-center text-xs text-slate-500">
+                          {lang === 'km'
+                            ? 'មិនទាន់មានកំណត់ត្រាដែលបានលុបនៅឡើយទេ។'
+                            : 'No deleted records yet.'}
+                        </div>
+                      ) : (
+                        <div className="edu-table-scrollbox max-h-[260px]">
+                          <table className="edu-excel-table min-w-[760px]">
+                            <thead>
+                              <tr>
+                                <th className="w-11 text-center">#</th>
+                                <th>{lang === 'km' ? 'កាលបរិច្ឆេទលុប' : 'Deleted At'}</th>
+                                <th>{lang === 'km' ? 'ប្រភេទ' : 'Type'}</th>
+                                <th>{lang === 'km' ? 'អ្នកប្រើប្រាស់' : 'User'}</th>
+                                <th>{lang === 'km' ? 'លេខសម្គាល់ / សំគាល់' : 'Reference / Note'}</th>
+                                <th>{lang === 'km' ? 'ទឹកប្រាក់ / Credit' : 'Amount / Credit'}</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {deletionHistory.map((entry, idx) => (
+                                <tr key={entry.id} data-testid={`deletion-history-row-${entry.id}`}>
+                                  <td className="text-center font-mono text-[11px] text-slate-400 tabular-nums">
+                                    {idx + 1}
+                                  </td>
+                                  <td className="p-2.5 text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap tabular-nums">
+                                    {new Date(entry.deletedAt).toLocaleString()}
+                                  </td>
+                                  <td className="p-2.5 whitespace-nowrap">
+                                    <span className="inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold bg-rose-500/10 text-rose-600 dark:text-rose-300">
+                                      {entry.recordType === 'purchase'
+                                        ? lang === 'km'
+                                          ? 'ការទិញ'
+                                          : 'Purchase'
+                                        : entry.recordType === 'payment'
+                                          ? lang === 'km'
+                                            ? 'ការទូទាត់'
+                                            : 'Payment'
+                                          : 'Credit Grant'}
+                                    </span>
+                                  </td>
+                                  <td className="p-2.5 whitespace-nowrap">
+                                    <div className="font-medium text-xs text-slate-900 dark:text-slate-100">
+                                      {entry.userName || '—'}
+                                    </div>
+                                    {entry.userEmail && (
+                                      <div className="text-[11px] text-brand-600 dark:text-brand-400">
+                                        {entry.userEmail}
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td className="p-2.5 text-xs text-slate-600 dark:text-slate-300 max-w-[220px] truncate">
+                                    {entry.label || '—'}
+                                  </td>
+                                  <td className="p-2.5 text-xs tabular-nums whitespace-nowrap">
+                                    {entry.amountUsd !== null && Number.isFinite(entry.amountUsd) && (
+                                      <span className="font-semibold text-slate-800 dark:text-slate-100">
+                                        ${Number(entry.amountUsd).toFixed(2)}
+                                      </span>
+                                    )}
+                                    {entry.creditDelta !== null && Number.isFinite(entry.creditDelta) && (
+                                      <span className="ml-1.5 text-slate-500">
+                                        ({entry.creditDelta >= 0 ? '+' : ''}
+                                        {entry.creditDelta.toLocaleString()} CR)
+                                      </span>
+                                    )}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <div className="relative flex-1">
                         <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -4337,8 +4743,8 @@ export default function AdminDashboardPage() {
                           onChange={(e) => setCreditGrantSearch(e.target.value)}
                           placeholder={
                             lang === 'km'
-                              ? 'ស្វែងរកប្រវត្តិតាម Email ឈ្មោះ ឬកំណត់សម្គាល់...'
-                              : 'Filter grants by user email, name, or note...'
+                              ? 'ស្វែងរកតាម Email ឈ្មោះ ឬកំណត់សម្គាល់...'
+                              : 'Filter credit grants by user email, name, or note...'
                           }
                           className="input !pl-10"
                         />
@@ -4377,8 +4783,8 @@ export default function AdminDashboardPage() {
                         </span>
                         <span className="text-[11px] text-slate-400">
                           {lang === 'km'
-                            ? 'លុបច្រឡំ = ដក Credit ត្រឡប់វិញស្វ័យប្រវត្តិ'
-                            : 'Delete automatically reverses credited balance'}
+                            ? 'ចុចលុបម្តង = លុប និងដក Credit ត្រឡប់វិញភ្លាមៗ'
+                            : 'Single click deletes & reverses credited balance immediately'}
                         </span>
                       </div>
 
@@ -4388,8 +4794,8 @@ export default function AdminDashboardPage() {
                             <Loader2 className="w-4 h-4 animate-spin text-brand-500" />
                             <span>
                               {lang === 'km'
-                                ? 'កំពុងផ្ទុកប្រវត្តិផ្តល់ Credit...'
-                                : 'Loading credit grant history...'}
+                                ? 'កំពុងផ្ទុកប្រតិបត្តិការ Credit...'
+                                : 'Loading credit grant records...'}
                             </span>
                           </div>
                         ) : filteredCreditGrants.length === 0 ? (
@@ -4412,7 +4818,6 @@ export default function AdminDashboardPage() {
                             </thead>
                             <tbody>
                               {filteredCreditGrants.map((grant, idx) => {
-                                const isConfirming = confirmDeleteGrantId === grant.id;
                                 const isDeleting = deletingGrantId === grant.id;
                                 const matchedUser = users.find(
                                   (u) =>
@@ -4482,7 +4887,7 @@ export default function AdminDashboardPage() {
                                             } else {
                                               setAdminEmailInput(grant.email || '');
                                               setAdminCreditMode('set');
-                                              setAdminCreditInput(String(currentCredits));
+                                              handleAdminCreditInputChange(String(currentCredits));
                                               setAdminProDuration('none');
                                               setPurchasesSubTab('benefits');
                                               setPurchaseBenefitsView('grant_form');
@@ -4493,43 +4898,20 @@ export default function AdminDashboardPage() {
                                           <Pencil className="w-3.5 h-3.5" />
                                           <span>{lang === 'km' ? 'កែ' : 'Edit'}</span>
                                         </button>
-                                        {isConfirming ? (
-                                          <div className="flex items-center gap-1">
-                                            <button
-                                              type="button"
-                                              disabled={isDeleting}
-                                              data-testid={`confirm-delete-grant-${grant.id}`}
-                                              onClick={() => void handleDeleteCreditGrant(grant)}
-                                              className="px-2.5 py-1 rounded-lg bg-rose-600 text-white text-xs font-bold hover:bg-rose-700 transition whitespace-nowrap"
-                                            >
-                                              {isDeleting ? (
-                                                <Loader2 className="w-3.5 h-3.5 animate-spin inline" />
-                                              ) : lang === 'km' ? (
-                                                'បញ្ជាក់លុប'
-                                              ) : (
-                                                'Confirm'
-                                              )}
-                                            </button>
-                                            <button
-                                              type="button"
-                                              disabled={isDeleting}
-                                              onClick={() => setConfirmDeleteGrantId(null)}
-                                              className="btn-ghost !py-1 !px-2 text-xs whitespace-nowrap"
-                                            >
-                                              {t('common.cancel')}
-                                            </button>
-                                          </div>
-                                        ) : (
-                                          <button
-                                            type="button"
-                                            data-testid={`delete-grant-${grant.id}`}
-                                            onClick={() => setConfirmDeleteGrantId(grant.id)}
-                                            className="px-2.5 py-1 rounded-lg border border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-semibold transition whitespace-nowrap inline-flex items-center gap-1"
-                                          >
+                                        <button
+                                          type="button"
+                                          disabled={isDeleting}
+                                          data-testid={`delete-grant-${grant.id}`}
+                                          onClick={() => void handleDeleteCreditGrant(grant)}
+                                          className="px-2.5 py-1 rounded-lg border border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 disabled:opacity-60 text-xs font-semibold transition whitespace-nowrap inline-flex items-center gap-1"
+                                        >
+                                          {isDeleting ? (
+                                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                          ) : (
                                             <Trash2 className="w-3.5 h-3.5" />
-                                            <span>{lang === 'km' ? 'លុបច្រឡំ' : 'Reverse'}</span>
-                                          </button>
-                                        )}
+                                          )}
+                                          <span>{lang === 'km' ? 'លុបច្រឡំ' : 'Delete'}</span>
+                                        </button>
                                       </div>
                                     </td>
                                   </tr>
@@ -5645,7 +6027,20 @@ export default function AdminDashboardPage() {
         const matchedWallet = invoicePurchase ? userWallets[invoicePurchase.user_id] : undefined;
         const matchedPayment = invoicePurchase
           ? adminPayments.find(
-              (ap) => ap.id === invoicePurchase.id || ap.userId === invoicePurchase.user_id
+              (ap) =>
+                ap.id === invoicePurchase.id ||
+                (invoicePurchase.invoice_number &&
+                  (ap.invoiceNumber === invoicePurchase.invoice_number ||
+                    ap.tran_id === invoicePurchase.invoice_number))
+            ) ?? adminPayments.find((ap) => ap.userId === invoicePurchase.user_id)
+          : undefined;
+        const exactMatchedPayment = invoicePurchase
+          ? adminPayments.find(
+              (ap) =>
+                ap.id === invoicePurchase.id ||
+                (invoicePurchase.invoice_number &&
+                  (ap.invoiceNumber === invoicePurchase.invoice_number ||
+                    ap.tran_id === invoicePurchase.invoice_number))
             )
           : undefined;
         const matchedTool =
@@ -5660,6 +6055,10 @@ export default function AdminDashboardPage() {
             customerName={matchedUser?.full_name ?? matchedWallet?.accountName ?? matchedPayment?.userName}
             customerEmail={matchedUser?.email ?? matchedWallet?.email ?? matchedPayment?.userEmail}
             itemName={matchedTool ? translateTool(matchedTool, lang).name : undefined}
+            credits={exactMatchedPayment?.credits}
+            creditPerUsd={walletRate || DEFAULT_CREDITS_PER_USD}
+            invoiceOptions={adminInvoiceOptions}
+            onSelectPurchase={(opt) => setInvoicePurchase(opt.purchase)}
             defaultCreditExpiryDays={creditExpiryDays}
             onConfirmPurchase={handleConfirmPurchase}
             confirming={Boolean(invoicePurchase && confirmingPurchaseId === invoicePurchase.id)}
@@ -5965,6 +6364,7 @@ function PurchaseTable({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [confirmDeleteIds, setConfirmDeleteIds] = useState<string[] | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [deletingRowId, setDeletingRowId] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const userById = new Map<string, { full_name?: string | null; email?: string | null }>();
@@ -6066,6 +6466,31 @@ function PurchaseTable({
       else next.add(id);
       return next;
     });
+  }
+
+  async function handleDeleteSingleRow(id: string) {
+    if (!onDeletePurchases || deletingRowId) return;
+    setDeletingRowId(id);
+    setDeleteError(null);
+    try {
+      await onDeletePurchases([id]);
+      setSelectedIds((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+    } catch (err) {
+      setDeleteError(
+        err instanceof Error
+          ? err.message
+          : isKm
+            ? 'មិនអាចលុបទិន្នន័យការទិញបានទេ'
+            : 'Failed to delete purchase record(s)'
+      );
+    } finally {
+      setDeletingRowId(null);
+    }
   }
 
   async function handleConfirmDelete() {
@@ -6342,16 +6767,18 @@ function PurchaseTable({
                         {onDeletePurchases && (
                           <button
                             type="button"
+                            disabled={deletingRowId === p.id}
                             data-testid={`admin-delete-purchase-${p.id}`}
-                            onClick={() => {
-                              setDeleteError(null);
-                              setConfirmDeleteIds([p.id]);
-                            }}
-                            className="btn-outline !py-1.5 !px-2 text-xs text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40 shrink-0"
+                            onClick={() => void handleDeleteSingleRow(p.id)}
+                            className="btn-outline !py-1.5 !px-2 text-xs text-rose-600 hover:bg-rose-50 disabled:opacity-60 dark:text-rose-400 dark:hover:bg-rose-950/40 shrink-0"
                             title={isKm ? 'លុប' : 'Delete'}
                             aria-label={`${isKm ? 'លុប' : 'Delete'} ${p.invoice_number || p.id}`}
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            {deletingRowId === p.id ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Trash2 className="w-3.5 h-3.5" />
+                            )}
                           </button>
                         )}
                         {onEditInvoice && (
@@ -7422,7 +7849,21 @@ function EditUserModal({
   );
   const [creditAction, setCreditAction] = useState<'none' | 'add' | 'deduct' | 'set'>('none');
   const [creditValue, setCreditValue] = useState('20');
+  const [usdValue, setUsdValue] = useState(() => creditsToUsdInput('20', creditPerUsd));
   const [preserveUsd, setPreserveUsd] = useState(false);
+
+  function handleModalCreditChange(nextCredit: string) {
+    setCreditValue(nextCredit);
+    setUsdValue(creditsToUsdInput(nextCredit, creditPerUsd));
+  }
+
+  function handleModalUsdChange(nextUsd: string) {
+    setUsdValue(nextUsd);
+    setCreditValue(usdToCreditsInput(nextUsd, creditPerUsd));
+    if (preserveUsd) {
+      setPreserveUsd(false);
+    }
+  }
   const [creditExpiresDate, setCreditExpiresDate] = useState(
     wallet?.creditExpiresAt ? wallet.creditExpiresAt.slice(0, 10) : ''
   );
@@ -7658,38 +8099,60 @@ function EditUserModal({
                   : `Adjust Credits ($1 = ${creditPerUsd} Credits)`
               }
             >
-              <div className="flex gap-2">
+              <div className="flex flex-wrap sm:flex-nowrap gap-2">
                 <select
                   data-testid="edit-user-credit-mode"
                   value={creditAction}
                   onChange={(e) =>
                     setCreditAction(e.target.value as 'none' | 'add' | 'deduct' | 'set')
                   }
-                  className="input !w-auto text-xs sm:text-sm"
+                  className="input !w-auto text-xs sm:text-sm shrink-0"
                 >
                   <option value="none">{lang === 'km' ? 'រក្សាទុកដដែល' : 'Keep Current'}</option>
                   <option value="add">{lang === 'km' ? '+ បន្ថែម' : '+ Add'}</option>
                   <option value="deduct">{lang === 'km' ? '- ដកចេញ' : '- Deduct'}</option>
                   <option value="set">{lang === 'km' ? '= កំណត់' : '= Set Exact'}</option>
                 </select>
-                <input
-                  type="number"
-                  min="0"
-                  step="1"
-                  disabled={creditAction === 'none'}
-                  data-testid="edit-user-credit-amount"
-                  value={creditValue}
-                  onChange={(e) => setCreditValue(e.target.value)}
-                  className="input flex-1 tabular-nums"
-                />
+                <div className="relative flex-1 min-w-[90px]">
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    disabled={creditAction === 'none'}
+                    data-testid="edit-user-credit-amount"
+                    aria-label={lang === 'km' ? 'ចំនួន Credit' : 'Credit Amount'}
+                    value={creditValue}
+                    onChange={(e) => handleModalCreditChange(e.target.value)}
+                    className="input !pr-8 tabular-nums"
+                  />
+                  <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] font-bold text-slate-400">
+                    CR
+                  </span>
+                </div>
+                <div className="relative flex-1 min-w-[90px]">
+                  <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">
+                    $
+                  </span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    disabled={creditAction === 'none'}
+                    data-testid="edit-user-usd-amount"
+                    aria-label={lang === 'km' ? 'ចំនួនទឹកប្រាក់ USD' : 'Money Amount (USD)'}
+                    value={usdValue}
+                    onChange={(e) => handleModalUsdChange(e.target.value)}
+                    className="input !pl-6 tabular-nums"
+                  />
+                </div>
               </div>
               {creditAction !== 'none' && (
                 <div className="text-[11px] text-slate-500 mt-1 tabular-nums">
                   {preserveUsd
                     ? lang === 'km'
-                      ? 'ប្រាក់ USD នៅដដែល ($0.00 បន្ថែម)'
-                      : 'USD balance unchanged ($0.00 added)'
-                    : `≈ $${(numericCreditInput / Math.max(1, creditPerUsd)).toFixed(2)} USD`}
+                      ? `ប្រាក់ USD នៅដដែល ($0.00 បន្ថែម) · តម្លៃស្មើ $${(numericCreditInput / Math.max(1, creditPerUsd)).toFixed(2)}`
+                      : `USD balance unchanged ($0.00 added) · Value $${(numericCreditInput / Math.max(1, creditPerUsd)).toFixed(2)}`
+                    : `= $${(numericCreditInput / Math.max(1, creditPerUsd)).toFixed(2)} USD (${numericCreditInput.toLocaleString()} Credit)`}
                 </div>
               )}
               <label className="mt-2 inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer select-none">

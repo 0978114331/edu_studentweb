@@ -2605,7 +2605,8 @@ async function startServer() {
       }
       const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
       const ids = Array.isArray(body.ids) ? body.ids.filter((id): id is string => typeof id === 'string') : [];
-      const result = await deleteAdminPayments(ids);
+      const actorEmail = auth.caller.email || auth.caller.userId || null;
+      const result = await deleteAdminPayments(ids, actorEmail);
       try {
         publishPaymentEvent({
           type: 'payments_updated',
@@ -2640,7 +2641,8 @@ async function startServer() {
       const ids = Array.isArray(body.ids)
         ? body.ids.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
         : [];
-      const result = await deleteAdminPurchasesByIds(ids);
+      const actorEmail = auth.caller.email || auth.caller.userId || null;
+      const result = await deleteAdminPurchasesByIds(ids, actorEmail);
       try {
         publishPaymentEvent({
           type: 'payments_updated',
@@ -3636,7 +3638,14 @@ async function startServer() {
       }
       const emailHeader = req.headers['x-user-email'];
       const callerEmail = caller.email || (Array.isArray(emailHeader) ? emailHeader[0] : emailHeader) || null;
-      res.json(getUserNotificationsForCaller({ userId: caller.userId, email: callerEmail }));
+      const adminCheck = await isCallerAuthorizedAdmin(req.headers);
+      res.json(
+        getUserNotificationsForCaller({
+          userId: caller.userId,
+          email: callerEmail,
+          includeAllAdminHistory: adminCheck.ok,
+        })
+      );
     } catch (err) {
       res.status(503).json({
         ok: false,
@@ -3664,10 +3673,12 @@ async function startServer() {
       const notificationIds = Array.isArray(body.notificationIds)
         ? body.notificationIds.filter((id): id is string => typeof id === 'string')
         : undefined;
+      const adminCheck = await isCallerAuthorizedAdmin(req.headers);
       const result = await markUserNotificationsRead({
         userId: caller.userId,
         email: callerEmail,
         notificationIds,
+        includeAllAdminHistory: adminCheck.ok,
       });
       res.json(result);
     } catch (err) {

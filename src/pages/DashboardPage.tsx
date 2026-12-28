@@ -5,7 +5,6 @@ import {
   ArrowRight,
   BarChart3,
   CheckCircle2,
-  ChevronLeft,
   ChevronRight,
   Clock,
   Coins,
@@ -30,7 +29,6 @@ import {
   Sun,
   Type,
   User,
-  Wallet,
   X,
   type LucideIcon,
 } from 'lucide-react';
@@ -68,16 +66,13 @@ import {
   type PaymentMethod,
   type PendingPayment,
   type ServerToolItem,
-  type UserNotificationItem,
   type WalletTransaction,
 } from '@/lib/walletApi';
-import { sortUserNotificationsChronological } from '@/lib/botPaymentChat';
 import { subscribePaymentEventsStream } from '@/lib/paymentRealtimeClient';
-import { UserPaymentChatBubble } from '@/components/BotPaymentChatMessages';
 import EverydayToolDialog, {
   type EverydayToolId,
 } from '@/components/everyday-tools/EverydayToolDialog';
-import InvoiceModal from '@/components/InvoiceModal';
+import InvoiceModal, { type InvoiceOptionItem } from '@/components/InvoiceModal';
 import {
   applyInvoicePurchaseOverride,
   classifyInvoicePayment,
@@ -432,11 +427,8 @@ export default function DashboardPage() {
   const [notificationsEnabled, setNotificationsEnabled] = useState(true);
   const [transactions, setTransactions] = useState<WalletTransaction[]>([]);
   const [totalTransactions, setTotalTransactions] = useState(0);
-  const [txPage, setTxPage] = useState(1);
-  const [txTotalPages, setTxTotalPages] = useState(1);
   const [pendingPayments, setPendingPayments] = useState<PendingPayment[]>([]);
   const [unreadBotNotifs, setUnreadBotNotifs] = useState(0);
-  const [accountBotMessages, setAccountBotMessages] = useState<UserNotificationItem[]>([]);
 
   // Tool catalogs (server authoritative costs + Supabase metadata for icons/routes)
   const [serverTools, setServerTools] = useState<ServerToolItem[]>([]);
@@ -483,7 +475,7 @@ export default function DashboardPage() {
   const prefsSyncedRef = useRef(false);
 
   const loadWallet = useCallback(
-    async (page = txPage) => {
+    async (page = 1) => {
       if (!session?.access_token) return;
       try {
         const data = await fetchWalletMe(authHeaders, page, PAGE_SIZE);
@@ -503,8 +495,6 @@ export default function DashboardPage() {
         setSandboxAvailable(Boolean(data.sandboxAvailable));
         setTransactions(Array.isArray(data.transactions) ? data.transactions : []);
         setTotalTransactions(Number(data.totalTransactions ?? 0) || 0);
-        setTxPage(Number(data.pagination?.page ?? 1) || 1);
-        setTxTotalPages(Number(data.pagination?.totalPages ?? 1) || 1);
         setPendingPayments(Array.isArray(data.pendingPayments) ? data.pendingPayments : []);
         if (typeof data.unreadNotificationsCount === 'number') {
           setUnreadBotNotifs(Math.max(0, data.unreadNotificationsCount));
@@ -528,13 +518,13 @@ export default function DashboardPage() {
         setWalletLoading(false);
       }
     },
-    [session?.access_token, authHeaders, txPage, derivedAccountName, setLang, setTheme]
+    [session?.access_token, authHeaders, derivedAccountName, setLang, setTheme]
   );
 
   useEffect(() => {
     if (!session?.access_token) return;
-    loadWallet(txPage);
-  }, [session?.access_token, txPage, loadWallet]);
+    loadWallet(1);
+  }, [session?.access_token, loadWallet]);
 
   useEffect(() => {
     if (!session?.access_token) return;
@@ -597,14 +587,12 @@ export default function DashboardPage() {
   useEffect(() => {
     if (!session?.access_token) {
       setUnreadBotNotifs(0);
-      setAccountBotMessages([]);
       return;
     }
     const syncNotifCount = async () => {
       try {
         const res = await fetchUserTelegramNotifications(authHeaders);
         setUnreadBotNotifs(Math.max(0, res.unreadCount ?? 0));
-        setAccountBotMessages(Array.isArray(res.notifications) ? res.notifications : []);
       } catch {
         // Keep current count silently
       }
@@ -741,6 +729,127 @@ export default function DashboardPage() {
     () => computeWalletAnalytics(transactions, credit),
     [transactions, credit]
   );
+
+  const userInvoiceOptions = useMemo<InvoiceOptionItem[]>(() => {
+    void invoiceOverridesVersion;
+    const localOverrides = loadLocalInvoiceOverrides();
+    const rate = Math.max(1, creditPerUsd || 20);
+    const items: InvoiceOptionItem[] = [];
+    const seenDatesAndAmounts = new Set<string>();
+
+    for (const rawP of purchases) {
+      const applied = applyInvoicePurchaseOverride(rawP, localOverrides[rawP.id] ?? null);
+      const amt = Number(applied.amount) || 0;
+      const datePrefix = (applied.created_at || '').slice(0, 10);
+      if (datePrefix) {
+        seenDatesAndAmounts.add(`${datePrefix}|${amt.toFixed(2)}`);
+      }
+      const matchedTx = transactions.find(
+        (tx) =>
+          tx.creditDelta > 0 &&
+          Math.abs((Number(tx.amountUsd) || 0) - amt) < 0.02 &&
+          tx.createdAt.slice(0, 10) === datePrefix
+      );
+      const creditsForPurchase = matchedTx?.creditDelta ?? Math.round(amt * rate);
+      const resolvedItemName =
+        applied.item_type === 'plan'
+          ? dict.account.proBadge
+          : applied.item_id ||
+            (isKm ? 'បញ្ចូល Credit & សេវាកម្ម EDU' : 'EDU Credit Top-Up & Service');
+      const invCode = applied.invoice_number || `INV-${applied.id.slice(0, 8).toUpperCase()}`;
+      items.push({
+        purchase: applied,
+        credits: creditsForPurchase,
+        itemName: resolvedItemName,
+        label: `#${invCode} · $${amt.toFixed(2)} · ${creditsForPurchase.toLocaleString()} CR`,
+      });
+    }
+
+    for (const tx of transactions) {
+      if (tx.creditDelta <= 0 || (tx.type !== 'topup' && tx.type !== 'admin_adjust')) continue;
+      const datePrefix = tx.createdAt.slice(0, 10);
+      const rawUsd = Number(tx.amountUsd ?? 0);
+      const amt =
+        Number.isFinite(rawUsd) && rawUsd > 0
+          ? Number(rawUsd.toFixed(2))
+          : Number((tx.creditDelta / rate).toFixed(2));
+      const dedupeKey = `${datePrefix}|${amt.toFixed(2)}`;
+      if (seenDatesAndAmounts.has(dedupeKey)) continue;
+      seenDatesAndAmounts.add(dedupeKey);
+
+      const invCode = `INV-${tx.id.replace(/[^a-zA-Z0-9]/g, '').slice(-8).toUpperCase()}`;
+      const syntheticPurchase: Purchase = {
+        id: tx.id,
+        user_id: userId ?? 'user',
+        item_type: 'tool',
+        item_id: tx.description || null,
+        amount: amt,
+        currency: 'USD',
+        payment_method: tx.type === 'admin_adjust' ? 'Direct / Chat' : 'khqr',
+        card_last4: null,
+        status: 'completed',
+        billing_cycle: null,
+        plan_months: null,
+        invoice_number: invCode,
+        expires_at: creditExpiresAt ?? walletProExpiresAt ?? null,
+        note: tx.description || null,
+        created_at: tx.createdAt,
+      };
+      items.push({
+        purchase: syntheticPurchase,
+        credits: tx.creditDelta,
+        itemName: tx.description || (isKm ? 'បញ្ចូល Credit' : 'Credit Top-Up'),
+        label: `#${invCode} · $${amt.toFixed(2)} · ${tx.creditDelta.toLocaleString()} CR`,
+      });
+    }
+
+    items.sort((a, b) => (b.purchase.created_at || '').localeCompare(a.purchase.created_at || ''));
+
+    if (items.length === 0) {
+      const fallbackAmt = Number((balanceUsd > 0 ? balanceUsd : credit / rate).toFixed(2));
+      const invCode = `INV-${new Date().getFullYear()}-EDU`;
+      const statementPurchase: Purchase = {
+        id: 'account-statement',
+        user_id: userId ?? 'user',
+        item_type: walletPlan === 'pro' ? 'plan' : 'tool',
+        item_id: null,
+        amount: fallbackAmt,
+        currency: 'USD',
+        payment_method: 'khqr',
+        card_last4: null,
+        status: 'completed',
+        billing_cycle: null,
+        plan_months: null,
+        invoice_number: invCode,
+        expires_at: creditExpiresAt ?? walletProExpiresAt ?? null,
+        note: isKm
+          ? 'សមតុល្យគណនី និង Credit បច្ចុប្បន្ន'
+          : 'Current account balance & credit statement',
+        created_at: new Date().toISOString(),
+      };
+      items.push({
+        purchase: statementPurchase,
+        credits: credit,
+        itemName: isKm ? 'របាយការណ៍គណនី & Credit EDU' : 'EDU Account & Credit Statement',
+        label: `#${invCode} · $${fallbackAmt.toFixed(2)} · ${credit.toLocaleString()} CR`,
+      });
+    }
+
+    return items;
+  }, [
+    balanceUsd,
+    credit,
+    creditExpiresAt,
+    creditPerUsd,
+    dict.account.proBadge,
+    invoiceOverridesVersion,
+    isKm,
+    purchases,
+    transactions,
+    userId,
+    walletPlan,
+    walletProExpiresAt,
+  ]);
 
   const handleKhqrPaid = useCallback(
     (result: { balance?: number; balanceUsd?: number; credit?: number; credits?: number; creditsAdded?: number }) => {
@@ -1222,8 +1331,7 @@ export default function DashboardPage() {
             : dict.settings.title;
 
   const scrollToHistory = () => {
-    const el = document.getElementById('credit-history-section');
-    el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    navigate('/telegram-bot');
   };
 
   return (
@@ -1376,6 +1484,19 @@ export default function DashboardPage() {
                   </button>
                 );
               })}
+              <button
+                type="button"
+                data-testid="dashboard-subtab-invoice-btn"
+                onClick={() => {
+                  if (userInvoiceOptions.length > 0) {
+                    setActiveInvoice(userInvoiceOptions[0].purchase);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 whitespace-nowrap pb-2.5 text-xs sm:text-[13px] font-semibold transition border-b-2 border-transparent -mb-px text-slate-600 hover:border-slate-400 hover:text-slate-900 dark:text-zinc-300 dark:hover:border-zinc-500 dark:hover:text-white focus:outline-none"
+              >
+                <Receipt className="h-3.5 w-3.5 text-[#0088FF]" />
+                <span>Invoice</span>
+              </button>
             </nav>
           </div>
 
@@ -1769,62 +1890,6 @@ export default function DashboardPage() {
                     <span>{isKm ? 'វិភាគទិន្នន័យ (Analysis)' : 'Analytics'}</span>
                   </Link>
                 </div>
-
-                {/* Additive Bot Credit & Payment Message Chat Card in User Account */}
-                <div
-                  data-testid="account-bot-payment-messages-card"
-                  className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs dark:border-white/[0.08] dark:bg-[#1E1E1E]"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 px-4 py-3 dark:border-white/[0.08]">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-[#229ED9]/15 text-[#229ED9]">
-                        <TelegramPlaneIcon className="h-4 w-4" />
-                      </span>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">
-                            {isKm ? 'សារ Credit & ការទូទាត់ពី Bot' : 'Bot Credit & Payment Messages'}
-                          </h3>
-                          {unreadBotNotifs > 0 && (
-                            <span className="inline-flex min-w-[18px] items-center justify-center rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-extrabold text-white tabular-nums">
-                              {unreadBotNotifs > 99 ? '99+' : unreadBotNotifs}
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-[11px] text-slate-500 dark:text-zinc-400 truncate">
-                          {isKm
-                            ? 'សារបញ្ជាក់នៅពេល Admin អនុម័តការទូទាត់ & បញ្ចូល Credit'
-                            : 'Live credit approval and payment confirmation chat updates'}
-                        </p>
-                      </div>
-                    </div>
-                    <Link
-                      to="/telegram-bot"
-                      className="inline-flex items-center gap-1 rounded-lg bg-[#229ED9]/12 px-2.5 py-1.5 text-[11px] font-semibold text-[#229ED9] transition hover:bg-[#229ED9] hover:text-white"
-                    >
-                      <span>{isKm ? 'បើកឆាត Bot' : 'Open Bot Chat'}</span>
-                      <ArrowRight className="h-3 w-3" />
-                    </Link>
-                  </div>
-
-                  {accountBotMessages.length === 0 ? (
-                    <p className="px-4 py-5 text-center text-xs text-slate-500 dark:text-zinc-400">
-                      {isKm
-                        ? 'មិនទាន់មានសារបញ្ជាក់ Credit ឬការទូទាត់នៅឡើយទេ។'
-                        : 'No credit or payment chat messages yet.'}
-                    </p>
-                  ) : (
-                    <div className="max-h-72 overflow-y-auto bg-[#EBF3FA] p-3.5 space-y-2.5 dark:bg-[#0E1621]">
-                      {sortUserNotificationsChronological(accountBotMessages.slice(0, 12)).map((notif) => (
-                        <UserPaymentChatBubble
-                          key={notif.id}
-                          item={notif}
-                          isKm={isKm}
-                        />
-                      ))}
-                    </div>
-                  )}
-                </div>
               </div>
 
               {/* Unified 3x2 Hairline Sparkline & Capacity Grid */}
@@ -2014,131 +2079,6 @@ export default function DashboardPage() {
                     </button>
                   </div>
                 </div>
-              </div>
-
-              {/* Paginated Transactions Table */}
-              <div
-                id="credit-history-section"
-                className="overflow-hidden rounded-xl border border-slate-200/80 bg-white dark:border-white/[0.08] dark:bg-[#1E1E1E]"
-              >
-                <div className="flex items-center justify-between border-b border-slate-200/80 px-5 py-4 dark:border-white/[0.08]">
-                  <h2 className="text-sm sm:text-base font-semibold text-slate-900 dark:text-white">
-                    {dict.account.historyTitle}
-                  </h2>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('topup')}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100 dark:border-white/[0.12] dark:bg-[#262626] dark:text-zinc-200 dark:hover:bg-[#303030]"
-                  >
-                    <Wallet className="h-3.5 w-3.5" />
-                    {dict.account.goTopUp}
-                  </button>
-                </div>
-
-                {walletLoading ? (
-                  <div className="flex items-center justify-center py-12">
-                    <Loader2 className="h-6 w-6 animate-spin text-brand-600" />
-                  </div>
-                ) : transactions.length === 0 ? (
-                  <div className="px-5 py-12 text-center">
-                    <Coins className="mx-auto h-8 w-8 text-slate-400/70 dark:text-zinc-500" />
-                    <p className="mt-3 text-sm font-semibold text-slate-800 dark:text-zinc-100">
-                      {dict.account.emptyTitle}
-                    </p>
-                    <p className="mt-1 text-xs text-slate-500 dark:text-zinc-400">
-                      {dict.account.emptyDesc}
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('topup')}
-                      className="mt-4 inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white transition hover:bg-slate-800 dark:bg-white dark:text-zinc-950 dark:hover:bg-zinc-200"
-                    >
-                      {dict.account.goTopUp}
-                    </button>
-                  </div>
-                ) : (
-                  <>
-                    <div
-                      data-testid="credit-history-scroll-container"
-                      className="max-h-[420px] overflow-x-auto overflow-y-auto"
-                    >
-                      <table className="w-full min-w-[580px] text-left text-sm">
-                        <thead className="sticky top-0 z-10 border-b border-slate-200/80 bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:border-white/[0.08] dark:bg-[#171717] dark:text-zinc-400">
-                          <tr>
-                            <th className="px-5 py-3">{dict.account.colDate}</th>
-                            <th className="px-5 py-3">{dict.account.colDescription}</th>
-                            <th className="px-5 py-3 text-right">
-                              {isKm ? 'ទឹកប្រាក់ (USD)' : 'Amount (USD)'}
-                            </th>
-                            <th className="px-5 py-3 text-right">{dict.account.colCredit}</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100 dark:divide-white/[0.06]">
-                          {transactions.map((tx) => {
-                            const positive = tx.creditDelta >= 0;
-                            const hasUsd =
-                              typeof tx.amountUsd === 'number' &&
-                              Number.isFinite(tx.amountUsd) &&
-                              tx.amountUsd > 0;
-                            return (
-                              <tr key={tx.id} className="hover:bg-slate-50/70 dark:hover:bg-white/[0.02]">
-                                <td className="whitespace-nowrap px-5 py-3 font-mono text-xs text-slate-500 dark:text-zinc-400 tabular-nums">
-                                  {tx.createdAt.slice(0, 10)}
-                                </td>
-                                <td className="px-5 py-3 font-medium text-slate-900 dark:text-zinc-100">
-                                  {tx.description}
-                                </td>
-                                <td className="whitespace-nowrap px-5 py-3 text-right font-mono text-xs font-semibold text-slate-700 dark:text-zinc-200 tabular-nums">
-                                  {hasUsd ? formatUsd(tx.amountUsd) : '—'}
-                                </td>
-                                <td
-                                  className={`whitespace-nowrap px-5 py-3 text-right font-mono font-bold tabular-nums ${
-                                    positive
-                                      ? 'text-emerald-600 dark:text-emerald-400'
-                                      : 'text-rose-500 dark:text-rose-400'
-                                  }`}
-                                >
-                                  {positive ? `+${tx.creditDelta}` : tx.creditDelta}
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-
-                    {txTotalPages > 1 && (
-                      <div className="flex items-center justify-between border-t border-slate-200/80 px-5 py-3 text-xs dark:border-white/[0.08]">
-                        <span className="font-mono tabular-nums text-slate-500 dark:text-zinc-400">
-                          {formatTemplate(dict.account.pageOf, {
-                            page: txPage,
-                            total: txTotalPages,
-                          })}
-                        </span>
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            disabled={txPage <= 1}
-                            onClick={() => setTxPage((p) => Math.max(1, p - 1))}
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-1.5 font-semibold text-slate-700 disabled:opacity-40 dark:border-white/[0.12] dark:text-zinc-200"
-                          >
-                            <ChevronLeft className="h-3.5 w-3.5" />
-                            {dict.account.prevPage}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={txPage >= txTotalPages}
-                            onClick={() => setTxPage((p) => Math.min(txTotalPages, p + 1))}
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-1.5 font-semibold text-slate-700 disabled:opacity-40 dark:border-white/[0.12] dark:text-zinc-200"
-                          >
-                            {dict.account.nextPage}
-                            <ChevronRight className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </>
-                )}
               </div>
 
               {/* Existing Billing Invoices (preserved non-destructively) */}
@@ -2622,6 +2562,9 @@ export default function DashboardPage() {
         purchase={activeInvoice}
         customerName={displayedName}
         customerEmail={userEmail}
+        creditPerUsd={creditPerUsd}
+        invoiceOptions={userInvoiceOptions}
+        onSelectPurchase={(opt) => setActiveInvoice(opt.purchase)}
         defaultCreditExpiryDays={defaultCreditExpiryDays}
         onClose={() => setActiveInvoice(null)}
       />

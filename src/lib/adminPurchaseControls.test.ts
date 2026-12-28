@@ -1,10 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  appendDeletionHistory,
   buildAllPaymentIds,
   buildAllPurchaseIds,
+  collectPurchaseDeletionKeys,
+  creditsToUsdInput,
   filterUserAccounts,
   resolvePurchaseDeletionTargets,
+  usdToCreditsInput,
 } from './adminPurchaseControls';
 import type { Profile } from './supabase';
 
@@ -85,3 +89,58 @@ test('filterUserAccounts filters strictly by role and search query', () => {
     []
   );
 });
+
+test('creditsToUsdInput and usdToCreditsInput synchronize Credit and Money amounts bidirectionally', () => {
+  // Rate $1 = 20 credits
+  assert.equal(creditsToUsdInput('20', 20), '1.00');
+  assert.equal(creditsToUsdInput('100', 20), '5.00');
+  assert.equal(creditsToUsdInput('10', 20), '0.50');
+  assert.equal(creditsToUsdInput('', 20), '');
+
+  assert.equal(usdToCreditsInput('1', 20), '20');
+  assert.equal(usdToCreditsInput('5.00', 20), '100');
+  assert.equal(usdToCreditsInput('0.5', 20), '10');
+  assert.equal(usdToCreditsInput('', 20), '');
+
+  // Custom rate $1 = 40 credits
+  assert.equal(creditsToUsdInput('40', 40), '1.00');
+  assert.equal(usdToCreditsInput('2.50', 40), '100');
+});
+
+test('collectPurchaseDeletionKeys gathers all linked purchase and payment identifiers', () => {
+  const keys = collectPurchaseDeletionKeys(
+    ['pur-1'],
+    [{ id: 'pur-1', invoice_number: 'INV-1001' }],
+    [{ id: 'pay-1', uniquePaymentId: 'UP-1', tran_id: 'TR-1', invoiceNumber: 'INV-1001' }]
+  );
+  assert.deepEqual(new Set(keys), new Set(['pur-1', 'INV-1001', 'pay-1', 'UP-1', 'TR-1']));
+});
+
+test('appendDeletionHistory deduplicates and keeps newest deletions first', () => {
+  const older = {
+    id: 'del-1',
+    recordType: 'purchase' as const,
+    label: 'INV-1',
+    userEmail: 'a@example.com',
+    userName: 'A',
+    amountUsd: 5,
+    creditDelta: null,
+    deletedAt: '2026-01-01T10:00:00Z',
+  };
+  const newer = {
+    id: 'del-2',
+    recordType: 'credit_grant' as const,
+    label: 'Grant',
+    userEmail: 'b@example.com',
+    userName: 'B',
+    amountUsd: 1,
+    creditDelta: 20,
+    deletedAt: '2026-01-02T10:00:00Z',
+  };
+  const merged = appendDeletionHistory([older], [newer, older]);
+  assert.deepEqual(
+    merged.map((m) => m.id),
+    ['del-2', 'del-1']
+  );
+});
+

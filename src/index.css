@@ -579,11 +579,15 @@ html.dark .edu-excel-table tbody td {
     width: 100% !important;
     max-width: 100% !important;
     max-height: none !important;
+    min-height: 277mm !important;
     overflow: visible !important;
     box-shadow: none !important;
     border: none !important;
     border-radius: 0 !important;
     margin: 0 !important;
+  }
+  .edu-invoice-a4-frame {
+    min-height: 277mm !important;
   }
   * {
     -webkit-print-color-adjust: exact !important;

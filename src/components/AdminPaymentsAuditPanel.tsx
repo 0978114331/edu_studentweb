@@ -393,7 +393,9 @@ export default function AdminPaymentsAuditPanel({
   const [selectedReceipt, setSelectedReceipt] = useState<AdminPaymentRow | null>(null);
   const [confirmDeleteIds, setConfirmDeleteIds] = useState<string[] | null>(null);
   const [deletingPayments, setDeletingPayments] = useState(false);
+  const [deletingSinglePaymentId, setDeletingSinglePaymentId] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const deletedKeysRef = useRef<Set<string>>(new Set());
 
   const handleNewPaymentIds = useCallback((newIds: string[]) => {
     if (!chimeEnabledRef.current || newIds.length === 0) return;
@@ -555,7 +557,13 @@ export default function AdminPaymentsAuditPanel({
   }, [confirmDeleteIds, deletingPayments]);
 
   const summary = data?.summary;
-  const payments = data?.payments ?? [];
+  const payments = (data?.payments ?? []).filter(
+    (p) =>
+      !deletedKeysRef.current.has(p.id) &&
+      !deletedKeysRef.current.has(p.uniquePaymentId) &&
+      !(p.tran_id && deletedKeysRef.current.has(p.tran_id)) &&
+      !(p.invoiceNumber && deletedKeysRef.current.has(p.invoiceNumber))
+  );
   const qLower = searchQuery.trim().toLowerCase();
   const filteredPayments = payments.filter((p) => {
     const isPaid = p.status === 'paid' || p.status === 'credited';
@@ -586,40 +594,106 @@ export default function AdminPaymentsAuditPanel({
     }
   };
 
+  const executeDeletePayments = async (targetIds: string[]) => {
+    if (!session?.access_token || targetIds.length === 0) return;
+    const idSet = new Set(targetIds);
+    const targetRows = payments.filter(
+      (p) =>
+        idSet.has(p.id) ||
+        idSet.has(p.uniquePaymentId) ||
+        (p.tran_id && idSet.has(p.tran_id))
+    );
+    const allKeysToDelete = new Set<string>(targetIds);
+    for (const row of targetRows) {
+      allKeysToDelete.add(row.id);
+      if (row.uniquePaymentId) allKeysToDelete.add(row.uniquePaymentId);
+      if (row.tran_id) allKeysToDelete.add(row.tran_id);
+      if (row.invoiceNumber) allKeysToDelete.add(row.invoiceNumber);
+    }
+    for (const k of allKeysToDelete) {
+      deletedKeysRef.current.add(k);
+    }
+
+    setData((prev) =>
+      prev
+        ? {
+            ...prev,
+            payments: prev.payments.filter(
+              (p) =>
+                !allKeysToDelete.has(p.id) &&
+                !allKeysToDelete.has(p.uniquePaymentId) &&
+                !(p.tran_id && allKeysToDelete.has(p.tran_id))
+            ),
+          }
+        : prev
+    );
+    if (selectedReceipt && allKeysToDelete.has(selectedReceipt.id)) {
+      setSelectedReceipt(null);
+    }
+
+    await deleteAdminPaymentsApi(
+      {
+        accessToken: session.access_token,
+        userEmail: profile?.email,
+        userName: profile?.full_name,
+        adminCode: resolveAdminCode(),
+      },
+      Array.from(allKeysToDelete)
+    );
+
+    if (targetRows.length > 0) {
+      const nowIso = new Date().toISOString();
+      window.dispatchEvent(
+        new CustomEvent('edu:admin-deletion-recorded', {
+          detail: targetRows.map((row) => ({
+            id: `payment:${row.id}:${nowIso}`,
+            recordType: 'payment',
+            label: row.invoiceNumber || row.uniquePaymentId || row.id,
+            userEmail: row.userEmail || '',
+            userName: row.userName || 'Student',
+            amountUsd:
+              row.currency === 'KHR'
+                ? Math.round((Number(row.amountUsd || 0) / 4000) * 100) / 100
+                : Number(row.amountUsd || 0),
+            creditDelta: Number(row.credits || 0) || null,
+            deletedAt: nowIso,
+          })),
+        })
+      );
+    }
+    window.dispatchEvent(new Event('edu:admin-payments-updated'));
+  };
+
+  const handleDeleteSinglePayment = async (payment: AdminPaymentRow) => {
+    if (!session?.access_token || deletingSinglePaymentId) return;
+    setDeletingSinglePaymentId(payment.id);
+    setDeleteError(null);
+    try {
+      await executeDeletePayments([payment.id]);
+    } catch (err) {
+      setDiagnostic({
+        paymentId: payment.uniquePaymentId,
+        code: 'DELETE_ERROR',
+        message:
+          err instanceof Error
+            ? err.message
+            : isKm
+              ? 'មិនអាចលុបប្រតិបត្តិការទូទាត់បានទេ'
+              : 'Unable to delete payment record.',
+        tone: 'rose',
+      });
+    } finally {
+      setDeletingSinglePaymentId(null);
+    }
+  };
+
   const handleConfirmDeletePayments = async () => {
     if (!session?.access_token || !confirmDeleteIds || confirmDeleteIds.length === 0) return;
     setDeletingPayments(true);
     setDeleteError(null);
     try {
-      await deleteAdminPaymentsApi(
-        {
-          accessToken: session.access_token,
-          userEmail: profile?.email,
-          userName: profile?.full_name,
-          adminCode: resolveAdminCode(),
-        },
-        confirmDeleteIds
-      );
-      const removed = new Set(confirmDeleteIds);
-      setData((prev) =>
-        prev
-          ? {
-              ...prev,
-              payments: prev.payments.filter(
-                (p) =>
-                  !removed.has(p.id) &&
-                  !removed.has(p.uniquePaymentId) &&
-                  !(p.tran_id && removed.has(p.tran_id))
-              ),
-            }
-          : prev
-      );
-      if (selectedReceipt && removed.has(selectedReceipt.id)) {
-        setSelectedReceipt(null);
-      }
+      await executeDeletePayments(confirmDeleteIds);
       setConfirmDeleteIds(null);
-      window.dispatchEvent(new Event('edu:admin-payments-updated'));
-      reload();
     } catch (err) {
       setDeleteError(
         err instanceof Error
@@ -987,16 +1061,18 @@ export default function AdminPaymentsAuditPanel({
                         )}
                         <button
                           type="button"
+                          disabled={deletingSinglePaymentId === payment.id}
                           data-testid={`admin-audit-delete-${payment.id}`}
-                          onClick={() => {
-                            setDeleteError(null);
-                            setConfirmDeleteIds([payment.id]);
-                          }}
-                          className="inline-flex items-center gap-1 rounded-md border border-rose-200 px-1.5 py-0.5 text-[10px] font-semibold text-rose-600 transition hover:bg-rose-50 dark:border-rose-500/30 dark:text-rose-400 dark:hover:bg-rose-950/40"
+                          onClick={() => void handleDeleteSinglePayment(payment)}
+                          className="inline-flex items-center gap-1 rounded-md border border-rose-200 px-1.5 py-0.5 text-[10px] font-semibold text-rose-600 transition hover:bg-rose-50 disabled:opacity-60 dark:border-rose-500/30 dark:text-rose-400 dark:hover:bg-rose-950/40"
                           title={isKm ? 'លុបកំណត់ត្រា' : 'Delete record'}
                           aria-label={`${isKm ? 'លុប' : 'Delete'} ${payment.uniquePaymentId}`}
                         >
-                          <Trash2 className="h-3 w-3" />
+                          {deletingSinglePaymentId === payment.id ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <Trash2 className="h-3 w-3" />
+                          )}
                         </button>
                       </div>
                     </td>

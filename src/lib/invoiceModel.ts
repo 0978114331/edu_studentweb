@@ -32,6 +32,9 @@ export interface InvoiceLineView {
   unitPriceFormatted: string;
   subtotalFormatted: string;
   grandTotalFormatted: string;
+  moneyAmountFormatted: string;
+  creditsAmount: number;
+  creditsFormatted: string;
   currency: string;
   config: InvoiceConfig;
 }
@@ -310,6 +313,8 @@ export function buildInvoiceData(params: {
   originUrl?: string;
   defaultCreditExpiryDays?: number;
   purchaseOverride?: InvoicePurchaseOverride | null;
+  credits?: number | null;
+  creditPerUsd?: number;
 }): InvoiceLineView {
   const {
     purchase: rawPurchase,
@@ -321,6 +326,8 @@ export function buildInvoiceData(params: {
     originUrl,
     defaultCreditExpiryDays,
     purchaseOverride,
+    credits,
+    creditPerUsd,
   } = params;
   const purchase = applyInvoicePurchaseOverride(rawPurchase, purchaseOverride);
   const isKm = lang === 'km';
@@ -424,7 +431,17 @@ export function buildInvoiceData(params: {
             : 'PAID';
 
   const currency = purchase.currency || 'USD';
-  const formattedAmount = `$${Number(purchase.amount).toFixed(2)}`;
+  const numericAmount = Math.max(0, Number(purchase.amount) || 0);
+  const formattedAmount = `$${numericAmount.toFixed(2)}`;
+  const safeRate =
+    typeof creditPerUsd === 'number' && Number.isFinite(creditPerUsd) && creditPerUsd > 0
+      ? creditPerUsd
+      : 20;
+  const creditsAmount =
+    typeof credits === 'number' && Number.isFinite(credits) && credits >= 0
+      ? Math.round(credits)
+      : Math.round(numericAmount * safeRate);
+  const creditsFormatted = `${creditsAmount.toLocaleString()} CR`;
   const config = resolveInvoiceConfig(siteContent, lang, originUrl);
   const purchaseNote =
     typeof purchase.note === 'string' && purchase.note.trim() ? purchase.note.trim() : null;
@@ -449,6 +466,9 @@ export function buildInvoiceData(params: {
     unitPriceFormatted: formattedAmount,
     subtotalFormatted: `${formattedAmount} ${currency}`,
     grandTotalFormatted: `${formattedAmount} ${currency}`,
+    moneyAmountFormatted: `${formattedAmount} ${currency}`,
+    creditsAmount,
+    creditsFormatted,
     currency,
     config,
   };
@@ -480,31 +500,35 @@ export function buildInvoiceHtmlDocument(
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>${escapeInvoiceHtml(data.invoiceNo)}</title>
-<style>
+  <style>
   * { box-sizing: border-box; }
-  body { font-family: 'Kantumruy Pro', 'Plus Jakarta Sans', Arial, sans-serif; background: #f8fafc; color: #0f172a; margin: 0; padding: 28px 14px; }
-  .sheet { max-width: 780px; margin: 0 auto; background: #ffffff; border-radius: 14px; overflow: hidden; box-shadow: 0 20px 50px rgba(15, 23, 42, 0.12); display: grid; grid-template-columns: 12px 1fr; }
-  .edge { background: linear-gradient(180deg, #0ea5e9 0%, #2563eb 100%); }
-  .inner { display: flex; flex-direction: column; min-width: 0; }
-  .top { padding: 28px 32px 20px; display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; flex-wrap: wrap; }
+  body { font-family: 'Kantumruy Pro', 'Plus Jakarta Sans', Arial, sans-serif; background: #f1f5f9; color: #0f172a; margin: 0; padding: 24px 14px; }
+  .sheet { max-width: 210mm; min-height: 297mm; margin: 0 auto; background: #ffffff; border-radius: 10px; overflow: hidden; box-shadow: 0 20px 50px rgba(15, 23, 42, 0.12); display: grid; grid-template-columns: 12px 1fr; }
+  .edge { background: linear-gradient(180deg, #0ea5e9 0%, #2563eb 50%, #1e3a5f 100%); }
+  .inner { display: flex; flex-direction: column; min-width: 0; min-height: 297mm; }
+  .top { padding: 28px 32px 20px; display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; flex-wrap: wrap; border-bottom: 1px solid #e2e8f0; }
   .brand { font-size: 22px; font-weight: 800; color: #0f172a; letter-spacing: -0.02em; }
   .inv-title { font-size: 30px; font-weight: 900; color: #0f172a; letter-spacing: 0.04em; text-align: right; }
-  .billed { padding: 0 32px 20px; display: flex; justify-content: space-between; gap: 20px; font-size: 13px; flex-wrap: wrap; }
+  .billed { padding: 18px 32px 20px; display: grid; grid-template-columns: 1fr 1fr; gap: 16px; font-size: 13px; }
+  .billed-box { border: 1px solid #e2e8f0; background: #f8fafc; border-radius: 10px; padding: 12px 16px; }
   .table-wrap { padding: 0 32px; overflow-x: auto; }
   table { width: 100%; border-collapse: collapse; }
-  thead th { background: #1e3a5f; color: #ffffff; padding: 12px 16px; font-size: 12px; font-weight: 700; text-align: left; }
+  thead th { background: #1e3a5f; color: #ffffff; padding: 12px 14px; font-size: 12px; font-weight: 700; text-align: left; }
   thead th.right { text-align: right; }
-  tbody td { padding: 16px; border-bottom: 1px solid #e2e8f0; vertical-align: top; font-size: 13px; }
-  .summary { padding: 22px 32px; display: flex; justify-content: space-between; align-items: flex-end; gap: 24px; flex-wrap: wrap; }
-  .totals { min-width: 250px; }
+  tbody td { padding: 16px 14px; border-bottom: 1px solid #e2e8f0; vertical-align: top; font-size: 13px; }
+  .summary { padding: 24px 32px; display: flex; justify-content: space-between; align-items: flex-end; gap: 24px; flex-wrap: wrap; }
+  .totals { min-width: 270px; }
   .status-pill { background: #0ea5e9; color: #ffffff; padding: 8px 14px; border-radius: 8px; display: flex; justify-content: space-between; font-size: 13px; font-weight: 700; margin: 8px 0; }
-  .grand { display: flex; justify-content: space-between; font-size: 18px; font-weight: 900; color: #1e3a5f; padding-top: 6px; border-top: 2px solid #cbd5e1; }
+  .grand { display: flex; justify-content: space-between; font-size: 17px; font-weight: 900; color: #1e3a5f; padding-top: 8px; border-top: 2px solid #cbd5e1; }
+  .bottom-anchor { margin-top: auto; }
   .footer { background: #1e3a5f; color: #e2e8f0; padding: 20px 32px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; font-size: 11px; line-height: 1.5; }
   .footer h4 { margin: 0 0 6px; color: #ffffff; font-size: 12px; font-weight: 800; }
   @media (max-width: 600px) {
     body { padding: 12px 8px; }
-    .sheet { grid-template-columns: 8px 1fr; border-radius: 12px; }
+    .sheet { grid-template-columns: 8px 1fr; border-radius: 12px; min-height: auto; }
+    .inner { min-height: auto; }
     .top, .billed, .table-wrap, .summary, .footer { padding-left: 16px; padding-right: 16px; }
+    .billed { grid-template-columns: 1fr; }
     .inv-title { text-align: left; font-size: 24px; }
     .totals { width: 100%; min-width: 0; }
     .footer { grid-template-columns: 1fr; gap: 12px; }
@@ -512,7 +536,8 @@ export function buildInvoiceHtmlDocument(
   @media print {
     @page { size: A4 portrait; margin: 10mm; }
     body { background: #ffffff; padding: 0; }
-    .sheet { box-shadow: none; max-width: 100%; }
+    .sheet { box-shadow: none; max-width: 100%; min-height: 277mm; border-radius: 0; }
+    .inner { min-height: 277mm; }
   }
 </style>
 </head>
@@ -538,24 +563,26 @@ export function buildInvoiceHtmlDocument(
       </div>
 
       <div class="billed">
-        <div>
+        <div class="billed-box">
           <div style="font-size:11px;font-weight:700;color:#64748b;text-transform:uppercase;">${isKm ? 'វិក្កយបត្រជូន (Invoice To)' : 'Invoice To'}</div>
           <div style="font-size:16px;font-weight:800;color:#0f172a;margin-top:4px;">${escapeInvoiceHtml(data.customerName)}</div>
           ${data.customerEmail ? `<div style="color:#475569;margin-top:2px;">${escapeInvoiceHtml(data.customerEmail)}</div>` : ''}
         </div>
-        <div style="text-align:right;">
-          <div style="font-size:11px;font-weight:700;color:#64748b;text-transform:uppercase;">${isKm ? 'វិធីបង់ប្រាក់' : 'Payment'}</div>
+        <div class="billed-box" style="text-align:right;">
+          <div style="font-size:11px;font-weight:700;color:#64748b;text-transform:uppercase;">${isKm ? 'វិធីបង់ប្រាក់' : 'Payment Method'}</div>
           <div style="font-weight:700;color:#0f172a;margin-top:4px;">${escapeInvoiceHtml(data.paymentDisplay)}</div>
+          <div style="font-size:12px;font-weight:700;color:#0284c7;margin-top:4px;">${escapeInvoiceHtml(data.moneyAmountFormatted)} · ${escapeInvoiceHtml(data.creditsFormatted)}</div>
         </div>
       </div>
 
-      <div style="padding:0 32px;">
+      <div class="table-wrap">
         <table>
           <thead>
             <tr>
               <th>${isKm ? 'សេវាកម្ម និងមុខងារ' : 'Service Description'}</th>
               <th>${isKm ? 'រយៈពេល &amp; សុពលភាព' : 'Cycle &amp; Validity'}</th>
-              <th class="right">${isKm ? 'តម្លៃ' : 'Price'}</th>
+              <th class="right">${isKm ? 'ចំនួន Credit' : 'Credits'}</th>
+              <th class="right">${isKm ? 'ទឹកប្រាក់ ($)' : 'Amount (USD)'}</th>
               <th class="right">${isKm ? 'សរុប' : 'Total'}</th>
             </tr>
           </thead>
@@ -569,6 +596,7 @@ export function buildInvoiceHtmlDocument(
                 <div style="font-weight:700;color:#0f172a;">${escapeInvoiceHtml(data.cycleLabel)}</div>
                 <div style="font-size:12px;color:#0284c7;margin-top:4px;">${escapeInvoiceHtml(data.validityLabel)}</div>
               </td>
+              <td style="text-align:right;font-weight:700;color:#0284c7;white-space:nowrap;">${escapeInvoiceHtml(data.creditsFormatted)}</td>
               <td style="text-align:right;font-weight:600;white-space:nowrap;">${escapeInvoiceHtml(data.unitPriceFormatted)}</td>
               <td style="text-align:right;font-weight:800;color:#0f172a;white-space:nowrap;">${escapeInvoiceHtml(data.unitPriceFormatted)}</td>
             </tr>
@@ -579,9 +607,13 @@ export function buildInvoiceHtmlDocument(
       <div class="summary">
         ${qrBlock}
         <div class="totals">
-          <div style="display:flex;justify-content:space-between;font-size:12px;color:#475569;">
-            <span>${isKm ? 'សរុបរង (Subtotal)' : 'Subtotal'}</span>
+          <div style="display:flex;justify-content:space-between;font-size:12px;color:#475569;margin-bottom:4px;">
+            <span>${isKm ? 'ចំនួនទឹកប្រាក់ (Amount)' : 'Money Amount'}</span>
             <strong>${escapeInvoiceHtml(data.subtotalFormatted)}</strong>
+          </div>
+          <div style="display:flex;justify-content:space-between;font-size:12px;color:#0284c7;margin-bottom:4px;">
+            <span>${isKm ? 'ចំនួន Credit (Credits)' : 'Credit Amount'}</span>
+            <strong>${escapeInvoiceHtml(data.creditsFormatted)}</strong>
           </div>
           <div class="status-pill" style="${
             data.statusTone === 'pending'
@@ -591,7 +623,7 @@ export function buildInvoiceHtmlDocument(
                 : 'background:#0ea5e9;'
           }">
             <span>${escapeInvoiceHtml(data.statusLabel)}</span>
-            <span>${escapeInvoiceHtml(data.unitPriceFormatted)}</span>
+            <span>${escapeInvoiceHtml(data.unitPriceFormatted)} · ${escapeInvoiceHtml(data.creditsFormatted)}</span>
           </div>
           <div class="grand">
             <span>${isKm ? 'សរុបរួម (Grand Total)' : 'Grand Total'}</span>
@@ -602,34 +634,36 @@ export function buildInvoiceHtmlDocument(
 
       ${data.purchaseNote ? `<div style="margin:0 32px 16px;padding:10px 14px;border-radius:8px;background:#f8fafc;border:1px solid #e2e8f0;font-size:12px;color:#334155;"><strong>${isKm ? 'កំណត់ចំណាំ៖ ' : 'Note: '}</strong>${escapeInvoiceHtml(data.purchaseNote)}</div>` : ''}
 
-      <div style="padding:10px 32px 22px;display:flex;justify-content:flex-end;">
-        <div style="min-width:210px;text-align:center;">
-          <div style="height:60px;overflow:hidden;display:flex;align-items:flex-end;justify-content:center;padding-bottom:4px;">
-            ${
-              sanitizeSignatureDataUrl(data.config.signatureDataUrl)
-                ? `<img src="${sanitizeSignatureDataUrl(data.config.signatureDataUrl)}" alt="Authorized Signature" style="max-height:52px;max-width:180px;width:auto;height:auto;object-fit:contain;display:block;" />`
-                : `<span style="font-size:11px;color:#94a3b8;font-style:italic;">${isKm ? '(មិនទាន់មានហត្ថលេខា)' : '(No signature set)'}</span>`
-            }
-          </div>
-          <div style="border-top:1.5px solid #334155;padding-top:6px;">
-            <div style="font-size:13px;font-weight:800;color:#1e3a5f;">${escapeInvoiceHtml(data.config.signerName)}</div>
-            <div style="font-size:11px;color:#64748b;margin-top:1px;">${escapeInvoiceHtml(data.config.signerRole)} · ${escapeInvoiceHtml(data.issuedDate)}</div>
+      <div class="bottom-anchor">
+        <div style="padding:10px 32px 22px;display:flex;justify-content:flex-end;">
+          <div style="min-width:210px;text-align:center;">
+            <div style="height:60px;overflow:hidden;display:flex;align-items:flex-end;justify-content:center;padding-bottom:4px;">
+              ${
+                sanitizeSignatureDataUrl(data.config.signatureDataUrl)
+                  ? `<img src="${sanitizeSignatureDataUrl(data.config.signatureDataUrl)}" alt="Authorized Signature" style="max-height:52px;max-width:180px;width:auto;height:auto;object-fit:contain;display:block;" />`
+                  : `<span style="font-size:11px;color:#94a3b8;font-style:italic;">${isKm ? '(មិនទាន់មានហត្ថលេខា)' : '(No signature set)'}</span>`
+              }
+            </div>
+            <div style="border-top:1.5px solid #334155;padding-top:6px;">
+              <div style="font-size:13px;font-weight:800;color:#1e3a5f;">${escapeInvoiceHtml(data.config.signerName)}</div>
+              <div style="font-size:11px;color:#64748b;margin-top:1px;">${escapeInvoiceHtml(data.config.signerRole)} · ${escapeInvoiceHtml(data.issuedDate)}</div>
+            </div>
           </div>
         </div>
-      </div>
 
-      <div class="footer">
-        <div>
-          <h4>${isKm ? 'ព័ត៌មានបង់ប្រាក់' : 'Payment Info'}</h4>
-          <div>${escapeInvoiceHtml(data.config.bankInfo)}</div>
-        </div>
-        <div>
-          <h4>${isKm ? 'សំណួរ និងជំនួយ' : 'Question ?'}</h4>
-          <div>${escapeInvoiceHtml(data.config.supportContact)}</div>
-        </div>
-        <div>
-          <h4>${isKm ? 'លក្ខខណ្ឌសេវាកម្ម' : 'Terms &amp; Conditions'}</h4>
-          <div>${escapeInvoiceHtml(data.config.terms)}</div>
+        <div class="footer">
+          <div>
+            <h4>${isKm ? 'ព័ត៌មានបង់ប្រាក់' : 'Payment Info'}</h4>
+            <div>${escapeInvoiceHtml(data.config.bankInfo)}</div>
+          </div>
+          <div>
+            <h4>${isKm ? 'សំណួរ និងជំនួយ' : 'Question ?'}</h4>
+            <div>${escapeInvoiceHtml(data.config.supportContact)}</div>
+          </div>
+          <div>
+            <h4>${isKm ? 'លក្ខខណ្ឌសេវាកម្ម' : 'Terms &amp; Conditions'}</h4>
+            <div>${escapeInvoiceHtml(data.config.terms)}</div>
+          </div>
         </div>
       </div>
     </div>

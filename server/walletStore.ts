@@ -751,21 +751,29 @@ async function mirrorPurchaseRecordToSupabase(
   }
 }
 
+function isEditOrDeletionNotification(n: UserNotificationRecord): boolean {
+  const tid = typeof n.tranId === 'string' ? n.tranId : '';
+  return tid.startsWith('del:') || tid.startsWith('edit:') || !tid;
+}
+
 export function listUserNotificationsForOwner(params: {
   userId: string;
   userEmail?: string | null;
+  includeAllAdminHistory?: boolean;
 }): { ok: true; notifications: UserNotificationRecord[]; unreadCount: number } {
   const store = loadLedger();
   const cleanUserId = String(params.userId || '').trim();
   const cleanEmail = typeof params.userEmail === 'string' ? params.userEmail.trim().toLowerCase() : '';
+  const includeAll = Boolean(params.includeAllAdminHistory);
   const items = (store.userNotifications ?? [])
     .filter((n) => {
       if (cleanUserId && n.userId === cleanUserId) return true;
       if (cleanEmail && n.userEmail && n.userEmail.trim().toLowerCase() === cleanEmail) return true;
+      if (includeAll && isEditOrDeletionNotification(n)) return true;
       return false;
     })
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-    .slice(0, 60);
+    .slice(0, includeAll ? 80 : 60);
   const unreadCount = items.reduce((acc, item) => acc + (item.isRead ? 0 : 1), 0);
   return { ok: true, notifications: items, unreadCount };
 }
@@ -775,12 +783,14 @@ export async function markUserNotificationsReadForOwner(params: {
   email?: string | null;
   userEmail?: string | null;
   notificationIds?: string[];
+  includeAllAdminHistory?: boolean;
 }): Promise<{ ok: true; unreadCount: number }> {
   return withTxLock(async () => {
     const store = loadLedger();
     const cleanUserId = String(params.userId || '').trim();
     const rawEmail = params.email ?? params.userEmail ?? null;
     const cleanEmail = typeof rawEmail === 'string' ? rawEmail.trim().toLowerCase() : '';
+    const includeAll = Boolean(params.includeAllAdminHistory);
     const filterIds =
       Array.isArray(params.notificationIds) && params.notificationIds.length > 0
         ? new Set(params.notificationIds.map((id) => String(id).trim()).filter(Boolean))
@@ -789,7 +799,8 @@ export async function markUserNotificationsReadForOwner(params: {
     for (const item of store.userNotifications ?? []) {
       const owns =
         (cleanUserId && item.userId === cleanUserId) ||
-        (cleanEmail && item.userEmail && item.userEmail.trim().toLowerCase() === cleanEmail);
+        (cleanEmail && item.userEmail && item.userEmail.trim().toLowerCase() === cleanEmail) ||
+        (includeAll && isEditOrDeletionNotification(item));
       if (!owns) continue;
       if (filterIds && !filterIds.has(item.id)) continue;
       if (!item.isRead) {
@@ -801,7 +812,8 @@ export async function markUserNotificationsReadForOwner(params: {
     const remaining = (store.userNotifications ?? []).filter((item) => {
       const owns =
         (cleanUserId && item.userId === cleanUserId) ||
-        (cleanEmail && item.userEmail && item.userEmail.trim().toLowerCase() === cleanEmail);
+        (cleanEmail && item.userEmail && item.userEmail.trim().toLowerCase() === cleanEmail) ||
+        (includeAll && isEditOrDeletionNotification(item));
       return owns && !item.isRead;
     }).length;
     return { ok: true, unreadCount: remaining };
@@ -814,10 +826,12 @@ export function getUserNotificationsForCaller(params: {
   userId: string;
   email?: string | null;
   userEmail?: string | null;
+  includeAllAdminHistory?: boolean;
 }) {
   return listUserNotificationsForOwner({
     userId: params.userId,
     userEmail: params.email ?? params.userEmail ?? null,
+    includeAllAdminHistory: params.includeAllAdminHistory,
   });
 }
 
@@ -7073,72 +7087,132 @@ export async function getAdminPaymentsAndAlertsAsync(options?: { reconcile?: boo
   return getAdminPaymentsAndAlerts();
 }
 
-export async function deleteAdminPaymentsByIds(ids: string[]): Promise<{
+export async function deleteAdminPaymentsByIds(
+  ids: string[],
+  actorEmail?: string | null
+): Promise<{
   ok: true;
   deletedCount: number;
 }> {
   const cleanIds = ids.map((id) => String(id || '').trim()).filter(Boolean);
   if (cleanIds.length === 0) return { ok: true, deletedCount: 0 };
+  const cleanActor = typeof actorEmail === 'string' && actorEmail.trim() ? actorEmail.trim() : null;
 
   return withTxLock(async () => {
     const store = loadLedger();
     const idSet = new Set(cleanIds);
-    const removedTranIds = new Set<string>();
+    const removedKeys = new Set<string>(cleanIds);
+    const removedPayments: PaymentRecord[] = [];
     const beforeLen = store.payments.length;
     store.payments = store.payments.filter((p) => {
       const matched =
         idSet.has(p.id) ||
         idSet.has(p.uniquePaymentId) ||
-        (Boolean(p.tranId) && idSet.has(p.tranId!));
+        (Boolean(p.tranId) && idSet.has(p.tranId!)) ||
+        (Boolean(p.invoiceNumber) && idSet.has(p.invoiceNumber!));
       if (matched) {
-        removedTranIds.add(p.uniquePaymentId);
-        if (p.tranId) removedTranIds.add(p.tranId);
+        removedPayments.push(p);
+        removedKeys.add(p.id);
+        removedKeys.add(p.uniquePaymentId);
+        if (p.tranId) removedKeys.add(p.tranId);
+        if (p.invoiceNumber) removedKeys.add(p.invoiceNumber);
       }
       return !matched;
     });
     const deletedCount = beforeLen - store.payments.length;
 
-    if (Array.isArray(store.manualCases) && removedTranIds.size > 0) {
+    if (Array.isArray(store.manualCases) && removedKeys.size > 0) {
       store.manualCases = store.manualCases.filter(
-        (c) => !removedTranIds.has(c.tranId) && !idSet.has(c.paymentId)
+        (c) => !removedKeys.has(c.tranId) && !removedKeys.has(c.paymentId) && !idSet.has(c.paymentId)
       );
     }
-    if (removedTranIds.size > 0) {
-      store.alerts = store.alerts.filter((a) => !removedTranIds.has(a.paymentId));
+    if (removedKeys.size > 0) {
+      store.alerts = store.alerts.filter((a) => !removedKeys.has(a.paymentId));
+    }
+
+    const now = new Date().toISOString();
+    for (const p of removedPayments) {
+      const targetUser = p.userId ? store.users[p.userId] : undefined;
+      const targetEmail = (p.userEmail || targetUser?.email || '').trim();
+      const targetLabel = targetEmail || p.userName || p.userId || 'User';
+      const refCode = p.tranId || p.invoiceNumber || p.uniquePaymentId || p.id;
+      const amtText =
+        p.currency === 'KHR'
+          ? `${Number(p.amountUsd || 0).toLocaleString()} KHR`
+          : `$${Number(p.amountUsd || 0).toFixed(2)}`;
+      appendAndEmitUserNotification(store, {
+        userId: p.userId || (targetEmail ? `email:${targetEmail.toLowerCase()}` : 'system'),
+        userEmail: targetEmail,
+        tranId: `del:${refCode}`,
+        status: 'info',
+        amountUsd: Number(p.amountUsd || 0),
+        currency: p.currency === 'KHR' ? 'KHR' : 'USD',
+        credits: Math.max(0, Math.round(Number(p.credits) || 0)),
+        title: 'ប្រវត្តិលុបការទូទាត់ · Payment Deletion History',
+        message: `Email: ${targetLabel} · បានលុបប្រតិបត្តិការ #${refCode} (${amtText} · ${Math.max(0, Math.round(Number(p.credits) || 0)).toLocaleString()} CR)`,
+        senderEmail: cleanActor,
+        createdAt: now,
+      });
     }
     saveLedger(store);
 
     const supa = getSupabaseServiceEnv();
     if (supa) {
-      const encodedList = cleanIds.map((id) => encodeURIComponent(id)).join(',');
-      const uuidIds = cleanIds.filter((id) =>
+      const allKeys = Array.from(removedKeys).filter(Boolean);
+      const uuidIds = allKeys.filter((id) =>
         /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
       );
+      const encodedAll = allKeys.map((id) => encodeURIComponent(id)).join(',');
       try {
         if (uuidIds.length > 0) {
-          await fetch(
-            `${supa.url}/rest/v1/payments?id=in.(${uuidIds.map((id) => encodeURIComponent(id)).join(',')})`,
-            {
+          const encodedUuids = uuidIds.map((id) => encodeURIComponent(id)).join(',');
+          await Promise.all([
+            fetch(`${supa.url}/rest/v1/payments?id=in.(${encodedUuids})`, {
               method: 'DELETE',
               headers: {
                 apikey: supa.serviceKey,
                 Authorization: `Bearer ${supa.serviceKey}`,
               },
               signal: AbortSignal.timeout(4000),
-            }
-          );
+            }),
+            fetch(`${supa.url}/rest/v1/purchases?id=in.(${encodedUuids})`, {
+              method: 'DELETE',
+              headers: {
+                apikey: supa.serviceKey,
+                Authorization: `Bearer ${supa.serviceKey}`,
+              },
+              signal: AbortSignal.timeout(4000),
+            }),
+          ]);
         }
-        await fetch(
-          `${supa.url}/rest/v1/payments?unique_payment_id=in.(${encodedList})`,
-          {
-            method: 'DELETE',
-            headers: {
-              apikey: supa.serviceKey,
-              Authorization: `Bearer ${supa.serviceKey}`,
-            },
-            signal: AbortSignal.timeout(4000),
-          }
-        );
+        if (encodedAll) {
+          await Promise.all([
+            fetch(`${supa.url}/rest/v1/payments?unique_payment_id=in.(${encodedAll})`, {
+              method: 'DELETE',
+              headers: {
+                apikey: supa.serviceKey,
+                Authorization: `Bearer ${supa.serviceKey}`,
+              },
+              signal: AbortSignal.timeout(4000),
+            }),
+            fetch(`${supa.url}/rest/v1/payments?tran_id=in.(${encodedAll})`, {
+              method: 'DELETE',
+              headers: {
+                apikey: supa.serviceKey,
+                Authorization: `Bearer ${supa.serviceKey}`,
+              },
+              signal: AbortSignal.timeout(4000),
+            }),
+            fetch(`${supa.url}/rest/v1/purchases?invoice_number=in.(${encodedAll})`, {
+              method: 'DELETE',
+              headers: {
+                apikey: supa.serviceKey,
+                Authorization: `Bearer ${supa.serviceKey}`,
+              },
+              signal: AbortSignal.timeout(4000),
+            }),
+          ]);
+        }
       } catch {
         // Non-blocking Supabase cleanup
       }
@@ -7150,19 +7224,24 @@ export async function deleteAdminPaymentsByIds(ids: string[]): Promise<{
 
 export const deleteAdminPayments = deleteAdminPaymentsByIds;
 
-export async function deleteAdminPurchasesByIds(ids: string[]): Promise<{
+export async function deleteAdminPurchasesByIds(
+  ids: string[],
+  actorEmail?: string | null
+): Promise<{
   ok: true;
   deletedCount: number;
 }> {
   const cleanIds = ids.map((id) => String(id || '').trim()).filter(Boolean);
   if (cleanIds.length === 0) return { ok: true, deletedCount: 0 };
+  const cleanActor = typeof actorEmail === 'string' && actorEmail.trim() ? actorEmail.trim() : null;
 
   const idSet = new Set(cleanIds);
   const removedPaymentIds: string[] = [];
+  const allKeys = new Set<string>(cleanIds);
 
   await withTxLock(async () => {
     const store = loadLedger();
-    const removedKeys = new Set<string>();
+    const removedPayments: PaymentRecord[] = [];
     store.payments = store.payments.filter((p) => {
       const matched =
         idSet.has(p.id) ||
@@ -7170,73 +7249,119 @@ export async function deleteAdminPurchasesByIds(ids: string[]): Promise<{
         (Boolean(p.tranId) && idSet.has(p.tranId!)) ||
         (Boolean(p.invoiceNumber) && idSet.has(p.invoiceNumber!));
       if (matched) {
+        removedPayments.push(p);
         removedPaymentIds.push(p.id);
-        removedKeys.add(p.uniquePaymentId);
-        if (p.tranId) removedKeys.add(p.tranId);
-        if (p.invoiceNumber) removedKeys.add(p.invoiceNumber);
+        allKeys.add(p.id);
+        allKeys.add(p.uniquePaymentId);
+        if (p.tranId) allKeys.add(p.tranId);
+        if (p.invoiceNumber) allKeys.add(p.invoiceNumber);
       }
       return !matched;
     });
-    if (Array.isArray(store.manualCases) && removedKeys.size > 0) {
+    if (Array.isArray(store.manualCases) && allKeys.size > 0) {
       store.manualCases = store.manualCases.filter(
-        (c) => !removedKeys.has(c.tranId) && !idSet.has(c.paymentId)
+        (c) => !allKeys.has(c.tranId) && !allKeys.has(c.paymentId) && !idSet.has(c.paymentId)
       );
     }
-    if (removedKeys.size > 0) {
-      store.alerts = store.alerts.filter((a) => !removedKeys.has(a.paymentId));
+    if (allKeys.size > 0) {
+      store.alerts = store.alerts.filter((a) => !allKeys.has(a.paymentId));
+    }
+    const now = new Date().toISOString();
+    for (const p of removedPayments) {
+      const targetUser = p.userId ? store.users[p.userId] : undefined;
+      const targetEmail = (p.userEmail || targetUser?.email || '').trim();
+      const targetLabel = targetEmail || p.userName || p.userId || 'User';
+      const refCode = p.tranId || p.invoiceNumber || p.uniquePaymentId || p.id;
+      const amtText =
+        p.currency === 'KHR'
+          ? `${Number(p.amountUsd || 0).toLocaleString()} KHR`
+          : `$${Number(p.amountUsd || 0).toFixed(2)}`;
+      appendAndEmitUserNotification(store, {
+        userId: p.userId || (targetEmail ? `email:${targetEmail.toLowerCase()}` : 'system'),
+        userEmail: targetEmail,
+        tranId: `del:${refCode}`,
+        status: 'info',
+        amountUsd: Number(p.amountUsd || 0),
+        currency: p.currency === 'KHR' ? 'KHR' : 'USD',
+        credits: Math.max(0, Math.round(Number(p.credits) || 0)),
+        title: 'ប្រវត្តិលុបការទិញ · Purchase Deletion History',
+        message: `Email: ${targetLabel} · បានលុបប្រវត្តិទិញ #${refCode} (${amtText} · ${Math.max(0, Math.round(Number(p.credits) || 0)).toLocaleString()} CR)`,
+        senderEmail: cleanActor,
+        createdAt: now,
+      });
     }
     saveLedger(store);
   });
 
   const supa = getSupabaseServiceEnv();
   if (supa) {
-    const uuidIds = cleanIds.filter((id) =>
+    const keyList = Array.from(allKeys).filter(Boolean);
+    const uuidIds = keyList.filter((id) =>
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
     );
-    const nonUuidIds = cleanIds.filter(
-      (id) => !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
-    );
+    const encodedKeys = keyList.map((id) => encodeURIComponent(id)).join(',');
+    const ops: Promise<unknown>[] = [];
+
     if (uuidIds.length > 0) {
-      const encoded = uuidIds.map((id) => encodeURIComponent(id)).join(',');
-      const res = await fetch(`${supa.url}/rest/v1/purchases?id=in.(${encoded})`, {
-        method: 'DELETE',
-        headers: {
-          apikey: supa.serviceKey,
-          Authorization: `Bearer ${supa.serviceKey}`,
-        },
-        signal: AbortSignal.timeout(5000),
-      });
-      if (!res.ok) {
-        throw new Error(`Unable to delete purchases from database (HTTP ${res.status}).`);
-      }
-      await fetch(`${supa.url}/rest/v1/payments?id=in.(${encoded})`, {
-        method: 'DELETE',
-        headers: {
-          apikey: supa.serviceKey,
-          Authorization: `Bearer ${supa.serviceKey}`,
-        },
-        signal: AbortSignal.timeout(4000),
-      }).catch(() => undefined);
+      const encodedUuids = uuidIds.map((id) => encodeURIComponent(id)).join(',');
+      ops.push(
+        fetch(`${supa.url}/rest/v1/purchases?id=in.(${encodedUuids})`, {
+          method: 'DELETE',
+          headers: {
+            apikey: supa.serviceKey,
+            Authorization: `Bearer ${supa.serviceKey}`,
+          },
+          signal: AbortSignal.timeout(5000),
+        }).then((res) => {
+          if (!res.ok && res.status >= 500) {
+            throw new Error(`Unable to delete purchases from database (HTTP ${res.status}).`);
+          }
+        })
+      );
+      ops.push(
+        fetch(`${supa.url}/rest/v1/payments?id=in.(${encodedUuids})`, {
+          method: 'DELETE',
+          headers: {
+            apikey: supa.serviceKey,
+            Authorization: `Bearer ${supa.serviceKey}`,
+          },
+          signal: AbortSignal.timeout(4000),
+        }).catch(() => undefined)
+      );
     }
-    if (nonUuidIds.length > 0) {
-      const encodedNonUuid = nonUuidIds.map((id) => encodeURIComponent(id)).join(',');
-      await fetch(`${supa.url}/rest/v1/purchases?invoice_number=in.(${encodedNonUuid})`, {
-        method: 'DELETE',
-        headers: {
-          apikey: supa.serviceKey,
-          Authorization: `Bearer ${supa.serviceKey}`,
-        },
-        signal: AbortSignal.timeout(4000),
-      }).catch(() => undefined);
-      await fetch(`${supa.url}/rest/v1/payments?unique_payment_id=in.(${encodedNonUuid})`, {
-        method: 'DELETE',
-        headers: {
-          apikey: supa.serviceKey,
-          Authorization: `Bearer ${supa.serviceKey}`,
-        },
-        signal: AbortSignal.timeout(4000),
-      }).catch(() => undefined);
+    if (encodedKeys) {
+      ops.push(
+        fetch(`${supa.url}/rest/v1/purchases?invoice_number=in.(${encodedKeys})`, {
+          method: 'DELETE',
+          headers: {
+            apikey: supa.serviceKey,
+            Authorization: `Bearer ${supa.serviceKey}`,
+          },
+          signal: AbortSignal.timeout(4000),
+        }).catch(() => undefined)
+      );
+      ops.push(
+        fetch(`${supa.url}/rest/v1/payments?unique_payment_id=in.(${encodedKeys})`, {
+          method: 'DELETE',
+          headers: {
+            apikey: supa.serviceKey,
+            Authorization: `Bearer ${supa.serviceKey}`,
+          },
+          signal: AbortSignal.timeout(4000),
+        }).catch(() => undefined)
+      );
+      ops.push(
+        fetch(`${supa.url}/rest/v1/payments?tran_id=in.(${encodedKeys})`, {
+          method: 'DELETE',
+          headers: {
+            apikey: supa.serviceKey,
+            Authorization: `Bearer ${supa.serviceKey}`,
+          },
+          signal: AbortSignal.timeout(4000),
+        }).catch(() => undefined)
+      );
     }
+    await Promise.all(ops);
   }
   return { ok: true, deletedCount: Math.max(cleanIds.length, removedPaymentIds.length) };
 }
@@ -7500,17 +7625,67 @@ export async function deleteAdminCreditTransaction(params: {
     user.credit = Math.max(0, Math.round(user.credit - deltaToReverse));
     user.balance = creditsToUsd(user.credit, rate);
     user.updatedAt = now;
+    const absCredits = Math.abs(Math.round(deltaToReverse));
+    const absUsd = creditsToUsd(absCredits, rate);
+    const cleanAdminActor =
+      typeof params.adminEmail === 'string' && params.adminEmail.trim()
+        ? params.adminEmail.trim()
+        : typeof params.adminId === 'string' && params.adminId.trim()
+          ? params.adminId.trim()
+          : null;
+    const targetEmailDisplay = user.email || user.accountName || user.userId;
+    appendAndEmitUserNotification(store, {
+      userId: user.userId,
+      userEmail: user.email || '',
+      tranId: `del:${deletedTransactionId || txId || 'credit'}`,
+      status: 'info',
+      amountUsd: absCredits > 0 ? absUsd : null,
+      currency: 'USD',
+      credits: absCredits,
+      title: 'ប្រវត្តិលុប Credit · Credit Deletion History',
+      message: `Email: ${targetEmailDisplay} · លុបប្រតិបត្តិការ Credit: ${deltaToReverse >= 0 ? `-${absCredits.toLocaleString()}` : `+${absCredits.toLocaleString()}`} CR ($${absUsd.toFixed(2)}) · សមតុល្យថ្មី៖ ${user.credit.toLocaleString()} CR ($${Number(user.balance || 0).toFixed(2)})`,
+      senderEmail: cleanAdminActor,
+      createdAt: now,
+    });
     saveLedger(store);
 
     if (supa) {
       try {
+        const supaDeletes: Promise<unknown>[] = [];
         if (deletedTransactionId) {
-          await fetch(`${supa.url}/rest/v1/transactions?id=eq.${encodeURIComponent(deletedTransactionId)}`, {
-            method: 'DELETE',
-            headers: { apikey: supa.serviceKey, Authorization: `Bearer ${supa.serviceKey}` },
-            signal: AbortSignal.timeout(3500),
-          });
+          supaDeletes.push(
+            fetch(`${supa.url}/rest/v1/transactions?id=eq.${encodeURIComponent(deletedTransactionId)}`, {
+              method: 'DELETE',
+              headers: { apikey: supa.serviceKey, Authorization: `Bearer ${supa.serviceKey}` },
+              signal: AbortSignal.timeout(3500),
+            })
+          );
         }
+        if (txId && txId !== deletedTransactionId) {
+          supaDeletes.push(
+            fetch(`${supa.url}/rest/v1/transactions?id=eq.${encodeURIComponent(txId)}`, {
+              method: 'DELETE',
+              headers: { apikey: supa.serviceKey, Authorization: `Bearer ${supa.serviceKey}` },
+              signal: AbortSignal.timeout(3500),
+            })
+          );
+        }
+        if (resolvedUserId && Number.isFinite(deltaToReverse) && fallbackCreatedAt) {
+          const tsSec = fallbackCreatedAt.slice(0, 19);
+          if (tsSec.length >= 10) {
+            supaDeletes.push(
+              fetch(
+                `${supa.url}/rest/v1/transactions?user_id=eq.${encodeURIComponent(resolvedUserId)}&credit_delta=eq.${encodeURIComponent(String(deltaToReverse))}&created_at=gte.${encodeURIComponent(`${tsSec}.000Z`)}&created_at=lte.${encodeURIComponent(`${tsSec}.999Z`)}`,
+                {
+                  method: 'DELETE',
+                  headers: { apikey: supa.serviceKey, Authorization: `Bearer ${supa.serviceKey}` },
+                  signal: AbortSignal.timeout(3500),
+                }
+              )
+            );
+          }
+        }
+        await Promise.all(supaDeletes);
         await mirrorProfileToSupabase(user);
       } catch {
         // Non-blocking Supabase update
@@ -8209,6 +8384,30 @@ export async function updateAdminPaymentByAdmin(input: {
       });
     }
 
+    const editTargetEmail = user.email || target.userEmail || target.userName || user.userId;
+    const editRef = target.tranId || target.uniquePaymentId;
+    const editAmtText =
+      target.currency === 'KHR'
+        ? `${Number(target.amountUsd || 0).toLocaleString()} KHR`
+        : `$${Number(target.amountUsd || 0).toFixed(2)}`;
+    appendAndEmitUserNotification(store, {
+      userId: user.userId,
+      userEmail: user.email || target.userEmail || '',
+      tranId: `edit:${editRef}`,
+      status:
+        target.status === 'paid' || target.status === 'credited'
+          ? 'success'
+          : target.status === 'failed'
+            ? 'failed'
+            : 'info',
+      amountUsd: Number(target.amountUsd || 0),
+      currency: target.currency === 'KHR' ? 'KHR' : 'USD',
+      credits: Math.max(0, Math.round(Number(target.credits) || 0)),
+      title: 'ប្រវត្តិកែសម្រួលការទូទាត់ · Payment Edit History',
+      message: `Email: ${editTargetEmail} · កែប្រែ #${editRef}: ${editAmtText} · ${Math.max(0, Math.round(Number(target.credits) || 0)).toLocaleString()} CR · ស្ថានភាព៖ ${target.status}${target.adminNote ? ` · ${target.adminNote}` : ''}`,
+      senderEmail: input.actor ? sanitizeText(input.actor, 140) || null : null,
+      createdAt: now,
+    });
     saveLedger(store);
     await Promise.allSettled([mirrorPaymentToSupabase(target), mirrorProfileToSupabase(user)]);
 
@@ -8683,10 +8882,14 @@ export async function adminManageUserProAndCredits(input: {
       }
       parts.push(`សមតុល្យថ្មី៖ ${user.credit.toLocaleString()} CR ($${Number(user.balance || 0).toFixed(2)})`);
       if (noteClean) parts.push(noteClean);
+      const adminActorEmail =
+        typeof input.adminEmail === 'string' && input.adminEmail.trim()
+          ? sanitizeText(input.adminEmail.trim().toLowerCase(), 140)
+          : adminIdClean;
       appendAndEmitUserNotification(store, {
         userId: user.userId,
         userEmail: user.email || resolvedEmail || '',
-        tranId: null,
+        tranId: 'edit:account',
         status: creditDelta > 0 || finalPlan === 'pro' ? 'success' : 'info',
         amountUsd:
           creditDelta !== 0 && !preserveUsd
@@ -8696,7 +8899,7 @@ export async function adminManageUserProAndCredits(input: {
         credits: Math.max(0, creditDelta),
         title: 'ការកែសម្រួលគណនីស្វ័យប្រវត្តិ · Auto Account Update',
         message: parts.join(' · '),
-        senderEmail: adminIdClean,
+        senderEmail: adminActorEmail,
         createdAt: now,
       });
     }

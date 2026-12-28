@@ -170,3 +170,38 @@ test('buildInvoiceData applies defaultCreditExpiryDays fallback and embeds escap
   assert.ok(!html.includes('<verified>'));
 });
 
+test('buildInvoiceData includes both USD money amount and explicit or rate-computed Credit amount in A4 HTML', () => {
+  const explicit = buildInvoiceData({
+    purchase: { ...samplePurchase, amount: 5 },
+    lang: 'en',
+    customerName: 'Sophea',
+    customerEmail: 'sophea@edu.app',
+    credits: 120,
+    creditPerUsd: 20,
+  });
+
+  assert.equal(explicit.creditsAmount, 120);
+  assert.equal(explicit.creditsFormatted, '120 CR');
+  assert.equal(explicit.moneyAmountFormatted, '$5.00 USD');
+  assert.equal(explicit.unitPriceFormatted, '$5.00');
+  assert.equal(explicit.grandTotalFormatted, '$5.00 USD');
+
+  const computed = buildInvoiceData({
+    purchase: { ...samplePurchase, amount: 10 },
+    lang: 'km',
+    customerName: 'Sophea',
+    customerEmail: 'sophea@edu.app',
+    creditPerUsd: 25,
+  });
+
+  assert.equal(computed.creditsAmount, 250);
+  assert.equal(computed.creditsFormatted, '250 CR');
+
+  const html = buildInvoiceHtmlDocument(explicit, null, 'en');
+  assert.ok(html.includes('@page { size: A4 portrait;'));
+  assert.ok(html.includes('Credit Amount'));
+  assert.ok(html.includes('Money Amount'));
+  assert.ok(html.includes('120 CR'));
+  assert.ok(html.includes('$5.00 USD'));
+});
+

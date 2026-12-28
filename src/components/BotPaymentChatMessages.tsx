@@ -30,42 +30,61 @@ export function UserPaymentChatBubble({
 }) {
   const isSuccess = item.status === 'success';
   const isFailed = item.status === 'failed';
+  const rawTranId = typeof item.tranId === 'string' ? item.tranId : '';
+  const isDeletionHistory = rawTranId.startsWith('del:');
+  const isEditHistory = rawTranId.startsWith('edit:');
   const isAutoAlert =
-    item.status === 'info' && (!item.tranId || String(item.tranId).startsWith('auto:'));
+    item.status === 'info' && (!rawTranId || rawTranId.startsWith('auto:'));
   const amountText = formatBotPaymentAmount(item.amountUsd, item.currency);
   const timeText = formatBotChatTime(item.createdAt);
 
-  const toneClass = isSuccess
-    ? 'border-emerald-500/35 bg-emerald-50/90 text-slate-900 dark:border-emerald-500/30 dark:bg-emerald-950/45 dark:text-zinc-100'
-    : isFailed
-      ? 'border-rose-500/35 bg-rose-50/90 text-slate-900 dark:border-rose-500/30 dark:bg-rose-950/45 dark:text-zinc-100'
-      : isAutoAlert
-        ? 'border-sky-500/35 bg-sky-50/90 text-slate-900 dark:border-sky-500/30 dark:bg-sky-950/40 dark:text-zinc-100'
-        : 'border-amber-500/35 bg-amber-50/90 text-slate-900 dark:border-amber-500/30 dark:bg-amber-950/40 dark:text-zinc-100';
+  const toneClass = isDeletionHistory
+    ? 'border-rose-500/35 bg-rose-50/85 text-slate-900 dark:border-rose-500/30 dark:bg-rose-950/35 dark:text-zinc-100'
+    : isEditHistory
+      ? 'border-indigo-500/35 bg-indigo-50/85 text-slate-900 dark:border-indigo-500/30 dark:bg-indigo-950/35 dark:text-zinc-100'
+      : isSuccess
+        ? 'border-emerald-500/35 bg-emerald-50/90 text-slate-900 dark:border-emerald-500/30 dark:bg-emerald-950/45 dark:text-zinc-100'
+        : isFailed
+          ? 'border-rose-500/35 bg-rose-50/90 text-slate-900 dark:border-rose-500/30 dark:bg-rose-950/45 dark:text-zinc-100'
+          : isAutoAlert
+            ? 'border-sky-500/35 bg-sky-50/90 text-slate-900 dark:border-sky-500/30 dark:bg-sky-950/40 dark:text-zinc-100'
+            : 'border-amber-500/35 bg-amber-50/90 text-slate-900 dark:border-amber-500/30 dark:bg-amber-950/40 dark:text-zinc-100';
 
-  const badgeClass = isSuccess
-    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-    : isFailed
-      ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
-      : isAutoAlert
-        ? 'bg-sky-500/15 text-[#0088FF] dark:text-sky-300'
-        : 'bg-amber-500/15 text-amber-700 dark:text-amber-300';
+  const badgeClass = isDeletionHistory
+    ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+    : isEditHistory
+      ? 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
+      : isSuccess
+        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+        : isFailed
+          ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+          : isAutoAlert
+            ? 'bg-sky-500/15 text-[#0088FF] dark:text-sky-300'
+            : 'bg-amber-500/15 text-amber-700 dark:text-amber-300';
 
-  const badgeLabel = isSuccess
+  const badgeLabel = isDeletionHistory
     ? isKm
-      ? 'បានបញ្ចូល Credit'
-      : 'Credit Added'
-    : isFailed
+      ? 'ប្រវត្តិការលុប · Deletion History'
+      : 'Deletion History'
+    : isEditHistory
       ? isKm
-        ? 'មិនបានអនុម័ត'
-        : 'Rejected'
-      : isAutoAlert
+        ? 'ប្រវត្តិកែសម្រួល · Edit History'
+        : 'Edit History'
+      : isSuccess
         ? isKm
-          ? 'សារស្វ័យប្រវត្តិ · Bot'
-          : 'Auto Alert'
-        : isKm
-          ? 'កំពុងរង់ចាំ Admin'
-          : 'Pending Admin';
+          ? 'បានបញ្ចូល Credit'
+          : 'Credit Added'
+        : isFailed
+          ? isKm
+            ? 'មិនបានអនុម័ត'
+            : 'Rejected'
+          : isAutoAlert
+            ? isKm
+              ? 'សារស្វ័យប្រវត្តិ · Bot'
+              : 'Auto Alert'
+            : isKm
+              ? 'កំពុងរង់ចាំ Admin'
+              : 'Pending Admin';
 
   return (
     <div

@@ -21,6 +21,7 @@ import {
   confirmAdminPaymentApi,
   fetchAdminPayments,
   fetchUserTelegramNotifications,
+  fetchWalletMe,
   markUserTelegramNotificationsRead,
   notifyAdminPaymentUserApi,
   rejectAdminManualCaseApi,
@@ -28,6 +29,7 @@ import {
   type AdminManualCaseRow,
   type AdminPaymentRow,
   type UserNotificationItem,
+  type WalletTransaction,
 } from '@/lib/walletApi';
 import {
   buildAdminBotPaymentRequestMessages,
@@ -93,6 +95,7 @@ export default function TelegramBotPage() {
 
   const chatScrollRef = useRef<HTMLDivElement>(null);
   const [botNotifications, setBotNotifications] = useState<UserNotificationItem[]>([]);
+  const [creditHistoryRows, setCreditHistoryRows] = useState<WalletTransaction[]>([]);
   const [unreadNotifCount, setUnreadNotifCount] = useState(0);
   const [markingRead, setMarkingRead] = useState(false);
 
@@ -110,17 +113,25 @@ export default function TelegramBotPage() {
   const loadUserNotifications = useCallback(async () => {
     if (!session?.access_token) {
       setBotNotifications([]);
+      setCreditHistoryRows([]);
       setUnreadNotifCount(0);
       return;
     }
     try {
-      const res = await fetchUserTelegramNotifications({
+      const authPayload = {
         accessToken: session.access_token,
         userName: profile?.full_name ?? null,
         userEmail: session.user?.email ?? null,
-      });
-      setBotNotifications(Array.isArray(res.notifications) ? res.notifications : []);
-      setUnreadNotifCount(Math.max(0, res.unreadCount ?? 0));
+      };
+      const [notifRes, walletRes] = await Promise.all([
+        fetchUserTelegramNotifications(authPayload),
+        fetchWalletMe(authPayload, 1, 40, { reconcile: false }).catch(() => null),
+      ]);
+      setBotNotifications(Array.isArray(notifRes.notifications) ? notifRes.notifications : []);
+      setUnreadNotifCount(Math.max(0, notifRes.unreadCount ?? 0));
+      if (walletRes && Array.isArray(walletRes.transactions)) {
+        setCreditHistoryRows(walletRes.transactions);
+      }
     } catch {
       // Keep inbox silent on transient network hiccups
     }
@@ -165,7 +176,8 @@ export default function TelegramBotPage() {
         if (
           msg.type === 'user_notification' ||
           msg.type === 'payment_approved' ||
-          msg.type === 'payment_rejected'
+          msg.type === 'payment_rejected' ||
+          msg.type === 'wallet_updated'
         ) {
           void loadUserNotifications();
         }
@@ -188,10 +200,12 @@ export default function TelegramBotPage() {
     };
     window.addEventListener('edu:user-notifications-updated', onUpdated);
     window.addEventListener('edu:admin-payments-updated', onUpdated);
+    window.addEventListener('edu-wallet-updated', onUpdated);
     return () => {
       stopSse();
       window.removeEventListener('edu:user-notifications-updated', onUpdated);
       window.removeEventListener('edu:admin-payments-updated', onUpdated);
+      window.removeEventListener('edu-wallet-updated', onUpdated);
     };
   }, [isAdmin, loadAdminPaymentRequests, loadUserNotifications, session?.access_token, session?.user?.email]);
 
@@ -865,7 +879,7 @@ export default function TelegramBotPage() {
                   </div>
                 )}
 
-                {/* Additive User Credit & Payment Message Bubbles inside Bot Chat */}
+                {/* Additive User Credit, Edit & Deletion Message Bubbles inside Bot Chat */}
                 {session && chronologicalUserNotifications.length > 0 && (
                   <div
                     data-testid="telegram-chat-user-payment-thread"
@@ -874,8 +888,8 @@ export default function TelegramBotPage() {
                     <div className="flex justify-center">
                       <span className="rounded-full bg-slate-900/10 px-3 py-0.5 text-[10px] font-bold text-slate-600 dark:bg-white/10 dark:text-zinc-300">
                         {isKm
-                          ? `សារ Credit & ការទូទាត់របស់គណនីអ្នក (${chronologicalUserNotifications.length})`
-                          : `Your Credit & Payment Messages (${chronologicalUserNotifications.length})`}
+                          ? `សារ Credit ប្រវត្តិកែប្រែ & ការលុប (${chronologicalUserNotifications.length})`
+                          : `Credit, Edit & Deletion Messages (${chronologicalUserNotifications.length})`}
                       </span>
                     </div>
                     {chronologicalUserNotifications.map((notif) => (
@@ -885,6 +899,60 @@ export default function TelegramBotPage() {
                         isKm={isKm}
                       />
                     ))}
+                  </div>
+                )}
+
+                {/* User Credit History Thread inside Telegram Bot Chat */}
+                {session && creditHistoryRows.length > 0 && (
+                  <div
+                    data-testid="telegram-chat-credit-history-thread"
+                    className="space-y-2 pt-2"
+                  >
+                    <div className="flex justify-center">
+                      <span className="rounded-full bg-slate-900/10 px-3 py-0.5 text-[10px] font-bold text-slate-600 dark:bg-white/10 dark:text-zinc-300">
+                        {isKm
+                          ? `ប្រវត្តិ Credit (${creditHistoryRows.length})`
+                          : `Credit History (${creditHistoryRows.length})`}
+                      </span>
+                    </div>
+                    {[...creditHistoryRows]
+                      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+                      .map((tx) => {
+                        const isPositive = tx.creditDelta >= 0;
+                        return (
+                          <div key={tx.id} className="flex flex-col items-start">
+                            <div className="w-full max-w-[92%] rounded-2xl rounded-bl-sm border border-slate-200/80 bg-white/95 px-3.5 py-2.5 text-xs shadow-xs dark:border-white/[0.08] dark:bg-[#182533] dark:text-zinc-100">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span
+                                  className={`inline-flex items-center rounded-md px-2 py-0.5 font-mono text-[10px] font-bold tabular-nums ${
+                                    isPositive
+                                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                      : 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                                  }`}
+                                >
+                                  {isPositive ? `+${tx.creditDelta}` : tx.creditDelta} CR
+                                </span>
+                                <div className="flex items-center gap-2 font-mono text-[10px] text-slate-500 dark:text-zinc-400 tabular-nums">
+                                  {tx.amountUsd != null && (
+                                    <span className="font-semibold text-slate-700 dark:text-zinc-200">
+                                      ${Number(tx.amountUsd).toFixed(2)}
+                                    </span>
+                                  )}
+                                  <span>{tx.createdAt.slice(0, 16).replace('T', ' ')}</span>
+                                </div>
+                              </div>
+                              <p className="mt-1 font-medium text-slate-800 dark:text-zinc-100">
+                                {tx.description}
+                              </p>
+                              {session.user?.email && (
+                                <p className="mt-0.5 text-[10px] text-slate-500 dark:text-zinc-400">
+                                  {session.user.email}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
                   </div>
                 )}
 

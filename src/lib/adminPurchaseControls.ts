@@ -86,3 +86,83 @@ export function filterUserAccounts(
     );
   });
 }
+
+export function creditsToUsdInput(creditRaw: string | number, creditPerUsd: number): string {
+  const raw = String(creditRaw ?? '').trim();
+  if (!raw) return '';
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num < 0) return '';
+  const safeRate = Math.max(1, Number(creditPerUsd) || 20);
+  return (num / safeRate).toFixed(2);
+}
+
+export function usdToCreditsInput(usdRaw: string | number, creditPerUsd: number): string {
+  const raw = String(usdRaw ?? '').trim();
+  if (!raw) return '';
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num < 0) return '';
+  const safeRate = Math.max(1, Number(creditPerUsd) || 20);
+  return String(Math.round(num * safeRate));
+}
+
+export function collectPurchaseDeletionKeys(
+  ids: string[],
+  purchases: Pick<Purchase, 'id' | 'invoice_number'>[],
+  adminPayments: Pick<AdminPaymentRow, 'id' | 'uniquePaymentId' | 'tran_id' | 'invoiceNumber'>[]
+): string[] {
+  const cleanIds = ids.map((id) => String(id || '').trim()).filter(Boolean);
+  if (cleanIds.length === 0) return [];
+  const targets = resolvePurchaseDeletionTargets(cleanIds, purchases, adminPayments);
+  const idSet = new Set([...cleanIds, ...targets.purchaseIds, ...targets.paymentIds]);
+  const keys = new Set<string>(idSet);
+
+  for (const p of purchases) {
+    if (!idSet.has(p.id)) continue;
+    keys.add(p.id);
+    if (p.invoice_number) keys.add(p.invoice_number.trim());
+  }
+  for (const ap of adminPayments) {
+    const matches =
+      idSet.has(ap.id) ||
+      (Boolean(ap.uniquePaymentId) && idSet.has(ap.uniquePaymentId)) ||
+      (Boolean(ap.tran_id) && idSet.has(ap.tran_id!)) ||
+      (Boolean(ap.invoiceNumber) && idSet.has(ap.invoiceNumber!));
+    if (!matches) continue;
+    keys.add(ap.id);
+    if (ap.uniquePaymentId) keys.add(ap.uniquePaymentId.trim());
+    if (ap.tran_id) keys.add(ap.tran_id.trim());
+    if (ap.invoiceNumber) keys.add(ap.invoiceNumber.trim());
+  }
+  return Array.from(keys).filter(Boolean);
+}
+
+export interface DeletionHistoryEntry {
+  id: string;
+  recordType: 'purchase' | 'payment' | 'credit_grant';
+  label: string;
+  userEmail: string;
+  userName: string;
+  amountUsd: number | null;
+  creditDelta: number | null;
+  deletedAt: string;
+}
+
+export function appendDeletionHistory(
+  existing: DeletionHistoryEntry[],
+  incoming: DeletionHistoryEntry[],
+  maxEntries = 200
+): DeletionHistoryEntry[] {
+  const byId = new Map<string, DeletionHistoryEntry>();
+  for (const item of incoming) {
+    if (!item?.id) continue;
+    byId.set(item.id, item);
+  }
+  for (const item of existing) {
+    if (!item?.id || byId.has(item.id)) continue;
+    byId.set(item.id, item);
+  }
+  return Array.from(byId.values())
+    .sort((a, b) => b.deletedAt.localeCompare(a.deletedAt))
+    .slice(0, maxEntries);
+}
+
