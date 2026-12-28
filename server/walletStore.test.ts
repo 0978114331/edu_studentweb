@@ -434,7 +434,7 @@ describe('walletStore', () => {
     assert.equal(pending.paymentStatus, 'PENDING');
     assert.equal(pending.alreadyProcessed, false);
 
-    // Partial underpayment must stay PENDING without crediting or unlocking
+    // Partial underpayment must stay PENDING/PARTIAL without crediting or unlocking
     const underpay = await verifyAndSettlePayment({
       tranId: created.tran_id,
       trustedWebhookStatus: 'paid',
@@ -443,13 +443,13 @@ describe('walletStore', () => {
       allowGatewayQuery: false,
     });
     assert.equal(underpay.code, 'PENDING');
-    assert.equal(underpay.diagnosticCode, 'PARTIAL_PAYMENT');
-    assert.equal(underpay.paymentStatus, 'PENDING');
-    assert.equal(underpay.mismatchReason, 'underpayment');
+    assert.equal(underpay.diagnosticCode, 'UNDERPAYMENT');
+    assert.equal(underpay.paymentStatus, 'PARTIAL');
+    assert.equal(underpay.mismatchReason, 'amount_mismatch');
     assert.equal(underpay.creditsAdded, 0);
     assert.equal(getWalletSummary({ userId: 'user-owner' }).credit, 0);
 
-    // Overpayment must halt for admin review (FAILED_RECORDED / OVERPAYMENT_REVIEW) without crediting
+    // Overpayment must halt for admin review (PENDING / OVERPAYMENT_REVIEW / UNDER_REVIEW) without crediting
     const overpay = await verifyAndSettlePayment({
       tranId: created.tran_id,
       trustedWebhookStatus: 'paid',
@@ -457,10 +457,10 @@ describe('walletStore', () => {
       trustedWebhookCurrency: 'USD',
       allowGatewayQuery: false,
     });
-    assert.equal(overpay.code, 'FAILED_RECORDED');
+    assert.equal(overpay.code, 'PENDING');
     assert.equal(overpay.diagnosticCode, 'OVERPAYMENT_REVIEW');
-    assert.equal(overpay.paymentStatus, 'FAILED');
-    assert.equal(overpay.mismatchReason, 'overpayment');
+    assert.equal(overpay.paymentStatus, 'UNDER_REVIEW');
+    assert.equal(overpay.mismatchReason, 'amount_mismatch');
     assert.equal(overpay.creditsAdded, 0);
     assert.equal(getWalletSummary({ userId: 'user-owner' }).credit, 0);
 
@@ -708,10 +708,10 @@ describe('walletStore', () => {
       trustedWebhookCurrency: 'USD',
       allowGatewayQuery: false,
     });
-    assert.equal(mismatch.code, 'FAILED_RECORDED');
+    assert.equal(mismatch.code, 'PENDING');
     assert.equal(mismatch.diagnosticCode, 'OVERPAYMENT_REVIEW');
-    assert.equal(mismatch.paymentStatus, 'FAILED');
-    assert.equal(mismatch.mismatchReason, 'overpayment');
+    assert.equal(mismatch.paymentStatus, 'UNDER_REVIEW');
+    assert.equal(mismatch.mismatchReason, 'amount_mismatch');
     assert.equal(mismatch.creditsAdded, 0);
 
     // Ensure an exact $0.10 payment settles and issues exactly 2 credits (20 credits/$1)
@@ -775,7 +775,10 @@ describe('walletStore', () => {
             headers: { 'Content-Type': 'application/json' },
           });
         }
-        if (target.includes('/rest/v1/rpc/settle_payment_atomic')) {
+        if (
+          target.includes('/rest/v1/rpc/credit_once') ||
+          target.includes('/rest/v1/rpc/settle_payment_atomic')
+        ) {
           settleRpcCalls += 1;
           if (settleMode === '23505') {
             return new Response(
@@ -1107,7 +1110,7 @@ describe('walletStore', () => {
       assert.match(bkStatus.message, /errorCode 1/i);
       assert.match(bkStatus.message, /abaakhppxxx@abaa/i);
 
-      // Supabase configured + HTTP 400 on /rest/v1/payments fails fast with 503 DATABASE_PERSIST_FAILED
+      // Supabase configured + HTTP 400 on /rest/v1/payments defers remote mirror gracefully without blocking checkout
       process.env.SUPABASE_URL = 'https://mock-proj.supabase.co';
       process.env.SUPABASE_SERVICE_ROLE_KEY = 'mock-service-role-key';
       globalThis.fetch = (async () =>
@@ -1116,17 +1119,20 @@ describe('walletStore', () => {
           { status: 400, headers: { 'Content-Type': 'application/json' } }
         )) as typeof fetch;
 
-      const failedCreate = await createPendingPayment({
+      const resilientCreate = await createPendingPayment({
         userId: 'u-db-fail',
         amountUsd: 1,
         currency: 'USD',
         method: 'KHQR',
       });
-      assert.equal(failedCreate.ok, false);
-      if (!failedCreate.ok) {
-        assert.equal(failedCreate.status, 503);
-        assert.equal(failedCreate.code, 'DATABASE_PERSIST_FAILED');
-        assert.match(failedCreate.error, /qr_md5/i);
+      assert.equal(resilientCreate.ok, true);
+      if (resilientCreate.ok) {
+        assert.equal(resilientCreate.status, 'PENDING');
+        const summary = getWalletSummary({ userId: 'u-db-fail' });
+        assert.equal(
+          summary.pendingPayments.some((p) => p.tran_id === resilientCreate.tran_id),
+          true
+        );
       }
     } finally {
       globalThis.fetch = origFetch;
@@ -1217,8 +1223,8 @@ describe('walletStore', () => {
         query: {},
         rawBody,
       });
-      assert.equal(res.status, 404);
-      assert.equal(res.body.code, 'PAYMENT_NOT_FOUND');
+      assert.equal(res.status, 202);
+      assert.equal(res.body.code, 'UNMATCHED_PAYMENT');
 
       const admin = getAdminPaymentsAndAlerts();
       assert.ok(admin.alerts.some((a) => a.message.includes('[UNMATCHED_PAYMENT]') && a.paymentId === 'EDUUNKNOWN999'));

@@ -11,6 +11,7 @@ import {
   Loader2,
   RefreshCw,
   ShieldAlert,
+  Trash2,
   Volume2,
   VolumeX,
   X,
@@ -20,6 +21,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useLang } from '@/context/LanguageContext';
 import { formatTemplate, getDashboardDict } from '@/lib/dashboardI18n';
 import {
+  deleteAdminPaymentsApi,
   fetchAdminPayments,
   markAdminAlertsReadApi,
   recheckAdminPayment,
@@ -164,7 +166,7 @@ function useAdminPaymentsData(options?: UseAdminPaymentsOptions) {
     }
   }, [session?.access_token]);
 
-  return { data, loading, error, reload: () => void load({ silent: false, reconcile: true }), markAllRead };
+  return { data, setData, loading, error, reload: () => void load({ silent: false, reconcile: true }), markAllRead };
 }
 
 function alertBadgeMeta(alert: AdminAlertRow, dict: ReturnType<typeof getDashboardDict>) {
@@ -248,7 +250,7 @@ export function AdminPaymentAlertsBell({ onOpenAudit }: { onOpenAudit?: () => vo
     };
   }, [open]);
 
-  const unreadCount = data?.summary.unreadAlertsCount ?? 0;
+  const unreadCount = data?.summary?.unreadAlertsCount ?? 0;
   const alerts = data?.alerts ?? [];
 
   return (
@@ -366,10 +368,12 @@ interface DiagnosticNotice {
 
 export default function AdminPaymentsAuditPanel({
   showBankCard = true,
+  adminCode,
 }: {
   showBankCard?: boolean;
+  adminCode?: string | null;
 } = {}) {
-  const { session } = useAuth();
+  const { session, profile } = useAuth();
   const { lang } = useLang();
   const dict = getDashboardDict(lang);
   const isKm = lang === 'km';
@@ -382,13 +386,16 @@ export default function AdminPaymentsAuditPanel({
   const [recheckingId, setRecheckingId] = useState<string | null>(null);
   const [diagnostic, setDiagnostic] = useState<DiagnosticNotice | null>(null);
   const [selectedReceipt, setSelectedReceipt] = useState<AdminPaymentRow | null>(null);
+  const [confirmDeleteIds, setConfirmDeleteIds] = useState<string[] | null>(null);
+  const [deletingPayments, setDeletingPayments] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const handleNewPaymentIds = useCallback((newIds: string[]) => {
     if (!chimeEnabledRef.current || newIds.length === 0) return;
     playPaymentChime(audioCtxRef);
   }, []);
 
-  const { data, loading, error, reload, markAllRead } = useAdminPaymentsData({
+  const { data, setData, loading, error, reload, markAllRead } = useAdminPaymentsData({
     enablePolling: true,
     onNewPaymentIds: handleNewPaymentIds,
   });
@@ -466,8 +473,73 @@ export default function AdminPaymentsAuditPanel({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [selectedReceipt]);
 
+  useEffect(() => {
+    if (!confirmDeleteIds) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !deletingPayments) setConfirmDeleteIds(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [confirmDeleteIds, deletingPayments]);
+
   const summary = data?.summary;
   const payments = data?.payments ?? [];
+
+  const resolveAdminCode = (): string | null => {
+    if (adminCode) return adminCode;
+    try {
+      return window.sessionStorage.getItem('edu_admin_code_value');
+    } catch {
+      return null;
+    }
+  };
+
+  const handleConfirmDeletePayments = async () => {
+    if (!session?.access_token || !confirmDeleteIds || confirmDeleteIds.length === 0) return;
+    setDeletingPayments(true);
+    setDeleteError(null);
+    try {
+      await deleteAdminPaymentsApi(
+        {
+          accessToken: session.access_token,
+          userEmail: profile?.email,
+          userName: profile?.full_name,
+          adminCode: resolveAdminCode(),
+        },
+        confirmDeleteIds
+      );
+      const removed = new Set(confirmDeleteIds);
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              payments: prev.payments.filter(
+                (p) =>
+                  !removed.has(p.id) &&
+                  !removed.has(p.uniquePaymentId) &&
+                  !(p.tran_id && removed.has(p.tran_id))
+              ),
+            }
+          : prev
+      );
+      if (selectedReceipt && removed.has(selectedReceipt.id)) {
+        setSelectedReceipt(null);
+      }
+      setConfirmDeleteIds(null);
+      window.dispatchEvent(new Event('edu:admin-payments-updated'));
+      reload();
+    } catch (err) {
+      setDeleteError(
+        err instanceof Error
+          ? err.message
+          : isKm
+            ? 'មិនអាចលុបប្រតិបត្តិការទូទាត់បានទេ'
+            : 'Unable to delete payment records.'
+      );
+    } finally {
+      setDeletingPayments(false);
+    }
+  };
 
   const diagToneClasses: Record<DiagnosticNotice['tone'], string> = {
     emerald:
@@ -532,6 +604,20 @@ export default function AdminPaymentsAuditPanel({
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
             {dict.admin.refresh}
           </button>
+          {payments.length > 0 && (
+            <button
+              type="button"
+              data-testid="admin-audit-delete-all-btn"
+              onClick={() => {
+                setDeleteError(null);
+                setConfirmDeleteIds(payments.map((p) => p.id));
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50/70 px-3 py-1.5 text-xs font-bold text-rose-600 transition hover:bg-rose-100 dark:border-rose-500/30 dark:bg-rose-950/30 dark:text-rose-400 dark:hover:bg-rose-950/50"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              {isKm ? `លុបទាំងអស់ (${payments.length})` : `Delete All (${payments.length})`}
+            </button>
+          )}
         </div>
       </div>
 
@@ -748,6 +834,19 @@ export default function AdminPaymentsAuditPanel({
                             {isKm ? 'ពិនិត្យ MD5' : 'Re-check MD5'}
                           </button>
                         )}
+                        <button
+                          type="button"
+                          data-testid={`admin-audit-delete-${payment.id}`}
+                          onClick={() => {
+                            setDeleteError(null);
+                            setConfirmDeleteIds([payment.id]);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md border border-rose-200 px-1.5 py-0.5 text-[10px] font-semibold text-rose-600 transition hover:bg-rose-50 dark:border-rose-500/30 dark:text-rose-400 dark:hover:bg-rose-950/40"
+                          title={isKm ? 'លុបកំណត់ត្រា' : 'Delete record'}
+                          aria-label={`${isKm ? 'លុប' : 'Delete'} ${payment.uniquePaymentId}`}
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
                       </div>
                     </td>
                   </tr>
@@ -898,6 +997,67 @@ export default function AdminPaymentsAuditPanel({
                 className="rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
               >
                 {isKm ? 'បិទ' : 'Close'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Confirm Delete Payment Audit Records Modal */}
+      {confirmDeleteIds && confirmDeleteIds.length > 0 && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
+          onClick={() => !deletingPayments && setConfirmDeleteIds(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={isKm ? 'បញ្ជាក់ការលុបប្រតិបត្តិការទូទាត់' : 'Confirm payment deletion'}
+            data-testid="admin-audit-delete-confirm-modal"
+            className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-700 dark:bg-[#111A2E]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-rose-500/15 text-rose-600 dark:text-rose-400">
+                <AlertTriangle className="h-5 w-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                  {isKm ? 'បញ្ជាក់ការលុបប្រតិបត្តិការ' : 'Confirm Delete Payments'}
+                </h3>
+                <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                  {isKm
+                    ? `តើអ្នកប្រាកដជាចង់លុបកំណត់ត្រាទូទាត់ចំនួន ${confirmDeleteIds.length} នេះមែនទេ? សកម្មភាពនេះមិនអាចត្រឡប់វិញបានទេ។`
+                    : `Permanently delete ${confirmDeleteIds.length} payment audit record(s)? This cannot be undone.`}
+                </p>
+              </div>
+            </div>
+            {deleteError && (
+              <div className="mt-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-600 dark:text-rose-300">
+                {deleteError}
+              </div>
+            )}
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={deletingPayments}
+                onClick={() => setConfirmDeleteIds(null)}
+                className="rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                {isKm ? 'បោះបង់' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                disabled={deletingPayments}
+                data-testid="admin-audit-confirm-delete-btn"
+                onClick={() => void handleConfirmDeletePayments()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-rose-700 disabled:opacity-60"
+              >
+                {deletingPayments ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Trash2 className="h-3.5 w-3.5" />
+                )}
+                {isKm ? 'បញ្ជាក់ និងលុប' : 'Confirm Delete'}
               </button>
             </div>
           </div>
