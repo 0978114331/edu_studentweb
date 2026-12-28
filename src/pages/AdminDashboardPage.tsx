@@ -110,6 +110,10 @@ import {
 import { DEFAULT_CREDITS_PER_USD } from '@/lib/pricingConfig';
 import { subscribePaymentEventsStream } from '@/lib/paymentRealtimeClient';
 import {
+  computeAdminPaymentsSummary,
+  upsertSingleAdminPayment,
+} from '@/lib/adminPaymentIncremental';
+import {
   appendDeletionHistory,
   buildAllPurchaseIds,
   collectPurchaseDeletionKeys,
@@ -128,6 +132,7 @@ import {
   deleteAdminPurchasesApi,
   deleteAdminUserApi,
   fetchAdminCreditGrants,
+  fetchAdminPaymentRecord,
   fetchAdminPayments,
   fetchAdminUserWallets,
   updateAdminCreditExpiry,
@@ -282,9 +287,6 @@ export default function AdminDashboardPage() {
     };
 
     void refreshPurchasesBadge();
-    const timer = window.setInterval(() => {
-      if (!document.hidden) void refreshPurchasesBadge();
-    }, 15_000);
 
     const onUpdated = (evt: Event) => {
       const detail = (evt as CustomEvent<{
@@ -292,18 +294,90 @@ export default function AdminDashboardPage() {
         pendingCount?: number;
         openManualCasesCount?: number;
         unreadAlertsCount?: number;
+        tranId?: string | null;
+        caseId?: string | null;
+        paymentId?: string | null;
+        userId?: string | null;
+        deletedKeys?: string[];
       } | undefined>).detail;
-      if (detail) {
+
+      if (detail && (
+        typeof detail.actionableCount === 'number' ||
+        typeof detail.pendingCount === 'number' ||
+        typeof detail.openManualCasesCount === 'number' ||
+        typeof detail.unreadAlertsCount === 'number'
+      )) {
         setPurchasesBadgeCount(computeBadge(detail));
       }
-      void refreshPurchasesBadge();
+
+      if (detail?.deletedKeys && detail.deletedKeys.length > 0) {
+        const keySet = new Set(detail.deletedKeys.map((k) => String(k || '').trim()).filter(Boolean));
+        if (keySet.size > 0) {
+          setAdminPayments((prev) => {
+            const next = prev.filter(
+              (ap) =>
+                !keySet.has(ap.id) &&
+                !(ap.uniquePaymentId && keySet.has(ap.uniquePaymentId)) &&
+                !(ap.tran_id && keySet.has(ap.tran_id)) &&
+                !(ap.invoiceNumber && keySet.has(ap.invoiceNumber))
+            );
+            if (
+              !detail ||
+              (typeof detail.actionableCount !== 'number' &&
+                typeof detail.pendingCount !== 'number')
+            ) {
+              setPurchasesBadgeCount(computeBadge(computeAdminPaymentsSummary(next, [])));
+            }
+            return next;
+          });
+        }
+        return;
+      }
+
+      if (detail?.tranId || detail?.caseId || detail?.paymentId || detail?.userId) {
+        void fetchAdminPaymentRecord(
+          { accessToken: session.access_token },
+          {
+            tranId: detail.tranId ?? undefined,
+            caseId: detail.caseId ?? undefined,
+            paymentId: detail.paymentId ?? undefined,
+            userId: detail.userId ?? undefined,
+          }
+        )
+          .then((res) => {
+            if (!active) return;
+            const walletUser = res.walletUser;
+            if (walletUser) {
+              setUserWallets((prev) => ({
+                ...prev,
+                [walletUser.userId]: {
+                  ...(prev[walletUser.userId] ?? {}),
+                  ...walletUser,
+                },
+              }));
+            }
+            if (res.payment) {
+              const nextPay = res.payment;
+              setAdminPayments((prev) => {
+                const next = upsertSingleAdminPayment(prev, nextPay);
+                if (
+                  typeof detail.actionableCount !== 'number' &&
+                  typeof detail.pendingCount !== 'number'
+                ) {
+                  setPurchasesBadgeCount(computeBadge(computeAdminPaymentsSummary(next, [])));
+                }
+                return next;
+              });
+            }
+          })
+          .catch(() => undefined);
+      }
     };
     const onOverridesUpdated = () => setInvoiceOverridesVersion((v) => v + 1);
     window.addEventListener('edu:admin-payments-updated', onUpdated);
     window.addEventListener('edu-invoice-overrides-updated', onOverridesUpdated);
     return () => {
       active = false;
-      window.clearInterval(timer);
       window.removeEventListener('edu:admin-payments-updated', onUpdated);
       window.removeEventListener('edu-invoice-overrides-updated', onOverridesUpdated);
     };
@@ -701,98 +775,296 @@ export default function AdminDashboardPage() {
   useEffect(() => {
     const token = session?.access_token;
     if (!token || profile?.role !== 'admin') return;
-    return subscribePaymentEventsStream({
+    let active = true;
+
+    const authPayload = {
       accessToken: token,
+      userEmail: profile.email,
+      userName: profile.full_name,
       adminCode: verifiedAdminCode,
-      onEvent: (evt) => {
-        if (evt.type === 'wallet_updated') {
-          void refreshUserWallets();
-          const targetId = typeof evt.userId === 'string' ? evt.userId : null;
-          if (targetId) {
-            const nextPlan = evt.plan === 'pro' || evt.plan === 'free' ? evt.plan : undefined;
-            const nextRole =
-              evt.role === 'admin' || evt.role === 'teacher' || evt.role === 'user'
-                ? evt.role
-                : undefined;
-            const nextName =
-              typeof evt.fullName === 'string' && evt.fullName.trim()
-                ? evt.fullName
-                : undefined;
-            const nextProExpiry =
-              typeof evt.proExpiresAt === 'string' || evt.proExpiresAt === null
-                ? evt.proExpiresAt
-                : undefined;
-            setUsers((prev) =>
-              prev.map((u) =>
-                u.id === targetId
-                  ? {
-                      ...u,
-                      ...(nextPlan !== undefined ? { plan: nextPlan } : {}),
-                      ...(nextRole !== undefined ? { role: nextRole } : {}),
-                      ...(nextName !== undefined ? { full_name: nextName } : {}),
-                      ...(nextProExpiry !== undefined ? { pro_expires_at: nextProExpiry } : {}),
-                    }
-                  : u
-              )
-            );
-          }
-        } else if (evt.type === 'user_deleted') {
-          const targetId = typeof evt.userId === 'string' ? evt.userId : null;
-          const targetEmail =
-            typeof evt.email === 'string' && evt.email.trim() ? evt.email.trim().toLowerCase() : null;
-          if (targetId || targetEmail) {
-            const matchesDeleted = (uid?: string | null, em?: string | null) =>
-              Boolean(targetId && uid === targetId) ||
-              Boolean(targetEmail && em && em.trim().toLowerCase() === targetEmail);
-            setUsers((prev) => prev.filter((u) => !matchesDeleted(u.id, u.email)));
-            setUserWallets((prev) => {
-              const next: Record<string, AdminUserWalletItem> = {};
-              for (const [k, v] of Object.entries(prev)) {
-                if (!matchesDeleted(k, v.email) && !matchesDeleted(v.userId, v.email)) {
-                  next[k] = v;
-                }
-              }
+    };
+
+    const syncSingleAdminRecord = async (params: {
+      tranId?: string | null;
+      caseId?: string | null;
+      paymentId?: string | null;
+      userId?: string | null;
+      syncPurchaseRow?: boolean;
+    }) => {
+      if (!params.tranId && !params.caseId && !params.paymentId && !params.userId) return;
+      try {
+        const res = await fetchAdminPaymentRecord(authPayload, {
+          tranId: params.tranId ?? undefined,
+          caseId: params.caseId ?? undefined,
+          paymentId: params.paymentId ?? undefined,
+          userId: params.userId ?? undefined,
+        });
+        if (!active) return;
+
+        if (res.walletUser) {
+          const w = res.walletUser;
+          setUserWallets((prev) => ({
+            ...prev,
+            [w.userId]: {
+              ...(prev[w.userId] ?? {}),
+              ...w,
+            },
+          }));
+          setUsers((prev) =>
+            prev.map((u) =>
+              u.id === w.userId
+                ? {
+                    ...u,
+                    ...(w.plan ? { plan: w.plan } : {}),
+                    ...(w.role ? { role: w.role } : {}),
+                    ...(w.accountName ? { full_name: w.accountName } : {}),
+                    ...(w.pro_expires_at !== undefined ? { pro_expires_at: w.pro_expires_at } : {}),
+                  }
+                : u
+            )
+          );
+        }
+
+        if (res.payment) {
+          const nextPay = res.payment;
+          const deleted = deletedPurchaseKeysRef.current;
+          const isDeleted =
+            deleted.has(nextPay.id) ||
+            Boolean(nextPay.uniquePaymentId && deleted.has(nextPay.uniquePaymentId)) ||
+            Boolean(nextPay.tran_id && deleted.has(nextPay.tran_id)) ||
+            Boolean(nextPay.invoiceNumber && deleted.has(nextPay.invoiceNumber));
+          if (!isDeleted) {
+            setAdminPayments((prev) => {
+              const next = upsertSingleAdminPayment(prev, nextPay);
+              const nextSummary = computeAdminPaymentsSummary(next, []);
+              setPurchasesBadgeCount(
+                Math.max(nextSummary.actionableCount ?? 0, nextSummary.unreadAlertsCount ?? 0)
+              );
               return next;
             });
-            setPurchases((prev) => prev.filter((p) => !matchesDeleted(p.user_id, null)));
-            setAdminPayments((prev) => prev.filter((ap) => !matchesDeleted(ap.userId, ap.userEmail)));
-            setCreditGrants((prev) => prev.filter((g) => !matchesDeleted(g.userId, g.email)));
-            setUsageLogs((prev) => prev.filter((l) => !matchesDeleted(l.user_id, null)));
           }
-        } else if (evt.type === 'payments_updated') {
-          void refreshUserWallets();
-          void supabase
-            .from('purchases')
-            .select('*')
-            .order('created_at', { ascending: false })
-            .then(({ data }) => {
-              if (data) {
+        }
+
+        if (params.syncPurchaseRow && params.tranId && isSupabaseConfigured) {
+          const safeTran = params.tranId.replace(/[,()]/g, '');
+          if (safeTran) {
+            void supabase
+              .from('purchases')
+              .select('*')
+              .or(`id.eq.${safeTran},invoice_number.eq.${safeTran}`)
+              .limit(1)
+              .then(({ data }) => {
+                if (!active || !data || data.length === 0) return;
+                const row = data[0] as Purchase;
                 const deleted = deletedPurchaseKeysRef.current;
-                setPurchases(
-                  (data as Purchase[]).filter(
+                if (
+                  deleted.has(row.id) ||
+                  (row.invoice_number && deleted.has(row.invoice_number))
+                ) {
+                  return;
+                }
+                setPurchases((prev) => {
+                  const idx = prev.findIndex((p) => p.id === row.id);
+                  if (idx >= 0) {
+                    const next = [...prev];
+                    next[idx] = row;
+                    return next;
+                  }
+                  return [row, ...prev];
+                });
+              });
+          }
+        }
+      } catch {
+        // Keep current dashboard state on transient lookup failures
+      }
+    };
+
+    return (() => {
+      const stop = subscribePaymentEventsStream({
+        accessToken: token,
+        userEmail: profile.email ?? null,
+        userId: session.user?.id ?? null,
+        isAdmin: true,
+        adminCode: verifiedAdminCode,
+        onEvent: (evt) => {
+          if (evt.type === 'wallet_updated') {
+            const targetId = typeof evt.userId === 'string' ? evt.userId : null;
+            if (targetId) {
+              const nextPlan = evt.plan === 'pro' || evt.plan === 'free' ? evt.plan : undefined;
+              const nextRole =
+                evt.role === 'admin' || evt.role === 'teacher' || evt.role === 'user'
+                  ? evt.role
+                  : undefined;
+              const nextName =
+                typeof evt.fullName === 'string' && evt.fullName.trim()
+                  ? evt.fullName
+                  : undefined;
+              const nextProExpiry =
+                typeof evt.proExpiresAt === 'string' || evt.proExpiresAt === null
+                  ? evt.proExpiresAt
+                  : undefined;
+              const nextCredit = typeof evt.credit === 'number' ? evt.credit : undefined;
+              const nextBalance = typeof evt.balance === 'number' ? evt.balance : undefined;
+
+              setUsers((prev) =>
+                prev.map((u) =>
+                  u.id === targetId
+                    ? {
+                        ...u,
+                        ...(nextPlan !== undefined ? { plan: nextPlan } : {}),
+                        ...(nextRole !== undefined ? { role: nextRole } : {}),
+                        ...(nextName !== undefined ? { full_name: nextName } : {}),
+                        ...(nextProExpiry !== undefined ? { pro_expires_at: nextProExpiry } : {}),
+                      }
+                    : u
+                )
+              );
+
+              if (nextCredit !== undefined || nextBalance !== undefined || nextPlan !== undefined) {
+                setUserWallets((prev) => {
+                  const existing = prev[targetId];
+                  if (!existing) return prev;
+                  return {
+                    ...prev,
+                    [targetId]: {
+                      ...existing,
+                      ...(nextCredit !== undefined ? { credit: nextCredit } : {}),
+                      ...(nextBalance !== undefined ? { balance: nextBalance } : {}),
+                      ...(nextPlan !== undefined ? { plan: nextPlan } : {}),
+                      ...(nextRole !== undefined ? { role: nextRole } : {}),
+                      ...(nextName !== undefined ? { accountName: nextName } : {}),
+                      ...(nextProExpiry !== undefined ? { pro_expires_at: nextProExpiry } : {}),
+                      updatedAt: new Date().toISOString(),
+                    },
+                  };
+                });
+              }
+
+              if (nextCredit === undefined) {
+                void syncSingleAdminRecord({ userId: targetId });
+              }
+            }
+          } else if (evt.type === 'user_deleted') {
+            const targetId = typeof evt.userId === 'string' ? evt.userId : null;
+            const targetEmail =
+              typeof evt.email === 'string' && evt.email.trim()
+                ? evt.email.trim().toLowerCase()
+                : null;
+            if (targetId || targetEmail) {
+              const matchesDeleted = (uid?: string | null, em?: string | null) =>
+                Boolean(targetId && uid === targetId) ||
+                Boolean(targetEmail && em && em.trim().toLowerCase() === targetEmail);
+              setUsers((prev) => prev.filter((u) => !matchesDeleted(u.id, u.email)));
+              setUserWallets((prev) => {
+                const next: Record<string, AdminUserWalletItem> = {};
+                for (const [k, v] of Object.entries(prev)) {
+                  if (!matchesDeleted(k, v.email) && !matchesDeleted(v.userId, v.email)) {
+                    next[k] = v;
+                  }
+                }
+                return next;
+              });
+              setPurchases((prev) => prev.filter((p) => !matchesDeleted(p.user_id, null)));
+              setAdminPayments((prev) =>
+                prev.filter((ap) => !matchesDeleted(ap.userId, ap.userEmail))
+              );
+              setCreditGrants((prev) => prev.filter((g) => !matchesDeleted(g.userId, g.email)));
+              setUsageLogs((prev) => prev.filter((l) => !matchesDeleted(l.user_id, null)));
+            }
+          } else if (
+            evt.type === 'pending_purchase_created' ||
+            evt.type === 'manual_case_created' ||
+            evt.type === 'manual_case_resolved' ||
+            evt.type === 'payment_approved' ||
+            evt.type === 'payment_rejected' ||
+            evt.type === 'payments_updated'
+          ) {
+            if (
+              evt.type === 'payments_updated' &&
+              (evt.action === 'deleted' || evt.action === 'purchases_deleted')
+            ) {
+              const ids = Array.isArray(evt.ids) ? evt.ids.map((v) => String(v)) : [];
+              const keySet = new Set(
+                [typeof evt.tranId === 'string' ? evt.tranId : '', ...ids].filter(Boolean)
+              );
+              if (keySet.size > 0) {
+                setPurchases((prev) =>
+                  prev.filter(
                     (p) =>
-                      !deleted.has(p.id) &&
-                      !(p.invoice_number && deleted.has(p.invoice_number))
+                      !keySet.has(p.id) &&
+                      !(p.invoice_number && keySet.has(p.invoice_number))
                   )
                 );
+                setAdminPayments((prev) => {
+                  const next = prev.filter(
+                    (ap) =>
+                      !keySet.has(ap.id) &&
+                      !(ap.uniquePaymentId && keySet.has(ap.uniquePaymentId)) &&
+                      !(ap.tran_id && keySet.has(ap.tran_id)) &&
+                      !(ap.invoiceNumber && keySet.has(ap.invoiceNumber))
+                  );
+                  const nextSummary = computeAdminPaymentsSummary(next, []);
+                  setPurchasesBadgeCount(
+                    Math.max(nextSummary.actionableCount ?? 0, nextSummary.unreadAlertsCount ?? 0)
+                  );
+                  return next;
+                });
               }
+              return;
+            }
+
+            const tranId = typeof evt.tranId === 'string' ? evt.tranId : null;
+            const caseId = typeof evt.caseId === 'string' ? evt.caseId : null;
+            const userId = typeof evt.userId === 'string' ? evt.userId : null;
+
+            if (tranId && evt.type === 'payment_approved') {
+              setPurchases((prev) =>
+                prev.map((p) =>
+                  p.id === tranId || p.invoice_number === tranId
+                    ? { ...p, status: 'completed' }
+                    : p
+                )
+              );
+              setInvoicePurchase((prev) =>
+                prev && (prev.id === tranId || prev.invoice_number === tranId)
+                  ? { ...prev, status: 'completed' }
+                  : prev
+              );
+            }
+
+            void syncSingleAdminRecord({
+              tranId,
+              caseId,
+              userId,
+              syncPurchaseRow:
+                evt.type === 'payment_approved' ||
+                evt.type === 'manual_case_resolved' ||
+                evt.type === 'payments_updated',
             });
-          window.dispatchEvent(new Event('edu:admin-purchases-updated'));
-        } else if (evt.type === 'system_settings_updated') {
-          if (typeof evt.creditPerUsd === 'number' && evt.creditPerUsd > 0) {
-            setWalletRate(evt.creditPerUsd);
-            setAdminRateInput(String(evt.creditPerUsd));
+          } else if (evt.type === 'system_settings_updated') {
+            if (typeof evt.creditPerUsd === 'number' && evt.creditPerUsd > 0) {
+              setWalletRate(evt.creditPerUsd);
+              setAdminRateInput(String(evt.creditPerUsd));
+            }
+            if (
+              typeof evt.defaultCreditExpiryDays === 'number' &&
+              evt.defaultCreditExpiryDays >= 0
+            ) {
+              setCreditExpiryDays(evt.defaultCreditExpiryDays);
+              setAdminExpiryInput(String(evt.defaultCreditExpiryDays));
+            }
+            refreshContent();
+            window.dispatchEvent(new Event('edu-tool-settings-updated'));
           }
-          if (typeof evt.defaultCreditExpiryDays === 'number' && evt.defaultCreditExpiryDays >= 0) {
-            setCreditExpiryDays(evt.defaultCreditExpiryDays);
-            setAdminExpiryInput(String(evt.defaultCreditExpiryDays));
-          }
-          refreshContent();
-          window.dispatchEvent(new Event('edu-tool-settings-updated'));
-        }
-      },
-    });
-  }, [session?.access_token, profile?.role, verifiedAdminCode]);
+        },
+      });
+      return () => {
+        active = false;
+        stop();
+      };
+    })();
+  }, [session?.access_token, session?.user?.id, profile?.role, profile?.email, profile?.full_name, verifiedAdminCode]);
 
   async function refreshCreditGrants() {
     if (!session?.user || profile?.role !== 'admin') return;
@@ -1143,7 +1415,11 @@ export default function AdminDashboardPage() {
     } catch {
       // Ignore storage cleanup errors
     }
-    window.dispatchEvent(new Event('edu:admin-payments-updated'));
+    window.dispatchEvent(
+      new CustomEvent('edu:admin-payments-updated', {
+        detail: { deletedKeys: allDeletionKeys },
+      })
+    );
   }
 
   async function handleConfirmPurchase(p: Purchase) {
@@ -1206,8 +1482,34 @@ export default function AdminDashboardPage() {
       if (invoicePurchase?.id === p.id) {
         setInvoicePurchase(nextStatusPurchase);
       }
-      await refreshUserWallets();
-      window.dispatchEvent(new Event('edu:admin-payments-updated'));
+      if (session?.access_token) {
+        void fetchAdminPaymentRecord(authPayload, {
+          tranId: p.invoice_number || p.id,
+          userId: p.user_id,
+        })
+          .then((recordRes) => {
+            if (recordRes.walletUser) {
+              const w = recordRes.walletUser;
+              setUserWallets((prev) => ({
+                ...prev,
+                [w.userId]: { ...(prev[w.userId] ?? {}), ...w },
+              }));
+            }
+            if (recordRes.payment) {
+              const nextPay = recordRes.payment;
+              setAdminPayments((prev) => upsertSingleAdminPayment(prev, nextPay));
+            }
+          })
+          .catch(() => undefined);
+      }
+      window.dispatchEvent(
+        new CustomEvent('edu:admin-payments-updated', {
+          detail: {
+            tranId: p.invoice_number || p.id,
+            userId: p.user_id,
+          },
+        })
+      );
       window.dispatchEvent(new Event('edu:user-notifications-updated'));
       window.dispatchEvent(new Event('edu-wallet-updated'));
     } catch (err) {
@@ -1893,8 +2195,14 @@ export default function AdminDashboardPage() {
 
       setPendingDeleteUser(null);
       setDeleteUserError(null);
-      window.dispatchEvent(new Event('edu:admin-payments-updated'));
-      void refreshUserWallets();
+      window.dispatchEvent(
+        new CustomEvent('edu:admin-payments-updated', {
+          detail: {
+            userId: targetId,
+            deletedKeys: Array.from(removedPurchaseIds),
+          },
+        })
+      );
     } catch (err) {
       const msg =
         err instanceof Error

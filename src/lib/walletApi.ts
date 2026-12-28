@@ -253,6 +253,26 @@ export interface AdminPaymentsResponse {
   creditPerUsd: number;
 }
 
+export interface AdminPaymentRecordResponse {
+  ok: boolean;
+  payment: AdminPaymentRow | null;
+  manualCase: AdminManualCaseRow | null;
+  alerts: AdminAlertRow[];
+  walletUser?: {
+    userId: string;
+    email: string;
+    accountName: string;
+    credit: number;
+    balance: number;
+    plan?: 'free' | 'pro';
+    pro_expires_at?: string | null;
+    creditExpiresAt?: string | null;
+    pro_daily_limit?: number | null;
+    role?: 'user' | 'teacher' | 'admin';
+    updatedAt: string;
+  } | null;
+}
+
 interface AuthHeadersInput {
   accessToken?: string | null;
   userName?: string | null;
@@ -634,6 +654,33 @@ export async function fetchAdminPayments(
   );
   if (!res.ok || !data) {
     throw new Error(extractApiError(data, parseError, 'Failed to load admin payments'));
+  }
+  return data;
+}
+
+export async function fetchAdminPaymentRecord(
+  auth: AuthHeadersInput,
+  params: {
+    tranId?: string | null;
+    caseId?: string | null;
+    paymentId?: string | null;
+    userId?: string | null;
+  }
+): Promise<AdminPaymentRecordResponse> {
+  const sp = new URLSearchParams();
+  if (params.tranId) sp.set('tranId', params.tranId);
+  if (params.caseId) sp.set('caseId', params.caseId);
+  if (params.paymentId) sp.set('paymentId', params.paymentId);
+  if (params.userId) sp.set('userId', params.userId);
+  const qs = sp.toString();
+  const { res, data, parseError } = await safeFetchJson<AdminPaymentRecordResponse>(
+    `/api/admin/payments/record${qs ? `?${qs}` : ''}`,
+    {
+      headers: buildHeaders(auth),
+    }
+  );
+  if (!res.ok || !data) {
+    throw new Error(extractApiError(data, parseError, 'Failed to load payment record'));
   }
   return data;
 }

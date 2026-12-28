@@ -33,6 +33,7 @@ import { useToast } from '@/components/ToastProvider';
 import {
   approveAdminManualCaseApi,
   confirmAdminPaymentApi,
+  fetchAdminPaymentRecord,
   fetchAdminPayments,
   notifyAdminPaymentUserApi,
   rejectAdminManualCaseApi,
@@ -40,6 +41,10 @@ import {
   type AdminManualCaseRow,
   type AdminPaymentRow,
 } from '@/lib/walletApi';
+import {
+  upsertSingleAdminPayment,
+  upsertSingleManualCase,
+} from '@/lib/adminPaymentIncremental';
 import {
   buildAdminBotPaymentRequestMessages,
   countPendingAdminBotRequests,
@@ -147,13 +152,64 @@ export default function AdminTelegramBotManager() {
     }
   };
 
+  const syncSinglePaymentRequest = async (params: {
+    tranId?: string | null;
+    caseId?: string | null;
+    paymentId?: string | null;
+    userId?: string | null;
+  }) => {
+    if (!session?.access_token) return;
+    if (!params.tranId && !params.caseId && !params.paymentId) return;
+    try {
+      const res = await fetchAdminPaymentRecord(
+        { accessToken: session.access_token, userEmail: session.user?.email ?? null },
+        params
+      );
+      if (res.manualCase) {
+        const nextCase = res.manualCase;
+        setPayManualCases((prev) => upsertSingleManualCase(prev, nextCase));
+      }
+      if (res.payment) {
+        const nextPay = res.payment;
+        setPayOrders((prev) => upsertSingleAdminPayment(prev, nextPay));
+      }
+    } catch {
+      // Keep current feed intact on transient lookup hiccups
+    }
+  };
+
   useEffect(() => {
     if (!session?.access_token) return;
     void loadPaymentRequestsFeed();
     const stopSse = subscribePaymentEventsStream({
       accessToken: session.access_token,
       userEmail: session.user?.email ?? null,
+      userId: session.user?.id ?? null,
+      isAdmin: true,
       onMessage: (msg) => {
+        if (
+          msg.type === 'payments_updated' &&
+          (msg.action === 'deleted' || msg.action === 'purchases_deleted')
+        ) {
+          const ids = Array.isArray(msg.ids) ? msg.ids.map((v) => String(v)) : [];
+          const keySet = new Set(
+            [typeof msg.tranId === 'string' ? msg.tranId : '', ...ids].filter(Boolean)
+          );
+          if (keySet.size > 0) {
+            setPayManualCases((prev) =>
+              prev.filter((c) => !keySet.has(c.caseId) && !keySet.has(c.tranId))
+            );
+            setPayOrders((prev) =>
+              prev.filter(
+                (p) =>
+                  !keySet.has(p.id) &&
+                  !keySet.has(p.uniquePaymentId) &&
+                  !(p.tran_id && keySet.has(p.tran_id))
+              )
+            );
+          }
+          return;
+        }
         if (
           msg.type === 'pending_purchase_created' ||
           msg.type === 'manual_case_created' ||
@@ -162,20 +218,53 @@ export default function AdminTelegramBotManager() {
           msg.type === 'payment_approved' ||
           msg.type === 'payment_rejected'
         ) {
-          void loadPaymentRequestsFeed();
+          void syncSinglePaymentRequest({
+            tranId: typeof msg.tranId === 'string' ? msg.tranId : null,
+            caseId: typeof msg.caseId === 'string' ? msg.caseId : null,
+            userId: typeof msg.userId === 'string' ? msg.userId : null,
+          });
         }
       },
     });
-    const onUpdated = () => void loadPaymentRequestsFeed();
-    window.addEventListener('edu:user-notifications-updated', onUpdated);
+    const onUpdated = (evt: Event) => {
+      const detail = (evt as CustomEvent<{
+        tranId?: string;
+        caseId?: string;
+        paymentId?: string;
+        userId?: string;
+        deletedKeys?: string[];
+      } | undefined>).detail;
+      if (detail?.deletedKeys && detail.deletedKeys.length > 0) {
+        const keySet = new Set(detail.deletedKeys);
+        setPayManualCases((prev) =>
+          prev.filter((c) => !keySet.has(c.caseId) && !keySet.has(c.tranId))
+        );
+        setPayOrders((prev) =>
+          prev.filter(
+            (p) =>
+              !keySet.has(p.id) &&
+              !keySet.has(p.uniquePaymentId) &&
+              !(p.tran_id && keySet.has(p.tran_id))
+          )
+        );
+        return;
+      }
+      if (detail?.tranId || detail?.caseId || detail?.paymentId) {
+        void syncSinglePaymentRequest({
+          tranId: detail.tranId,
+          caseId: detail.caseId,
+          paymentId: detail.paymentId,
+          userId: detail.userId,
+        });
+      }
+    };
     window.addEventListener('edu:admin-payments-updated', onUpdated);
     return () => {
       stopSse();
-      window.removeEventListener('edu:user-notifications-updated', onUpdated);
       window.removeEventListener('edu:admin-payments-updated', onUpdated);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session?.access_token, session?.user?.email]);
+  }, [session?.access_token, session?.user?.email, session?.user?.id]);
 
   const pendingPayReqCount = useMemo(
     () => countPendingAdminBotRequests({ manualCases: payManualCases, payments: payOrders }),
@@ -214,9 +303,16 @@ export default function AdminTelegramBotManager() {
           : `Confirmed & added +${item.credits} Credits for ${item.userName}`,
         variant: 'success',
       });
-      await loadPaymentRequestsFeed();
+      await syncSinglePaymentRequest({
+        tranId: item.tranId || null,
+        caseId: item.caseId || null,
+      });
       window.dispatchEvent(new Event('edu:user-notifications-updated'));
-      window.dispatchEvent(new Event('edu:admin-payments-updated'));
+      window.dispatchEvent(
+        new CustomEvent('edu:admin-payments-updated', {
+          detail: { tranId: item.tranId || null, caseId: item.caseId || null },
+        })
+      );
       window.dispatchEvent(new Event('edu-wallet-updated'));
     } catch (err) {
       showToast({
@@ -246,8 +342,16 @@ export default function AdminTelegramBotManager() {
         title: isKm ? `បានបដិសេធសំណើ ${item.tranId}` : `Rejected ${item.tranId}`,
         variant: 'info',
       });
-      await loadPaymentRequestsFeed();
+      await syncSinglePaymentRequest({
+        tranId: item.tranId || null,
+        caseId: item.caseId || null,
+      });
       window.dispatchEvent(new Event('edu:user-notifications-updated'));
+      window.dispatchEvent(
+        new CustomEvent('edu:admin-payments-updated', {
+          detail: { tranId: item.tranId || null, caseId: item.caseId || null },
+        })
+      );
     } catch (err) {
       showToast({
         title: err instanceof Error ? err.message : 'Failed to reject request',

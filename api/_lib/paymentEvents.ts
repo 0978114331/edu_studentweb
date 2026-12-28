@@ -144,8 +144,116 @@ interface Subscriber {
   send: (event: PaymentRealtimeEvent) => void;
 }
 
+export interface SupabaseRealtimeBroadcastMessage {
+  topic: string;
+  event: string;
+  payload: Record<string, unknown>;
+}
+
 let nextSubscriberId = 1;
 const subscribers = new Map<number, Subscriber>();
+
+export function buildSupabaseRealtimeBroadcastMessages(
+  event: PaymentRealtimeEvent
+): SupabaseRealtimeBroadcastMessage[] {
+  const signalPayload: Record<string, unknown> = {
+    type: event.type,
+    updatedAt:
+      'updatedAt' in event && typeof event.updatedAt === 'string'
+        ? event.updatedAt
+        : 'createdAt' in event && typeof event.createdAt === 'string'
+          ? event.createdAt
+          : 'resolvedAt' in event && typeof event.resolvedAt === 'string'
+            ? event.resolvedAt
+            : 'deletedAt' in event && typeof event.deletedAt === 'string'
+              ? event.deletedAt
+              : new Date().toISOString(),
+  };
+
+  if ('tranId' in event && event.tranId) signalPayload.tranId = event.tranId;
+  if ('caseId' in event && event.caseId) signalPayload.caseId = event.caseId;
+  if ('userId' in event && event.userId) signalPayload.userId = event.userId;
+  if ('action' in event && event.action) signalPayload.action = event.action;
+  if ('ids' in event && Array.isArray(event.ids) && event.ids.length > 0) {
+    signalPayload.ids = event.ids.slice(0, 100);
+  }
+  if ('status' in event && event.status) signalPayload.status = event.status;
+  if ('scope' in event && event.scope) signalPayload.scope = event.scope;
+  if ('creditPerUsd' in event && typeof event.creditPerUsd === 'number') {
+    signalPayload.creditPerUsd = event.creditPerUsd;
+  }
+  if ('defaultCreditExpiryDays' in event && typeof event.defaultCreditExpiryDays === 'number') {
+    signalPayload.defaultCreditExpiryDays = event.defaultCreditExpiryDays;
+  }
+  if (event.type === 'wallet_updated') {
+    signalPayload.credit = event.credit;
+    signalPayload.balance = event.balance;
+    if (event.plan) signalPayload.plan = event.plan;
+    if (event.role) signalPayload.role = event.role;
+    if (event.proExpiresAt !== undefined) signalPayload.proExpiresAt = event.proExpiresAt;
+  }
+
+  const messages: SupabaseRealtimeBroadcastMessage[] = [];
+
+  if (
+    event.type === 'manual_case_created' ||
+    event.type === 'manual_case_resolved' ||
+    event.type === 'pending_purchase_created' ||
+    event.type === 'payment_approved' ||
+    event.type === 'payment_rejected' ||
+    event.type === 'payments_updated' ||
+    event.type === 'wallet_updated' ||
+    event.type === 'user_deleted' ||
+    event.type === 'system_settings_updated'
+  ) {
+    messages.push({
+      topic: 'edu-admin-signals',
+      event: 'payment_signal',
+      payload: signalPayload,
+    });
+  }
+
+  if (
+    event.type === 'payment_approved' ||
+    event.type === 'payment_rejected' ||
+    event.type === 'user_notification' ||
+    event.type === 'wallet_updated' ||
+    event.type === 'user_deleted' ||
+    (event.type === 'payments_updated' && Boolean(event.userId))
+  ) {
+    const uid = 'userId' in event && typeof event.userId === 'string' ? event.userId.trim() : '';
+    if (uid) {
+      messages.push({
+        topic: `edu-user-signal:${uid}`,
+        event: 'payment_signal',
+        payload: signalPayload,
+      });
+    }
+  }
+
+  return messages;
+}
+
+function broadcastSignalToSupabaseRealtime(event: PaymentRealtimeEvent): void {
+  if (process.env.NODE_ENV === 'test') return;
+  const supaUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (!supaUrl || !serviceKey || serviceKey.startsWith('mock-')) return;
+
+  const messages = buildSupabaseRealtimeBroadcastMessages(event);
+  if (messages.length === 0) return;
+
+  void fetch(`${supaUrl}/realtime/v1/api/broadcast`, {
+    method: 'POST',
+    headers: {
+      apikey: serviceKey,
+      Authorization: `Bearer ${serviceKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ messages }),
+    signal: AbortSignal.timeout(2500),
+  }).catch(() => undefined);
+}
 
 export function subscribePaymentEvents(params: {
   userId: string;
@@ -200,14 +308,18 @@ export function publishPaymentEvent(event: PaymentRealtimeEvent): void {
         ) {
           sub.send(event);
         }
-      } else if (sub.userId === event.userId) {
-        sub.send(event);
+      } else if (event.type === 'payment_approved' || event.type === 'payment_rejected') {
+        if (sub.isAdmin || sub.userId === event.userId) {
+          sub.send(event);
+        }
       }
     } catch {
       // Drop broken subscriber silently without affecting other listeners
       subscribers.delete(sub.id);
     }
   }
+
+  broadcastSignalToSupabaseRealtime(event);
 }
 
 export function getPaymentEventSubscriberCount(): number {

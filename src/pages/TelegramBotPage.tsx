@@ -19,6 +19,7 @@ import { TelegramPlaneIcon } from '@/components/TelegramPlaneIcon';
 import {
   approveAdminManualCaseApi,
   confirmAdminPaymentApi,
+  fetchAdminPaymentRecord,
   fetchAdminPayments,
   fetchUserTelegramNotifications,
   fetchWalletMe,
@@ -31,6 +32,10 @@ import {
   type UserNotificationItem,
   type WalletTransaction,
 } from '@/lib/walletApi';
+import {
+  upsertSingleAdminPayment,
+  upsertSingleManualCase,
+} from '@/lib/adminPaymentIncremental';
 import {
   buildAdminBotPaymentRequestMessages,
   countPendingAdminBotRequests,
@@ -159,6 +164,39 @@ export default function TelegramBotPage() {
     }
   }, [isAdmin, profile?.full_name, session?.access_token, session?.user?.email]);
 
+  const syncSingleAdminPaymentRequest = useCallback(
+    async (params: {
+      tranId?: string | null;
+      caseId?: string | null;
+      paymentId?: string | null;
+      userId?: string | null;
+    }) => {
+      if (!session?.access_token || !isAdmin) return;
+      if (!params.tranId && !params.caseId && !params.paymentId) return;
+      try {
+        const res = await fetchAdminPaymentRecord(
+          {
+            accessToken: session.access_token,
+            userName: profile?.full_name ?? null,
+            userEmail: session.user?.email ?? null,
+          },
+          params
+        );
+        if (res.manualCase) {
+          const nextCase = res.manualCase;
+          setAdminManualCases((prev) => upsertSingleManualCase(prev, nextCase));
+        }
+        if (res.payment) {
+          const nextPay = res.payment;
+          setAdminPayments((prev) => upsertSingleAdminPayment(prev, nextPay));
+        }
+      } catch {
+        // Stay silent on transient lookup hiccups
+      }
+    },
+    [isAdmin, profile?.full_name, session?.access_token, session?.user?.email]
+  );
+
   useEffect(() => {
     void loadUserNotifications();
   }, [loadUserNotifications]);
@@ -172,6 +210,8 @@ export default function TelegramBotPage() {
     const stopSse = subscribePaymentEventsStream({
       accessToken: session.access_token,
       userEmail: session.user?.email ?? null,
+      userId: session.user?.id ?? null,
+      isAdmin,
       onMessage: (msg) => {
         if (
           msg.type === 'user_notification' ||
@@ -181,33 +221,101 @@ export default function TelegramBotPage() {
         ) {
           void loadUserNotifications();
         }
-        if (
-          isAdmin &&
-          (msg.type === 'pending_purchase_created' ||
+        if (isAdmin) {
+          if (
+            msg.type === 'payments_updated' &&
+            (msg.action === 'deleted' || msg.action === 'purchases_deleted')
+          ) {
+            const ids = Array.isArray(msg.ids) ? msg.ids.map((v) => String(v)) : [];
+            const keySet = new Set(
+              [typeof msg.tranId === 'string' ? msg.tranId : '', ...ids].filter(Boolean)
+            );
+            if (keySet.size > 0) {
+              setAdminManualCases((prev) =>
+                prev.filter((c) => !keySet.has(c.caseId) && !keySet.has(c.tranId))
+              );
+              setAdminPayments((prev) =>
+                prev.filter(
+                  (p) =>
+                    !keySet.has(p.id) &&
+                    !keySet.has(p.uniquePaymentId) &&
+                    !(p.tran_id && keySet.has(p.tran_id))
+                )
+              );
+            }
+            return;
+          }
+          if (
+            msg.type === 'pending_purchase_created' ||
             msg.type === 'manual_case_created' ||
             msg.type === 'manual_case_resolved' ||
             msg.type === 'payments_updated' ||
             msg.type === 'payment_approved' ||
-            msg.type === 'payment_rejected')
-        ) {
-          void loadAdminPaymentRequests();
+            msg.type === 'payment_rejected'
+          ) {
+            void syncSingleAdminPaymentRequest({
+              tranId: typeof msg.tranId === 'string' ? msg.tranId : null,
+              caseId: typeof msg.caseId === 'string' ? msg.caseId : null,
+              userId: typeof msg.userId === 'string' ? msg.userId : null,
+            });
+          }
         }
       },
     });
-    const onUpdated = () => {
+    const onUserUpdated = () => {
       void loadUserNotifications();
-      if (isAdmin) void loadAdminPaymentRequests();
     };
-    window.addEventListener('edu:user-notifications-updated', onUpdated);
-    window.addEventListener('edu:admin-payments-updated', onUpdated);
-    window.addEventListener('edu-wallet-updated', onUpdated);
+    const onAdminUpdated = (evt: Event) => {
+      if (!isAdmin) return;
+      const detail = (evt as CustomEvent<{
+        tranId?: string;
+        caseId?: string;
+        paymentId?: string;
+        userId?: string;
+        deletedKeys?: string[];
+      } | undefined>).detail;
+      if (detail?.deletedKeys && detail.deletedKeys.length > 0) {
+        const keySet = new Set(detail.deletedKeys);
+        setAdminManualCases((prev) =>
+          prev.filter((c) => !keySet.has(c.caseId) && !keySet.has(c.tranId))
+        );
+        setAdminPayments((prev) =>
+          prev.filter(
+            (p) =>
+              !keySet.has(p.id) &&
+              !keySet.has(p.uniquePaymentId) &&
+              !(p.tran_id && keySet.has(p.tran_id))
+          )
+        );
+        return;
+      }
+      if (detail?.tranId || detail?.caseId || detail?.paymentId) {
+        void syncSingleAdminPaymentRequest({
+          tranId: detail.tranId,
+          caseId: detail.caseId,
+          paymentId: detail.paymentId,
+          userId: detail.userId,
+        });
+      }
+    };
+    window.addEventListener('edu:user-notifications-updated', onUserUpdated);
+    window.addEventListener('edu:admin-payments-updated', onAdminUpdated);
+    window.addEventListener('edu-wallet-updated', onUserUpdated);
     return () => {
       stopSse();
-      window.removeEventListener('edu:user-notifications-updated', onUpdated);
-      window.removeEventListener('edu:admin-payments-updated', onUpdated);
-      window.removeEventListener('edu-wallet-updated', onUpdated);
+      window.removeEventListener('edu:user-notifications-updated', onUserUpdated);
+      window.removeEventListener('edu:admin-payments-updated', onAdminUpdated);
+      window.removeEventListener('edu-wallet-updated', onUserUpdated);
     };
-  }, [isAdmin, loadAdminPaymentRequests, loadUserNotifications, session?.access_token, session?.user?.email]);
+  }, [
+    isAdmin,
+    loadAdminPaymentRequests,
+    loadUserNotifications,
+    session?.access_token,
+    session?.user?.email,
+    session?.user?.id,
+    syncSingleAdminPaymentRequest,
+  ]);
 
   async function handleAdminApproveRequest(item: AdminBotPaymentRequestMessage) {
     if (!session?.access_token || adminActionBusyId) return;
@@ -235,9 +343,16 @@ export default function TelegramBotPage() {
           ? `បានបញ្ជាក់ និងបញ្ចូល +${item.credits} Credit ជូន ${item.userName} រួចរាល់!`
           : `Confirmed & added +${item.credits} Credits for ${item.userName}.`,
       });
-      await Promise.all([loadAdminPaymentRequests(), loadUserNotifications()]);
+      await Promise.all([
+        syncSingleAdminPaymentRequest({ tranId: item.tranId || null, caseId: item.caseId || null }),
+        loadUserNotifications(),
+      ]);
       window.dispatchEvent(new Event('edu:user-notifications-updated'));
-      window.dispatchEvent(new Event('edu:admin-payments-updated'));
+      window.dispatchEvent(
+        new CustomEvent('edu:admin-payments-updated', {
+          detail: { tranId: item.tranId || null, caseId: item.caseId || null },
+        })
+      );
       window.dispatchEvent(new Event('edu-wallet-updated'));
     } catch (err) {
       setAdminActionFeedback({
@@ -274,9 +389,16 @@ export default function TelegramBotPage() {
           ? `បានបដិសេធសំណើ ${item.tranId} និងផ្ញើសារជូនអ្នកប្រើប្រាស់។`
           : `Rejected ${item.tranId} and notified the user.`,
       });
-      await Promise.all([loadAdminPaymentRequests(), loadUserNotifications()]);
+      await Promise.all([
+        syncSingleAdminPaymentRequest({ tranId: item.tranId || null, caseId: item.caseId || null }),
+        loadUserNotifications(),
+      ]);
       window.dispatchEvent(new Event('edu:user-notifications-updated'));
-      window.dispatchEvent(new Event('edu:admin-payments-updated'));
+      window.dispatchEvent(
+        new CustomEvent('edu:admin-payments-updated', {
+          detail: { tranId: item.tranId || null, caseId: item.caseId || null },
+        })
+      );
     } catch (err) {
       setAdminActionFeedback({
         kind: 'error',

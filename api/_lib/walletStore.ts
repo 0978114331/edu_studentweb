@@ -6988,6 +6988,44 @@ function toNormalizedUsd(amount: number, currency?: string | null): number {
   return Math.round(amount * 100) / 100;
 }
 
+function formatAdminPaymentRow(
+  p: PaymentRecord,
+  store: WalletLedgerStore,
+  nowMs = Date.now()
+) {
+  const expiresMs = p.expiresAt ? Date.parse(p.expiresAt) : NaN;
+  const isExpired = p.status === 'pending' && Number.isFinite(expiresMs) && nowMs > expiresMs;
+  return {
+    id: p.id,
+    uniquePaymentId: p.uniquePaymentId,
+    tran_id: p.tranId || p.uniquePaymentId,
+    userId: p.userId,
+    userName: p.userName || store.users[p.userId]?.accountName || 'Student',
+    userEmail: p.userEmail || store.users[p.userId]?.email || '',
+    amountUsd: p.amountUsd,
+    currency: p.currency || 'USD',
+    provider: p.provider || 'sandbox',
+    qrMd5: p.qrMd5 ?? null,
+    gatewayRef: p.gatewayRef ?? null,
+    expiresAt: p.expiresAt ?? null,
+    isExpired,
+    credits: p.credits,
+    creditsExpected: p.credits,
+    method: p.method,
+    status: p.status,
+    billingCycle: p.billingCycle ?? null,
+    invoiceNumber: p.invoiceNumber ?? null,
+    adminNote: p.adminNote ?? null,
+    verifiedBy: p.verifiedBy ?? null,
+    rejectedReason: p.rejectedReason ?? null,
+    manualCaseId: p.manualCaseId ?? null,
+    referenceCode: p.referenceCode ?? null,
+    webhookStatus: isExpired && p.webhookStatus === 'awaiting_webhook' ? 'expired' : p.webhookStatus,
+    webhookVerifiedAt: p.webhookVerifiedAt,
+    createdAt: p.createdAt,
+  };
+}
+
 export function getAdminPaymentsAndAlerts() {
   const store = loadLedger();
   const nowMs = Date.now();
@@ -6995,39 +7033,7 @@ export function getAdminPaymentsAndAlerts() {
   const payments = [...store.payments]
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .slice(0, 1000)
-    .map((p) => {
-      const expiresMs = p.expiresAt ? Date.parse(p.expiresAt) : NaN;
-      const isExpired = p.status === 'pending' && Number.isFinite(expiresMs) && nowMs > expiresMs;
-      return {
-        id: p.id,
-        uniquePaymentId: p.uniquePaymentId,
-        tran_id: p.tranId || p.uniquePaymentId,
-        userId: p.userId,
-        userName: p.userName || store.users[p.userId]?.accountName || 'Student',
-        userEmail: p.userEmail || store.users[p.userId]?.email || '',
-        amountUsd: p.amountUsd,
-        currency: p.currency || 'USD',
-        provider: p.provider || 'sandbox',
-        qrMd5: p.qrMd5 ?? null,
-        gatewayRef: p.gatewayRef ?? null,
-        expiresAt: p.expiresAt ?? null,
-        isExpired,
-        credits: p.credits,
-        creditsExpected: p.credits,
-        method: p.method,
-        status: p.status,
-        billingCycle: p.billingCycle ?? null,
-        invoiceNumber: p.invoiceNumber ?? null,
-        adminNote: p.adminNote ?? null,
-        verifiedBy: p.verifiedBy ?? null,
-        rejectedReason: p.rejectedReason ?? null,
-        manualCaseId: p.manualCaseId ?? null,
-        referenceCode: p.referenceCode ?? null,
-        webhookStatus: isExpired && p.webhookStatus === 'awaiting_webhook' ? 'expired' : p.webhookStatus,
-        webhookVerifiedAt: p.webhookVerifiedAt,
-        createdAt: p.createdAt,
-      };
-    });
+    .map((p) => formatAdminPaymentRow(p, store, nowMs));
 
   const alerts = [...store.alerts]
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
@@ -7084,6 +7090,327 @@ export async function getAdminPaymentsAndAlertsAsync(options?: { reconcile?: boo
     await reconcilePendingBakongPayments({ maxChecks: 5 });
   }
   return getAdminPaymentsAndAlerts();
+}
+
+export async function getAdminPaymentRecordAsync(params: {
+  tranId?: string | null;
+  caseId?: string | null;
+  paymentId?: string | null;
+  userId?: string | null;
+}) {
+  const tranId = typeof params.tranId === 'string' ? params.tranId.trim() : '';
+  const caseId = typeof params.caseId === 'string' ? params.caseId.trim() : '';
+  const paymentId = typeof params.paymentId === 'string' ? params.paymentId.trim() : '';
+  let resolvedUserId = typeof params.userId === 'string' ? params.userId.trim() : '';
+
+  const store = loadLedger();
+  const supa = getSupabaseServiceEnv();
+  let dirty = false;
+
+  const findLocalPayment = () =>
+    store.payments.find(
+      (p) =>
+        (paymentId && (p.id === paymentId || p.uniquePaymentId === paymentId)) ||
+        (tranId && (p.tranId === tranId || p.uniquePaymentId === tranId || p.id === tranId)) ||
+        (caseId && p.manualCaseId === caseId)
+    ) ?? null;
+
+  let localPayment = findLocalPayment();
+  if (!resolvedUserId && localPayment?.userId) {
+    resolvedUserId = localPayment.userId;
+  }
+
+  const matchedAlerts: AdminAlertRecord[] = [];
+  let fetchedCase: ManualVerificationCase | null = null;
+  let walletUser: {
+    userId: string;
+    email: string;
+    accountName: string;
+    credit: number;
+    balance: number;
+    plan?: 'free' | 'pro';
+    pro_expires_at?: string | null;
+    creditExpiresAt?: string | null;
+    pro_daily_limit?: number | null;
+    role?: 'user' | 'teacher' | 'admin';
+    updatedAt: string;
+  } | null = null;
+
+  if (supa) {
+    const headers = {
+      apikey: supa.serviceKey,
+      Authorization: `Bearer ${supa.serviceKey}`,
+    };
+
+    try {
+      const payKey = paymentId || tranId;
+      let payUrl: string | null = null;
+      if (payKey) {
+        const enc = encodeURIComponent(payKey);
+        payUrl = `${supa.url}/rest/v1/payments?or=(id.eq.${enc},unique_payment_id.eq.${enc},tran_id.eq.${enc})&limit=1`;
+      } else if (caseId) {
+        payUrl = `${supa.url}/rest/v1/payments?manual_case_id=eq.${encodeURIComponent(caseId)}&limit=1`;
+      }
+
+      if (payUrl) {
+        const payRes = await fetch(payUrl, { headers, signal: AbortSignal.timeout(3500) });
+        if (payRes.ok) {
+          const rows = (await payRes.json()) as SupabasePaymentRow[];
+          if (Array.isArray(rows) && rows[0]) {
+            const mapped = mapSupabasePaymentRow(rows[0]);
+            if (!resolvedUserId && mapped.userId) {
+              resolvedUserId = mapped.userId;
+            }
+            const merged = upsertPaymentInStore(store, mapped);
+            localPayment = merged;
+            dirty = true;
+          }
+        }
+      }
+
+      const alertKeys = [
+        localPayment?.tranId,
+        localPayment?.uniquePaymentId,
+        tranId,
+        paymentId,
+      ]
+        .map((v) => (typeof v === 'string' ? v.trim() : ''))
+        .filter(Boolean);
+      const uniqueAlertKey = alertKeys[0] || '';
+
+      const [profRes, alertRes, caseRes] = await Promise.all([
+        resolvedUserId
+          ? fetch(
+              `${supa.url}/rest/v1/profiles?id=eq.${encodeURIComponent(resolvedUserId)}&select=id,full_name,credit,balance,plan,pro_expires_at,pro_daily_limit,role&limit=1`,
+              { headers, signal: AbortSignal.timeout(3500) }
+            ).catch(() => null)
+          : Promise.resolve(null),
+        uniqueAlertKey
+          ? fetch(
+              `${supa.url}/rest/v1/admin_alerts?payment_id=eq.${encodeURIComponent(uniqueAlertKey)}&order=created_at.desc&limit=5`,
+              { headers, signal: AbortSignal.timeout(3500) }
+            ).catch(() => null)
+          : Promise.resolve(null),
+        caseId || tranId
+          ? fetch(
+              caseId
+                ? `${supa.url}/rest/v1/manual_verification_cases?case_id=eq.${encodeURIComponent(caseId)}&limit=1`
+                : `${supa.url}/rest/v1/manual_verification_cases?tran_id=eq.${encodeURIComponent(tranId)}&order=created_at.desc&limit=1`,
+              { headers, signal: AbortSignal.timeout(3500) }
+            ).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+
+      if (profRes && profRes.ok) {
+        const rows = (await profRes.json()) as Array<{
+          id: string;
+          full_name?: string | null;
+          credit?: number | string | null;
+          balance?: number | string | null;
+          plan?: string | null;
+          pro_expires_at?: string | null;
+          pro_daily_limit?: number | null;
+          role?: string | null;
+        }>;
+        const prof = rows?.[0];
+        if (prof?.id) {
+          const rate = getCreditPerUsd();
+          const userRec = ensureUserRecord(store, prof.id, {
+            accountName: prof.full_name || localPayment?.userName || null,
+            email: localPayment?.userEmail || null,
+          });
+          const remoteCredit = Number(prof.credit);
+          if (Number.isFinite(remoteCredit)) {
+            userRec.credit = Math.max(0, Math.round(remoteCredit));
+          }
+          const remoteBalance = Number(prof.balance);
+          if (Number.isFinite(remoteBalance)) {
+            userRec.balance = Math.max(0, Math.round(remoteBalance * 100) / 100);
+          } else {
+            userRec.balance = creditsToUsd(userRec.credit, rate);
+          }
+          if (prof.plan === 'pro' || prof.plan === 'free') userRec.plan = prof.plan;
+          if (prof.pro_expires_at !== undefined) userRec.proExpiresAt = prof.pro_expires_at ?? null;
+          if (typeof prof.pro_daily_limit === 'number') userRec.proDailyLimit = prof.pro_daily_limit;
+          if (prof.role === 'admin' || prof.role === 'teacher' || prof.role === 'user') {
+            userRec.role = prof.role;
+          }
+          if (prof.full_name && prof.full_name.trim()) {
+            userRec.accountName = prof.full_name.trim();
+            if (localPayment && (!localPayment.userName || localPayment.userName === 'Student')) {
+              localPayment.userName = userRec.accountName;
+            }
+          }
+          userRec.updatedAt = new Date().toISOString();
+          dirty = true;
+          walletUser = {
+            userId: userRec.userId,
+            email: userRec.email,
+            accountName: userRec.accountName,
+            credit: userRec.credit,
+            balance: userRec.balance,
+            plan: userRec.plan,
+            pro_expires_at: userRec.proExpiresAt ?? null,
+            creditExpiresAt: userRec.creditExpiresAt ?? null,
+            pro_daily_limit: userRec.proDailyLimit ?? null,
+            role: userRec.role,
+            updatedAt: userRec.updatedAt,
+          };
+        }
+      }
+
+      if (alertRes && alertRes.ok) {
+        const remoteAlerts = (await alertRes.json()) as SupabaseAlertRow[];
+        if (Array.isArray(remoteAlerts)) {
+          const existingIds = new Set(store.alerts.map((a) => a.id));
+          for (const row of remoteAlerts) {
+            const type: AdminAlertType =
+              row.type === 'payment_success' ||
+              row.type === 'webhook_duplicate' ||
+              row.type === 'manual_verification'
+                ? row.type
+                : 'payment_failed';
+            const alertRec: AdminAlertRecord = {
+              id: row.id || crypto.randomUUID(),
+              type,
+              paymentId: String(row.payment_id || uniqueAlertKey).trim(),
+              userId: row.user_id || resolvedUserId || null,
+              userName:
+                walletUser?.accountName ||
+                localPayment?.userName ||
+                (row.user_id ? store.users[row.user_id]?.accountName : undefined) ||
+                'Student',
+              message: String(row.message || '').trim(),
+              isRead: Boolean(row.is_read),
+              createdAt: row.created_at || new Date().toISOString(),
+            };
+            matchedAlerts.push(alertRec);
+            if (!existingIds.has(alertRec.id)) {
+              store.alerts.unshift(alertRec);
+              existingIds.add(alertRec.id);
+              dirty = true;
+            }
+          }
+          if (store.alerts.length > 200) store.alerts.length = 200;
+        }
+      }
+
+      if (caseRes && caseRes.ok) {
+        const remoteCases = (await caseRes.json()) as Array<{
+          case_id?: string;
+          tran_id?: string;
+          user_id?: string;
+          provider?: string | null;
+          reference_code?: string | null;
+          receipt_url?: string | null;
+          receipt_mime?: string | null;
+          receipt_size?: number | null;
+          notes?: string | null;
+          status?: string | null;
+          reviewed_by?: string | null;
+          reviewed_at?: string | null;
+          created_at?: string | null;
+          updated_at?: string | null;
+        }>;
+        const c = remoteCases?.[0];
+        if (c?.case_id) {
+          const existingLocalCase = (store.manualCases ?? []).find((item) => item.caseId === c.case_id);
+          const caseCurrency: 'USD' | 'KHR' = localPayment?.currency === 'KHR' ? 'KHR' : 'USD';
+          const mappedCase: ManualVerificationCase = {
+            caseId: c.case_id,
+            paymentId: localPayment?.id || c.tran_id || c.case_id,
+            tranId: c.tran_id || localPayment?.tranId || tranId || c.case_id,
+            userId: c.user_id || resolvedUserId || localPayment?.userId || '',
+            userName: walletUser?.accountName || localPayment?.userName || existingLocalCase?.userName || 'Student',
+            userEmail: walletUser?.email || localPayment?.userEmail || existingLocalCase?.userEmail || '',
+            amountUsd: localPayment?.amountUsd ?? existingLocalCase?.amountUsd ?? 0,
+            currency: caseCurrency,
+            credits: localPayment?.credits ?? existingLocalCase?.credits ?? 0,
+            provider: c.provider === 'payway' || c.provider === 'sandbox' ? c.provider : 'bakong',
+            referenceCode: c.reference_code ?? existingLocalCase?.referenceCode ?? null,
+            receiptUrl: c.receipt_url ?? existingLocalCase?.receiptUrl ?? null,
+            receiptImageData: existingLocalCase?.receiptImageData ?? null,
+            receiptFileName: existingLocalCase?.receiptFileName ?? null,
+            receiptMime: c.receipt_mime ?? existingLocalCase?.receiptMime ?? null,
+            receiptSize: typeof c.receipt_size === 'number' ? c.receipt_size : (existingLocalCase?.receiptSize ?? null),
+            hasReceiptImage: Boolean(
+              c.receipt_url || existingLocalCase?.receiptImageData || existingLocalCase?.hasReceiptImage
+            ),
+            notes: c.notes ?? existingLocalCase?.notes ?? null,
+            status:
+              c.status === 'approved' || c.status === 'rejected' ? c.status : 'open',
+            reviewedBy: c.reviewed_by ?? existingLocalCase?.reviewedBy ?? null,
+            reviewedAt: c.reviewed_at ?? existingLocalCase?.reviewedAt ?? null,
+            rejectedReason: existingLocalCase?.rejectedReason ?? null,
+            createdAt: c.created_at || existingLocalCase?.createdAt || new Date().toISOString(),
+            updatedAt: c.updated_at || existingLocalCase?.updatedAt || new Date().toISOString(),
+          };
+          fetchedCase = mappedCase;
+          if (!Array.isArray(store.manualCases)) store.manualCases = [];
+          const idx = store.manualCases.findIndex((item) => item.caseId === mappedCase.caseId);
+          if (idx >= 0) store.manualCases[idx] = { ...store.manualCases[idx], ...mappedCase };
+          else store.manualCases.unshift(mappedCase);
+          dirty = true;
+        }
+      }
+    } catch {
+      // Fall back to existing in-memory store record on transient Supabase timeout
+    }
+  }
+
+  if (dirty) {
+    saveLedger(store);
+  }
+
+  const nowMs = Date.now();
+  const formattedPayment = localPayment ? formatAdminPaymentRow(localPayment, store, nowMs) : null;
+  const resolvedCase =
+    fetchedCase ||
+    (store.manualCases ?? []).find(
+      (c) =>
+        (caseId && c.caseId === caseId) ||
+        (tranId && c.tranId === tranId) ||
+        (localPayment?.manualCaseId && c.caseId === localPayment.manualCaseId)
+    ) ||
+    null;
+
+  if (!walletUser && resolvedUserId && store.users[resolvedUserId]) {
+    const u = store.users[resolvedUserId];
+    walletUser = {
+      userId: u.userId,
+      email: u.email,
+      accountName: u.accountName,
+      credit: u.credit,
+      balance: u.balance,
+      plan: u.plan,
+      pro_expires_at: u.proExpiresAt ?? null,
+      creditExpiresAt: u.creditExpiresAt ?? null,
+      pro_daily_limit: u.proDailyLimit ?? null,
+      role: u.role,
+      updatedAt: u.updatedAt || u.createdAt || new Date().toISOString(),
+    };
+  }
+
+  const localAlerts =
+    matchedAlerts.length > 0
+      ? matchedAlerts
+      : store.alerts
+          .filter(
+            (a) =>
+              (tranId && a.paymentId === tranId) ||
+              (paymentId && a.paymentId === paymentId) ||
+              (localPayment &&
+                (a.paymentId === localPayment.tranId || a.paymentId === localPayment.uniquePaymentId))
+          )
+          .slice(0, 5);
+
+  return {
+    ok: true as const,
+    payment: formattedPayment,
+    manualCase: resolvedCase,
+    alerts: localAlerts,
+    walletUser,
+  };
 }
 
 export async function deleteAdminPaymentsByIds(

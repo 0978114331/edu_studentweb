@@ -24,6 +24,7 @@ import { formatTemplate, getDashboardDict } from '@/lib/dashboardI18n';
 import {
   confirmAdminPaymentApi,
   deleteAdminPaymentsApi,
+  fetchAdminPaymentRecord,
   fetchAdminPayments,
   markAdminAlertsReadApi,
   recheckAdminPayment,
@@ -31,10 +32,15 @@ import {
   type AdminPaymentRow,
   type AdminPaymentsResponse,
 } from '@/lib/walletApi';
+import {
+  mergeAdminPaymentRecord,
+  removeAdminPaymentsInState,
+  removeUserFromAdminPaymentsState,
+} from '@/lib/adminPaymentIncremental';
+import { subscribePaymentEventsStream } from '@/lib/paymentRealtimeClient';
 import BankReceivingCard from '@/components/BankReceivingCard';
 
 const CHIME_STORAGE_KEY = 'edu-admin-payment-chime';
-const ADMIN_POLL_INTERVAL_MS = 12000;
 
 function readInitialChimeEnabled(): boolean {
   try {
@@ -141,14 +147,79 @@ function useAdminPaymentsData(options?: UseAdminPaymentsOptions) {
     void load();
   }, [load]);
 
+  const syncSingleRecord = useCallback(
+    async (params: { tranId?: string | null; caseId?: string | null; paymentId?: string | null; userId?: string | null }) => {
+      if (!session?.access_token) return;
+      if (!params.tranId && !params.caseId && !params.paymentId) return;
+      try {
+        const res = await fetchAdminPaymentRecord(
+          { accessToken: session.access_token },
+          params
+        );
+        if (!res.payment && !res.manualCase && (!res.alerts || res.alerts.length === 0)) {
+          return;
+        }
+        const paymentKey = res.payment ? res.payment.uniquePaymentId || res.payment.id : null;
+        if (paymentKey && initializedRef.current && !seenIdsRef.current.has(paymentKey)) {
+          seenIdsRef.current.add(paymentKey);
+          onNewPaymentIdsRef.current?.([paymentKey]);
+        }
+        setData((prev) => {
+          if (!prev) return prev;
+          return mergeAdminPaymentRecord(prev, {
+            payment: res.payment,
+            manualCase: res.manualCase,
+            alerts: res.alerts,
+          });
+        });
+      } catch {
+        // Keep current state intact on transient lookup hiccup
+      }
+    },
+    [session?.access_token]
+  );
+
   useEffect(() => {
     if (!options?.enablePolling || !session?.access_token) return;
-    const timer = window.setInterval(() => {
-      if (document.hidden) return;
-      void load({ silent: true, reconcile: true });
-    }, ADMIN_POLL_INTERVAL_MS);
-    return () => window.clearInterval(timer);
-  }, [load, options?.enablePolling, session?.access_token]);
+    return subscribePaymentEventsStream({
+      accessToken: session.access_token,
+      userEmail: session.user?.email ?? null,
+      userId: session.user?.id ?? null,
+      isAdmin: true,
+      onEvent: (evt) => {
+        if (evt.type === 'user_deleted' && typeof evt.userId === 'string') {
+          const deletedUid = evt.userId;
+          setData((prev) => (prev ? removeUserFromAdminPaymentsState(prev, deletedUid) : prev));
+          return;
+        }
+        if (
+          evt.type === 'payments_updated' &&
+          (evt.action === 'deleted' || evt.action === 'purchases_deleted')
+        ) {
+          const ids = Array.isArray(evt.ids) ? evt.ids.map((v) => String(v)) : [];
+          const keys = [typeof evt.tranId === 'string' ? evt.tranId : '', ...ids].filter(Boolean);
+          if (keys.length > 0) {
+            setData((prev) => (prev ? removeAdminPaymentsInState(prev, keys) : prev));
+          }
+          return;
+        }
+        if (
+          evt.type === 'pending_purchase_created' ||
+          evt.type === 'manual_case_created' ||
+          evt.type === 'manual_case_resolved' ||
+          evt.type === 'payment_approved' ||
+          evt.type === 'payment_rejected' ||
+          evt.type === 'payments_updated'
+        ) {
+          void syncSingleRecord({
+            tranId: typeof evt.tranId === 'string' ? evt.tranId : null,
+            caseId: typeof evt.caseId === 'string' ? evt.caseId : null,
+            userId: typeof evt.userId === 'string' ? evt.userId : null,
+          });
+        }
+      },
+    });
+  }, [options?.enablePolling, session?.access_token, session?.user?.email, session?.user?.id, syncSingleRecord]);
 
   const markAllRead = useCallback(async () => {
     if (!session?.access_token) return;
@@ -168,7 +239,15 @@ function useAdminPaymentsData(options?: UseAdminPaymentsOptions) {
     }
   }, [session?.access_token]);
 
-  return { data, setData, loading, error, reload: () => void load({ silent: false, reconcile: true }), markAllRead };
+  return {
+    data,
+    setData,
+    loading,
+    error,
+    reload: () => void load({ silent: false, reconcile: true }),
+    syncSingleRecord,
+    markAllRead,
+  };
 }
 
 function alertBadgeMeta(alert: AdminAlertRow, dict: ReturnType<typeof getDashboardDict>) {
@@ -230,7 +309,7 @@ function formatPaymentAmount(payment: AdminPaymentRow): { primary: string; secon
 export function AdminPaymentAlertsBell({ onOpenAudit }: { onOpenAudit?: () => void }) {
   const { lang } = useLang();
   const dict = getDashboardDict(lang);
-  const { data, reload, markAllRead } = useAdminPaymentsData();
+  const { data, reload, markAllRead } = useAdminPaymentsData({ enablePolling: true });
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
@@ -402,7 +481,7 @@ export default function AdminPaymentsAuditPanel({
     playPaymentChime(audioCtxRef);
   }, []);
 
-  const { data, setData, loading, error, reload, markAllRead } = useAdminPaymentsData({
+  const { data, setData, loading, error, reload, syncSingleRecord, markAllRead } = useAdminPaymentsData({
     enablePolling: true,
     onNewPaymentIds: handleNewPaymentIds,
   });
@@ -458,7 +537,11 @@ export default function AdminPaymentsAuditPanel({
               : `Verification status: ${diagCode}`),
         tone,
       });
-      reload();
+      void syncSingleRecord({
+        tranId: payment.tran_id || payment.uniquePaymentId,
+        paymentId: payment.id,
+        userId: payment.userId,
+      });
     } catch (err) {
       setDiagnostic({
         paymentId: payment.uniquePaymentId,
@@ -516,8 +599,20 @@ export default function AdminPaymentsAuditPanel({
             : null
         );
       }
-      reload();
-      window.dispatchEvent(new Event('edu:admin-payments-updated'));
+      await syncSingleRecord({
+        tranId: payment.tran_id || payment.uniquePaymentId,
+        paymentId: payment.id,
+        userId: payment.userId,
+      });
+      window.dispatchEvent(
+        new CustomEvent('edu:admin-payments-updated', {
+          detail: {
+            tranId: payment.tran_id || payment.uniquePaymentId,
+            paymentId: payment.id,
+            userId: payment.userId,
+          },
+        })
+      );
       window.dispatchEvent(new Event('edu:user-notifications-updated'));
       window.dispatchEvent(new Event('edu-wallet-updated'));
     } catch (err) {
@@ -533,10 +628,31 @@ export default function AdminPaymentsAuditPanel({
   };
 
   useEffect(() => {
-    const onUpdated = () => reload();
+    const onUpdated = (evt: Event) => {
+      const detail = (evt as CustomEvent<{
+        tranId?: string;
+        caseId?: string;
+        paymentId?: string;
+        userId?: string;
+        deletedKeys?: string[];
+      } | undefined>).detail;
+      if (detail?.deletedKeys && detail.deletedKeys.length > 0) {
+        const deletedList = detail.deletedKeys;
+        setData((prev) => (prev ? removeAdminPaymentsInState(prev, deletedList) : prev));
+        return;
+      }
+      if (detail?.tranId || detail?.caseId || detail?.paymentId) {
+        void syncSingleRecord({
+          tranId: detail.tranId,
+          caseId: detail.caseId,
+          paymentId: detail.paymentId,
+          userId: detail.userId,
+        });
+      }
+    };
     window.addEventListener('edu:admin-payments-updated', onUpdated);
     return () => window.removeEventListener('edu:admin-payments-updated', onUpdated);
-  }, [reload]);
+  }, [setData, syncSingleRecord]);
 
   useEffect(() => {
     if (!selectedReceipt) return;
@@ -661,7 +777,13 @@ export default function AdminPaymentsAuditPanel({
         })
       );
     }
-    window.dispatchEvent(new Event('edu:admin-payments-updated'));
+    window.dispatchEvent(
+      new CustomEvent('edu:admin-payments-updated', {
+        detail: {
+          deletedKeys: Array.from(allKeysToDelete),
+        },
+      })
+    );
   };
 
   const handleDeleteSinglePayment = async (payment: AdminPaymentRow) => {

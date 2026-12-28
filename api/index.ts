@@ -30,6 +30,7 @@ import {
   deleteAdminPurchasesByIds,
   deleteAdminUserFromStore,
   getAdminCreditGrants,
+  getAdminPaymentRecordAsync,
   getAdminPaymentsAndAlertsAsync,
   getAdminUserWalletsAsync,
   getBankReceivingInfo,
@@ -1092,7 +1093,12 @@ app.get('/api/payments/events', async (req, res) => {
     res.setHeader('Connection', 'keep-alive');
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
-    res.write(`data: ${JSON.stringify({ type: 'connected' })}\n\n`);
+    if (process.env.VERCEL) {
+      res.write(`data: ${JSON.stringify({ type: 'connected', mode: 'serverless' })}\n\n`);
+      res.end();
+      return;
+    }
+    res.write(`data: ${JSON.stringify({ type: 'connected', mode: 'stream' })}\n\n`);
 
     let closed = false;
     let heartbeat: ReturnType<typeof setInterval> | null = null;
@@ -1216,6 +1222,31 @@ app.get('/api/admin/payments', async (req, res) => {
         : err instanceof Error
           ? err.message
           : 'Unable to load admin payments.',
+    });
+  }
+});
+
+app.get('/api/admin/payments/record', async (req, res) => {
+  try {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(safeHttpStatus(auth.status, 403)).json({ error: auth.error });
+      return;
+    }
+    const tranId = typeof req.query.tranId === 'string' ? req.query.tranId : undefined;
+    const caseId = typeof req.query.caseId === 'string' ? req.query.caseId : undefined;
+    const paymentId = typeof req.query.paymentId === 'string' ? req.query.paymentId : undefined;
+    const userId = typeof req.query.userId === 'string' ? req.query.userId : undefined;
+    const data = await getAdminPaymentRecordAsync({ tranId, caseId, paymentId, userId });
+    res.json(data);
+  } catch (err) {
+    res.status(503).json({
+      ok: false,
+      error: isProd
+        ? 'Unable to load payment record right now.'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to load payment record.',
     });
   }
 });

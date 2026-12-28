@@ -19,6 +19,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useLang } from '@/context/LanguageContext';
 import {
   approveAdminManualCaseApi,
+  fetchAdminPaymentRecord,
   fetchAdminPayments,
   fetchWalletMe,
   rejectAdminManualCaseApi,
@@ -48,8 +49,6 @@ import {
 } from '@/lib/paymentSoundAlerts';
 
 const USER_POLL_FAST_MS = 6_000;
-const USER_POLL_IDLE_MS = 30_000;
-const ADMIN_WATCH_POLL_MS = 8_000;
 const ADMIN_LOUD_REPEAT_MS = 6_000;
 const USER_ALERT_DURATION_MS = 14_000;
 const USER_STORAGE_PREFIX = 'edu-user-payment-statuses:';
@@ -366,32 +365,50 @@ export function UserPaymentAlertWatcher() {
     if (!session?.access_token || !activeUserId) return;
     let cancelled = false;
 
-    const schedule = (delayMs: number) => {
-      if (cancelled) return;
+    const schedulePendingCheck = () => {
+      if (cancelled || !hasWaitingRef.current) return;
       if (pollTimerRef.current !== null) window.clearTimeout(pollTimerRef.current);
       pollTimerRef.current = window.setTimeout(() => {
-        if (cancelled) return;
+        if (cancelled || !hasWaitingRef.current) return;
         if (!document.hidden) {
           void checkUpdates().finally(() => {
-            schedule(hasWaitingRef.current ? USER_POLL_FAST_MS : USER_POLL_IDLE_MS);
+            if (hasWaitingRef.current) schedulePendingCheck();
           });
         } else {
-          schedule(USER_POLL_IDLE_MS);
+          schedulePendingCheck();
         }
-      }, delayMs);
+      }, USER_POLL_FAST_MS);
     };
 
     void checkUpdates().finally(() => {
-      schedule(hasWaitingRef.current ? USER_POLL_FAST_MS : USER_POLL_IDLE_MS);
+      if (hasWaitingRef.current) schedulePendingCheck();
     });
 
     const stopSse = subscribePaymentEventsStream({
       accessToken: session.access_token,
       userEmail: session.user?.email ?? null,
+      userId: activeUserId,
+      isAdmin: false,
       onMessage: (msg) => {
         if (msg.type === 'user_notification') {
           window.dispatchEvent(new CustomEvent('edu:user-notifications-updated', { detail: msg }));
-          void checkUpdates();
+          if (hasWaitingRef.current || !msg.tranId) {
+            void checkUpdates();
+          }
+          return;
+        }
+        if (msg.type === 'wallet_updated') {
+          if (typeof msg.credit === 'number' || typeof msg.balance === 'number') {
+            dispatchWalletUpdated({
+              balance: typeof msg.balance === 'number' ? msg.balance : undefined,
+              credit: typeof msg.credit === 'number' ? msg.credit : undefined,
+              plan: msg.plan === 'pro' || msg.plan === 'free' ? msg.plan : undefined,
+              proExpiresAt:
+                typeof msg.proExpiresAt === 'string' || msg.proExpiresAt === null
+                  ? msg.proExpiresAt
+                  : undefined,
+            });
+          }
           return;
         }
         if (msg.type === 'payment_approved') {
@@ -452,7 +469,9 @@ export function UserPaymentAlertWatcher() {
 
     const onSubmitted = () => {
       hasWaitingRef.current = true;
-      void checkUpdates().finally(() => schedule(USER_POLL_FAST_MS));
+      void checkUpdates().finally(() => {
+        if (hasWaitingRef.current) schedulePendingCheck();
+      });
     };
     window.addEventListener(USER_PAYMENT_SUBMITTED_EVENT, onSubmitted);
 
@@ -655,7 +674,7 @@ export function AdminReviewAlertWatcher({
     }
   }, [isKm, session?.access_token]);
 
-  // Real-time SSE + 6s polling fallback (works across serverless instances too)
+  // Initial open-case hydration on mount + push updates via SSE / Supabase Realtime (no 8s polling)
   useEffect(() => {
     if (!session?.access_token) {
       setOpenCases([]);
@@ -663,74 +682,129 @@ export function AdminReviewAlertWatcher({
       return;
     }
 
+    let cancelled = false;
     void syncOpenCases();
-    const pollTimer = window.setInterval(() => {
-      if (!document.hidden) void syncOpenCases();
-    }, ADMIN_WATCH_POLL_MS);
+
+    const upsertIncomingOpenCase = (incomingCase: AdminManualCaseRow) => {
+      if (cancelled || incomingCase.status !== 'open') return;
+      setOpenCases((prev) => {
+        const exists = prev.some((c) => c.caseId === incomingCase.caseId);
+        const next = exists
+          ? prev.map((c) => (c.caseId === incomingCase.caseId ? { ...c, ...incomingCase } : c))
+          : [incomingCase, ...prev];
+        onPendingCasesCountRef.current?.(next.length);
+        return next;
+      });
+      setPopupDismissed(false);
+      knownCaseIdsRef.current.add(incomingCase.caseId);
+      showBrowserNotificationIfAllowed(
+        isKm ? 'មានវិក្កយបត្រថ្មីរង់ចាំបញ្ជាក់!' : 'New Payment Proof Pending!',
+        `${incomingCase.userName || incomingCase.userEmail || 'Student'} · ${formatAlertAmount(incomingCase.amountUsd, incomingCase.currency)} (+${Number(incomingCase.credits ?? 0).toLocaleString()} Credits)`
+      );
+    };
+
+    const removeOpenCaseByKeys = (keys: string[]) => {
+      const keySet = new Set(keys.map((k) => k.trim()).filter(Boolean));
+      if (keySet.size === 0) return;
+      for (const k of keySet) knownCaseIdsRef.current.delete(k);
+      setOpenCases((prev) => {
+        const next = prev.filter((c) => !keySet.has(c.caseId) && !keySet.has(c.tranId));
+        if (next.length !== prev.length) {
+          onPendingCasesCountRef.current?.(next.length);
+        }
+        return next;
+      });
+      setRejectingCaseId((curr) => (curr && keySet.has(curr) ? null : curr));
+    };
 
     const stopSse = subscribePaymentEventsStream({
       accessToken: session.access_token,
+      userEmail: session.user?.email ?? null,
+      userId: session.user?.id ?? null,
+      isAdmin: true,
       onMessage: (msg) => {
         if (msg.type === 'manual_case_created') {
           const caseId = String(msg.caseId || '');
+          const tranId = String(msg.tranId || '');
+          const userId = typeof msg.userId === 'string' ? msg.userId : undefined;
           if (!caseId) return;
-          const incomingCase: AdminManualCaseRow = {
-            caseId,
-            tranId: String(msg.tranId || ''),
-            userId: String(msg.userId || ''),
-            userName: String(msg.userName || 'Student'),
-            userEmail: String(msg.userEmail || ''),
-            amountUsd: Number(msg.amountUsd ?? 0),
-            currency: String(msg.currency || 'USD').toUpperCase() === 'KHR' ? 'KHR' : 'USD',
-            credits: Number(msg.credits ?? 0),
-            provider: 'bakong',
-            referenceCode: typeof msg.referenceCode === 'string' ? msg.referenceCode : null,
-            receiptUrl: null,
-            receiptImageData: null,
-            receiptFileName: null,
-            receiptMime: null,
-            receiptSize: null,
-            hasReceiptImage: Boolean(msg.hasReceiptImage),
-            notes: typeof msg.notes === 'string' ? msg.notes : null,
-            status: 'open',
-            reviewedBy: null,
-            reviewedAt: null,
-            rejectedReason: null,
-            createdAt: typeof msg.createdAt === 'string' ? msg.createdAt : new Date().toISOString(),
-            updatedAt: typeof msg.createdAt === 'string' ? msg.createdAt : new Date().toISOString(),
-          };
+
+          const hasRichPayload =
+            typeof msg.amountUsd === 'number' &&
+            msg.amountUsd > 0 &&
+            typeof msg.userName === 'string' &&
+            !msg.fromRealtimeSignal &&
+            !msg.fromRealtimeDb;
+
+          if (hasRichPayload) {
+            upsertIncomingOpenCase({
+              caseId,
+              tranId,
+              userId: userId || '',
+              userName: String(msg.userName || 'Student'),
+              userEmail: String(msg.userEmail || ''),
+              amountUsd: Number(msg.amountUsd ?? 0),
+              currency: String(msg.currency || 'USD').toUpperCase() === 'KHR' ? 'KHR' : 'USD',
+              credits: Number(msg.credits ?? 0),
+              provider: 'bakong',
+              referenceCode: typeof msg.referenceCode === 'string' ? msg.referenceCode : null,
+              receiptUrl: null,
+              receiptImageData: null,
+              receiptFileName: null,
+              receiptMime: null,
+              receiptSize: null,
+              hasReceiptImage: Boolean(msg.hasReceiptImage),
+              notes: typeof msg.notes === 'string' ? msg.notes : null,
+              status: 'open',
+              reviewedBy: null,
+              reviewedAt: null,
+              rejectedReason: null,
+              createdAt: typeof msg.createdAt === 'string' ? msg.createdAt : new Date().toISOString(),
+              updatedAt: typeof msg.createdAt === 'string' ? msg.createdAt : new Date().toISOString(),
+            });
+          } else {
+            void fetchAdminPaymentRecord(
+              { accessToken: session.access_token },
+              { caseId, tranId: tranId || undefined, userId }
+            )
+              .then((res) => {
+                if (res.manualCase) upsertIncomingOpenCase(res.manualCase);
+              })
+              .catch(() => undefined);
+          }
+        } else if (
+          msg.type === 'manual_case_resolved' ||
+          msg.type === 'payment_approved' ||
+          msg.type === 'payment_rejected'
+        ) {
+          removeOpenCaseByKeys([
+            typeof msg.caseId === 'string' ? msg.caseId : '',
+            typeof msg.tranId === 'string' ? msg.tranId : '',
+          ]);
+        } else if (
+          msg.type === 'payments_updated' &&
+          (msg.action === 'deleted' || msg.action === 'purchases_deleted')
+        ) {
+          const ids = Array.isArray(msg.ids) ? msg.ids.map((v) => String(v)) : [];
+          removeOpenCaseByKeys([typeof msg.tranId === 'string' ? msg.tranId : '', ...ids]);
+        } else if (msg.type === 'user_deleted' && typeof msg.userId === 'string') {
+          const deletedUid = msg.userId;
           setOpenCases((prev) => {
-            if (prev.some((c) => c.caseId === caseId)) return prev;
-            const next = [incomingCase, ...prev];
-            onPendingCasesCountRef.current?.(next.length);
+            const next = prev.filter((c) => c.userId !== deletedUid);
+            if (next.length !== prev.length) {
+              onPendingCasesCountRef.current?.(next.length);
+            }
             return next;
           });
-          setPopupDismissed(false);
-          knownCaseIdsRef.current.add(caseId);
-          showBrowserNotificationIfAllowed(
-            isKm ? 'មានវិក្កយបត្រថ្មីរង់ចាំបញ្ជាក់!' : 'New Payment Proof Pending!',
-            `${incomingCase.userName || incomingCase.userEmail || 'Student'} · ${formatAlertAmount(incomingCase.amountUsd, incomingCase.currency)} (+${Number(incomingCase.credits ?? 0).toLocaleString()} Credits)`
-          );
-          void syncOpenCases();
-        } else if (msg.type === 'manual_case_resolved') {
-          const caseId = String(msg.caseId || '');
-          if (!caseId) return;
-          knownCaseIdsRef.current.delete(caseId);
-          setOpenCases((prev) => {
-            const next = prev.filter((c) => c.caseId !== caseId);
-            onPendingCasesCountRef.current?.(next.length);
-            return next;
-          });
-          setRejectingCaseId((curr) => (curr === caseId ? null : curr));
         }
       },
     });
 
     return () => {
+      cancelled = true;
       stopSse();
-      window.clearInterval(pollTimer);
     };
-  }, [isKm, session?.access_token, syncOpenCases]);
+  }, [isKm, session?.access_token, session?.user?.email, session?.user?.id, syncOpenCases]);
 
   // LOUD repeating chime every 6s while any pending payment report awaits Admin review
   useEffect(() => {
