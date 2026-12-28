@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   ExternalLink,
   Loader2,
+  Search,
   Send,
   Shield,
   Sparkles,
@@ -14,12 +15,14 @@ import {
 import { useAuth } from '@/context/AuthContext';
 import { useLang } from '@/context/LanguageContext';
 import { isAdminRole } from '@/lib/rbac';
+import { TelegramPlaneIcon } from '@/components/TelegramPlaneIcon';
 import {
   approveAdminManualCaseApi,
   confirmAdminPaymentApi,
   fetchAdminPayments,
   fetchUserTelegramNotifications,
   markUserTelegramNotificationsRead,
+  notifyAdminPaymentUserApi,
   rejectAdminManualCaseApi,
   rejectAdminPaymentApi,
   type AdminManualCaseRow,
@@ -59,13 +62,7 @@ function formatNowTime(): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
-export function TelegramPlaneIcon({ className = 'w-4 h-4' }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
-      <path d="M21.94 4.66a1.15 1.15 0 0 0-1.2-.2L2.64 11.45a1.12 1.12 0 0 0 .08 2.11l4.46 1.48 1.72 5.4c.17.54.82.74 1.27.38l2.57-2.09 4.53 3.31c.54.39 1.3.1 1.44-.55l3.38-15.72a1.15 1.15 0 0 0-.15-1.11ZM9.51 15.17l-.39 3.16-1.12-3.51 9.57-6.12-8.06 6.47Z" />
-    </svg>
-  );
-}
+export { TelegramPlaneIcon };
 
 export default function TelegramBotPage() {
   const { session, profile } = useAuth();
@@ -103,6 +100,7 @@ export default function TelegramBotPage() {
   const [adminManualCases, setAdminManualCases] = useState<AdminManualCaseRow[]>([]);
   const [adminPayments, setAdminPayments] = useState<AdminPaymentRow[]>([]);
   const [adminFilter, setAdminFilter] = useState<AdminBotRequestFilter>('pending');
+  const [adminSearchQuery, setAdminSearchQuery] = useState('');
   const [adminActionBusyId, setAdminActionBusyId] = useState<string | null>(null);
   const [adminActionFeedback, setAdminActionFeedback] = useState<{
     kind: 'success' | 'error';
@@ -173,8 +171,10 @@ export default function TelegramBotPage() {
         }
         if (
           isAdmin &&
-          (msg.type === 'manual_case_created' ||
+          (msg.type === 'pending_purchase_created' ||
+            msg.type === 'manual_case_created' ||
             msg.type === 'manual_case_resolved' ||
+            msg.type === 'payments_updated' ||
             msg.type === 'payment_approved' ||
             msg.type === 'payment_rejected')
         ) {
@@ -187,9 +187,11 @@ export default function TelegramBotPage() {
       if (isAdmin) void loadAdminPaymentRequests();
     };
     window.addEventListener('edu:user-notifications-updated', onUpdated);
+    window.addEventListener('edu:admin-payments-updated', onUpdated);
     return () => {
       stopSse();
       window.removeEventListener('edu:user-notifications-updated', onUpdated);
+      window.removeEventListener('edu:admin-payments-updated', onUpdated);
     };
   }, [isAdmin, loadAdminPaymentRequests, loadUserNotifications, session?.access_token, session?.user?.email]);
 
@@ -203,13 +205,14 @@ export default function TelegramBotPage() {
       userEmail: session.user?.email ?? null,
     };
     try {
-      if (item.kind === 'manual_case' && item.caseId) {
+      if (item.kind === 'manual_case' && item.caseId && item.status === 'pending') {
         await approveAdminManualCaseApi(auth, item.caseId);
       } else {
         await confirmAdminPaymentApi(auth, {
-          tranId: item.tranId,
+          tranId: item.tranId || item.caseId || item.id,
           expectedAmountUsd: item.currency === 'USD' ? item.amountUsd : undefined,
           sendMessageToUser: true,
+          allowReconfirmFailed: true,
         });
       }
       setAdminActionFeedback({
@@ -220,6 +223,7 @@ export default function TelegramBotPage() {
       });
       await Promise.all([loadAdminPaymentRequests(), loadUserNotifications()]);
       window.dispatchEvent(new Event('edu:user-notifications-updated'));
+      window.dispatchEvent(new Event('edu:admin-payments-updated'));
       window.dispatchEvent(new Event('edu-wallet-updated'));
     } catch (err) {
       setAdminActionFeedback({
@@ -258,10 +262,52 @@ export default function TelegramBotPage() {
       });
       await Promise.all([loadAdminPaymentRequests(), loadUserNotifications()]);
       window.dispatchEvent(new Event('edu:user-notifications-updated'));
+      window.dispatchEvent(new Event('edu:admin-payments-updated'));
     } catch (err) {
       setAdminActionFeedback({
         kind: 'error',
         text: err instanceof Error ? err.message : isKm ? 'មិនអាចបដិសេធបានទេ' : 'Failed to reject request',
+      });
+    } finally {
+      setAdminActionBusyId(null);
+    }
+  }
+
+  async function handleAdminReplyRequest(item: AdminBotPaymentRequestMessage, message: string) {
+    if (!session?.access_token || adminActionBusyId) return;
+    setAdminActionBusyId(item.id);
+    setAdminActionFeedback(null);
+    const auth = {
+      accessToken: session.access_token,
+      userName: profile?.full_name ?? null,
+      userEmail: session.user?.email ?? null,
+    };
+    try {
+      await notifyAdminPaymentUserApi(auth, {
+        userId: item.userId || undefined,
+        userEmail: item.userEmail || undefined,
+        tranId: item.tranId || undefined,
+        status: item.status === 'approved' ? 'success' : item.status === 'rejected' ? 'failed' : 'info',
+        amountUsd: item.amountUsd,
+        currency: item.currency,
+        credits: item.credits,
+        title: isKm
+          ? `សារឆ្លើយតបពី Admin (#${item.tranId})`
+          : `Admin Reply (#${item.tranId})`,
+        message,
+      });
+      setAdminActionFeedback({
+        kind: 'success',
+        text: isKm
+          ? `បានផ្ញើសារឆ្លើយតបក្នុង Bot ជូន ${item.userEmail || item.userName}`
+          : `Sent Bot reply to ${item.userEmail || item.userName}.`,
+      });
+      await Promise.all([loadAdminPaymentRequests(), loadUserNotifications()]);
+      window.dispatchEvent(new Event('edu:user-notifications-updated'));
+    } catch (err) {
+      setAdminActionFeedback({
+        kind: 'error',
+        text: err instanceof Error ? err.message : isKm ? 'មិនអាចផ្ញើសារបានទេ' : 'Failed to send reply',
       });
     } finally {
       setAdminActionBusyId(null);
@@ -420,6 +466,7 @@ export default function TelegramBotPage() {
         manualCases: adminManualCases,
         payments: adminPayments,
         filter: adminFilter,
+        searchQuery: adminSearchQuery,
       })
     : [];
 
@@ -618,41 +665,58 @@ export default function TelegramBotPage() {
               {session && isAdmin && (
                 <div
                   data-testid="telegram-chat-admin-filter-bar"
-                  className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 bg-slate-50 px-3 py-2 text-[11px] dark:border-white/[0.08] dark:bg-[#131C26]"
+                  className="space-y-2 border-b border-slate-200/80 bg-slate-50 px-3 py-2 text-[11px] dark:border-white/[0.08] dark:bg-[#131C26]"
                 >
-                  <div className="flex items-center gap-1.5 font-semibold text-slate-700 dark:text-zinc-200">
-                    <Shield className="h-3.5 w-3.5 text-[#229ED9]" />
-                    <span>
-                      {isKm ? 'សំណើទូទាត់ពីអ្នកប្រើប្រាស់៖' : 'Payment requests:'}
-                    </span>
-                    {pendingAdminRequestCount > 0 && (
-                      <span className="inline-flex min-w-[18px] items-center justify-center rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-extrabold text-white tabular-nums">
-                        {pendingAdminRequestCount}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 font-semibold text-slate-700 dark:text-zinc-200">
+                      <Shield className="h-3.5 w-3.5 text-[#229ED9]" />
+                      <span>
+                        {isKm ? 'សំណើទូទាត់ពីអ្នកប្រើប្រាស់៖' : 'Payment requests:'}
                       </span>
-                    )}
+                      {pendingAdminRequestCount > 0 && (
+                        <span className="inline-flex min-w-[18px] items-center justify-center rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-extrabold text-white tabular-nums">
+                          {pendingAdminRequestCount}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1">
+                      {(
+                        [
+                          { id: 'pending', label: isKm ? 'រង់ចាំ' : 'Pending' },
+                          { id: 'all', label: isKm ? 'ទាំងអស់' : 'All' },
+                          { id: 'done', label: isKm ? 'បានពិនិត្យ' : 'Done' },
+                        ] as const
+                      ).map((tab) => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          data-testid={`telegram-admin-filter-${tab.id}`}
+                          onClick={() => setAdminFilter(tab.id)}
+                          className={`rounded-md px-2 py-0.5 text-[11px] font-semibold transition ${
+                            adminFilter === tab.id
+                              ? 'bg-[#229ED9] text-white'
+                              : 'bg-white text-slate-600 hover:bg-slate-200/70 dark:bg-[#1E2A38] dark:text-zinc-300 dark:hover:bg-[#253546]'
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                  <div className="flex items-center gap-1">
-                    {(
-                      [
-                        { id: 'pending', label: isKm ? 'រង់ចាំ' : 'Pending' },
-                        { id: 'all', label: isKm ? 'ទាំងអស់' : 'All' },
-                        { id: 'done', label: isKm ? 'បានពិនិត្យ' : 'Done' },
-                      ] as const
-                    ).map((tab) => (
-                      <button
-                        key={tab.id}
-                        type="button"
-                        data-testid={`telegram-admin-filter-${tab.id}`}
-                        onClick={() => setAdminFilter(tab.id)}
-                        className={`rounded-md px-2 py-0.5 text-[11px] font-semibold transition ${
-                          adminFilter === tab.id
-                            ? 'bg-[#229ED9] text-white'
-                            : 'bg-white text-slate-600 hover:bg-slate-200/70 dark:bg-[#1E2A38] dark:text-zinc-300 dark:hover:bg-[#253546]'
-                        }`}
-                      >
-                        {tab.label}
-                      </button>
-                    ))}
+                  <div className="relative">
+                    <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="search"
+                      data-testid="telegram-admin-search-input"
+                      value={adminSearchQuery}
+                      onChange={(e) => setAdminSearchQuery(e.target.value)}
+                      placeholder={
+                        isKm
+                          ? 'ស្វែងរកសំណើចាស់/ថ្មី តាមលេខប្រតិបត្តិការ ឈ្មោះ ឬ Email...'
+                          : 'Search old/new orders by Tran ID, name, email, or reference...'
+                      }
+                      className="w-full rounded-lg border border-slate-200 bg-white pl-8 pr-2.5 py-1 text-[11px] text-slate-800 focus:border-[#229ED9] focus:outline-none dark:border-white/[0.1] dark:bg-[#0E1621] dark:text-zinc-100"
+                    />
                   </div>
                 </div>
               )}
@@ -768,7 +832,7 @@ export default function TelegramBotPage() {
                   );
                 })}
                 {/* Additive Admin Payment Requests Feed inside Bot Chat */}
-                {session && isAdmin && adminRequestMessages.length > 0 && (
+                {session && isAdmin && (adminRequestMessages.length > 0 || adminSearchQuery.trim()) && (
                   <div
                     data-testid="telegram-chat-admin-requests-thread"
                     className="space-y-2.5 pt-2"
@@ -776,21 +840,28 @@ export default function TelegramBotPage() {
                     <div className="flex justify-center">
                       <span className="rounded-full bg-slate-900/10 px-3 py-0.5 text-[10px] font-bold text-slate-600 dark:bg-white/10 dark:text-zinc-300">
                         {isKm
-                          ? `សំណើទូទាត់ពីអ្នកប្រើប្រាស់ទាំងអស់ (${adminRequestMessages.length})`
+                          ? `សំណើទូទាត់ពីអ្នកប្រើប្រាស់ (${adminRequestMessages.length})`
                           : `User Payment Requests (${adminRequestMessages.length})`}
                       </span>
                     </div>
-                    {adminRequestMessages.map((reqItem) => (
-                      <AdminPaymentRequestChatBubble
-                        key={reqItem.id}
-                        item={reqItem}
-                        isKm={isKm}
-                        accessToken={session.access_token}
-                        busyId={adminActionBusyId}
-                        onApprove={handleAdminApproveRequest}
-                        onReject={handleAdminRejectRequest}
-                      />
-                    ))}
+                    {adminRequestMessages.length === 0 ? (
+                      <p className="text-center text-[11px] text-slate-500 dark:text-zinc-400 py-2">
+                        {isKm ? 'រកមិនឃើញសំណើដែលត្រូវនឹងការស្វែងរកទេ។' : 'No matching payment requests found.'}
+                      </p>
+                    ) : (
+                      adminRequestMessages.map((reqItem) => (
+                        <AdminPaymentRequestChatBubble
+                          key={reqItem.id}
+                          item={reqItem}
+                          isKm={isKm}
+                          accessToken={session.access_token}
+                          busyId={adminActionBusyId}
+                          onApprove={handleAdminApproveRequest}
+                          onReject={handleAdminRejectRequest}
+                          onReply={handleAdminReplyRequest}
+                        />
+                      ))
+                    )}
                   </div>
                 )}
 

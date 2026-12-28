@@ -661,7 +661,7 @@ async function mirrorPurchaseRecordToSupabase(
       : user.creditExpiresAt ?? null;
   try {
     const checkRes = await fetch(
-      `${supa.url}/rest/v1/purchases?invoice_number=eq.${encodeURIComponent(invoiceNo)}&select=id&limit=1`,
+      `${supa.url}/rest/v1/purchases?invoice_number=eq.${encodeURIComponent(invoiceNo)}&select=id,status&limit=1`,
       {
         headers: {
           apikey: supa.serviceKey,
@@ -671,8 +671,32 @@ async function mirrorPurchaseRecordToSupabase(
       }
     );
     if (checkRes.ok) {
-      const existing = (await checkRes.json()) as Array<{ id?: string }>;
-      if (Array.isArray(existing) && existing.length > 0) return;
+      const existing = (await checkRes.json()) as Array<{ id?: string; status?: string }>;
+      if (Array.isArray(existing) && existing.length > 0) {
+        const existingRow = existing[0];
+        if (existingRow?.status !== 'completed' && existingRow?.id) {
+          await fetch(
+            `${supa.url}/rest/v1/purchases?id=eq.${encodeURIComponent(existingRow.id)}`,
+            {
+              method: 'PATCH',
+              headers: {
+                apikey: supa.serviceKey,
+                Authorization: `Bearer ${supa.serviceKey}`,
+                'Content-Type': 'application/json',
+                Prefer: 'return=minimal',
+              },
+              body: JSON.stringify({
+                status: 'completed',
+                amount: normalizedUsd,
+                payment_method: payment.method.toLowerCase(),
+                expires_at: expiresAt,
+              }),
+              signal: AbortSignal.timeout(3000),
+            }
+          ).catch(() => undefined);
+        }
+        return;
+      }
     }
     const baseRow: Record<string, unknown> = {
       user_id: payment.userId,
@@ -1407,7 +1431,10 @@ async function hydratePaymentFromSupabase(identifier: {
   const filters: string[] = [];
   if (cleanTranId) {
     const enc = encodeURIComponent(cleanTranId);
-    filters.push(`tran_id.eq.${enc}`, `unique_payment_id.eq.${enc}`);
+    filters.push(`tran_id.eq.${enc}`, `unique_payment_id.eq.${enc}`, `invoice_number.eq.${enc}`);
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanTranId)) {
+      filters.push(`id.eq.${enc}`);
+    }
   }
   if (cleanMd5) {
     filters.push(`qr_md5.eq.${encodeURIComponent(cleanMd5)}`);
@@ -1914,15 +1941,15 @@ async function hydrateAllPaymentsAndAlertsFromSupabase(): Promise<void> {
       Authorization: `Bearer ${supa.serviceKey}`,
     };
     const [payRes, alertRes, profRes] = await Promise.all([
-      fetch(`${supa.url}/rest/v1/payments?order=created_at.desc&limit=150`, {
+      fetch(`${supa.url}/rest/v1/payments?order=created_at.desc&limit=1000`, {
         headers,
         signal: AbortSignal.timeout(4500),
       }),
-      fetch(`${supa.url}/rest/v1/admin_alerts?order=created_at.desc&limit=100`, {
+      fetch(`${supa.url}/rest/v1/admin_alerts?order=created_at.desc&limit=200`, {
         headers,
         signal: AbortSignal.timeout(4000),
       }),
-      fetch(`${supa.url}/rest/v1/profiles?select=id,full_name,credit,balance&limit=500`, {
+      fetch(`${supa.url}/rest/v1/profiles?select=id,full_name,credit,balance&limit=1000`, {
         headers,
         signal: AbortSignal.timeout(4000),
       }),
@@ -3292,11 +3319,15 @@ export interface WebhookProcessResult {
 }
 
 function findPaymentById(store: WalletLedgerStore, id: string): PaymentRecord | undefined {
-  const lower = id.trim().toLowerCase();
+  const clean = id.trim();
+  if (!clean) return undefined;
+  const lower = clean.toLowerCase();
   return store.payments.find(
     (p) =>
-      p.uniquePaymentId === id ||
-      p.tranId === id ||
+      p.uniquePaymentId === clean ||
+      p.tranId === clean ||
+      p.id === clean ||
+      (p.invoiceNumber && p.invoiceNumber === clean) ||
       (p.qrMd5 && p.qrMd5.trim().toLowerCase() === lower)
   );
 }
@@ -3324,6 +3355,7 @@ export async function verifyAndSettlePayment(params: {
   verifiedBy?: string;
   webhookPayload?: Record<string, unknown>;
   allowGatewayQuery?: boolean;
+  allowReconfirmFailed?: boolean;
   logDuplicateAlert?: boolean;
   suppressRealtimeEvents?: boolean;
 }): Promise<WebhookProcessResult> {
@@ -3496,7 +3528,15 @@ export async function verifyAndSettlePayment(params: {
     }
 
     // Idempotency guard: already PAID, CREDITED, or FAILED -> return 200 without double-crediting.
-    if (payment.status === 'paid' || payment.status === 'credited' || payment.status === 'failed') {
+    const canAdminReconfirmFailed =
+      payment.status === 'failed' &&
+      Boolean(params.allowReconfirmFailed) &&
+      gatewayVerifiedStatus === 'paid';
+    if (
+      payment.status === 'paid' ||
+      payment.status === 'credited' ||
+      (payment.status === 'failed' && !canAdminReconfirmFailed)
+    ) {
       let duplicateAlert: AdminAlertRecord | undefined;
       if (params.logDuplicateAlert !== false) {
         duplicateAlert = {
@@ -4078,6 +4118,32 @@ export async function verifyAndSettlePayment(params: {
 
     // Verified PAID: try DB-side atomic RPC first (true multi-instance locking on Vercel),
     // then fall back to local locked settlement + mirrored Supabase updates.
+    if (canAdminReconfirmFailed) {
+      payment.status = 'verifying_manual';
+      payment.rejectedReason = null;
+      const supaReset = getSupabaseServiceEnv();
+      if (supaReset) {
+        await fetch(
+          `${supaReset.url}/rest/v1/payments?tran_id=eq.${encodeURIComponent(canonicalTranId)}`,
+          {
+            method: 'PATCH',
+            headers: {
+              apikey: supaReset.serviceKey,
+              Authorization: `Bearer ${supaReset.serviceKey}`,
+              'Content-Type': 'application/json',
+              Prefer: 'return=minimal',
+            },
+            body: JSON.stringify({
+              status: 'verifying_manual',
+              rejected_reason: null,
+              updated_at: now,
+            }),
+            signal: AbortSignal.timeout(3000),
+          }
+        ).catch(() => undefined);
+      }
+    }
+
     const rate = getCreditPerUsd();
     if (actualCurrency === expectedCurrency) {
       const rpc = await trySettlePaymentViaSupabaseRpc({
@@ -4522,6 +4588,7 @@ export async function creditOnce(params: {
   eventId?: string;
   verifiedBy?: string;
   webhookPayload?: Record<string, unknown>;
+  allowReconfirmFailed?: boolean;
   suppressRealtimeEvents?: boolean;
 }): Promise<WebhookProcessResult> {
   return verifyAndSettlePayment({
@@ -4535,6 +4602,7 @@ export async function creditOnce(params: {
     verifiedBy: params.verifiedBy ?? 'WEBHOOK',
     webhookPayload: params.webhookPayload,
     allowGatewayQuery: false,
+    allowReconfirmFailed: params.allowReconfirmFailed,
     logDuplicateAlert: true,
     suppressRealtimeEvents: params.suppressRealtimeEvents,
   });
@@ -5643,6 +5711,7 @@ export async function approveManualVerificationCase(params: {
   caseId: string;
   actor: string;
   channel: 'admin_dashboard' | 'telegram_bot';
+  allowReconfirmRejected?: boolean;
 }): Promise<
   | {
       ok: true;
@@ -5681,7 +5750,7 @@ export async function approveManualVerificationCase(params: {
       error: 'Manual verification case not found.',
     };
   }
-  if (existing.status === 'rejected') {
+  if (existing.status === 'rejected' && !params.allowReconfirmRejected) {
     return {
       ok: false,
       status: 409,
@@ -5718,6 +5787,7 @@ export async function approveManualVerificationCase(params: {
     paidCurrency: existing.currency,
     referenceCode: existing.referenceCode ?? undefined,
     verifiedBy: params.channel === 'telegram_bot' ? 'TELEGRAM_ADMIN' : 'ADMIN_MANUAL',
+    allowReconfirmFailed: Boolean(params.allowReconfirmRejected),
     suppressRealtimeEvents: true,
   });
   if (!creditRes.ok) {
@@ -6092,6 +6162,7 @@ export async function confirmAdminPaymentByTranId(params: {
   channel?: 'admin_dashboard' | 'telegram_bot';
   adminMessage?: string | null;
   sendMessageToUser?: boolean;
+  allowReconfirmFailed?: boolean;
 }): Promise<
   | {
       ok: true;
@@ -6124,6 +6195,7 @@ export async function confirmAdminPaymentByTranId(params: {
     };
   }
 
+  const allowReconfirm = params.allowReconfirmFailed !== false;
   let store = loadLedger();
   let payment = findPaymentById(store, cleanTranId);
   if (!payment) {
@@ -6164,31 +6236,32 @@ export async function confirmAdminPaymentByTranId(params: {
       ? sanitizeText(params.adminMessage, 500)
       : '';
 
-  const openCase = (store.manualCases ?? []).find(
+  const matchingCase = (store.manualCases ?? []).find(
     (c) =>
-      c.status === 'open' &&
+      (c.status === 'open' || (allowReconfirm && c.status === 'rejected')) &&
       (c.tranId === canonicalTranId || c.tranId === cleanTranId || c.paymentId === payment?.id)
   );
-  if (openCase) {
+  if (matchingCase) {
     const caseRes = await approveManualVerificationCase({
-      caseId: openCase.caseId,
+      caseId: matchingCase.caseId,
       actor,
       channel,
+      allowReconfirmRejected: allowReconfirm,
     });
     if (!caseRes.ok) {
       return caseRes;
     }
     const latestStore = loadLedger();
-    const settledUser = latestStore.users[openCase.userId];
+    const settledUser = latestStore.users[matchingCase.userId];
     let finalNotification = caseRes.notification ?? null;
     if (cleanAdminMsg && params.sendMessageToUser !== false) {
       const customNotif = await sendAdminUserNotification({
-        userId: openCase.userId,
-        userEmail: settledUser?.email || openCase.userEmail,
+        userId: matchingCase.userId,
+        userEmail: settledUser?.email || matchingCase.userEmail,
         tranId: caseRes.tranId,
         status: 'success',
-        amountUsd: openCase.amountUsd,
-        currency: openCase.currency,
+        amountUsd: matchingCase.amountUsd,
+        currency: matchingCase.currency,
         credits: caseRes.creditsAdded,
         title: 'ការទូទាត់ត្រូវបានបញ្ជាក់ · Payment Confirmed',
         message: cleanAdminMsg,
@@ -6205,11 +6278,11 @@ export async function confirmAdminPaymentByTranId(params: {
       creditsAdded: caseRes.creditsAdded,
       tranId: caseRes.tranId,
       caseId: caseRes.caseId,
-      userId: openCase.userId,
-      userEmail: settledUser?.email || openCase.userEmail,
-      userName: settledUser?.accountName || openCase.userName,
-      amountUsd: openCase.amountUsd,
-      currency: openCase.currency,
+      userId: matchingCase.userId,
+      userEmail: settledUser?.email || matchingCase.userEmail,
+      userName: settledUser?.accountName || matchingCase.userName,
+      amountUsd: matchingCase.amountUsd,
+      currency: matchingCase.currency,
       newBalance: settledUser?.balance ?? 0,
       newCredit: settledUser?.credit ?? 0,
       plan: settledUser?.plan ?? resolveActiveWalletPlan(settledUser) ?? 'free',
@@ -6225,6 +6298,7 @@ export async function confirmAdminPaymentByTranId(params: {
     paidAmount: payment.amountUsd,
     paidCurrency: payment.currency || 'USD',
     verifiedBy: channel === 'telegram_bot' ? 'TELEGRAM_ADMIN' : 'ADMIN_MANUAL',
+    allowReconfirmFailed: allowReconfirm,
     suppressRealtimeEvents: params.sendMessageToUser === false,
   });
 
@@ -6277,6 +6351,202 @@ export async function confirmAdminPaymentByTranId(params: {
 }
 
 export const confirmPendingPaymentByAdmin = confirmAdminPaymentByTranId;
+
+export async function confirmAdminPurchaseById(params: {
+  purchaseId: string;
+  invoiceNumber?: string | null;
+  actor: string;
+}): Promise<
+  | {
+      ok: true;
+      status: number;
+      purchaseId: string;
+      userId: string;
+      creditsAdded: number;
+      newBalance: number;
+      newCredit: number;
+      plan: 'free' | 'pro';
+      proExpiresAt: string | null;
+      alreadyProcessed: boolean;
+    }
+  | { ok: false; status: number; code: string; error: string }
+> {
+  const cleanId = String(params.purchaseId || '').trim();
+  const cleanInv = String(params.invoiceNumber || '').trim();
+  if (!cleanId && !cleanInv) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'PURCHASE_ID_REQUIRED',
+      error: 'Purchase ID or invoice number is required.',
+    };
+  }
+
+  const candidates = [cleanId, cleanInv].filter(Boolean);
+  for (const key of candidates) {
+    const payConfirm = await confirmAdminPaymentByTranId({
+      tranId: key,
+      actor: params.actor,
+      allowReconfirmFailed: true,
+    });
+    if (payConfirm.ok) {
+      return {
+        ok: true,
+        status: 200,
+        purchaseId: cleanId || key,
+        userId: payConfirm.userId,
+        creditsAdded: payConfirm.creditsAdded,
+        newBalance: payConfirm.newBalance,
+        newCredit: payConfirm.newCredit,
+        plan: payConfirm.plan,
+        proExpiresAt: payConfirm.proExpiresAt,
+        alreadyProcessed: payConfirm.alreadyProcessed,
+      };
+    }
+  }
+
+  const supa = getSupabaseServiceEnv();
+  if (!supa) {
+    return {
+      ok: false,
+      status: 404,
+      code: 'PURCHASE_NOT_FOUND',
+      error: 'Purchase or payment record not found.',
+    };
+  }
+
+  let purchaseRow: {
+    id?: string;
+    user_id?: string;
+    item_type?: string;
+    amount?: number;
+    status?: string;
+    billing_cycle?: string | null;
+    plan_months?: number | null;
+    invoice_number?: string | null;
+    expires_at?: string | null;
+  } | null = null;
+
+  const lookupFilter = cleanId
+    ? `id=eq.${encodeURIComponent(cleanId)}`
+    : `invoice_number=eq.${encodeURIComponent(cleanInv)}`;
+  const fetchRes = await fetch(`${supa.url}/rest/v1/purchases?${lookupFilter}&limit=1`, {
+    headers: {
+      apikey: supa.serviceKey,
+      Authorization: `Bearer ${supa.serviceKey}`,
+    },
+    signal: AbortSignal.timeout(4000),
+  });
+  if (fetchRes.ok) {
+    const rows = (await fetchRes.json()) as Array<typeof purchaseRow>;
+    if (Array.isArray(rows) && rows.length > 0 && rows[0]) {
+      purchaseRow = rows[0];
+    }
+  }
+
+  if (!purchaseRow || !purchaseRow.user_id) {
+    return {
+      ok: false,
+      status: 404,
+      code: 'PURCHASE_NOT_FOUND',
+      error: 'Purchase record not found.',
+    };
+  }
+
+  if (purchaseRow.status === 'completed') {
+    const store = loadLedger();
+    const u = store.users[purchaseRow.user_id];
+    return {
+      ok: true,
+      status: 200,
+      purchaseId: purchaseRow.id || cleanId,
+      userId: purchaseRow.user_id,
+      creditsAdded: 0,
+      newBalance: u?.balance ?? 0,
+      newCredit: u?.credit ?? 0,
+      plan: resolveActiveWalletPlan(u),
+      proExpiresAt: u?.proExpiresAt ?? null,
+      alreadyProcessed: true,
+    };
+  }
+
+  const amountUsd = Math.max(0, Number(purchaseRow.amount || 0));
+  const rate = getCreditPerUsd();
+  const creditsAdded = Math.max(0, Math.round(amountUsd * rate));
+  const billingCycle: '1m' | '1y' | null =
+    purchaseRow.billing_cycle === '1y' || purchaseRow.plan_months === 12
+      ? '1y'
+      : purchaseRow.item_type === 'plan' || purchaseRow.billing_cycle === '1m'
+        ? '1m'
+        : null;
+
+  return withTxLock(async () => {
+    const store = loadLedger();
+    const user = ensureUserRecord(store, purchaseRow!.user_id!, {});
+    const now = new Date().toISOString();
+    if (creditsAdded > 0) {
+      user.credit = Math.round((user.credit + creditsAdded) * 100) / 100;
+      user.balance = Math.round((user.credit / Math.max(1, rate)) * 10000) / 10000;
+      user.totalPurchasedUsd = Math.round((user.totalPurchasedUsd + amountUsd) * 100) / 100;
+      user.creditsExpired = false;
+      user.expiredCreditAmount = 0;
+      const nextExp = computeNewCreditExpiresAt();
+      if (nextExp) user.creditExpiresAt = nextExp;
+    }
+    if (billingCycle) {
+      user.plan = 'pro';
+      user.proExpiresAt = addSubscriptionDurationIso(billingCycle, user.proExpiresAt ?? null);
+    }
+    user.updatedAt = now;
+    const txRecord: WalletTransaction = {
+      id: crypto.randomUUID(),
+      userId: user.userId,
+      type: 'topup',
+      toolSlug: null,
+      amount: amountUsd,
+      creditDelta: creditsAdded,
+      balanceAfter: user.balance,
+      creditAfter: user.credit,
+      description: `Admin confirmed purchase ${purchaseRow!.invoice_number || purchaseRow!.id}`,
+      createdAt: now,
+    };
+    store.transactions.unshift(txRecord);
+    saveLedger(store);
+
+    await fetch(`${supa.url}/rest/v1/purchases?id=eq.${encodeURIComponent(purchaseRow!.id || cleanId)}`, {
+      method: 'PATCH',
+      headers: {
+        apikey: supa.serviceKey,
+        Authorization: `Bearer ${supa.serviceKey}`,
+        'Content-Type': 'application/json',
+        Prefer: 'return=minimal',
+      },
+      body: JSON.stringify({
+        status: 'completed',
+        ...(billingCycle && user.proExpiresAt ? { expires_at: user.proExpiresAt } : {}),
+      }),
+      signal: AbortSignal.timeout(3500),
+    }).catch(() => undefined);
+
+    if (billingCycle) {
+      await activateProSubscriptionOnSupabase(user.userId, billingCycle);
+    }
+    await mirrorUserWalletToSupabase(user);
+
+    return {
+      ok: true,
+      status: 200,
+      purchaseId: purchaseRow!.id || cleanId,
+      userId: user.userId,
+      creditsAdded,
+      newBalance: user.balance,
+      newCredit: user.credit,
+      plan: resolveActiveWalletPlan(user),
+      proExpiresAt: user.proExpiresAt ?? null,
+      alreadyProcessed: false,
+    };
+  });
+}
 
 export async function rejectAdminPaymentByTranId(params: {
   tranId: string;
@@ -6710,7 +6980,7 @@ export function getAdminPaymentsAndAlerts() {
 
   const payments = [...store.payments]
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-    .slice(0, 150)
+    .slice(0, 1000)
     .map((p) => {
       const expiresMs = p.expiresAt ? Date.parse(p.expiresAt) : NaN;
       const isExpired = p.status === 'pending' && Number.isFinite(expiresMs) && nowMs > expiresMs;
@@ -6747,15 +7017,15 @@ export function getAdminPaymentsAndAlerts() {
 
   const alerts = [...store.alerts]
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-    .slice(0, 100);
+    .slice(0, 200);
 
   const manualCases = [...(store.manualCases ?? [])]
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-    .slice(0, 150);
+    .slice(0, 1000);
 
   const adminActionLogs = [...(store.adminActionLogs ?? [])]
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-    .slice(0, 150);
+    .slice(0, 300);
 
   const expiredCount = store.payments.filter((p) => {
     if (p.status !== 'pending' || !p.expiresAt) return false;
@@ -6886,22 +7156,88 @@ export async function deleteAdminPurchasesByIds(ids: string[]): Promise<{
   const cleanIds = ids.map((id) => String(id || '').trim()).filter(Boolean);
   if (cleanIds.length === 0) return { ok: true, deletedCount: 0 };
 
+  const idSet = new Set(cleanIds);
+  const removedPaymentIds: string[] = [];
+
+  await withTxLock(async () => {
+    const store = loadLedger();
+    const removedKeys = new Set<string>();
+    store.payments = store.payments.filter((p) => {
+      const matched =
+        idSet.has(p.id) ||
+        idSet.has(p.uniquePaymentId) ||
+        (Boolean(p.tranId) && idSet.has(p.tranId!)) ||
+        (Boolean(p.invoiceNumber) && idSet.has(p.invoiceNumber!));
+      if (matched) {
+        removedPaymentIds.push(p.id);
+        removedKeys.add(p.uniquePaymentId);
+        if (p.tranId) removedKeys.add(p.tranId);
+        if (p.invoiceNumber) removedKeys.add(p.invoiceNumber);
+      }
+      return !matched;
+    });
+    if (Array.isArray(store.manualCases) && removedKeys.size > 0) {
+      store.manualCases = store.manualCases.filter(
+        (c) => !removedKeys.has(c.tranId) && !idSet.has(c.paymentId)
+      );
+    }
+    if (removedKeys.size > 0) {
+      store.alerts = store.alerts.filter((a) => !removedKeys.has(a.paymentId));
+    }
+    saveLedger(store);
+  });
+
   const supa = getSupabaseServiceEnv();
   if (supa) {
-    const encoded = cleanIds.map((id) => encodeURIComponent(id)).join(',');
-    const res = await fetch(`${supa.url}/rest/v1/purchases?id=in.(${encoded})`, {
-      method: 'DELETE',
-      headers: {
-        apikey: supa.serviceKey,
-        Authorization: `Bearer ${supa.serviceKey}`,
-      },
-      signal: AbortSignal.timeout(5000),
-    });
-    if (!res.ok) {
-      throw new Error(`Unable to delete purchases from database (HTTP ${res.status}).`);
+    const uuidIds = cleanIds.filter((id) =>
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
+    );
+    const nonUuidIds = cleanIds.filter(
+      (id) => !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
+    );
+    if (uuidIds.length > 0) {
+      const encoded = uuidIds.map((id) => encodeURIComponent(id)).join(',');
+      const res = await fetch(`${supa.url}/rest/v1/purchases?id=in.(${encoded})`, {
+        method: 'DELETE',
+        headers: {
+          apikey: supa.serviceKey,
+          Authorization: `Bearer ${supa.serviceKey}`,
+        },
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!res.ok) {
+        throw new Error(`Unable to delete purchases from database (HTTP ${res.status}).`);
+      }
+      await fetch(`${supa.url}/rest/v1/payments?id=in.(${encoded})`, {
+        method: 'DELETE',
+        headers: {
+          apikey: supa.serviceKey,
+          Authorization: `Bearer ${supa.serviceKey}`,
+        },
+        signal: AbortSignal.timeout(4000),
+      }).catch(() => undefined);
+    }
+    if (nonUuidIds.length > 0) {
+      const encodedNonUuid = nonUuidIds.map((id) => encodeURIComponent(id)).join(',');
+      await fetch(`${supa.url}/rest/v1/purchases?invoice_number=in.(${encodedNonUuid})`, {
+        method: 'DELETE',
+        headers: {
+          apikey: supa.serviceKey,
+          Authorization: `Bearer ${supa.serviceKey}`,
+        },
+        signal: AbortSignal.timeout(4000),
+      }).catch(() => undefined);
+      await fetch(`${supa.url}/rest/v1/payments?unique_payment_id=in.(${encodedNonUuid})`, {
+        method: 'DELETE',
+        headers: {
+          apikey: supa.serviceKey,
+          Authorization: `Bearer ${supa.serviceKey}`,
+        },
+        signal: AbortSignal.timeout(4000),
+      }).catch(() => undefined);
     }
   }
-  return { ok: true, deletedCount: cleanIds.length };
+  return { ok: true, deletedCount: Math.max(cleanIds.length, removedPaymentIds.length) };
 }
 
 export interface AdminCreditGrantItem {
@@ -8534,7 +8870,7 @@ export async function deleteAdminUser(input: {
   userId?: unknown;
   email?: unknown;
 }): Promise<
-  | { ok: true; status: number; deletedUserId: string; deletedEmail: string }
+  | { ok: true; status: number; deletedUserId: string; deletedEmail: string; supabaseDeleted: boolean }
   | { ok: false; status: number; code: string; error: string }
 > {
   const adminIdClean = typeof input.adminId === 'string' ? input.adminId.trim() : '';
@@ -8561,11 +8897,23 @@ export async function deleteAdminUser(input: {
     );
     if (matchedLocal) {
       resolvedUserId = matchedLocal.userId;
+    } else {
+      const matchedPayment = preStore.payments.find(
+        (p) => p.userEmail && p.userEmail.trim().toLowerCase() === resolvedEmail
+      );
+      if (matchedPayment?.userId) {
+        resolvedUserId = matchedPayment.userId;
+      }
     }
   } else if (resolvedUserId && !resolvedEmail) {
     const localUser = preStore.users[resolvedUserId];
     if (localUser?.email) {
       resolvedEmail = localUser.email.trim().toLowerCase();
+    } else {
+      const matchedPayment = preStore.payments.find((p) => p.userId === resolvedUserId && p.userEmail);
+      if (matchedPayment?.userEmail) {
+        resolvedEmail = matchedPayment.userEmail.trim().toLowerCase();
+      }
     }
   }
 
@@ -8578,6 +8926,24 @@ export async function deleteAdminUser(input: {
       const matched = byId.get(resolvedUserId);
       if (matched?.email) resolvedEmail = matched.email.trim().toLowerCase();
     }
+  }
+
+  const hasLocalBuyerRecords =
+    Boolean(resolvedUserId && preStore.users[resolvedUserId]) ||
+    Boolean(
+      resolvedUserId &&
+        (preStore.payments.some((p) => p.userId === resolvedUserId) ||
+          (preStore.manualCases ?? []).some((c) => c.userId === resolvedUserId) ||
+          preStore.transactions.some((tx) => tx.userId === resolvedUserId))
+    ) ||
+    Boolean(
+      resolvedEmail &&
+        (preStore.payments.some((p) => p.userEmail?.trim().toLowerCase() === resolvedEmail) ||
+          (preStore.manualCases ?? []).some((c) => c.userEmail?.trim().toLowerCase() === resolvedEmail))
+    );
+
+  if (!resolvedUserId && resolvedEmail && hasLocalBuyerRecords) {
+    resolvedUserId = `email:${resolvedEmail}`;
   }
 
   if (!resolvedUserId) {
@@ -8636,23 +9002,24 @@ export async function deleteAdminUser(input: {
 
   return withTxLock(async () => {
     const store = loadLedger();
-    if (store.users[resolvedUserId]) {
-      delete store.users[resolvedUserId];
-    }
+    const removedUserIds = new Set<string>([resolvedUserId]);
     if (resolvedEmail) {
-      const emailKey = `email:${resolvedEmail}`;
-      if (store.users[emailKey]) {
-        delete store.users[emailKey];
-      }
+      removedUserIds.add(`email:${resolvedEmail}`);
       for (const [k, v] of Object.entries(store.users)) {
         if (v.email && v.email.trim().toLowerCase() === resolvedEmail) {
-          delete store.users[k];
+          removedUserIds.add(k);
         }
       }
     }
 
+    for (const uid of removedUserIds) {
+      if (store.users[uid]) {
+        delete store.users[uid];
+      }
+    }
+
     const matchesTargetUser = (uid?: string | null, email?: string | null) =>
-      Boolean(uid && uid === resolvedUserId) ||
+      Boolean(uid && removedUserIds.has(uid)) ||
       Boolean(resolvedEmail && email && email.trim().toLowerCase() === resolvedEmail);
 
     if (Array.isArray(store.userNotifications)) {
@@ -8668,64 +9035,111 @@ export async function deleteAdminUser(input: {
       store.manualGrants = store.manualGrants.filter((g) => !matchesTargetUser(g.userId, null));
     }
 
-    // Remove unpaid/open orders for deleted user while preserving completed revenue history
     const removedPaymentKeys = new Set<string>();
+    const removedCaseIds = new Set<string>();
     store.payments = store.payments.filter((p) => {
       if (!matchesTargetUser(p.userId, p.userEmail)) return true;
-      if (p.status === 'paid' || p.status === 'credited') return true;
+      removedPaymentKeys.add(p.id);
       removedPaymentKeys.add(p.uniquePaymentId);
       if (p.tranId) removedPaymentKeys.add(p.tranId);
+      if (p.invoiceNumber) removedPaymentKeys.add(p.invoiceNumber);
+      if (p.manualCaseId) removedCaseIds.add(p.manualCaseId);
       return false;
     });
-    if (Array.isArray(store.manualCases) && removedPaymentKeys.size > 0) {
-      store.manualCases = store.manualCases.filter(
-        (c) => c.status !== 'open' || !removedPaymentKeys.has(c.tranId)
+
+    if (Array.isArray(store.manualCases)) {
+      store.manualCases = store.manualCases.filter((c) => {
+        const matched =
+          matchesTargetUser(c.userId, c.userEmail) ||
+          removedPaymentKeys.has(c.tranId) ||
+          removedPaymentKeys.has(c.paymentId) ||
+          removedCaseIds.has(c.caseId);
+        if (matched) {
+          removedCaseIds.add(c.caseId);
+          removedPaymentKeys.add(c.tranId);
+        }
+        return !matched;
+      });
+    }
+
+    if (Array.isArray(store.alerts)) {
+      store.alerts = store.alerts.filter(
+        (a) => !matchesTargetUser(a.userId, null) && !removedPaymentKeys.has(a.paymentId)
       );
     }
-    if (removedPaymentKeys.size > 0) {
-      store.alerts = store.alerts.filter((a) => !removedPaymentKeys.has(a.paymentId));
+    if (Array.isArray(store.adminActionLogs)) {
+      store.adminActionLogs = store.adminActionLogs.filter(
+        (log) => !removedCaseIds.has(log.caseId) && !removedPaymentKeys.has(log.tranId)
+      );
+    }
+    if (Array.isArray(store.auditLogs)) {
+      store.auditLogs = store.auditLogs.filter(
+        (log) => !matchesTargetUser(log.targetUserId, log.targetEmail)
+      );
     }
     saveLedger(store);
 
-    if (supa && !resolvedUserId.startsWith('email:')) {
-      try {
-        await fetch(
-          `${supa.url}/rest/v1/profiles?id=eq.${encodeURIComponent(resolvedUserId)}`,
-          {
-            method: 'DELETE',
-            headers: {
-              apikey: supa.serviceKey,
-              Authorization: `Bearer ${supa.serviceKey}`,
-            },
-            signal: AbortSignal.timeout(4500),
-          }
-        );
-      } catch {
-        // Ignore profile delete error if auth delete cascades cleanly
+    let supabaseDeleted = false;
+    if (supa) {
+      const headers = {
+        apikey: supa.serviceKey,
+        Authorization: `Bearer ${supa.serviceKey}`,
+      };
+      const isUuidTarget =
+        !resolvedUserId.startsWith('email:') &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(resolvedUserId);
+
+      const deleteChild = async (table: string, query: string) => {
+        await fetch(`${supa.url}/rest/v1/${table}?${query}`, {
+          method: 'DELETE',
+          headers,
+          signal: AbortSignal.timeout(4500),
+        }).catch(() => undefined);
+      };
+
+      if (isUuidTarget) {
+        await Promise.all([
+          deleteChild('admin_alerts', `user_id=eq.${encodeURIComponent(resolvedUserId)}`),
+          deleteChild('manual_verification_cases', `user_id=eq.${encodeURIComponent(resolvedUserId)}`),
+          deleteChild('transactions', `user_id=eq.${encodeURIComponent(resolvedUserId)}`),
+          deleteChild('purchases', `user_id=eq.${encodeURIComponent(resolvedUserId)}`),
+          deleteChild('payments', `user_id=eq.${encodeURIComponent(resolvedUserId)}`),
+          deleteChild('usage_logs', `user_id=eq.${encodeURIComponent(resolvedUserId)}`),
+        ]);
       }
-      try {
-        const authDelRes = await fetch(
-          `${supa.url}/auth/v1/admin/users/${encodeURIComponent(resolvedUserId)}`,
-          {
-            method: 'DELETE',
-            headers: {
-              apikey: supa.serviceKey,
-              Authorization: `Bearer ${supa.serviceKey}`,
-            },
-            signal: AbortSignal.timeout(5000),
+
+      if (resolvedEmail) {
+        const encEmail = encodeURIComponent(resolvedEmail);
+        await Promise.all([
+          deleteChild('manual_verification_cases', `user_email=ilike.${encEmail}`),
+          deleteChild('payments', `user_email=ilike.${encEmail}`),
+        ]);
+      }
+
+      if (isUuidTarget) {
+        await deleteChild('profiles', `id=eq.${encodeURIComponent(resolvedUserId)}`);
+        try {
+          const authDelRes = await fetch(
+            `${supa.url}/auth/v1/admin/users/${encodeURIComponent(resolvedUserId)}`,
+            {
+              method: 'DELETE',
+              headers,
+              signal: AbortSignal.timeout(5000),
+            }
+          );
+          if (!authDelRes.ok && authDelRes.status !== 404) {
+            const msg = await authDelRes.text().catch(() => '');
+            return {
+              ok: false,
+              status: 502,
+              code: 'SUPABASE_USER_DELETE_FAILED',
+              error: `Failed to delete user from authentication provider (${authDelRes.status})${msg ? `: ${msg.slice(0, 120)}` : ''}.`,
+            };
           }
-        );
-        if (!authDelRes.ok && authDelRes.status !== 404) {
-          const msg = await authDelRes.text().catch(() => '');
-          return {
-            ok: false,
-            status: 502,
-            code: 'SUPABASE_USER_DELETE_FAILED',
-            error: `Failed to delete user from authentication provider (${authDelRes.status})${msg ? `: ${msg.slice(0, 120)}` : ''}.`,
-          };
+          supabaseDeleted = authDelRes.ok || authDelRes.status === 404;
+        } catch {
+          // Non-blocking if auth admin endpoint is unreachable in offline mode
         }
-      } catch {
-        // Non-blocking if auth admin endpoint is unreachable in offline mode
       }
     }
 
@@ -8734,6 +9148,7 @@ export async function deleteAdminUser(input: {
       status: 200,
       deletedUserId: resolvedUserId,
       deletedEmail: resolvedEmail,
+      supabaseDeleted,
     };
   });
 }

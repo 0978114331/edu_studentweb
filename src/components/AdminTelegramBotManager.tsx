@@ -130,6 +130,7 @@ export default function AdminTelegramBotManager() {
   const [payManualCases, setPayManualCases] = useState<AdminManualCaseRow[]>([]);
   const [payOrders, setPayOrders] = useState<AdminPaymentRow[]>([]);
   const [payFilter, setPayFilter] = useState<AdminBotRequestFilter>('pending');
+  const [paySearchQuery, setPaySearchQuery] = useState('');
   const [payBusyId, setPayBusyId] = useState<string | null>(null);
 
   const loadPaymentRequestsFeed = async () => {
@@ -157,6 +158,7 @@ export default function AdminTelegramBotManager() {
           msg.type === 'pending_purchase_created' ||
           msg.type === 'manual_case_created' ||
           msg.type === 'manual_case_resolved' ||
+          msg.type === 'payments_updated' ||
           msg.type === 'payment_approved' ||
           msg.type === 'payment_rejected'
         ) {
@@ -166,9 +168,11 @@ export default function AdminTelegramBotManager() {
     });
     const onUpdated = () => void loadPaymentRequestsFeed();
     window.addEventListener('edu:user-notifications-updated', onUpdated);
+    window.addEventListener('edu:admin-payments-updated', onUpdated);
     return () => {
       stopSse();
       window.removeEventListener('edu:user-notifications-updated', onUpdated);
+      window.removeEventListener('edu:admin-payments-updated', onUpdated);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session?.access_token, session?.user?.email]);
@@ -184,8 +188,9 @@ export default function AdminTelegramBotManager() {
         manualCases: payManualCases,
         payments: payOrders,
         filter: payFilter,
+        searchQuery: paySearchQuery,
       }),
-    [payManualCases, payOrders, payFilter]
+    [payManualCases, payOrders, payFilter, paySearchQuery]
   );
 
   async function handleApprovePayReq(item: AdminBotPaymentRequestMessage) {
@@ -193,13 +198,14 @@ export default function AdminTelegramBotManager() {
     setPayBusyId(item.id);
     const auth = { accessToken: session.access_token, userEmail: session.user?.email ?? null };
     try {
-      if (item.kind === 'manual_case' && item.caseId) {
+      if (item.kind === 'manual_case' && item.caseId && item.status === 'pending') {
         await approveAdminManualCaseApi(auth, item.caseId);
       } else {
         await confirmAdminPaymentApi(auth, {
-          tranId: item.tranId,
+          tranId: item.tranId || item.caseId || item.id,
           expectedAmountUsd: item.currency === 'USD' ? item.amountUsd : undefined,
           sendMessageToUser: true,
+          allowReconfirmFailed: true,
         });
       }
       showToast({
@@ -210,6 +216,8 @@ export default function AdminTelegramBotManager() {
       });
       await loadPaymentRequestsFeed();
       window.dispatchEvent(new Event('edu:user-notifications-updated'));
+      window.dispatchEvent(new Event('edu:admin-payments-updated'));
+      window.dispatchEvent(new Event('edu-wallet-updated'));
     } catch (err) {
       showToast({
         title: err instanceof Error ? err.message : 'Failed to confirm payment',
@@ -2081,47 +2089,64 @@ export default function AdminTelegramBotManager() {
             data-testid="admin-telegram-payment-requests-feed"
             className="mt-5 overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900"
           >
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 px-4 py-3 dark:border-slate-800">
-              <div className="flex items-center gap-2 min-w-0">
-                <BellRing className="h-4 w-4 shrink-0 text-[#229ED9]" />
-                <span className="truncate text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
-                  {isKm ? 'សំណើទូទាត់ពីអ្នកប្រើប្រាស់ (Bot Feed)' : 'User Payment Requests (Bot Feed)'}
-                </span>
-                {pendingPayReqCount > 0 && (
-                  <span className="inline-flex min-w-[20px] items-center justify-center rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-extrabold text-white tabular-nums">
-                    {pendingPayReqCount}
+            <div className="space-y-2 border-b border-slate-200/80 px-4 py-3 dark:border-slate-800">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <BellRing className="h-4 w-4 shrink-0 text-[#229ED9]" />
+                  <span className="truncate text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+                    {isKm ? 'សំណើទូទាត់ពីអ្នកប្រើប្រាស់ (Bot Feed)' : 'User Payment Requests (Bot Feed)'}
                   </span>
-                )}
-              </div>
-              <div className="flex items-center gap-1">
-                {(
-                  [
-                    { id: 'pending', label: isKm ? 'រង់ចាំ' : 'Pending' },
-                    { id: 'all', label: isKm ? 'ទាំងអស់' : 'All' },
-                    { id: 'done', label: isKm ? 'បានពិនិត្យ' : 'Done' },
-                  ] as const
-                ).map((tab) => (
+                  {pendingPayReqCount > 0 && (
+                    <span className="inline-flex min-w-[20px] items-center justify-center rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-extrabold text-white tabular-nums">
+                      {pendingPayReqCount}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1">
+                  {(
+                    [
+                      { id: 'pending', label: isKm ? 'រង់ចាំ' : 'Pending' },
+                      { id: 'all', label: isKm ? 'ទាំងអស់' : 'All' },
+                      { id: 'done', label: isKm ? 'បានពិនិត្យ' : 'Done' },
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setPayFilter(tab.id)}
+                      className={`rounded-md px-2 py-0.5 text-[10px] font-semibold transition ${
+                        payFilter === tab.id
+                          ? 'bg-[#229ED9] text-white'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-zinc-300'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
                   <button
-                    key={tab.id}
                     type="button"
-                    onClick={() => setPayFilter(tab.id)}
-                    className={`rounded-md px-2 py-0.5 text-[10px] font-semibold transition ${
-                      payFilter === tab.id
-                        ? 'bg-[#229ED9] text-white'
-                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-zinc-300'
-                    }`}
+                    onClick={() => void loadPaymentRequestsFeed()}
+                    aria-label="Refresh payment requests"
+                    className="ml-1 grid h-6 w-6 place-items-center rounded-md border border-slate-200 text-slate-500 hover:text-[#229ED9] dark:border-slate-700"
                   >
-                    {tab.label}
+                    <RefreshCw className="h-3 w-3" />
                   </button>
-                ))}
-                <button
-                  type="button"
-                  onClick={() => void loadPaymentRequestsFeed()}
-                  aria-label="Refresh payment requests"
-                  className="ml-1 grid h-6 w-6 place-items-center rounded-md border border-slate-200 text-slate-500 hover:text-[#229ED9] dark:border-slate-700"
-                >
-                  <RefreshCw className="h-3 w-3" />
-                </button>
+                </div>
+              </div>
+              <div className="relative">
+                <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="search"
+                  data-testid="admin-telegram-payment-search"
+                  value={paySearchQuery}
+                  onChange={(e) => setPaySearchQuery(e.target.value)}
+                  placeholder={
+                    isKm
+                      ? 'ស្វែងរកសំណើចាស់/ថ្មី តាមលេខប្រតិបត្តិការ ឈ្មោះ ឬ Email...'
+                      : 'Search old/new orders by Tran ID, name, email, or reference...'
+                  }
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50 pl-8 pr-2.5 py-1.5 text-[11px] text-slate-900 focus:border-[#229ED9] focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                />
               </div>
             </div>
 

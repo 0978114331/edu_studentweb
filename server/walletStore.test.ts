@@ -31,6 +31,11 @@ import {
   deleteAdminCreditGrant,
   setAdminCreditExpiryDays,
   deleteAdminUserFromStore,
+  confirmAdminPaymentByTranId,
+  confirmAdminPurchaseById,
+  approveManualVerificationCase,
+  rejectManualVerificationCase,
+  listManualVerificationCases,
 } from './walletStore.ts';
 import {
   buildPayWayPurchasePayload,
@@ -1563,5 +1568,221 @@ describe('walletStore', () => {
       else process.env.BAKONG_BASE_URL = prevBakongUrl;
     }
   });
+
+  it('confirms hours-old expired and failed purchases idempotently and re-approves rejected manual cases', async () => {
+    const expiredOrder = await createPendingPayment({
+      userId: 'buyer-old-1',
+      amountUsd: 5,
+      currency: 'USD',
+      method: 'KHQR',
+      email: 'oldbuyer@example.com',
+      accountName: 'Old Buyer',
+      planId: 'pro',
+      billingCycle: '1m',
+    });
+    assert.equal(expiredOrder.ok, true);
+    if (!expiredOrder.ok) return;
+
+    // Mark order failed/expired to simulate a purchase from hours ago
+    const markedFailed = await updateAdminPaymentByAdmin({
+      tranId: expiredOrder.tran_id,
+      actor: 'admin@edutech.kh',
+      status: 'failed',
+      notes: 'QR expired before customer finished transfer',
+    });
+    assert.equal(markedFailed.ok, true);
+
+    const storedPayments = getAdminPaymentsAndAlerts().payments;
+    const storedExpired = storedPayments.find((p) => p.tranId === expiredOrder.tran_id || p.uniquePaymentId === expiredOrder.tran_id);
+    assert.ok(storedExpired?.id);
+
+    const confirmed = await confirmAdminPurchaseById({
+      purchaseId: storedExpired!.id,
+      actor: 'admin@edutech.kh',
+    });
+    assert.equal(confirmed.ok, true);
+    if (!confirmed.ok) return;
+    assert.equal(confirmed.alreadyProcessed, false);
+    assert.equal(confirmed.creditsAdded, 180);
+    assert.equal(confirmed.plan, 'pro');
+
+    // Second confirm must be idempotent and never double-credit
+    const walletBeforeRepeat = getWalletSummary({ userId: 'buyer-old-1' });
+    const confirmedAgain = await confirmAdminPurchaseById({
+      purchaseId: expiredOrder.tran_id,
+      actor: 'admin@edutech.kh',
+    });
+    assert.equal(confirmedAgain.ok, true);
+    if (!confirmedAgain.ok) return;
+    assert.equal(confirmedAgain.alreadyProcessed, true);
+    assert.equal(confirmedAgain.creditsAdded, 0);
+    assert.equal(getWalletSummary({ userId: 'buyer-old-1' }).user.credit, walletBeforeRepeat.user.credit);
+
+    // Rejected manual case can also be confirmed hours later with allowReconfirmRejected: true
+    const manualPay = await createPendingPayment({
+      userId: 'buyer-old-2',
+      amountUsd: 5,
+      currency: 'USD',
+      method: 'KHQR',
+      email: 'manual.old@example.com',
+      accountName: 'Manual Old',
+    });
+    assert.equal(manualPay.ok, true);
+    if (!manualPay.ok) return;
+
+    const submitted = await submitManualVerificationForOwner({
+      userId: 'buyer-old-2',
+      tranId: manualPay.tran_id,
+      referenceCode: 'OLD-REF-99',
+    });
+    assert.equal(submitted.ok, true);
+    if (!submitted.ok) return;
+
+    assert.ok(submitted.case_id);
+    const rejected = await rejectManualVerificationCase({
+      caseId: submitted.case_id!,
+      actor: 'admin@edutech.kh',
+      channel: 'admin_dashboard',
+      reason: 'Initially blurry receipt',
+    });
+    assert.equal(rejected.ok, true);
+
+    const blockedWithoutFlag = await approveManualVerificationCase({
+      caseId: submitted.case_id!,
+      actor: 'admin@edutech.kh',
+      channel: 'admin_dashboard',
+    });
+    assert.equal(blockedWithoutFlag.ok, false);
+
+    const reconfirmed = await confirmAdminPaymentByTranId({
+      tranId: manualPay.tran_id,
+      actor: 'admin@edutech.kh',
+      allowReconfirmFailed: true,
+      adminMessage: 'Verified receipt after follow-up.',
+    });
+    assert.equal(reconfirmed.ok, true);
+    if (!reconfirmed.ok) return;
+    assert.equal(reconfirmed.creditsAdded, 100);
+    assert.equal(getWalletSummary({ userId: 'buyer-old-2' }).user.credit, 100);
+  });
+
+  it('purges all related records for a deleted Pro/Credit buyer including payments, manual cases, grants, alerts, and notifications', async () => {
+    const proBuyerId = 'pro-buyer-delete-1';
+    const proBuyerEmail = 'probuyer.delete@example.com';
+
+    const topup = await createPendingPayment({
+      userId: proBuyerId,
+      amountUsd: 9,
+      currency: 'USD',
+      method: 'KHQR',
+      email: proBuyerEmail,
+      accountName: 'Pro Buyer Delete',
+      planId: 'pro',
+      billingCycle: '1m',
+    });
+    assert.equal(topup.ok, true);
+    if (!topup.ok) return;
+
+    const settled = await verifyAndSettlePayment({
+      tranId: topup.tran_id,
+      trustedWebhookStatus: 'paid',
+      trustedWebhookAmount: 9,
+      trustedWebhookCurrency: 'USD',
+      allowGatewayQuery: false,
+    });
+    assert.equal(settled.ok, true);
+
+    const manualOrder = await createPendingPayment({
+      userId: proBuyerId,
+      amountUsd: 5,
+      currency: 'USD',
+      method: 'KHQR',
+      email: proBuyerEmail,
+      accountName: 'Pro Buyer Delete',
+    });
+    assert.equal(manualOrder.ok, true);
+    if (!manualOrder.ok) return;
+
+    await submitManualVerificationForOwner({
+      userId: proBuyerId,
+      tranId: manualOrder.tran_id,
+      referenceCode: 'DEL-REF-55',
+    });
+
+    await grantManualEntitlement({
+      adminId: 'admin-root',
+      userId: proBuyerId,
+      email: proBuyerEmail,
+      creditAmount: 40,
+      plan: 'pro',
+      proDuration: '1m',
+      note: 'VIP bonus',
+    });
+
+    await sendAdminUserNotification({
+      userId: proBuyerId,
+      userEmail: proBuyerEmail,
+      tranId: topup.tran_id,
+      status: 'success',
+      message: 'Welcome Pro member',
+      actor: 'admin@edutech.kh',
+    });
+
+    // Also test a synthetic email-only buyer record (`email:...`)
+    await adminManageUserProAndCreditsInStore({
+      adminId: 'admin-root',
+      userId: 'email:emailonly.buyer@example.com',
+      email: 'emailonly.buyer@example.com',
+      fullName: 'Email Only Buyer',
+      creditMode: 'add',
+      creditAmount: 50,
+      plan: 'pro',
+      proDuration: '1m',
+    });
+
+    const delPro = await deleteAdminUserFromStore({
+      adminId: 'admin-root',
+      userId: proBuyerId,
+      email: proBuyerEmail,
+    });
+    assert.equal(delPro.ok, true);
+
+    const postAudit = getAdminPaymentsAndAlerts();
+    assert.equal(
+      postAudit.payments.some((p) => p.userId === proBuyerId || p.userEmail === proBuyerEmail),
+      false
+    );
+    assert.equal(
+      postAudit.alerts.some((a) => a.userId === proBuyerId),
+      false
+    );
+    assert.equal(
+      listManualVerificationCases().some((c) => c.userId === proBuyerId || c.userEmail === proBuyerEmail),
+      false
+    );
+    assert.equal(
+      getAdminCreditGrants(100).grants.some((g) => g.userId === proBuyerId),
+      false
+    );
+    assert.equal(
+      getManualGrantAuditLogs().some((l) => l.targetUserId === proBuyerId || l.targetEmail === proBuyerEmail),
+      false
+    );
+    assert.equal(
+      getUserNotificationsForCaller({ userId: proBuyerId, email: proBuyerEmail }).notifications.length,
+      0
+    );
+
+    const delSynthetic = await deleteAdminUserFromStore({
+      adminId: 'admin-root',
+      email: 'emailonly.buyer@example.com',
+    });
+    assert.equal(delSynthetic.ok, true);
+    assert.equal(
+      getAdminCreditGrants(100).grants.some((g) => g.userId === 'email:emailonly.buyer@example.com'),
+      false
+    );
+  });
 });
+
 

@@ -17,7 +17,7 @@ export interface AdminBotPaymentRequestMessage {
   amountUsd: number;
   currency: 'USD' | 'KHR';
   credits: number;
-  status: 'pending' | 'approved' | 'rejected';
+  status: 'pending' | 'expired' | 'approved' | 'rejected';
   referenceCode: string | null;
   notes: string | null;
   hasReceiptImage: boolean;
@@ -83,10 +83,12 @@ export function buildAdminBotPaymentRequestMessages(params: {
   manualCases?: AdminManualCaseRow[] | null;
   payments?: AdminPaymentRow[] | null;
   filter?: AdminBotRequestFilter;
+  searchQuery?: string;
 }): AdminBotPaymentRequestMessage[] {
   const manualCases = Array.isArray(params.manualCases) ? params.manualCases : [];
   const payments = Array.isArray(params.payments) ? params.payments : [];
   const filter: AdminBotRequestFilter = params.filter ?? 'all';
+  const qLower = (params.searchQuery || '').trim().toLowerCase();
 
   const coveredTranIds = new Set<string>();
   const combined: AdminBotPaymentRequestMessage[] = [];
@@ -129,9 +131,11 @@ export function buildAdminBotPaymentRequestMessages(params: {
     const status: AdminBotPaymentRequestMessage['status'] =
       p.status === 'paid' || p.status === 'credited'
         ? 'approved'
-        : p.status === 'failed' || p.status === 'expired'
+        : p.status === 'failed'
           ? 'rejected'
-          : 'pending';
+          : p.isExpired || p.status === 'expired'
+            ? 'expired'
+            : 'pending';
 
     combined.push({
       id: `pay:${tranId}`,
@@ -157,9 +161,23 @@ export function buildAdminBotPaymentRequestMessages(params: {
   }
 
   const filtered = combined.filter((item) => {
-    if (filter === 'pending') return item.status === 'pending';
-    if (filter === 'done') return item.status !== 'pending';
-    return true;
+    const matchesTab =
+      filter === 'pending'
+        ? item.status === 'pending' || item.status === 'expired'
+        : filter === 'done'
+          ? item.status === 'approved' || item.status === 'rejected'
+          : true;
+    if (!matchesTab) return false;
+    if (!qLower) return true;
+    return (
+      item.tranId.toLowerCase().includes(qLower) ||
+      (item.caseId || '').toLowerCase().includes(qLower) ||
+      item.userName.toLowerCase().includes(qLower) ||
+      item.userEmail.toLowerCase().includes(qLower) ||
+      (item.referenceCode || '').toLowerCase().includes(qLower) ||
+      (item.method || '').toLowerCase().includes(qLower) ||
+      String(item.amountUsd).includes(qLower)
+    );
   });
 
   // Sort oldest -> newest so latest request sits at the bottom of the chat feed like Telegram

@@ -36,7 +36,7 @@ import { isAdminRole, isTeacherOrAdmin } from '@/lib/rbac';
 import { translateRoleLabel } from '@/lib/i18nCatalog';
 import { useToolPermissions } from '@/lib/useToolPermissions';
 import { useMobileScrollChrome } from '@/lib/useMobileScrollChrome';
-import { TelegramPlaneIcon } from '@/pages/TelegramBotPage';
+import { TelegramPlaneIcon } from '@/components/TelegramPlaneIcon';
 
 export default function BottomNav() {
   const { pathname } = useLocation();

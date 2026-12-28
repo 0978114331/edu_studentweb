@@ -1,5 +1,115 @@
 [
   {
+    "id": "sys_1798450919657_bembl",
+    "category": "security_alert",
+    "severity": "critical",
+    "title": "ការសាកល្បងវាយប្រហារផ្ទួនៗ (5x HTTP 403)",
+    "message": "HTTP 403 burst · IP: 198.51.100.2 · Path: /api/admin/stats",
+    "source": "Security Auth Guard",
+    "createdAt": "2026-12-28T09:41:59.657Z",
+    "read": false,
+    "telegramDelivered": false
+  },
+  {
+    "id": "sys_1798450919653_6uqax",
+    "category": "security_alert",
+    "severity": "critical",
+    "title": "សង្ស័យការលួចចូល / Invalid Secret (/api/telegram/webhook)",
+    "message": "Invalid Telegram secret · IP: 198.51.100.1 · Path: /api/telegram/webhook",
+    "source": "Security Auth Guard",
+    "createdAt": "2026-12-28T09:41:59.653Z",
+    "read": false,
+    "telegramDelivered": false
+  },
+  {
+    "id": "sys_1798448336622_6gzkv",
+    "category": "security_alert",
+    "severity": "critical",
+    "title": "ការសាកល្បងវាយប្រហារផ្ទួនៗ (5x HTTP 403)",
+    "message": "HTTP 403 burst · IP: 198.51.100.2 · Path: /api/admin/stats",
+    "source": "Security Auth Guard",
+    "createdAt": "2026-12-28T08:58:56.622Z",
+    "read": false,
+    "telegramDelivered": false
+  },
+  {
+    "id": "sys_1798448336616_k1q7l",
+    "category": "security_alert",
+    "severity": "critical",
+    "title": "សង្ស័យការលួចចូល / Invalid Secret (/api/telegram/webhook)",
+    "message": "Invalid Telegram secret · IP: 198.51.100.1 · Path: /api/telegram/webhook",
+    "source": "Security Auth Guard",
+    "createdAt": "2026-12-28T08:58:56.616Z",
+    "read": false,
+    "telegramDelivered": false
+  },
+  {
+    "id": "sys_1798448122158_3jr5l",
+    "category": "security_alert",
+    "severity": "critical",
+    "title": "ការសាកល្បងវាយប្រហារផ្ទួនៗ (5x HTTP 403)",
+    "message": "HTTP 403 burst · IP: 198.51.100.2 · Path: /api/admin/stats",
+    "source": "Security Auth Guard",
+    "createdAt": "2026-12-28T08:55:22.158Z",
+    "read": false,
+    "telegramDelivered": false
+  },
+  {
+    "id": "sys_1798448122154_9vkaq",
+    "category": "security_alert",
+    "severity": "critical",
+    "title": "សង្ស័យការលួចចូល / Invalid Secret (/api/telegram/webhook)",
+    "message": "Invalid Telegram secret · IP: 198.51.100.1 · Path: /api/telegram/webhook",
+    "source": "Security Auth Guard",
+    "createdAt": "2026-12-28T08:55:22.155Z",
+    "read": false,
+    "telegramDelivered": false
+  },
+  {
+    "id": "sys_1798447832231_m4e4q",
+    "category": "security_alert",
+    "severity": "critical",
+    "title": "ការសាកល្បងវាយប្រហារផ្ទួនៗ (5x HTTP 403)",
+    "message": "HTTP 403 burst · IP: 198.51.100.2 · Path: /api/admin/stats",
+    "source": "Security Auth Guard",
+    "createdAt": "2026-12-28T08:50:32.231Z",
+    "read": false,
+    "telegramDelivered": false
+  },
+  {
+    "id": "sys_1798447832227_gmdek",
+    "category": "security_alert",
+    "severity": "critical",
+    "title": "សង្ស័យការលួចចូល / Invalid Secret (/api/telegram/webhook)",
+    "message": "Invalid Telegram secret · IP: 198.51.100.1 · Path: /api/telegram/webhook",
+    "source": "Security Auth Guard",
+    "createdAt": "2026-12-28T08:50:32.227Z",
+    "read": false,
+    "telegramDelivered": false
+  },
+  {
+    "id": "sys_1798435641646_hxauo",
+    "category": "security_alert",
+    "severity": "critical",
+    "title": "ការសាកល្បងវាយប្រហារផ្ទួនៗ (5x HTTP 403)",
+    "message": "HTTP 403 burst · IP: 198.51.100.2 · Path: /api/admin/stats",
+    "source": "Security Auth Guard",
+    "createdAt": "2026-12-28T05:27:21.646Z",
+    "read": false,
+    "telegramDelivered": false
+  },
+  {
+    "id": "sys_1798435641640_zpg8c",
+    "category": "security_alert",
+    "severity": "critical",
+    "title": "សង្ស័យការលួចចូល / Invalid Secret (/api/telegram/webhook)",
+    "message": "Invalid Telegram secret · IP: 198.51.100.1 · Path: /api/telegram/webhook",
+    "source": "Security Auth Guard",
+    "createdAt": "2026-12-28T05:27:21.641Z",
+    "read": false,
+    "telegramDelivered": false
+  },
+  {
     "id": "sys_1798431933498_y3pd3",
     "category": "system_error",
     "severity": "critical",

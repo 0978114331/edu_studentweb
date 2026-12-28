@@ -7,35 +7,44 @@ import { SiteContentProvider } from '@/context/SiteContentContext';
 import { EducationProvider } from '@/context/EducationContext';
 import { ToastProvider } from '@/components/ToastProvider';
 import Navbar from '@/components/Navbar';
-import Footer from '@/components/Footer';
 import BottomNav from '@/components/BottomNav';
-import FloatingAiTutor from '@/components/FloatingAiTutor';
-import PullToRefresh from '@/components/PullToRefresh';
-import { PWAConnectivityAndUpdate } from '@/components/PWAControls';
-import { AdminReviewAlertWatcher, UserPaymentAlertWatcher } from '@/components/PaymentAlertCenter';
-import HomeAnimatedBackground from '@/components/HomeAnimatedBackground';
 import { isAdminRole } from '@/lib/rbac';
 import { sanitizeInternalRedirect } from '@/lib/pricingConfig';
+import { ChunkErrorBoundary, importWithRetry } from '@/lib/lazyWithRetry';
 import LandingPage from '@/pages/LandingPage';
 
-const CoursesPage = lazy(() => import('@/pages/CoursesPage'));
-const CourseDetailPage = lazy(() => import('@/pages/CourseDetailPage'));
-const CommunityPage = lazy(() => import('./pages/Community'));
-const ToolMore = lazy(() => import('@/pages/ToolMore'));
-const TeacherPortalPage = lazy(() => import('@/pages/TeacherPortalPage'));
-const ToolsPage = lazy(() => import('@/pages/ToolsPage'));
-const ToolDetailPage = lazy(() => import('@/pages/ToolDetailPage'));
-const ResourcesPage = lazy(() => import('@/pages/ResourcesPage'));
-const ResourceDetailPage = lazy(() => import('@/pages/ResourceDetailPage'));
-const AssistantPage = lazy(() => import('@/pages/AssistantPage'));
-const PhotoStudioPage = lazy(() => import('@/pages/PhotoStudioPage'));
-const PricingPage = lazy(() => import('@/pages/PricingPage'));
-const AuthPage = lazy(() => import('@/pages/AuthPage'));
-const DashboardPage = lazy(() => import('@/pages/DashboardPage'));
-const AdminDashboardPage = lazy(() => import('@/pages/AdminDashboardPage'));
-const AnalyticsPage = lazy(() => import('@/pages/AnalyticsPage'));
-const TelegramBotPage = lazy(() => import('@/pages/TelegramBotPage'));
-const VideoDownloaderPage = lazy(() => import('@/pages/VideoDownloaderPage'));
+const Footer = lazy(() => importWithRetry(() => import('@/components/Footer')));
+const FloatingAiTutor = lazy(() => importWithRetry(() => import('@/components/FloatingAiTutor')));
+const PullToRefresh = lazy(() => importWithRetry(() => import('@/components/PullToRefresh')));
+const PWAConnectivityAndUpdate = lazy(() =>
+  importWithRetry(() => import('@/components/PWAControls').then((m) => ({ default: m.PWAConnectivityAndUpdate })))
+);
+const AdminReviewAlertWatcher = lazy(() =>
+  importWithRetry(() => import('@/components/PaymentAlertCenter').then((m) => ({ default: m.AdminReviewAlertWatcher })))
+);
+const UserPaymentAlertWatcher = lazy(() =>
+  importWithRetry(() => import('@/components/PaymentAlertCenter').then((m) => ({ default: m.UserPaymentAlertWatcher })))
+);
+const HomeAnimatedBackground = lazy(() => importWithRetry(() => import('@/components/HomeAnimatedBackground')));
+
+const CoursesPage = lazy(() => importWithRetry(() => import('@/pages/CoursesPage')));
+const CourseDetailPage = lazy(() => importWithRetry(() => import('@/pages/CourseDetailPage')));
+const CommunityPage = lazy(() => importWithRetry(() => import('./pages/Community')));
+const ToolMore = lazy(() => importWithRetry(() => import('@/pages/ToolMore')));
+const TeacherPortalPage = lazy(() => importWithRetry(() => import('@/pages/TeacherPortalPage')));
+const ToolsPage = lazy(() => importWithRetry(() => import('@/pages/ToolsPage')));
+const ToolDetailPage = lazy(() => importWithRetry(() => import('@/pages/ToolDetailPage')));
+const ResourcesPage = lazy(() => importWithRetry(() => import('@/pages/ResourcesPage')));
+const ResourceDetailPage = lazy(() => importWithRetry(() => import('@/pages/ResourceDetailPage')));
+const AssistantPage = lazy(() => importWithRetry(() => import('@/pages/AssistantPage')));
+const PhotoStudioPage = lazy(() => importWithRetry(() => import('@/pages/PhotoStudioPage')));
+const PricingPage = lazy(() => importWithRetry(() => import('@/pages/PricingPage')));
+const AuthPage = lazy(() => importWithRetry(() => import('@/pages/AuthPage')));
+const DashboardPage = lazy(() => importWithRetry(() => import('@/pages/DashboardPage')));
+const AdminDashboardPage = lazy(() => importWithRetry(() => import('@/pages/AdminDashboardPage')));
+const AnalyticsPage = lazy(() => importWithRetry(() => import('@/pages/AnalyticsPage')));
+const TelegramBotPage = lazy(() => importWithRetry(() => import('@/pages/TelegramBotPage')));
+const VideoDownloaderPage = lazy(() => importWithRetry(() => import('@/pages/VideoDownloaderPage')));
 
 function ScrollToTop() {
   const { pathname, search, hash } = useLocation();
@@ -67,6 +76,7 @@ function AppShell() {
   const { pathname } = useLocation();
   const navigate = useNavigate();
   const { session, profile } = useAuth();
+  const isAuthenticatedUser = Boolean(session?.user?.id);
   const isAdminUser = Boolean(session && isAdminRole(profile?.role));
   const isWorkspaceRoute = pathname === '/assistant' || pathname.startsWith('/tools/');
   const isDashboardRoute = pathname === '/dashboard' || pathname.startsWith('/dashboard/');
@@ -90,52 +100,96 @@ function AppShell() {
 
   return (
     <div className="relative min-h-screen flex flex-col">
-      <HomeAnimatedBackground />
+      <ChunkErrorBoundary fallback={null}>
+        <Suspense fallback={null}>
+          <HomeAnimatedBackground />
+        </Suspense>
+      </ChunkErrorBoundary>
       <div className="relative z-10 min-h-screen flex flex-col flex-1">
         <ScrollToTop />
-        {!hideGlobalNavbar && !isAdminRoute && <PullToRefresh />}
+        {!hideGlobalNavbar && !isAdminRoute && (
+          <ChunkErrorBoundary fallback={null}>
+            <Suspense fallback={null}>
+              <PullToRefresh />
+            </Suspense>
+          </ChunkErrorBoundary>
+        )}
         {!hideGlobalNavbar && <Navbar />}
       <main
         className={`flex-1 flex flex-col ${
           !hideGlobalNavbar && !isWorkspaceRoute ? 'pt-[env(safe-area-inset-top,0px)]' : ''
         }`}
       >
-        <Suspense fallback={<div className="min-h-[60vh]" aria-hidden="true" />}>
-          <Routes>
-            <Route path="/" element={<LandingPage />} />
-            <Route path="/courses" element={<CoursesPage />} />
-            <Route path="/courses/:id" element={<CourseDetailPage />} />
-            <Route path="/community" element={<CommunityPage />} />
-            <Route path="/community/" element={<CommunityPage />} />
-            <Route path="/toolmore" element={<ToolMore />} />
-            <Route path="/teacher" element={<TeacherPortalPage />} />
-            <Route path="/tools" element={<ToolsPage />} />
-            <Route path="/toolai" element={<ToolsPage />} />
-            <Route path="/tools/:slug" element={<ToolDetailPage />} />
-            <Route path="/resources" element={<ResourcesPage />} />
-            <Route path="/resources/:id" element={<ResourceDetailPage />} />
-            <Route path="/assistant" element={<AssistantPage />} />
-            <Route path="/photo-studio" element={<PhotoStudioPage />} />
-            <Route path="/pricing" element={<PricingPage />} />
-            <Route path="/login" element={<AuthPage mode="login" />} />
-            <Route path="/signup" element={<AuthPage mode="signup" />} />
-            <Route path="/dashboard" element={<DashboardPage />} />
-            <Route path="/analytics" element={<AnalyticsPage />} />
-            <Route path="/telegram-bot" element={<TelegramBotPage />} />
-            <Route path="/video-downloader" element={<VideoDownloaderPage />} />
-            <Route path="/admin" element={<AdminDashboardPage />} />
-          </Routes>
-        </Suspense>
+        <ChunkErrorBoundary
+          fallback={
+            <div className="min-h-[60vh] flex items-center justify-center p-6 text-center text-sm text-slate-500 dark:text-slate-300">
+              Unable to load this page right now. Please refresh to try again.
+            </div>
+          }
+        >
+          <Suspense fallback={<div className="min-h-[60vh]" aria-hidden="true" />}>
+            <Routes>
+              <Route path="/" element={<LandingPage />} />
+              <Route path="/courses" element={<CoursesPage />} />
+              <Route path="/courses/:id" element={<CourseDetailPage />} />
+              <Route path="/community" element={<CommunityPage />} />
+              <Route path="/community/" element={<CommunityPage />} />
+              <Route path="/toolmore" element={<ToolMore />} />
+              <Route path="/teacher" element={<TeacherPortalPage />} />
+              <Route path="/tools" element={<ToolsPage />} />
+              <Route path="/toolai" element={<ToolsPage />} />
+              <Route path="/tools/:slug" element={<ToolDetailPage />} />
+              <Route path="/resources" element={<ResourcesPage />} />
+              <Route path="/resources/:id" element={<ResourceDetailPage />} />
+              <Route path="/assistant" element={<AssistantPage />} />
+              <Route path="/photo-studio" element={<PhotoStudioPage />} />
+              <Route path="/pricing" element={<PricingPage />} />
+              <Route path="/login" element={<AuthPage mode="login" />} />
+              <Route path="/signup" element={<AuthPage mode="signup" />} />
+              <Route path="/dashboard" element={<DashboardPage />} />
+              <Route path="/analytics" element={<AnalyticsPage />} />
+              <Route path="/telegram-bot" element={<TelegramBotPage />} />
+              <Route path="/video-downloader" element={<VideoDownloaderPage />} />
+              <Route path="/admin" element={<AdminDashboardPage />} />
+            </Routes>
+          </Suspense>
+        </ChunkErrorBoundary>
       </main>
-      {!isWorkspaceRoute && !hideGlobalNavbar && !isAdminRoute && !isTelegramRoute && <Footer />}
-      {!hideGlobalNavbar && !isTelegramRoute && <FloatingAiTutor />}
+      {!isWorkspaceRoute && !hideGlobalNavbar && !isAdminRoute && !isTelegramRoute && (
+        <ChunkErrorBoundary fallback={null}>
+          <Suspense fallback={null}>
+            <Footer />
+          </Suspense>
+        </ChunkErrorBoundary>
+      )}
+      {!hideGlobalNavbar && !isTelegramRoute && (
+        <ChunkErrorBoundary fallback={null}>
+          <Suspense fallback={null}>
+            <FloatingAiTutor />
+          </Suspense>
+        </ChunkErrorBoundary>
+      )}
         <BottomNav />
-        <PWAConnectivityAndUpdate />
-        <UserPaymentAlertWatcher />
+        <ChunkErrorBoundary fallback={null}>
+          <Suspense fallback={null}>
+            <PWAConnectivityAndUpdate />
+          </Suspense>
+        </ChunkErrorBoundary>
+        {isAuthenticatedUser && (
+          <ChunkErrorBoundary fallback={null}>
+            <Suspense fallback={null}>
+              <UserPaymentAlertWatcher />
+            </Suspense>
+          </ChunkErrorBoundary>
+        )}
         {isAdminUser && (
-          <AdminReviewAlertWatcher
-            onOpenQueue={() => navigate('/admin?tab=payments')}
-          />
+          <ChunkErrorBoundary fallback={null}>
+            <Suspense fallback={null}>
+              <AdminReviewAlertWatcher
+                onOpenQueue={() => navigate('/admin?tab=payments')}
+              />
+            </Suspense>
+          </ChunkErrorBoundary>
         )}
       </div>
     </div>

@@ -21,11 +21,13 @@ import {
   approveManualVerificationCase,
   changeUserPasswordInStore,
   checkBakongStatusForOwner,
+  confirmAdminPurchaseById,
   confirmPendingPaymentByAdmin,
   consumeProToolAtomically,
   createPendingPayment,
   deleteAdminCreditGrant,
   deleteAdminPayments,
+  deleteAdminPurchasesByIds,
   deleteAdminUserFromStore,
   getAdminCreditGrants,
   getAdminPaymentsAndAlertsAsync,
@@ -1283,6 +1285,7 @@ app.post('/api/admin/payments/confirm', async (req, res) => {
           ? body.message
           : null;
     const sendMessageToUser = body.sendMessageToUser !== false;
+    const allowReconfirmFailed = body.allowReconfirmFailed !== false;
     const actor = auth.caller.email || auth.caller.userId || 'admin';
 
     const result = await confirmPendingPaymentByAdmin({
@@ -1291,6 +1294,7 @@ app.post('/api/admin/payments/confirm', async (req, res) => {
       expectedAmountUsd,
       adminMessage,
       sendMessageToUser,
+      allowReconfirmFailed,
     });
     if (!result.ok) {
       res.status(safeHttpStatus(result.status, 400)).json({ ok: false, error: result.error });
@@ -1308,6 +1312,8 @@ app.post('/api/admin/payments/confirm', async (req, res) => {
       creditsAdded: result.creditsAdded,
       newBalance: result.newBalance,
       newCredit: result.newCredit,
+      plan: result.plan,
+      proExpiresAt: result.proExpiresAt,
       verifiedBy: actor,
       updatedAt: now,
     });
@@ -1323,6 +1329,28 @@ app.post('/api/admin/payments/confirm', async (req, res) => {
         reason: null,
         resolvedAt: now,
       });
+    }
+    try {
+      publishPaymentEvent({
+        type: 'payments_updated',
+        action: 'updated',
+        tranId: result.tranId,
+        userId: result.userId,
+        updatedAt: now,
+      });
+      publishPaymentEvent({
+        type: 'wallet_updated',
+        userId: result.userId,
+        userEmail: result.userEmail || '',
+        credit: result.newCredit,
+        balance: result.newBalance,
+        creditPerUsd: getCreditPerUsd(),
+        plan: result.plan,
+        proExpiresAt: result.proExpiresAt,
+        updatedAt: now,
+      });
+    } catch {
+      // Non-blocking SSE broadcast
     }
     emitUserNotificationEvent(result.notification);
     res.json(result);
@@ -1601,24 +1629,7 @@ app.post('/api/admin/purchases/delete', async (req, res) => {
     const ids = Array.isArray(body.ids)
       ? body.ids.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
       : [];
-    const supaUrl = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
-    const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
-    if (supaUrl && serviceKey && ids.length > 0) {
-      try {
-        const quoted = ids.map((id) => encodeURIComponent(id.trim())).join(',');
-        await fetch(`${supaUrl}/rest/v1/purchases?id=in.(${quoted})`, {
-          method: 'DELETE',
-          headers: {
-            apikey: serviceKey,
-            Authorization: `Bearer ${serviceKey}`,
-            Prefer: 'return=minimal',
-          },
-          signal: AbortSignal.timeout(3500),
-        });
-      } catch {
-        // Non-blocking remote cleanup
-      }
-    }
+    const result = await deleteAdminPurchasesByIds(ids);
     try {
       publishPaymentEvent({
         type: 'payments_updated',
@@ -1629,7 +1640,7 @@ app.post('/api/admin/purchases/delete', async (req, res) => {
     } catch {
       // Non-blocking SSE broadcast
     }
-    res.json({ ok: true, deletedCount: ids.length, deletedIds: ids });
+    res.json({ ok: true, deletedCount: result.deletedCount, deletedIds: ids });
   } catch (err) {
     res.status(503).json({
       ok: false,
@@ -1638,6 +1649,78 @@ app.post('/api/admin/purchases/delete', async (req, res) => {
         : err instanceof Error
           ? err.message
           : 'Unable to delete purchase records.',
+    });
+  }
+});
+
+app.post('/api/admin/purchases/confirm', async (req, res) => {
+  try {
+    const auth = await isCallerAuthorizedAdmin(req.headers);
+    if (!auth.ok) {
+      res.status(safeHttpStatus(auth.status, 403)).json({ ok: false, error: auth.error });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const purchaseId = typeof body.purchaseId === 'string' ? body.purchaseId.trim() : '';
+    const invoiceNumber = typeof body.invoiceNumber === 'string' ? body.invoiceNumber.trim() : null;
+    const actor = auth.caller.email || auth.caller.userId || 'admin';
+    const result = await confirmAdminPurchaseById({
+      purchaseId,
+      invoiceNumber,
+      actor,
+    });
+    if (!result.ok) {
+      res.status(safeHttpStatus(result.status, 400)).json({ ok: false, error: result.error });
+      return;
+    }
+    const now = new Date().toISOString();
+    try {
+      publishPaymentEvent({
+        type: 'payment_approved',
+        userId: result.userId,
+        tranId: invoiceNumber || result.purchaseId,
+        caseId: null,
+        amountUsd: 0,
+        currency: 'USD',
+        credits: result.creditsAdded,
+        creditsAdded: result.creditsAdded,
+        newBalance: result.newBalance,
+        newCredit: result.newCredit,
+        plan: result.plan,
+        proExpiresAt: result.proExpiresAt,
+        verifiedBy: actor,
+        updatedAt: now,
+      });
+      publishPaymentEvent({
+        type: 'payments_updated',
+        action: 'updated',
+        tranId: invoiceNumber || result.purchaseId,
+        userId: result.userId,
+        updatedAt: now,
+      });
+      publishPaymentEvent({
+        type: 'wallet_updated',
+        userId: result.userId,
+        userEmail: '',
+        credit: result.newCredit,
+        balance: result.newBalance,
+        creditPerUsd: getCreditPerUsd(),
+        plan: result.plan,
+        proExpiresAt: result.proExpiresAt,
+        updatedAt: now,
+      });
+    } catch {
+      // Non-blocking SSE broadcast
+    }
+    res.json(result);
+  } catch (err) {
+    res.status(503).json({
+      ok: false,
+      error: isProd
+        ? 'Unable to confirm purchase right now.'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to confirm purchase.',
     });
   }
 });
@@ -1777,11 +1860,13 @@ app.post('/api/admin/manual-cases/:caseId/approve', async (req, res) => {
       res.status(safeHttpStatus(auth.status, 403)).json({ ok: false, error: auth.error });
       return;
     }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
     const actor = auth.caller.email || auth.caller.userId || 'admin';
     const result = await approveManualVerificationCase({
       caseId: String(req.params.caseId || '').trim(),
       actor,
       channel: 'admin_dashboard',
+      allowReconfirmRejected: body.allowReconfirmRejected !== false,
     });
     if (!result.ok) {
       res.status(safeHttpStatus(result.status, 400)).json({ ok: false, error: result.error });
@@ -2652,8 +2737,17 @@ app.post('/api/telegram/sync-commands', async (req, res) => {
       unknown
     >;
     const webhookUrl = typeof body.webhookUrl === 'string' ? body.webhookUrl.trim() : undefined;
-    const syncResult = await syncTelegramCommandsAndWebhook({ webhookUrl });
-    res.status(syncResult.ok ? 200 : 400).json(syncResult);
+    const botToken = typeof body.botToken === 'string' ? body.botToken : undefined;
+    const webhookSecret = typeof body.webhookSecret === 'string' ? body.webhookSecret : undefined;
+    const syncResult = await syncTelegramCommandsAndWebhook({ webhookUrl, botToken, webhookSecret });
+    const snap = getSafeTelegramBotSnapshot();
+    res.status(syncResult.ok ? 200 : 400).json({
+      ...syncResult,
+      tokenConfigured: snap.tokenConfigured,
+      tokenPreview: snap.tokenPreview,
+      webhookSecretConfigured: snap.webhookSecretConfigured,
+      webhookSecretValid: snap.webhookSecretValid,
+    });
   } catch (err) {
     res.status(503).json({
       ok: false,
@@ -2673,8 +2767,17 @@ app.post('/api/telegram/detect-chat', async (req, res) => {
       res.status(safeHttpStatus(auth.status, 403)).json({ ok: false, error: auth.error });
       return;
     }
-    const result = await detectRecentTelegramChats();
-    res.status(result.ok ? 200 : 400).json(result);
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const result = await detectRecentTelegramChats({
+      botToken: typeof body.botToken === 'string' ? body.botToken : undefined,
+      lang: body.lang === 'en' ? 'en' : 'km',
+    });
+    const snap = getSafeTelegramBotSnapshot();
+    res.status(result.ok ? 200 : 400).json({
+      ...result,
+      tokenConfigured: snap.tokenConfigured,
+      tokenPreview: snap.tokenPreview,
+    });
   } catch (err) {
     res.status(503).json({
       ok: false,
@@ -2696,15 +2799,45 @@ app.post('/api/telegram/test-alert', async (req, res) => {
     }
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
     const overrideChatId = typeof body.chatId === 'string' ? body.chatId.trim() : undefined;
+    const overrideToken = typeof body.botToken === 'string' ? body.botToken.trim() : undefined;
     const lang = body.lang === 'en' ? 'en' : 'km';
     const testMsg =
       lang === 'km'
         ? '✅ ការតភ្ជាប់ Telegram Alert របស់ EDU ដំណើរការជោគជ័យ! រាល់សមាជិកថ្មី មតិ User និងបញ្ហា System នឹងផ្ញើមកទីនេះដោយស្វ័យប្រវត្តិ។'
         : '✅ EDU Telegram Admin Alerts are active! New users, feedback, and system issues will arrive here.';
 
-    if (overrideChatId) {
-      const directRes = await sendAdminTelegramAlert({ text: testMsg, chatId: overrideChatId });
-      res.status(directRes.ok ? 200 : 400).json({ ...directRes, recorded: false });
+    if (overrideChatId || overrideToken) {
+      const directRes = await sendAdminTelegramAlert({
+        text: testMsg,
+        chatId: overrideChatId,
+        botToken: overrideToken,
+        lang,
+      });
+      if (directRes.ok && overrideToken) {
+        const cur = getSafeTelegramBotSnapshot();
+        saveTelegramBotSettings({
+          botToken: overrideToken,
+          ...(overrideChatId
+            ? {
+                config: {
+                  ...cur.config,
+                  adminAlerts: {
+                    ...cur.config.adminAlerts,
+                    adminChatId: overrideChatId,
+                  },
+                },
+              }
+            : {}),
+        });
+      }
+      const snap = getSafeTelegramBotSnapshot();
+      res.status(directRes.ok ? 200 : 400).json({
+        ...directRes,
+        recorded: false,
+        tokenConfigured: snap.tokenConfigured,
+        tokenPreview: snap.tokenPreview,
+        adminChatIdConfigured: Boolean(snap.config.adminAlerts.adminChatId),
+      });
       return;
     }
 
@@ -2716,10 +2849,14 @@ app.post('/api/telegram/test-alert', async (req, res) => {
       source: 'Admin Telegram Studio',
       bypassCategoryToggle: true,
     });
+    const snap = getSafeTelegramBotSnapshot();
     res.status(pushed.telegramDelivered ? 200 : 400).json({
       ok: pushed.telegramDelivered,
       delivered: pushed.telegramDelivered,
       entry: pushed.entry,
+      tokenConfigured: snap.tokenConfigured,
+      tokenPreview: snap.tokenPreview,
+      adminChatIdConfigured: Boolean(snap.config.adminAlerts.adminChatId),
       error: pushed.telegramDelivered
         ? undefined
         : 'សូមបញ្ចូល Bot Token និង Admin Chat ID ឱ្យបានត្រឹមត្រូវជាមុនសិន។',
@@ -2911,85 +3048,316 @@ app.post('/api/telegram/webhook', async (req, res) => {
     baseUrl,
     onPaymentReviewAction: async ({ action, caseId, actor, reason }) => {
       if (action === 'approve') {
+        let approved:
+          | {
+              userId: string;
+              tranId: string;
+              caseId: string | null;
+              amountUsd: number;
+              currency: 'USD' | 'KHR';
+              creditsAdded: number;
+              newBalance: number;
+              newCredit: number;
+              plan?: 'free' | 'pro';
+              proExpiresAt?: string | null;
+              alreadyProcessed: boolean;
+              notification: UserNotificationRecord | null;
+            }
+          | null = null;
         const resAction = await approveManualVerificationCase({
           caseId,
           actor,
           channel: 'telegram_bot',
+          allowReconfirmRejected: true,
         });
-        if (!resAction.ok) {
+        if (resAction.ok) {
+          approved = resAction;
+        } else if (resAction.code === 'CASE_NOT_FOUND') {
+          const payRes = await confirmPendingPaymentByAdmin({
+            tranId: caseId,
+            actor,
+            channel: 'telegram_bot',
+            allowReconfirmFailed: true,
+          });
+          if (!payRes.ok) {
+            return { ok: false, message: payRes.error };
+          }
+          approved = payRes;
+        } else {
           return { ok: false, message: resAction.error };
         }
+
         const now = new Date().toISOString();
         publishPaymentEvent({
           type: 'payment_approved',
-          userId: resAction.userId,
-          tranId: resAction.tranId,
-          caseId: resAction.caseId,
-          amountUsd: resAction.amountUsd,
-          currency: resAction.currency,
-          credits: resAction.creditsAdded,
-          creditsAdded: resAction.creditsAdded,
-          newBalance: resAction.newBalance,
-          newCredit: resAction.newCredit,
+          userId: approved.userId,
+          tranId: approved.tranId,
+          caseId: approved.caseId,
+          amountUsd: approved.amountUsd,
+          currency: approved.currency,
+          credits: approved.creditsAdded,
+          creditsAdded: approved.creditsAdded,
+          newBalance: approved.newBalance,
+          newCredit: approved.newCredit,
+          plan: approved.plan,
+          proExpiresAt: approved.proExpiresAt,
           verifiedBy: actor,
           updatedAt: now,
         });
-        publishPaymentEvent({
-          type: 'manual_case_resolved',
-          caseId: resAction.caseId,
-          tranId: resAction.tranId,
-          status: 'approved',
-          actor,
-          channel: 'telegram_bot',
-          creditsAdded: resAction.creditsAdded,
-          reason: null,
-          resolvedAt: now,
-        });
-        emitUserNotificationEvent(resAction.notification);
+        if (approved.caseId) {
+          publishPaymentEvent({
+            type: 'manual_case_resolved',
+            caseId: approved.caseId,
+            tranId: approved.tranId,
+            status: 'approved',
+            actor,
+            channel: 'telegram_bot',
+            creditsAdded: approved.creditsAdded,
+            reason: null,
+            resolvedAt: now,
+          });
+        }
+        try {
+          publishPaymentEvent({
+            type: 'payments_updated',
+            action: 'updated',
+            tranId: approved.tranId,
+            userId: approved.userId,
+            updatedAt: now,
+          });
+          publishPaymentEvent({
+            type: 'wallet_updated',
+            userId: approved.userId,
+            userEmail: '',
+            credit: approved.newCredit,
+            balance: approved.newBalance,
+            creditPerUsd: getCreditPerUsd(),
+            plan: approved.plan,
+            proExpiresAt: approved.proExpiresAt,
+            updatedAt: now,
+          });
+        } catch {
+          // Non-blocking SSE broadcast
+        }
+        emitUserNotificationEvent(approved.notification);
         return {
           ok: true,
-          message: resAction.alreadyProcessed
-            ? `Case ${caseId} (${resAction.tranId}) was already approved.`
-            : `Approved ${caseId} (${resAction.tranId}). Credited ${resAction.creditsAdded} Cr.`,
+          message: approved.alreadyProcessed
+            ? `${caseId} (${approved.tranId}) was already confirmed.`
+            : `Confirmed ${caseId} (${approved.tranId}). Credited ${approved.creditsAdded} Cr.`,
         };
       }
+
+      let rejected:
+        | {
+            userId: string;
+            tranId: string;
+            caseId: string | null;
+            amountUsd: number;
+            currency: 'USD' | 'KHR';
+            credits: number;
+            reason: string;
+            notification: UserNotificationRecord | null;
+          }
+        | null = null;
       const resAction = await rejectManualVerificationCase({
         caseId,
         actor,
         channel: 'telegram_bot',
         reason: reason || 'Rejected via Telegram Admin',
       });
-      if (!resAction.ok) {
+      if (resAction.ok) {
+        rejected = resAction;
+      } else if (resAction.code === 'CASE_NOT_FOUND') {
+        const payRes = await rejectPendingPaymentByAdmin({
+          tranId: caseId,
+          actor,
+          channel: 'telegram_bot',
+          reason: reason || 'Rejected via Telegram Admin',
+        });
+        if (!payRes.ok) {
+          return { ok: false, message: payRes.error };
+        }
+        rejected = payRes;
+      } else {
         return { ok: false, message: resAction.error };
       }
+
       const now = new Date().toISOString();
       publishPaymentEvent({
         type: 'payment_rejected',
-        userId: resAction.userId,
-        tranId: resAction.tranId,
-        caseId: resAction.caseId,
-        amountUsd: resAction.amountUsd,
-        currency: resAction.currency,
-        credits: resAction.credits,
-        rejectedReason: resAction.reason,
+        userId: rejected.userId,
+        tranId: rejected.tranId,
+        caseId: rejected.caseId,
+        amountUsd: rejected.amountUsd,
+        currency: rejected.currency,
+        credits: rejected.credits,
+        rejectedReason: rejected.reason,
         verifiedBy: actor,
         updatedAt: now,
       });
-      publishPaymentEvent({
-        type: 'manual_case_resolved',
-        caseId: resAction.caseId,
-        tranId: resAction.tranId,
-        status: 'rejected',
-        actor,
-        channel: 'telegram_bot',
-        creditsAdded: 0,
-        reason: resAction.reason,
-        resolvedAt: now,
-      });
-      emitUserNotificationEvent(resAction.notification);
+      if (rejected.caseId) {
+        publishPaymentEvent({
+          type: 'manual_case_resolved',
+          caseId: rejected.caseId,
+          tranId: rejected.tranId,
+          status: 'rejected',
+          actor,
+          channel: 'telegram_bot',
+          creditsAdded: 0,
+          reason: rejected.reason,
+          resolvedAt: now,
+        });
+      }
+      try {
+        publishPaymentEvent({
+          type: 'payments_updated',
+          action: 'updated',
+          tranId: rejected.tranId,
+          userId: rejected.userId,
+          updatedAt: now,
+        });
+      } catch {
+        // Non-blocking SSE broadcast
+      }
+      emitUserNotificationEvent(rejected.notification);
       return {
         ok: true,
-        message: `Rejected ${caseId} (${resAction.tranId}): ${resAction.reason}`,
+        message: `Rejected ${caseId} (${rejected.tranId}): ${rejected.reason}`,
+      };
+    },
+    onAdminCommand: async ({ command, query, actor }) => {
+      if (command === 'confirm') {
+        const target = query.trim();
+        if (!target) {
+          return { ok: false, text: 'Usage: /confirm <tranId or invoiceNumber>' };
+        }
+        const resConfirm = await confirmAdminPurchaseById({
+          purchaseId: target,
+          invoiceNumber: target,
+          actor,
+        });
+        if (!resConfirm.ok) {
+          return { ok: false, text: `⚠️ ${resConfirm.error}` };
+        }
+        const now = new Date().toISOString();
+        try {
+          publishPaymentEvent({
+            type: 'payment_approved',
+            userId: resConfirm.userId,
+            tranId: target,
+            caseId: null,
+            amountUsd: 0,
+            currency: 'USD',
+            credits: resConfirm.creditsAdded,
+            creditsAdded: resConfirm.creditsAdded,
+            newBalance: resConfirm.newBalance,
+            newCredit: resConfirm.newCredit,
+            plan: resConfirm.plan,
+            proExpiresAt: resConfirm.proExpiresAt,
+            verifiedBy: actor,
+            updatedAt: now,
+          });
+          publishPaymentEvent({
+            type: 'payments_updated',
+            action: 'updated',
+            tranId: target,
+            userId: resConfirm.userId,
+            updatedAt: now,
+          });
+          publishPaymentEvent({
+            type: 'wallet_updated',
+            userId: resConfirm.userId,
+            userEmail: '',
+            credit: resConfirm.newCredit,
+            balance: resConfirm.newBalance,
+            creditPerUsd: getCreditPerUsd(),
+            plan: resConfirm.plan,
+            proExpiresAt: resConfirm.proExpiresAt,
+            updatedAt: now,
+          });
+        } catch {
+          // Non-blocking SSE broadcast
+        }
+        return {
+          ok: true,
+          text: resConfirm.alreadyProcessed
+            ? `✅ Order ${target} was already confirmed (Current balance: ${resConfirm.newCredit} CR).`
+            : `✅ Confirmed ${target}! Added +${resConfirm.creditsAdded} CR (New balance: ${resConfirm.newCredit} CR).`,
+        };
+      }
+
+      const data = await getAdminPaymentsAndAlertsAsync({ reconcile: false });
+      const allPayments = data.payments || [];
+      if (command === 'pending') {
+        const pendingList = allPayments
+          .filter((p) => p.status !== 'paid' && p.status !== 'credited')
+          .slice(0, 8);
+        if (pendingList.length === 0) {
+          return { ok: true, text: '✅ No unconfirmed or pending orders right now.' };
+        }
+        const lines = pendingList.map((p, idx) => {
+          const amt =
+            p.currency === 'KHR'
+              ? `${Math.round(p.amountUsd).toLocaleString()} KHR`
+              : `$${Number(p.amountUsd || 0).toFixed(2)}`;
+          const tag = p.isExpired ? 'expired' : p.status;
+          return `${idx + 1}. #${p.tran_id} · ${amt} (+${p.credits} CR)\n   ${p.userEmail || p.userName} [${tag}] · ${String(p.createdAt || '').slice(0, 16).replace('T', ' ')}`;
+        });
+        const inlineKeyboard = pendingList.map((p) => [
+          {
+            text: `✅ Confirm #${p.tran_id.slice(0, 18)}`,
+            callback_data: `pay_ok:${p.tran_id}`.slice(0, 64),
+          },
+        ]);
+        return {
+          ok: true,
+          text: `🕒 Unconfirmed Orders (${pendingList.length}):\n\n${lines.join('\n\n')}`,
+          inlineKeyboard,
+        };
+      }
+
+      const q = query.trim().toLowerCase();
+      if (!q) {
+        return { ok: false, text: 'Usage: /find <email, name, invoice, or tranId>' };
+      }
+      const matches = allPayments
+        .filter((p) =>
+          [
+            p.tran_id,
+            p.uniquePaymentId,
+            p.invoiceNumber,
+            p.userEmail,
+            p.userName,
+            p.referenceCode,
+          ]
+            .filter(Boolean)
+            .some((v) => String(v).toLowerCase().includes(q))
+        )
+        .slice(0, 8);
+      if (matches.length === 0) {
+        return { ok: true, text: `No orders matched "${query.trim()}".` };
+      }
+      const lines = matches.map((p, idx) => {
+        const amt =
+          p.currency === 'KHR'
+            ? `${Math.round(p.amountUsd).toLocaleString()} KHR`
+            : `$${Number(p.amountUsd || 0).toFixed(2)}`;
+        const tag = p.status === 'paid' || p.status === 'credited' ? 'paid' : p.isExpired ? 'expired' : p.status;
+        return `${idx + 1}. #${p.tran_id} · ${amt} (+${p.credits} CR)\n   ${p.userEmail || p.userName} [${tag}] · ${String(p.createdAt || '').slice(0, 16).replace('T', ' ')}`;
+      });
+      const inlineKeyboard = matches
+        .filter((p) => p.status !== 'paid' && p.status !== 'credited')
+        .map((p) => [
+          {
+            text: `✅ Confirm #${p.tran_id.slice(0, 18)}`,
+            callback_data: `pay_ok:${p.tran_id}`.slice(0, 64),
+          },
+        ]);
+      return {
+        ok: true,
+        text: `🔎 Results for "${query.trim()}" (${matches.length}):\n\n${lines.join('\n\n')}`,
+        ...(inlineKeyboard.length > 0 ? { inlineKeyboard } : {}),
       };
     },
   });

@@ -754,6 +754,7 @@ export async function confirmAdminPaymentApi(
     expectedAmountUsd?: number;
     adminMessage?: string;
     sendMessageToUser?: boolean;
+    allowReconfirmFailed?: boolean;
   }
 ): Promise<{
   ok: true;
@@ -779,6 +780,44 @@ export async function confirmAdminPaymentApi(
   });
   if (!res.ok || !data) {
     throw new Error(extractApiError(data, parseError, 'Failed to confirm payment'));
+  }
+  return data;
+}
+
+export async function confirmAdminPurchaseApi(
+  auth: AuthHeadersInput,
+  payload: {
+    purchaseId?: string;
+    invoiceNumber?: string | null;
+  }
+): Promise<{
+  ok: true;
+  purchaseId: string;
+  userId: string;
+  creditsAdded: number;
+  newBalance: number;
+  newCredit: number;
+  plan: 'free' | 'pro';
+  proExpiresAt: string | null;
+  alreadyProcessed: boolean;
+}> {
+  const { res, data, parseError } = await safeFetchJson<{
+    ok: true;
+    purchaseId: string;
+    userId: string;
+    creditsAdded: number;
+    newBalance: number;
+    newCredit: number;
+    plan: 'free' | 'pro';
+    proExpiresAt: string | null;
+    alreadyProcessed: boolean;
+  }>('/api/admin/purchases/confirm', {
+    method: 'POST',
+    headers: buildHeaders(auth),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok || !data) {
+    throw new Error(extractApiError(data, parseError, 'Failed to confirm purchase'));
   }
   return data;
 }

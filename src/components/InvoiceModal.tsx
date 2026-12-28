@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Download,
   ExternalLink,
+  Loader2,
   Printer,
   QrCode,
   X,
@@ -30,6 +31,8 @@ interface InvoiceModalProps {
   itemName?: string;
   defaultCreditExpiryDays?: number;
   purchaseOverride?: InvoicePurchaseOverride | null;
+  onConfirmPurchase?: (purchase: Purchase) => Promise<void>;
+  confirming?: boolean;
 }
 
 export default function InvoiceModal({
@@ -41,6 +44,8 @@ export default function InvoiceModal({
   itemName,
   defaultCreditExpiryDays,
   purchaseOverride,
+  onConfirmPurchase,
+  confirming = false,
 }: InvoiceModalProps) {
   const { lang } = useLang();
   const isKm = lang === 'km';
@@ -169,6 +174,22 @@ export default function InvoiceModal({
             </span>
           </div>
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {onConfirmPurchase && invoice.statusTone !== 'paid' && (
+              <button
+                type="button"
+                disabled={confirming}
+                onClick={() => void onConfirmPurchase(purchase)}
+                data-testid="invoice-confirm-btn"
+                className="px-2.5 py-1.5 min-h-[34px] rounded-lg bg-emerald-600 text-white hover:bg-emerald-500 text-xs font-bold inline-flex items-center gap-1.5 transition disabled:opacity-60"
+              >
+                {confirming ? (
+                  <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" />
+                ) : (
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>{isKm ? 'បញ្ជាក់ការទូទាត់' : 'Confirm'}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={handleDownloadReceipt}

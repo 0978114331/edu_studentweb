@@ -948,13 +948,15 @@ export async function syncTelegramCommandsAndWebhook(options: {
       ? (meRes.result as { username: string }).username
       : undefined;
 
-  if (overrideToken || (meUsername && meUsername !== state.config.botUsername)) {
+  const cleanWebhookSecret =
+    typeof options.webhookSecret === 'string' && options.webhookSecret.trim()
+      ? options.webhookSecret.trim()
+      : undefined;
+
+  if (overrideToken || cleanWebhookSecret || (meUsername && meUsername !== state.config.botUsername)) {
     saveTelegramBotSettings({
       botToken: overrideToken || undefined,
-      webhookSecret:
-        typeof options.webhookSecret === 'string' && options.webhookSecret.trim()
-          ? options.webhookSecret
-          : undefined,
+      webhookSecret: cleanWebhookSecret,
       config: meUsername ? { ...state.config, botUsername: meUsername } : undefined,
     });
   }
@@ -979,6 +981,11 @@ export async function processTelegramWebhookUpdate(
       actor: string;
       reason?: string;
     }) => Promise<{ ok: boolean; message: string }>;
+    onAdminCommand?: (params: {
+      command: 'pending' | 'find' | 'confirm';
+      query: string;
+      actor: string;
+    }) => Promise<{ ok: boolean; text: string; inlineKeyboard?: TelegramInlineButton[][] }>;
   }
 ): Promise<{
   ok: boolean;
@@ -1191,6 +1198,72 @@ export async function processTelegramWebhookUpdate(
       delivered,
       matchedType: isApprove ? 'payment_approve' : 'payment_reject',
     };
+  }
+
+  // Handle authorized Admin text commands (/pending, /orders, /find, /search, /confirm) even for older orders
+  if (incomingText && !callbackData && options.onAdminCommand) {
+    const trimmedCmd = incomingText.trim();
+    const pendingMatch = trimmedCmd.match(/^\/(pending|orders)(?:@\S+)?$/i);
+    const findMatch = trimmedCmd.match(/^\/(find|search)(?:@\S+)?(?:\s+(.*))?$/i);
+    const confirmMatch = trimmedCmd.match(/^\/confirm(?:@\S+)?\s+(.+)$/i);
+    const matchedCmd: { command: 'pending' | 'find' | 'confirm'; query: string } | null = pendingMatch
+      ? { command: 'pending', query: '' }
+      : findMatch
+        ? { command: 'find', query: (findMatch[2] || '').trim() }
+        : confirmMatch
+          ? { command: 'confirm', query: (confirmMatch[1] || '').trim() }
+          : null;
+
+    if (matchedCmd) {
+      const activeAdminChatId = normalizeTelegramAdminChatId(resolveActiveAdminChatId());
+      const callerChatId = normalizeTelegramAdminChatId(String(chatId));
+      if (activeAdminChatId && callerChatId === activeAdminChatId) {
+        const token = resolveActiveTelegramToken();
+        let cmdResult: { ok: boolean; text: string; inlineKeyboard?: TelegramInlineButton[][] };
+        try {
+          cmdResult = await options.onAdminCommand({
+            command: matchedCmd.command,
+            query: matchedCmd.query,
+            actor: senderLabel.slice(0, 80) || 'telegram_admin',
+          });
+        } catch (err) {
+          cmdResult = {
+            ok: false,
+            text: err instanceof Error ? err.message : 'Unable to execute admin command.',
+          };
+        }
+        let delivered = false;
+        if (token) {
+          const payload: Record<string, unknown> = {
+            chat_id: chatId,
+            text: cmdResult.text.slice(0, 4000),
+            disable_web_page_preview: true,
+          };
+          if (cmdResult.inlineKeyboard && cmdResult.inlineKeyboard.length > 0) {
+            payload.reply_markup = toTelegramApiKeyboard(cmdResult.inlineKeyboard);
+          }
+          const sendRes = await callTelegramBotApi(token, 'sendMessage', payload).catch(() => ({
+            ok: false,
+          }));
+          delivered = Boolean(sendRes.ok);
+        }
+        const chatStr = String(chatId);
+        const chatIdMask = chatStr.length > 4 ? `••${chatStr.slice(-4)}` : chatStr;
+        recordTelegramActivity({
+          chatIdMask,
+          senderLabel: senderLabel.slice(0, 40),
+          incomingPreview: trimmedCmd.slice(0, 80),
+          matchedType: `admin_${matchedCmd.command}`,
+          delivered,
+        });
+        return {
+          ok: true,
+          handled: true,
+          delivered,
+          matchedType: `admin_${matchedCmd.command}`,
+        };
+      }
+    }
   }
 
   if (!snapshot.config.enabled) {

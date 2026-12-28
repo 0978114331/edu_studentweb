@@ -117,6 +117,7 @@ import {
 } from '@/lib/adminPurchaseControls';
 import {
   adminManageUserProAndCredits,
+  confirmAdminPurchaseApi,
   deleteAdminCreditGrantApi,
   deleteAdminPaymentsApi,
   deleteAdminPurchasesApi,
@@ -331,6 +332,9 @@ export default function AdminDashboardPage() {
   const [showUserModal, setShowUserModal] = useState(false);
   const [pendingDeleteUser, setPendingDeleteUser] = useState<Profile | null>(null);
   const [deletingUserId, setDeletingUserId] = useState<string | null>(null);
+  const [deleteUserError, setDeleteUserError] = useState<string | null>(null);
+  const [confirmingPurchaseId, setConfirmingPurchaseId] = useState<string | null>(null);
+  const [purchaseActionNotice, setPurchaseActionNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [courseSearch, setCourseSearch] = useState('');
   const [userSearch, setUserSearch] = useState('');
   const [usersRoleFilter, setUsersRoleFilter] = useState<UsersRoleFilter>('all');
@@ -652,13 +656,26 @@ export default function AdminDashboardPage() {
           }
         } else if (evt.type === 'user_deleted') {
           const targetId = typeof evt.userId === 'string' ? evt.userId : null;
-          if (targetId) {
-            setUsers((prev) => prev.filter((u) => u.id !== targetId));
+          const targetEmail =
+            typeof evt.email === 'string' && evt.email.trim() ? evt.email.trim().toLowerCase() : null;
+          if (targetId || targetEmail) {
+            const matchesDeleted = (uid?: string | null, em?: string | null) =>
+              Boolean(targetId && uid === targetId) ||
+              Boolean(targetEmail && em && em.trim().toLowerCase() === targetEmail);
+            setUsers((prev) => prev.filter((u) => !matchesDeleted(u.id, u.email)));
             setUserWallets((prev) => {
-              const next = { ...prev };
-              delete next[targetId];
+              const next: Record<string, AdminUserWalletItem> = {};
+              for (const [k, v] of Object.entries(prev)) {
+                if (!matchesDeleted(k, v.email) && !matchesDeleted(v.userId, v.email)) {
+                  next[k] = v;
+                }
+              }
               return next;
             });
+            setPurchases((prev) => prev.filter((p) => !matchesDeleted(p.user_id, null)));
+            setAdminPayments((prev) => prev.filter((ap) => !matchesDeleted(ap.userId, ap.userEmail)));
+            setCreditGrants((prev) => prev.filter((g) => !matchesDeleted(g.userId, g.email)));
+            setUsageLogs((prev) => prev.filter((l) => !matchesDeleted(l.user_id, null)));
           }
         } else if (evt.type === 'payments_updated') {
           void refreshUserWallets();
@@ -730,8 +747,10 @@ export default function AdminDashboardPage() {
         setAdminExpiryInput(String(res.defaultCreditExpiryDays));
       }
       const nextMap: Record<string, AdminUserWalletItem> = {};
-      for (const item of res.users) {
-        nextMap[item.userId] = item;
+      if (Array.isArray(res?.users)) {
+        for (const item of res.users) {
+          nextMap[item.userId] = item;
+        }
       }
       setUserWallets(nextMap);
     }
@@ -932,6 +951,85 @@ export default function AdminDashboardPage() {
     window.dispatchEvent(new Event('edu:admin-payments-updated'));
   }
 
+  async function handleConfirmPurchase(p: Purchase) {
+    if (!p?.id || confirmingPurchaseId) return;
+    setConfirmingPurchaseId(p.id);
+    setPurchaseActionNotice(null);
+    try {
+      const authPayload = {
+        accessToken: session?.access_token,
+        userEmail: profile?.email,
+        userName: profile?.full_name,
+        adminCode: verifiedAdminCode,
+      };
+      if (session?.access_token) {
+        const res = await confirmAdminPurchaseApi(authPayload, {
+          purchaseId: p.id,
+          invoiceNumber: p.invoice_number ?? null,
+        });
+        if (isSupabaseConfigured) {
+          await Promise.resolve(
+            supabase
+              .from('purchases')
+              .update({
+                status: 'completed',
+                ...(res.proExpiresAt ? { expires_at: res.proExpiresAt } : {}),
+              })
+              .eq('id', p.id)
+          ).catch(() => undefined);
+        }
+        setPurchaseActionNotice({
+          ok: true,
+          text: res.alreadyProcessed
+            ? lang === 'km'
+              ? `វិក្កយបត្រ ${p.invoice_number || p.id.slice(0, 8)} ត្រូវបានបញ្ជាក់រួចហើយ។`
+              : `Purchase ${p.invoice_number || p.id.slice(0, 8)} was already confirmed.`
+            : lang === 'km'
+              ? `បានបញ្ជាក់វិក្កយបត្រ ${p.invoice_number || p.id.slice(0, 8)} (+${res.creditsAdded.toLocaleString()} Credit) ជោគជ័យ!`
+              : `Confirmed purchase ${p.invoice_number || p.id.slice(0, 8)} (+${res.creditsAdded.toLocaleString()} Credits)!`,
+        });
+      } else if (isSupabaseConfigured) {
+        const { error } = await supabase
+          .from('purchases')
+          .update({ status: 'completed' })
+          .eq('id', p.id);
+        if (error) throw new Error(error.message);
+      }
+
+      const nextStatusPurchase: Purchase = { ...p, status: 'completed' };
+      setPurchases((prev) => prev.map((item) => (item.id === p.id ? nextStatusPurchase : item)));
+      setAdminPayments((prev) =>
+        prev.map((ap) =>
+          ap.id === p.id ||
+          ap.tran_id === p.id ||
+          ap.uniquePaymentId === p.id ||
+          (p.invoice_number && (ap.invoiceNumber === p.invoice_number || ap.tran_id === p.invoice_number))
+            ? { ...ap, status: 'paid', isExpired: false, webhookVerifiedAt: new Date().toISOString() }
+            : ap
+        )
+      );
+      if (invoicePurchase?.id === p.id) {
+        setInvoicePurchase(nextStatusPurchase);
+      }
+      await refreshUserWallets();
+      window.dispatchEvent(new Event('edu:admin-payments-updated'));
+      window.dispatchEvent(new Event('edu:user-notifications-updated'));
+      window.dispatchEvent(new Event('edu-wallet-updated'));
+    } catch (err) {
+      setPurchaseActionNotice({
+        ok: false,
+        text:
+          err instanceof Error
+            ? err.message
+            : lang === 'km'
+              ? 'មិនអាចបញ្ជាក់ការទិញនេះបានទេ។'
+              : 'Failed to confirm purchase.',
+      });
+    } finally {
+      setConfirmingPurchaseId(null);
+    }
+  }
+
   useEffect(() => {
     if (!session?.user || profile?.role !== 'admin' || !codeVerified) return;
     void refreshUserWallets();
@@ -988,7 +1086,6 @@ export default function AdminDashboardPage() {
     }
 
     for (const ap of adminPayments) {
-      if (ap.status !== 'paid' && ap.status !== 'credited') continue;
       const canonicalTran = (ap.tran_id || ap.uniquePaymentId || ap.id || '').trim();
       const canonicalInv = (ap.invoiceNumber || canonicalTran).trim();
       const invLower = canonicalInv.toLowerCase();
@@ -1003,6 +1100,12 @@ export default function AdminDashboardPage() {
         ap.currency === 'KHR'
           ? Math.round((Number(ap.amountUsd || 0) / 4000) * 100) / 100
           : Number(ap.amountUsd || 0);
+      const mappedStatus: Purchase['status'] =
+        ap.status === 'paid' || ap.status === 'credited'
+          ? 'completed'
+          : ap.status === 'failed'
+            ? 'failed'
+            : 'pending';
       const synthetic: Purchase = {
         id: ap.id,
         user_id: ap.userId,
@@ -1011,7 +1114,7 @@ export default function AdminDashboardPage() {
         amount: rawUsd,
         currency: 'USD',
         payment_method: ap.method || 'KHQR',
-        status: 'completed',
+        status: mappedStatus,
         card_last4: null,
         billing_cycle: ap.billingCycle ?? null,
         plan_months: ap.billingCycle === '1y' ? 12 : ap.billingCycle === '1m' ? 1 : null,
@@ -1461,30 +1564,106 @@ export default function AdminDashboardPage() {
 
   async function handleConfirmDeleteUser() {
     if (!pendingDeleteUser) return;
-    setDeletingUserId(pendingDeleteUser.id);
+    const targetId = pendingDeleteUser.id;
+    const targetEmail = (pendingDeleteUser.email || '').trim().toLowerCase();
+    setDeletingUserId(targetId);
+    setDeleteUserError(null);
     try {
-      await deleteAdminUserApi(
+      const res = await deleteAdminUserApi(
         {
           accessToken: session?.access_token,
           userEmail: profile?.email,
           userName: profile?.full_name,
           adminCode: verifiedAdminCode,
         },
-        { userId: pendingDeleteUser.id, email: pendingDeleteUser.email || undefined }
+        { userId: targetId, email: targetEmail || undefined }
       );
-      setUsers((prev) => prev.filter((u) => u.id !== pendingDeleteUser.id));
+
+      if (!res.supabaseDeleted && isSupabaseConfigured && !targetId.startsWith('email:')) {
+        await Promise.all([
+          Promise.resolve(supabase.from('purchases').delete().eq('user_id', targetId)).catch(() => undefined),
+          Promise.resolve(supabase.from('usage_logs').delete().eq('user_id', targetId)).catch(() => undefined),
+          Promise.resolve(supabase.from('profiles').delete().eq('id', targetId)).catch(() => undefined),
+        ]);
+      }
+
+      const deletedIds = new Set<string>([targetId, res.deletedUserId].filter(Boolean));
+      const deletedEmailClean = (res.deletedEmail || targetEmail || '').trim().toLowerCase();
+      if (deletedEmailClean) deletedIds.add(`email:${deletedEmailClean}`);
+
+      const matchesDeletedUser = (uid?: string | null, email?: string | null) =>
+        Boolean(uid && deletedIds.has(uid)) ||
+        Boolean(deletedEmailClean && email && email.trim().toLowerCase() === deletedEmailClean);
+
+      const removedPurchaseIds = new Set<string>();
+      for (const p of purchases) {
+        if (matchesDeletedUser(p.user_id, null)) removedPurchaseIds.add(p.id);
+      }
+      for (const ap of adminPayments) {
+        if (matchesDeletedUser(ap.userId, ap.userEmail)) removedPurchaseIds.add(ap.id);
+      }
+
+      setUsers((prev) => prev.filter((u) => !matchesDeletedUser(u.id, u.email)));
       setUserWallets((prev) => {
-        const next = { ...prev };
-        delete next[pendingDeleteUser.id];
+        const next: Record<string, AdminUserWalletItem> = {};
+        for (const [k, v] of Object.entries(prev)) {
+          if (!matchesDeletedUser(k, v.email) && !matchesDeletedUser(v.userId, v.email)) {
+            next[k] = v;
+          }
+        }
         return next;
       });
+      setPurchases((prev) => prev.filter((p) => !matchesDeletedUser(p.user_id, null)));
+      setAdminPayments((prev) => prev.filter((ap) => !matchesDeletedUser(ap.userId, ap.userEmail)));
+      setCreditGrants((prev) => prev.filter((g) => !matchesDeletedUser(g.userId, g.email)));
+      setUsageLogs((prev) => prev.filter((l) => !matchesDeletedUser(l.user_id, null)));
+
+      if (invoicePurchase && matchesDeletedUser(invoicePurchase.user_id, null)) {
+        setInvoicePurchase(null);
+      }
+      if (editingInvoicePurchase && matchesDeletedUser(editingInvoicePurchase.user_id, null)) {
+        setEditingInvoicePurchase(null);
+      }
+
+      if (removedPurchaseIds.size > 0) {
+        try {
+          const rawOverrides = window.localStorage.getItem('edu-invoice-overrides-v1');
+          if (rawOverrides) {
+            const parsed = JSON.parse(rawOverrides) as Record<string, unknown>;
+            if (parsed && typeof parsed === 'object') {
+              let changed = false;
+              for (const rid of removedPurchaseIds) {
+                if (rid in parsed) {
+                  delete parsed[rid];
+                  changed = true;
+                }
+              }
+              if (changed) {
+                window.localStorage.setItem('edu-invoice-overrides-v1', JSON.stringify(parsed));
+              }
+            }
+          }
+        } catch {
+          // Ignore storage cleanup errors
+        }
+      }
+
       setPendingDeleteUser(null);
+      setDeleteUserError(null);
+      window.dispatchEvent(new Event('edu:admin-payments-updated'));
+      void refreshUserWallets();
     } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : lang === 'km'
+            ? 'មិនអាចលុបអ្នកប្រើនេះបានទេ។'
+            : 'Unable to delete user.';
+      setDeleteUserError(msg);
       setAdminManageStatus({
         ok: false,
-        text: err instanceof Error ? err.message : 'Unable to delete user.',
+        text: msg,
       });
-      setPendingDeleteUser(null);
     } finally {
       setDeletingUserId(null);
     }
@@ -1966,6 +2145,8 @@ export default function AdminDashboardPage() {
                     users={users}
                     userWallets={userWallets}
                     adminPayments={adminPayments}
+                    confirmingPurchaseId={confirmingPurchaseId}
+                    onConfirmPurchase={handleConfirmPurchase}
                     onViewInvoice={(p) => setInvoicePurchase(p)}
                     onEditInvoice={(p) => setEditingInvoicePurchase(p)}
                     onManageCustomer={handleManagePurchaseCustomer}
@@ -3075,12 +3256,33 @@ export default function AdminDashboardPage() {
 
             {/* Users: Strictly System Login Accounts, Roles & Account Deletion */}
             {tab === 'users' && (() => {
-              const filteredUsers = filterUserAccounts(users, usersRoleFilter, userSearch);
+              const knownIds = new Set(users.map((u) => u.id));
+              const knownEmails = new Set(
+                users.map((u) => (u.email || '').trim().toLowerCase()).filter(Boolean)
+              );
+              const walletOnlyUsers: Profile[] = Object.values(userWallets)
+                .filter((w) => {
+                  const em = (w.email || '').trim().toLowerCase();
+                  return !knownIds.has(w.userId) && (!em || !knownEmails.has(em));
+                })
+                .map((w) => ({
+                  id: w.userId,
+                  email: w.email || null,
+                  full_name: w.accountName || null,
+                  avatar_url: null,
+                  plan: w.plan ?? 'free',
+                  role: w.role ?? 'user',
+                  pro_expires_at: w.pro_expires_at ?? null,
+                  pro_daily_limit: w.pro_daily_limit ?? null,
+                  created_at: w.updatedAt || new Date().toISOString(),
+                }));
+              const allAccountUsers = [...users, ...walletOnlyUsers];
+              const filteredUsers = filterUserAccounts(allAccountUsers, usersRoleFilter, userSearch);
               const roleCounts = {
-                all: users.length,
-                user: users.filter((u) => u.role === 'user').length,
-                teacher: users.filter((u) => u.role === 'teacher').length,
-                admin: users.filter((u) => u.role === 'admin').length,
+                all: allAccountUsers.length,
+                user: allAccountUsers.filter((u) => u.role === 'user').length,
+                teacher: allAccountUsers.filter((u) => u.role === 'teacher').length,
+                admin: allAccountUsers.filter((u) => u.role === 'admin').length,
               };
 
               return (
@@ -3088,7 +3290,7 @@ export default function AdminDashboardPage() {
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
                       <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100">
-                        {t('admin.users')} ({users.length})
+                        {t('admin.users')} ({allAccountUsers.length})
                       </h2>
                       <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                         {lang === 'km'
@@ -3160,8 +3362,8 @@ export default function AdminDashboardPage() {
                     <div className="px-3.5 py-2 bg-slate-50/70 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs text-slate-500">
                       <span className="tabular-nums">
                         {lang === 'km'
-                          ? `បង្ហាញ ${filteredUsers.length} នៃគណនីសរុប ${users.length}`
-                          : `Showing ${filteredUsers.length} of ${users.length} accounts`}
+                          ? `បង្ហាញ ${filteredUsers.length} នៃគណនីសរុប ${allAccountUsers.length}`
+                          : `Showing ${filteredUsers.length} of ${allAccountUsers.length} accounts`}
                       </span>
                       {userSearch.trim() && (
                         <span className="font-mono text-[11px] text-brand-600 dark:text-brand-400 truncate max-w-[220px]">
@@ -3250,12 +3452,16 @@ export default function AdminDashboardPage() {
                                       <Pencil className="w-3.5 h-3.5" />
                                       <span>{lang === 'km' ? 'កែគណនី' : 'Edit'}</span>
                                     </button>
-                                    {u.id !== profile?.id && (
+                                    {u.id !== profile?.id &&
+                                      (!u.email || u.email.trim().toLowerCase() !== (profile?.email || '').trim().toLowerCase()) && (
                                       <button
                                         type="button"
                                         data-testid={`delete-user-${u.id}`}
                                         disabled={deletingUserId === u.id}
-                                        onClick={() => setPendingDeleteUser(u)}
+                                        onClick={() => {
+                                          setDeleteUserError(null);
+                                          setPendingDeleteUser(u);
+                                        }}
                                         className="px-2.5 py-1 rounded-lg border border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-semibold transition whitespace-nowrap inline-flex items-center gap-1 shrink-0"
                                         aria-label={`${t('common.delete')} ${u.full_name || u.email || u.id}`}
                                         title={lang === 'km' ? 'លុបគណនីអ្នកប្រើ' : 'Delete User Account'}
@@ -3317,7 +3523,28 @@ export default function AdminDashboardPage() {
                   grant.userId.toLowerCase().includes(q)
                 );
               });
-              const filteredBuyers = users.filter((u) => {
+              const knownBuyerIds = new Set(users.map((u) => u.id));
+              const knownBuyerEmails = new Set(
+                users.map((u) => (u.email || '').trim().toLowerCase()).filter(Boolean)
+              );
+              const walletOnlyBuyers: Profile[] = Object.values(userWallets)
+                .filter((w) => {
+                  const em = (w.email || '').trim().toLowerCase();
+                  return !knownBuyerIds.has(w.userId) && (!em || !knownBuyerEmails.has(em));
+                })
+                .map((w) => ({
+                  id: w.userId,
+                  email: w.email || null,
+                  full_name: w.accountName || null,
+                  avatar_url: null,
+                  plan: w.plan ?? 'free',
+                  role: w.role ?? 'user',
+                  pro_expires_at: w.pro_expires_at ?? null,
+                  pro_daily_limit: w.pro_daily_limit ?? null,
+                  created_at: w.updatedAt || new Date().toISOString(),
+                }));
+              const allBuyersList = [...users, ...walletOnlyBuyers];
+              const filteredBuyers = allBuyersList.filter((u) => {
                 if (userCohort !== 'all') {
                   const info = userCohortAnalysis.perUser.get(u.id);
                   if (!info || !info.tags.has(userCohort)) return false;
@@ -3402,6 +3629,26 @@ export default function AdminDashboardPage() {
                         {t('admin.purchases')} ({mergedPurchases.length})
                       </h3>
                     </div>
+                    {purchaseActionNotice && (
+                      <div
+                        data-testid="admin-purchase-action-notice"
+                        className={`mb-3 flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-semibold ${
+                          purchaseActionNotice.ok
+                            ? 'border-emerald-500/30 bg-emerald-50 text-emerald-800 dark:bg-emerald-500/10 dark:text-emerald-300'
+                            : 'border-rose-500/30 bg-rose-50 text-rose-800 dark:bg-rose-500/10 dark:text-rose-300'
+                        }`}
+                      >
+                        <span>{purchaseActionNotice.text}</span>
+                        <button
+                          type="button"
+                          onClick={() => setPurchaseActionNotice(null)}
+                          className="rounded p-0.5 hover:bg-black/5 dark:hover:bg-white/10"
+                          aria-label="Dismiss"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )}
                     <PurchaseTable
                       purchases={mergedPurchases}
                       tools={tools}
@@ -3409,6 +3656,8 @@ export default function AdminDashboardPage() {
                       userWallets={userWallets}
                       adminPayments={adminPayments}
                       enableSelection
+                      confirmingPurchaseId={confirmingPurchaseId}
+                      onConfirmPurchase={handleConfirmPurchase}
                       onViewInvoice={(p) => setInvoicePurchase(p)}
                       onEditInvoice={(p) => setEditingInvoicePurchase(p)}
                       onDeletePurchases={handleDeletePurchases}
@@ -3451,8 +3700,8 @@ export default function AdminDashboardPage() {
                         </option>
                         <option value="subscribers">
                           {lang === 'km'
-                            ? `បញ្ជីអ្នកទិញ ថ្ងៃផុតកំណត់ & កម្រិតប្រើ (${users.length})`
-                            : `Buyers, Expiries & Usage Limits (${users.length})`}
+                            ? `បញ្ជីអ្នកទិញ ថ្ងៃផុតកំណត់ & កម្រិតប្រើ (${allBuyersList.length})`
+                            : `Buyers, Expiries & Usage Limits (${allBuyersList.length})`}
                         </option>
                       </select>
                     </div>
@@ -3845,8 +4094,8 @@ export default function AdminDashboardPage() {
                           <div className="px-3.5 py-2 bg-slate-50/70 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs text-slate-500">
                             <span className="tabular-nums">
                               {lang === 'km'
-                                ? `បង្ហាញ ${filteredBuyers.length} នៃអតិថិជនសរុប ${users.length}`
-                                : `Showing ${filteredBuyers.length} of ${users.length} buyers & users`}
+                                ? `បង្ហាញ ${filteredBuyers.length} នៃអតិថិជនសរុប ${allBuyersList.length}`
+                                : `Showing ${filteredBuyers.length} of ${allBuyersList.length} buyers & users`}
                             </span>
                           </div>
                           <div data-testid="admin-buyers-scrollbox" className="edu-table-scrollbox">
@@ -4037,6 +4286,30 @@ export default function AdminDashboardPage() {
                                             >
                                               +1Y
                                             </button>
+                                            {u.id !== profile?.id &&
+                                              (!u.email ||
+                                                u.email.trim().toLowerCase() !==
+                                                  (profile?.email || '').trim().toLowerCase()) && (
+                                                <button
+                                                  type="button"
+                                                  data-testid={`delete-buyer-${u.id}`}
+                                                  disabled={deletingUserId === u.id}
+                                                  onClick={() => {
+                                                    setDeleteUserError(null);
+                                                    setPendingDeleteUser(u);
+                                                  }}
+                                                  className="px-2 py-1 rounded-lg border border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-[11px] font-semibold transition whitespace-nowrap inline-flex items-center gap-1 shrink-0"
+                                                  aria-label={`${t('common.delete')} ${u.full_name || u.email || u.id}`}
+                                                  title={
+                                                    lang === 'km'
+                                                      ? 'លុបអ្នកទិញ និងទិន្នន័យទិញទាំងអស់'
+                                                      : 'Delete Buyer & All Purchase/Credit Data'
+                                                  }
+                                                >
+                                                  <Trash2 className="w-3 h-3" />
+                                                  <span>{lang === 'km' ? 'លុប' : 'Delete'}</span>
+                                                </button>
+                                              )}
                                           </div>
                                         </td>
                                       </tr>
@@ -5293,7 +5566,10 @@ export default function AdminDashboardPage() {
         <div
           className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm"
           onClick={() => {
-            if (!deletingUserId) setPendingDeleteUser(null);
+            if (!deletingUserId) {
+              setDeleteUserError(null);
+              setPendingDeleteUser(null);
+            }
           }}
         >
           <div
@@ -5309,18 +5585,39 @@ export default function AdminDashboardPage() {
               </div>
               <div className="min-w-0">
                 <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
-                  {lang === 'km' ? 'លុបអ្នកប្រើនេះមែនទេ?' : 'Delete this user?'}
+                  {lang === 'km' ? 'លុបអ្នកប្រើ និងទិន្នន័យពាក់ព័ន្ធទាំងអស់?' : 'Delete user & all related data?'}
                 </h3>
-                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 break-all">
+                <p className="mt-1 text-xs font-semibold text-slate-700 dark:text-slate-200 break-all">
                   {pendingDeleteUser.full_name || pendingDeleteUser.email || pendingDeleteUser.id}
+                </p>
+                {pendingDeleteUser.email && pendingDeleteUser.full_name && (
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 break-all">
+                    {pendingDeleteUser.email}
+                  </p>
+                )}
+                <p className="mt-1.5 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+                  {lang === 'km'
+                    ? 'ការលុបនេះនឹងលុបឈ្មោះគណនី កំណត់ត្រាទិញ Pro/Credit ប្រតិបត្តិការទូទាត់ និងប្រវត្តិ Credit ទាំងអស់របស់អ្នកនេះជាអចិន្ត្រៃយ៍។'
+                    : 'This permanently deletes the account along with all of their Pro/Credit purchases, payments, and credit grant records.'}
                 </p>
               </div>
             </div>
+            {deleteUserError && (
+              <div
+                data-testid="confirm-delete-user-error"
+                className="mt-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-600 dark:text-rose-300"
+              >
+                {deleteUserError}
+              </div>
+            )}
             <div className="mt-5 flex items-center justify-end gap-2">
               <button
                 type="button"
                 disabled={Boolean(deletingUserId)}
-                onClick={() => setPendingDeleteUser(null)}
+                onClick={() => {
+                  setDeleteUserError(null);
+                  setPendingDeleteUser(null);
+                }}
                 className="btn-outline !py-1.5 !px-3 text-xs"
               >
                 {lang === 'km' ? 'បោះបង់' : 'Cancel'}
@@ -5333,7 +5630,7 @@ export default function AdminDashboardPage() {
                 className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-60"
               >
                 {deletingUserId ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
-                {lang === 'km' ? 'លុប' : 'Delete'}
+                {lang === 'km' ? 'បញ្ជាក់ និងលុបទាំងអស់' : 'Confirm Delete'}
               </button>
             </div>
           </div>
@@ -5364,6 +5661,8 @@ export default function AdminDashboardPage() {
             customerEmail={matchedUser?.email ?? matchedWallet?.email ?? matchedPayment?.userEmail}
             itemName={matchedTool ? translateTool(matchedTool, lang).name : undefined}
             defaultCreditExpiryDays={creditExpiryDays}
+            onConfirmPurchase={handleConfirmPurchase}
+            confirming={Boolean(invoicePurchase && confirmingPurchaseId === invoicePurchase.id)}
           />
         );
       })()}
@@ -5641,6 +5940,8 @@ function PurchaseTable({
   onEditInvoice,
   onDeletePurchases,
   onManageCustomer,
+  onConfirmPurchase,
+  confirmingPurchaseId = null,
   enableSelection = false,
 }: {
   purchases: Purchase[];
@@ -5652,12 +5953,15 @@ function PurchaseTable({
   onEditInvoice?: (p: Purchase) => void;
   onDeletePurchases?: (ids: string[]) => Promise<void>;
   onManageCustomer?: (p: Purchase) => void;
+  onConfirmPurchase?: (p: Purchase) => Promise<void>;
+  confirmingPurchaseId?: string | null;
   enableSelection?: boolean;
 }) {
   const { t, lang } = useLang();
   const isKm = lang === 'km';
   const overrides = loadLocalInvoiceOverrides();
   const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'unconfirmed' | 'completed'>('all');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [confirmDeleteIds, setConfirmDeleteIds] = useState<string[] | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -5725,15 +6029,21 @@ function PurchaseTable({
   });
 
   const qLower = searchQuery.trim().toLowerCase();
-  const filtered = enableSelection && qLower
-    ? enriched.filter(({ p, payMeta, toolName, buyer }) =>
-        (p.invoice_number || '').toLowerCase().includes(qLower) ||
-        (buyer?.full_name || '').toLowerCase().includes(qLower) ||
-        (buyer?.email || '').toLowerCase().includes(qLower) ||
-        payMeta.display.toLowerCase().includes(qLower) ||
-        toolName.toLowerCase().includes(qLower) ||
-        p.user_id.toLowerCase().includes(qLower)
-      )
+  const filtered = enableSelection
+    ? enriched.filter(({ p, payMeta, toolName, buyer }) => {
+        if (statusFilter === 'completed' && p.status !== 'completed') return false;
+        if (statusFilter === 'unconfirmed' && p.status === 'completed') return false;
+        if (!qLower) return true;
+        return (
+          (p.invoice_number || '').toLowerCase().includes(qLower) ||
+          (buyer?.full_name || '').toLowerCase().includes(qLower) ||
+          (buyer?.email || '').toLowerCase().includes(qLower) ||
+          payMeta.display.toLowerCase().includes(qLower) ||
+          toolName.toLowerCase().includes(qLower) ||
+          p.user_id.toLowerCase().includes(qLower) ||
+          String(p.amount).includes(qLower)
+        );
+      })
     : enriched;
 
   const allSelected =
@@ -5811,6 +6121,17 @@ function PurchaseTable({
               className="input !pl-9 !py-2 text-xs"
             />
           </div>
+          <select
+            aria-label={isKm ? 'ត្រងស្ថានភាពការទិញ' : 'Filter purchase status'}
+            data-testid="admin-purchases-status-filter"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as 'all' | 'unconfirmed' | 'completed')}
+            className="input !w-auto !py-2 text-xs font-semibold"
+          >
+            <option value="all">{isKm ? 'ស្ថានភាពទាំងអស់' : 'All Statuses'}</option>
+            <option value="unconfirmed">{isKm ? 'មិនទាន់បញ្ជាក់ (Pending/Failed)' : 'Unconfirmed (Pending/Failed)'}</option>
+            <option value="completed">{isKm ? 'បានបញ្ជាក់រួច (Completed)' : 'Completed'}</option>
+          </select>
 
           <div className="flex flex-wrap items-center gap-2">
             {selectedIds.size > 0 && onDeletePurchases && (
@@ -5887,6 +6208,7 @@ function PurchaseTable({
               {users && <th>{isKm ? 'អ្នកទិញ' : 'Buyer'}</th>}
               <th>{t('admin.purchaseAmount')}</th>
               <th>{t('admin.purchaseMethod')}</th>
+              <th>{isKm ? 'ស្ថានភាព' : 'Status'}</th>
               <th>{t('admin.purchaseDate')}</th>
               <th>{t('common.actions')}</th>
             </tr>
@@ -5895,7 +6217,7 @@ function PurchaseTable({
             {filtered.length === 0 ? (
               <tr>
                 <td
-                  colSpan={(enableSelection ? 7 : 6) + (users ? 1 : 0)}
+                  colSpan={(enableSelection ? 8 : 7) + (users ? 1 : 0)}
                   className="p-8 text-center text-xs text-slate-500"
                 >
                   {isKm ? 'រកមិនឃើញទិន្នន័យការទិញទេ។' : 'No matching purchase records.'}
@@ -5904,6 +6226,9 @@ function PurchaseTable({
             ) : (
               filtered.map(({ p, payMeta, toolName, buyer }, rowIdx) => {
                 const isSelected = selectedIds.has(p.id);
+                const isCompleted = p.status === 'completed';
+                const isFailed = p.status === 'failed';
+                const isConfirming = confirmingPurchaseId === p.id;
                 return (
                   <tr
                     key={p.id}
@@ -5957,11 +6282,55 @@ function PurchaseTable({
                         {payMeta.display}
                       </span>
                     </td>
+                    <td className="whitespace-nowrap">
+                      <span
+                        className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                          isCompleted
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : isFailed
+                              ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                              : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                        }`}
+                      >
+                        {isCompleted
+                          ? isKm
+                            ? 'បានបញ្ជាក់'
+                            : 'Completed'
+                          : isFailed
+                            ? isKm
+                              ? 'បរាជ័យ / ផុតកំណត់'
+                              : 'Failed'
+                            : isKm
+                              ? 'រង់ចាំបញ្ជាក់'
+                              : 'Pending'}
+                      </span>
+                    </td>
                     <td className="text-slate-500 tabular-nums whitespace-nowrap">
                       {new Date(p.created_at).toLocaleDateString()}
                     </td>
-                    <td className="whitespace-nowrap">
-                      <div className="flex items-center gap-1.5 flex-nowrap">
+                    <td>
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-[200px] max-w-[275px]">
+                        {onConfirmPurchase && !isCompleted && (
+                          <button
+                            type="button"
+                            data-testid={`admin-confirm-purchase-${p.id}`}
+                            disabled={isConfirming}
+                            onClick={() => void onConfirmPurchase(p)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-bold text-white transition hover:bg-emerald-500 disabled:opacity-60 whitespace-nowrap shrink-0"
+                            title={
+                              isKm
+                                ? 'ផ្ទៀងផ្ទាត់ និងបញ្ជាក់ការទិញនេះ (រួមទាំងការទិញចាស់ៗ)'
+                                : 'Verify and confirm this purchase'
+                            }
+                          >
+                            {isConfirming ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                            )}
+                            <span>{isKm ? 'បញ្ជាក់' : 'Confirm'}</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => onViewInvoice(p)}

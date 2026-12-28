@@ -29,7 +29,7 @@ import { getEmailDisplayName } from '@/lib/userAvatar';
 import { isAdminRole, isTeacherOrAdmin } from '@/lib/rbac';
 import { translateRoleLabel } from '@/lib/i18nCatalog';
 import { useMobileScrollChrome } from '@/lib/useMobileScrollChrome';
-import { TelegramPlaneIcon } from '@/pages/TelegramBotPage';
+import { TelegramPlaneIcon } from '@/components/TelegramPlaneIcon';
 
 export default function Navbar() {
   const { pathname } = useLocation();

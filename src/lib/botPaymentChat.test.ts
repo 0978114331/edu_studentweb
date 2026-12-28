@@ -153,3 +153,64 @@ test('sortUserNotificationsChronological orders oldest to newest for chat feed',
   assert.equal(sorted[0].id, 'n1');
   assert.equal(sorted[1].id, 'n2');
 });
+
+test('buildAdminBotPaymentRequestMessages keeps expired orders in pending filter and filters by searchQuery', () => {
+  const payments: AdminPaymentRow[] = [
+    {
+      id: 'p-exp',
+      uniquePaymentId: 'EDU-EXP-901',
+      tran_id: 'EDU-EXP-901',
+      userId: 'u-exp',
+      userName: 'Vanna HoursAgo',
+      userEmail: 'vanna.old@example.com',
+      amountUsd: 9,
+      currency: 'USD',
+      credits: 180,
+      method: 'KHQR',
+      status: 'expired',
+      isExpired: true,
+      webhookStatus: 'expired',
+      webhookVerifiedAt: null,
+      createdAt: '2026-12-24T04:00:00.000Z',
+    },
+    {
+      id: 'p-paid',
+      uniquePaymentId: 'EDU-PAID-902',
+      tran_id: 'EDU-PAID-902',
+      userId: 'u-paid',
+      userName: 'Bora Done',
+      userEmail: 'bora@example.com',
+      amountUsd: 5,
+      currency: 'USD',
+      credits: 100,
+      method: 'ABA Pay',
+      status: 'credited',
+      webhookStatus: 'paid',
+      webhookVerifiedAt: '2026-12-24T06:00:00.000Z',
+      createdAt: '2026-12-24T05:00:00.000Z',
+    },
+  ];
+
+  const pending = buildAdminBotPaymentRequestMessages({ payments, filter: 'pending' });
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].tranId, 'EDU-EXP-901');
+  assert.equal(pending[0].status, 'expired');
+  assert.equal(countPendingAdminBotRequests({ payments }), 1);
+
+  const byEmail = buildAdminBotPaymentRequestMessages({
+    payments,
+    filter: 'all',
+    searchQuery: 'vanna.old',
+  });
+  assert.equal(byEmail.length, 1);
+  assert.equal(byEmail[0].tranId, 'EDU-EXP-901');
+
+  const byTran = buildAdminBotPaymentRequestMessages({
+    payments,
+    filter: 'all',
+    searchQuery: 'EDU-PAID-902',
+  });
+  assert.equal(byTran.length, 1);
+  assert.equal(byTran[0].status, 'approved');
+});
+

@@ -10,6 +10,7 @@ import {
   Eye,
   Loader2,
   RefreshCw,
+  Search,
   ShieldAlert,
   Trash2,
   Volume2,
@@ -21,6 +22,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useLang } from '@/context/LanguageContext';
 import { formatTemplate, getDashboardDict } from '@/lib/dashboardI18n';
 import {
+  confirmAdminPaymentApi,
   deleteAdminPaymentsApi,
   fetchAdminPayments,
   markAdminAlertsReadApi,
@@ -384,6 +386,9 @@ export default function AdminPaymentsAuditPanel({
   const audioCtxRef = useRef<AudioContext | null>(null);
 
   const [recheckingId, setRecheckingId] = useState<string | null>(null);
+  const [confirmingId, setConfirmingId] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'unconfirmed' | 'paid' | 'expired' | 'failed'>('all');
   const [diagnostic, setDiagnostic] = useState<DiagnosticNotice | null>(null);
   const [selectedReceipt, setSelectedReceipt] = useState<AdminPaymentRow | null>(null);
   const [confirmDeleteIds, setConfirmDeleteIds] = useState<string[] | null>(null);
@@ -464,6 +469,73 @@ export default function AdminPaymentsAuditPanel({
     }
   };
 
+  const handleConfirmPayment = async (payment: AdminPaymentRow) => {
+    if (!session?.access_token) return;
+    const key = payment.uniquePaymentId || payment.id;
+    setConfirmingId(key);
+    setDiagnostic(null);
+    try {
+      const res = await confirmAdminPaymentApi(
+        {
+          accessToken: session.access_token,
+          userEmail: profile?.email,
+          userName: profile?.full_name,
+          adminCode: resolveAdminCode(),
+        },
+        {
+          tranId: payment.tran_id || payment.uniquePaymentId || payment.id,
+          expectedAmountUsd: payment.currency === 'USD' ? payment.amountUsd : undefined,
+          sendMessageToUser: true,
+          allowReconfirmFailed: true,
+        }
+      );
+      setDiagnostic({
+        paymentId: payment.uniquePaymentId,
+        code: res.alreadyProcessed ? 'ALREADY_PAID' : 'CONFIRMED',
+        message: res.alreadyProcessed
+          ? isKm
+            ? 'ប្រតិបត្តិការនេះត្រូវបានបញ្ជាក់រួចហើយ។'
+            : 'Payment was already confirmed.'
+          : isKm
+            ? `បានបញ្ជាក់ និងបញ្ចូល +${res.creditsAdded.toLocaleString()} Credit ជូន ${payment.userName} រួចរាល់!`
+            : `Confirmed & added +${res.creditsAdded.toLocaleString()} Credits for ${payment.userName}.`,
+        tone: 'emerald',
+      });
+      if (selectedReceipt && selectedReceipt.id === payment.id) {
+        setSelectedReceipt((prev) =>
+          prev
+            ? {
+                ...prev,
+                status: 'paid',
+                isExpired: false,
+                credits: res.creditsAdded > 0 ? res.creditsAdded : prev.credits,
+                webhookVerifiedAt: new Date().toISOString(),
+              }
+            : null
+        );
+      }
+      reload();
+      window.dispatchEvent(new Event('edu:admin-payments-updated'));
+      window.dispatchEvent(new Event('edu:user-notifications-updated'));
+      window.dispatchEvent(new Event('edu-wallet-updated'));
+    } catch (err) {
+      setDiagnostic({
+        paymentId: payment.uniquePaymentId,
+        code: 'ERROR',
+        message: err instanceof Error ? err.message : 'Unable to confirm payment.',
+        tone: 'rose',
+      });
+    } finally {
+      setConfirmingId(null);
+    }
+  };
+
+  useEffect(() => {
+    const onUpdated = () => reload();
+    window.addEventListener('edu:admin-payments-updated', onUpdated);
+    return () => window.removeEventListener('edu:admin-payments-updated', onUpdated);
+  }, [reload]);
+
   useEffect(() => {
     if (!selectedReceipt) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -484,6 +556,26 @@ export default function AdminPaymentsAuditPanel({
 
   const summary = data?.summary;
   const payments = data?.payments ?? [];
+  const qLower = searchQuery.trim().toLowerCase();
+  const filteredPayments = payments.filter((p) => {
+    const isPaid = p.status === 'paid' || p.status === 'credited';
+    const isExp = Boolean(p.isExpired) || p.status === 'expired';
+    if (statusFilter === 'unconfirmed' && isPaid) return false;
+    if (statusFilter === 'paid' && !isPaid) return false;
+    if (statusFilter === 'expired' && !isExp) return false;
+    if (statusFilter === 'failed' && p.status !== 'failed') return false;
+    if (!qLower) return true;
+    return (
+      (p.uniquePaymentId || '').toLowerCase().includes(qLower) ||
+      (p.tran_id || '').toLowerCase().includes(qLower) ||
+      (p.invoiceNumber || '').toLowerCase().includes(qLower) ||
+      (p.userName || '').toLowerCase().includes(qLower) ||
+      (p.userEmail || '').toLowerCase().includes(qLower) ||
+      (p.method || '').toLowerCase().includes(qLower) ||
+      (p.referenceCode || '').toLowerCase().includes(qLower) ||
+      String(p.amountUsd).includes(qLower)
+    );
+  });
 
   const resolveAdminCode = (): string | null => {
     if (adminCode) return adminCode;
@@ -695,16 +787,50 @@ export default function AdminPaymentsAuditPanel({
         </div>
       )}
 
-      {/* Payments Audit Table (Read/Audit view — no manual Approve button) */}
+      {/* Search & Status Filter Bar */}
+      <div className="mt-4 flex flex-col sm:flex-row sm:items-center gap-2.5">
+        <div className="relative flex-1">
+          <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="search"
+            data-testid="admin-audit-search-input"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder={
+              isKm
+                ? 'ស្វែងរកតាមលេខប្រតិបត្តិការ ឈ្មោះ Email វិធីទូទាត់ ឬចំនួនទឹកប្រាក់...'
+                : 'Search by Tran ID, buyer name, email, reference, or amount...'
+            }
+            className="input !pl-9 !py-2 text-xs"
+          />
+        </div>
+        <select
+          aria-label={isKm ? 'ត្រងស្ថានភាពទូទាត់' : 'Filter payment status'}
+          data-testid="admin-audit-status-filter"
+          value={statusFilter}
+          onChange={(e) =>
+            setStatusFilter(e.target.value as 'all' | 'unconfirmed' | 'paid' | 'expired' | 'failed')
+          }
+          className="input sm:w-52 !py-2 text-xs font-semibold"
+        >
+          <option value="all">{isKm ? `ទាំងអស់ (${payments.length})` : `All (${payments.length})`}</option>
+          <option value="unconfirmed">{isKm ? 'មិនទាន់បញ្ជាក់ (Pending/Expired/Failed)' : 'Unconfirmed / Pending / Old'}</option>
+          <option value="paid">{isKm ? 'បានទូទាត់រួច (Paid)' : 'Paid / Credited'}</option>
+          <option value="expired">{isKm ? 'ផុតកំណត់ (Expired)' : 'Expired'}</option>
+          <option value="failed">{isKm ? 'បរាជ័យ (Failed)' : 'Failed'}</option>
+        </select>
+      </div>
+
+      {/* Payments Audit Table */}
       <div
         data-testid="admin-payment-audit-scrollbox"
-        className="mt-4 edu-table-scrollbox rounded-xl border border-slate-200 dark:border-slate-800"
+        className="mt-3 edu-table-scrollbox rounded-xl border border-slate-200 dark:border-slate-800"
       >
         {loading && !data ? (
           <div className="flex items-center justify-center py-10">
             <Loader2 className="h-6 w-6 animate-spin text-[#0088FF]" />
           </div>
-        ) : payments.length === 0 ? (
+        ) : filteredPayments.length === 0 ? (
           <p className="py-10 text-center text-xs text-slate-500 dark:text-slate-400">
             {dict.admin.noPayments}
           </p>
@@ -722,7 +848,7 @@ export default function AdminPaymentsAuditPanel({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
-              {payments.map((payment) => {
+              {filteredPayments.map((payment) => {
                 const rowKey = payment.uniquePaymentId || payment.id;
                 const amountDisplay = formatPaymentAmount(payment);
                 const statusBadge =
@@ -762,6 +888,8 @@ export default function AdminPaymentsAuditPanel({
                                 };
 
                 const isRechecking = recheckingId === rowKey;
+                const isConfirming = confirmingId === rowKey;
+                const isUnconfirmed = payment.status !== 'paid' && payment.status !== 'credited';
 
                 return (
                   <tr key={payment.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
@@ -794,7 +922,9 @@ export default function AdminPaymentsAuditPanel({
                       )}
                     </td>
                     <td className="px-4 py-3 text-right font-bold tabular-nums text-amber-600 dark:text-amber-300">
-                      {payment.status === 'paid' ? `+${payment.credits.toLocaleString()}` : '0'}
+                      {payment.status === 'paid' || payment.status === 'credited'
+                        ? `+${payment.credits.toLocaleString()}`
+                        : '0'}
                     </td>
                     <td className="px-4 py-3 font-medium text-slate-700 dark:text-slate-300">
                       {payment.method}
@@ -809,6 +939,27 @@ export default function AdminPaymentsAuditPanel({
                     <td className="whitespace-nowrap px-4 py-3 text-slate-500 dark:text-slate-400">
                       <p>{payment.createdAt.replace('T', ' ').slice(0, 19)}</p>
                       <div className="mt-1 flex items-center gap-1.5">
+                        {isUnconfirmed && (
+                          <button
+                            type="button"
+                            data-testid={`admin-audit-confirm-${payment.id}`}
+                            disabled={isConfirming}
+                            onClick={() => void handleConfirmPayment(payment)}
+                            className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white transition hover:bg-emerald-500 disabled:opacity-60"
+                            title={
+                              isKm
+                                ? 'បញ្ជាក់ការទូទាត់ និងបញ្ចូល Credit ជូនអ្នកប្រើ'
+                                : 'Verify and confirm payment & grant credits'
+                            }
+                          >
+                            {isConfirming ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <CheckCircle2 className="h-3 w-3" />
+                            )}
+                            {isKm ? 'បញ្ជាក់' : 'Confirm'}
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => setSelectedReceipt(payment)}
@@ -818,7 +969,7 @@ export default function AdminPaymentsAuditPanel({
                           <Eye className="h-3 w-3" />
                           {isKm ? 'លម្អិត' : 'Receipt'}
                         </button>
-                        {payment.status === 'pending' && (
+                        {(payment.status === 'pending' || payment.status === 'verifying_manual') && payment.qrMd5 && (
                           <button
                             type="button"
                             disabled={isRechecking}
@@ -973,8 +1124,24 @@ export default function AdminPaymentsAuditPanel({
               )}
             </dl>
 
-            <div className="mt-5 flex items-center justify-end gap-2">
-              {selectedReceipt.status === 'pending' && (
+            <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
+              {selectedReceipt.status !== 'paid' && selectedReceipt.status !== 'credited' && (
+                <button
+                  type="button"
+                  data-testid="admin-audit-modal-confirm-btn"
+                  disabled={confirmingId === (selectedReceipt.uniquePaymentId || selectedReceipt.id)}
+                  onClick={() => void handleConfirmPayment(selectedReceipt)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-emerald-500 disabled:opacity-60"
+                >
+                  {confirmingId === (selectedReceipt.uniquePaymentId || selectedReceipt.id) ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                  )}
+                  {isKm ? 'បញ្ជាក់ការទូទាត់ & បញ្ចូល Credit' : 'Confirm Payment & Grant Credit'}
+                </button>
+              )}
+              {(selectedReceipt.status === 'pending' || selectedReceipt.status === 'verifying_manual') && selectedReceipt.qrMd5 && (
                 <button
                   type="button"
                   disabled={recheckingId === (selectedReceipt.uniquePaymentId || selectedReceipt.id)}

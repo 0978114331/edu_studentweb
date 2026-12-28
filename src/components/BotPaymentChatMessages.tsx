@@ -270,34 +270,45 @@ export function AdminPaymentRequestChatBubble({
   const [replyText, setReplyText] = useState('');
   const isBusy = busyId === item.id;
   const isPending = item.status === 'pending';
+  const isExpired = item.status === 'expired';
   const isApproved = item.status === 'approved';
+  const isRejected = item.status === 'rejected';
+  const canConfirmDirectly = isPending || isExpired;
   const amountText = formatBotPaymentAmount(item.amountUsd, item.currency);
   const safeReceiptUrl = sanitizeSafeHttpUrl(item.receiptUrl);
   const timeText = formatBotChatTime(item.createdAt);
 
   const toneClass = isPending
     ? 'border-sky-500/40 bg-sky-50/90 text-slate-900 dark:border-sky-400/35 dark:bg-[#1C2C3E] dark:text-zinc-100'
-    : isApproved
-      ? 'border-emerald-500/30 bg-emerald-50/75 text-slate-900 dark:border-emerald-500/25 dark:bg-emerald-950/35 dark:text-zinc-100'
-      : 'border-rose-500/30 bg-rose-50/75 text-slate-900 dark:border-rose-500/25 dark:bg-rose-950/35 dark:text-zinc-100';
+    : isExpired
+      ? 'border-amber-500/40 bg-amber-50/85 text-slate-900 dark:border-amber-400/35 dark:bg-amber-950/30 dark:text-zinc-100'
+      : isApproved
+        ? 'border-emerald-500/30 bg-emerald-50/75 text-slate-900 dark:border-emerald-500/25 dark:bg-emerald-950/35 dark:text-zinc-100'
+        : 'border-rose-500/30 bg-rose-50/75 text-slate-900 dark:border-rose-500/25 dark:bg-rose-950/35 dark:text-zinc-100';
 
   const statusBadgeClass = isPending
     ? 'bg-amber-500/20 text-amber-800 dark:text-amber-300'
-    : isApproved
-      ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
-      : 'bg-rose-500/20 text-rose-700 dark:text-rose-300';
+    : isExpired
+      ? 'bg-amber-500/25 text-amber-900 dark:text-amber-200'
+      : isApproved
+        ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
+        : 'bg-rose-500/20 text-rose-700 dark:text-rose-300';
 
   const statusLabel = isPending
     ? isKm
       ? 'រង់ចាំបញ្ជាក់'
       : 'Pending Confirm'
-    : isApproved
+    : isExpired
       ? isKm
-        ? 'បានអនុម័ត'
-        : 'Approved'
-      : isKm
-        ? 'បានបដិសេធ'
-        : 'Rejected';
+        ? 'ផុតកំណត់ · អាចបញ្ជាក់បាន'
+        : 'Expired · Confirmable'
+      : isApproved
+        ? isKm
+          ? 'បានអនុម័ត'
+          : 'Approved'
+        : isKm
+          ? 'បានបដិសេធ'
+          : 'Rejected';
 
   return (
     <div
@@ -311,7 +322,7 @@ export function AdminPaymentRequestChatBubble({
         <div className="flex flex-wrap items-center justify-between gap-1.5">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${statusBadgeClass}`}>
-              {isPending ? (
+              {isPending || isExpired ? (
                 <Clock className="h-3 w-3" />
               ) : isApproved ? (
                 <CheckCircle2 className="h-3 w-3" />
@@ -397,8 +408,8 @@ export function AdminPaymentRequestChatBubble({
           </div>
         ) : null}
 
-        {/* Action Buttons for Pending Requests */}
-        {isPending && (
+        {/* Action Buttons for Pending or Expired Requests */}
+        {canConfirmDirectly && (
           <div className="mt-2.5 space-y-2 border-t border-slate-900/10 pt-2 dark:border-white/10">
             <div className="flex flex-wrap items-center gap-1.5">
               <button
@@ -456,7 +467,26 @@ export function AdminPaymentRequestChatBubble({
           </div>
         )}
 
-        {!isPending && item.reviewedBy && (
+        {isRejected && (
+          <div className="mt-2 border-t border-slate-900/10 pt-2 dark:border-white/10">
+            <button
+              type="button"
+              data-testid={`bot-admin-reconfirm-${item.tranId || item.id}`}
+              disabled={isBusy}
+              onClick={() => void onApprove(item)}
+              className="inline-flex w-full items-center justify-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-bold text-white transition hover:bg-emerald-500 disabled:opacity-50"
+            >
+              {isBusy ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <CheckCircle2 className="h-3.5 w-3.5" />
+              )}
+              <span>{isKm ? 'បញ្ជាក់ការទូទាត់ឡើងវិញ & បញ្ចូល Credit' : 'Confirm Payment & Add Credit'}</span>
+            </button>
+          </div>
+        )}
+
+        {!isPending && !isExpired && item.reviewedBy && (
           <div className="mt-1.5 text-[10px] text-slate-500 dark:text-zinc-400">
             {isKm ? 'ពិនិត្យដោយ៖ ' : 'Reviewed by: '}
             {item.reviewedBy}
