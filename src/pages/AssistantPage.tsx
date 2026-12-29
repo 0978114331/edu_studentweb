@@ -20,7 +20,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useLang } from '@/context/LanguageContext';
 import { supabase, type AITool } from '@/lib/supabase';
 import { isCatalogFallbackId } from '@/lib/toolCatalogSync';
-import { getEffectiveDailyQuota } from '@/lib/subscriptionEngine';
+import { getEffectiveDailyQuota, isProActive } from '@/lib/subscriptionEngine';
 import { useToolPermissions } from '@/lib/useToolPermissions';
 import { AiClientError, streamAssistantChat, type AiChatMessage, type WalletUpdateDetail } from '@/lib/aiClient';
 import { fetchWalletMe } from '@/lib/walletApi';
@@ -124,6 +124,7 @@ export default function AssistantPage() {
   const [usageToday, setUsageToday] = useState(0);
   const [walletCredit, setWalletCredit] = useState<number | null>(null);
   const [walletCreditPerUsd, setWalletCreditPerUsd] = useState<number>(20);
+  const [walletUnlockedTools, setWalletUnlockedTools] = useState<string[]>([]);
   const [systemStatusOpen, setSystemStatusOpen] = useState(false);
   const [insufficientCreditOpen, setInsufficientCreditOpen] = useState(false);
 
@@ -158,16 +159,23 @@ export default function AssistantPage() {
 
   useEffect(() => {
     let active = true;
-    supabase
-      .from('ai_tools')
-      .select('*')
-      .eq('slug', 'ai-chat')
-      .maybeSingle()
-      .then(({ data }) => {
-        if (active && data) setChatTool(data as AITool);
-      });
+    const loadChatTool = () => {
+      supabase
+        .from('ai_tools')
+        .select('*')
+        .eq('slug', 'ai-chat')
+        .maybeSingle()
+        .then(({ data }) => {
+          if (active && data) setChatTool(data as AITool);
+        });
+    };
+    loadChatTool();
+    window.addEventListener('edu-tool-settings-updated', loadChatTool);
+    window.addEventListener('edu-site-content-updated', loadChatTool);
     return () => {
       active = false;
+      window.removeEventListener('edu-tool-settings-updated', loadChatTool);
+      window.removeEventListener('edu-site-content-updated', loadChatTool);
     };
   }, []);
 
@@ -188,6 +196,7 @@ export default function AssistantPage() {
           if (!active) return;
           setWalletCredit(Number(res.credit ?? res.user?.credit ?? 0) || 0);
           if (res.creditPerUsd) setWalletCreditPerUsd(res.creditPerUsd);
+          setWalletUnlockedTools(Array.isArray(res.user?.unlockedTools) ? res.user.unlockedTools : []);
         })
         .catch(() => {
           // keep last known credit
@@ -389,7 +398,13 @@ export default function AssistantPage() {
         navigate('/login', { state: { from: '/assistant' } });
         return;
       }
+      const hasBypass =
+        profile?.role === 'admin' ||
+        profile?.role === 'teacher' ||
+        isProActive(profile) ||
+        walletUnlockedTools.includes('ai-chat');
       if (
+        !hasBypass &&
         effectivePlan.creditCost > 0 &&
         walletCredit !== null &&
         walletCredit < effectivePlan.creditCost

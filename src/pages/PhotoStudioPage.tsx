@@ -387,6 +387,7 @@ export default function PhotoStudioPage() {
   const [lastStudioAiAction, setLastStudioAiAction] = useState<'tryon' | 'retouch' | null>(null);
   const [walletCredit, setWalletCredit] = useState<number | null>(null);
   const [walletCreditPerUsd, setWalletCreditPerUsd] = useState<number>(20);
+  const [walletUnlockedTools, setWalletUnlockedTools] = useState<string[]>([]);
   const [preTryOnImg, setPreTryOnImg] = useState<HTMLImageElement | null>(null);
   const [aiPipelineProgress, setAiPipelineProgress] = useState<number>(0);
   const [aiResultReady, setAiResultReady] = useState<boolean>(false);
@@ -543,8 +544,15 @@ export default function PhotoStudioPage() {
       return false;
     }
 
+    const hasStudioBypass =
+      profile?.role === 'admin' ||
+      profile?.role === 'teacher' ||
+      isProUser ||
+      walletUnlockedTools.includes('photo-studio');
     if (
+      !hasStudioBypass &&
       effectiveStudioPlan.is_pro &&
+      effectiveStudioPlan.creditCost > 0 &&
       walletCredit !== null &&
       walletCredit < effectiveStudioPlan.creditCost
     ) {
@@ -570,8 +578,10 @@ export default function PhotoStudioPage() {
     effectiveLimit,
     effectiveStudioPlan.creditCost,
     effectiveStudioPlan.is_pro,
+    isProUser,
     isStudioBlockedByAdmin,
     navigate,
+    profile?.role,
     quotaState.hasConfiguredLimit,
     quotaState.isUnlimited,
     quotaState.reachedLimit,
@@ -579,6 +589,7 @@ export default function PhotoStudioPage() {
     t,
     usageToday,
     walletCredit,
+    walletUnlockedTools,
   ]);
 
   useEffect(() => {
@@ -598,6 +609,7 @@ export default function PhotoStudioPage() {
           if (!active) return;
           setWalletCredit(Number(res.credit ?? res.user?.credit ?? 0) || 0);
           if (res.creditPerUsd) setWalletCreditPerUsd(res.creditPerUsd);
+          setWalletUnlockedTools(Array.isArray(res.user?.unlockedTools) ? res.user.unlockedTools : []);
         })
         .catch(() => {
           // Preserve current balance display
@@ -614,9 +626,11 @@ export default function PhotoStudioPage() {
       }
     };
     window.addEventListener('edu-wallet-updated', onWalletUpdated);
+    window.addEventListener('edu-tool-settings-updated', syncWallet);
     return () => {
       active = false;
       window.removeEventListener('edu-wallet-updated', onWalletUpdated);
+      window.removeEventListener('edu-tool-settings-updated', syncWallet);
     };
   }, [session?.access_token, session?.user?.email, profile?.full_name]);
 
@@ -1250,8 +1264,15 @@ export default function PhotoStudioPage() {
     }
     if (!requireUploadedPhotoGuard()) return;
     if (!sourceImg || isProcessingAi) return;
+    const hasStudioBypass =
+      profile?.role === 'admin' ||
+      profile?.role === 'teacher' ||
+      isProUser ||
+      walletUnlockedTools.includes('photo-studio');
     if (
+      !hasStudioBypass &&
       effectiveStudioPlan.is_pro &&
+      effectiveStudioPlan.creditCost > 0 &&
       walletCredit !== null &&
       walletCredit < effectiveStudioPlan.creditCost
     ) {

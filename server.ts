@@ -63,6 +63,8 @@ import {
   checkBakongStatusForOwner,
   confirmAdminPurchaseById,
   confirmPendingPaymentByAdmin,
+  consumeProToolAtomically,
+  consumeToolCreditAfterAiSuccess,
   createPendingPayment,
   deleteAdminCreditGrant,
   deleteAdminPayments,
@@ -78,10 +80,12 @@ import {
   getManualGrantAuditLogs,
   getPaymentStatusForOwner,
   getPublicToolCatalog,
+  getPublicToolCatalogAsync,
   getUserNotificationsForCaller,
   getWalletSummaryAsync,
   grantManualEntitlement,
   hasConfiguredWebhookSecret,
+  invalidateServerToolsCatalogCache,
   markAdminAlertsRead,
   markUserNotificationsRead,
   recheckPaymentByAdmin,
@@ -347,6 +351,7 @@ async function startServer() {
   app.get('/api/tools/settings', async (req, res) => {
     try {
       const publicSettings = await getPublicSettingsForCaller(req.headers);
+      res.setHeader('Cache-Control', 'no-store');
       res.json(publicSettings);
     } catch {
       res.status(500).json({ error: 'Failed to load tool settings.', code: 'INTERNAL_ERROR' });
@@ -360,6 +365,7 @@ async function startServer() {
       return;
     }
     const settings = await getAuthoritativeAdminSettings(true);
+    res.setHeader('Cache-Control', 'no-store');
     res.json({ settings });
   });
 
@@ -411,6 +417,7 @@ async function startServer() {
     });
 
     const saved = saveLocalAdminSettings(merged);
+    invalidateServerToolsCatalogCache();
     if (auth.caller.bearerToken) {
       await syncAdminSettingsToSupabase(saved, auth.caller.bearerToken);
     }
@@ -589,6 +596,19 @@ async function startServer() {
                 })}\n\n`
               );
               res.write(`data: ${JSON.stringify({ text: collab.text })}\n\n`);
+              const wallet = await consumeToolCreditAfterAiSuccess({
+                slug: activeSlug ?? null,
+                userId: perm.caller.userId,
+                role: perm.caller.role,
+                profile: perm.caller.profile,
+                bearerToken: perm.caller.bearerToken,
+                accountName: perm.caller.accountName,
+                email: perm.caller.email,
+                settings: perm.settings,
+              });
+              if (wallet) {
+                res.write(`data: ${JSON.stringify({ wallet })}\n\n`);
+              }
               res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
               res.end();
               return;
@@ -684,6 +704,19 @@ async function startServer() {
           }
 
           if (yieldedForProvider) {
+            const wallet = await consumeToolCreditAfterAiSuccess({
+              slug: activeSlug ?? null,
+              userId: perm.caller.userId,
+              role: perm.caller.role,
+              profile: perm.caller.profile,
+              bearerToken: perm.caller.bearerToken,
+              accountName: perm.caller.accountName,
+              email: perm.caller.email,
+              settings: perm.settings,
+            });
+            if (wallet) {
+              res.write(`data: ${JSON.stringify({ wallet })}\n\n`);
+            }
             res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
             res.end();
             return;
@@ -858,12 +891,23 @@ async function startServer() {
           status,
           runners,
         });
+        const wallet = await consumeToolCreditAfterAiSuccess({
+          slug: safeSlug,
+          userId: perm.caller.userId,
+          role: perm.caller.role,
+          profile: perm.caller.profile,
+          bearerToken: perm.caller.bearerToken,
+          accountName: perm.caller.accountName,
+          email: perm.caller.email,
+          settings: perm.settings,
+        });
         res.json({
           output: collab.text,
           engine: collab.primaryEngine,
           model: collab.model,
           enginesUsed: collab.enginesUsed,
           ...(collab.fallbackFrom ? { fallbackFrom: collab.fallbackFrom } : {}),
+          ...(wallet ? { wallet } : {}),
         });
         return;
       }
@@ -874,12 +918,23 @@ async function startServer() {
         input: safeInput,
         runners,
       });
+      const wallet = await consumeToolCreditAfterAiSuccess({
+        slug: safeSlug,
+        userId: perm.caller.userId,
+        role: perm.caller.role,
+        profile: perm.caller.profile,
+        bearerToken: perm.caller.bearerToken,
+        accountName: perm.caller.accountName,
+        email: perm.caller.email,
+        settings: perm.settings,
+      });
       res.json({
         output: result.text,
         engine: result.engine,
         model: result.model,
         enginesUsed: [result.engine],
         ...(result.fallbackFrom ? { fallbackFrom: result.fallbackFrom } : {}),
+        ...(wallet ? { wallet } : {}),
       });
     } catch (err) {
       const mapped = mapGeminiError(err, singleEngineHint);
@@ -1008,11 +1063,22 @@ async function startServer() {
                     sizeLabel,
                     mode,
                   });
+            const wallet = await consumeToolCreditAfterAiSuccess({
+              slug: targetSlug,
+              userId: perm.caller.userId,
+              role: perm.caller.role,
+              profile: perm.caller.profile,
+              bearerToken: perm.caller.bearerToken,
+              accountName: perm.caller.accountName,
+              email: perm.caller.email,
+              settings: perm.settings,
+            });
             res.json({
               ...result,
               engine: provider,
               enginesTried,
               fallbackFrom: enginesTried.length > 1 ? enginesTried[0] : undefined,
+              ...(wallet ? { wallet } : {}),
             });
             return;
           } catch {
@@ -1022,12 +1088,23 @@ async function startServer() {
 
         // Cloud Studio fallback preserves pre-cutout & clean composition
         enginesTried.push('cloud');
+        const wallet = await consumeToolCreditAfterAiSuccess({
+          slug: targetSlug,
+          userId: perm.caller.userId,
+          role: perm.caller.role,
+          profile: perm.caller.profile,
+          bearerToken: perm.caller.bearerToken,
+          accountName: perm.caller.accountName,
+          email: perm.caller.email,
+          settings: perm.settings,
+        });
         res.json({
           imageDataUrl: personDataUrl,
           model: 'edu-cloud-studio',
           engine: 'cloud',
           enginesTried,
           fallbackFrom: enginesTried[0] !== 'cloud' ? enginesTried[0] : undefined,
+          ...(wallet ? { wallet } : {}),
         });
         return;
       }
@@ -1070,11 +1147,22 @@ async function startServer() {
             provider === 'openai'
               ? await generateOpenAiImage({ prompt: prompt.slice(0, 4000), size, styleHint })
               : await generateGeminiImage({ prompt: prompt.slice(0, 4000), size, styleHint });
+          const wallet = await consumeToolCreditAfterAiSuccess({
+            slug: targetSlug,
+            userId: perm.caller.userId,
+            role: perm.caller.role,
+            profile: perm.caller.profile,
+            bearerToken: perm.caller.bearerToken,
+            accountName: perm.caller.accountName,
+            email: perm.caller.email,
+            settings: perm.settings,
+          });
           res.json({
             ...result,
             engine: provider,
             enginesTried,
             fallbackFrom: enginesTried.length > 1 ? enginesTried[0] : undefined,
+            ...(wallet ? { wallet } : {}),
           });
           return;
         } catch (err) {
@@ -1393,8 +1481,15 @@ async function startServer() {
   // Credit Wallet, Payments, Verified Webhook, Pro Tool Deduction & Admin Alerts
   // ---------------------------------------------------------------------------
 
-  app.get('/api/wallet/tools', (_req, res) => {
-    res.json(getPublicToolCatalog());
+  app.get('/api/wallet/tools', async (_req, res) => {
+    try {
+      const settings = await getAuthoritativeAdminSettings();
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(await getPublicToolCatalogAsync(settings));
+    } catch {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(getPublicToolCatalog());
+    }
   });
 
   app.get('/api/wallet/me', async (req, res) => {
@@ -1513,6 +1608,7 @@ async function startServer() {
         (Array.isArray(accountNameHeader) ? accountNameHeader[0] : accountNameHeader) || 'Student';
       const resolvedEmail =
         caller.email || (Array.isArray(emailHeader) ? emailHeader[0] : emailHeader) || '';
+      const settings = body.toolSlug ? await getAuthoritativeAdminSettings() : undefined;
       const result = await createPendingPayment({
         userId: caller.userId,
         amountUsd: body.amount ?? body.amountUsd ?? body.amount_usd,
@@ -1523,6 +1619,7 @@ async function startServer() {
         toolSlug: body.toolSlug,
         accountName: resolvedName,
         email: resolvedEmail,
+        settings,
       });
       if (!result.ok) {
         res.status(safeHttpStatus(result.status, 400)).json({
@@ -2187,11 +2284,14 @@ async function startServer() {
       }
       const accountNameHeader = req.headers['x-user-name'];
       const emailHeader = req.headers['x-user-email'];
+      const settings = await getAuthoritativeAdminSettings();
       const result = await consumeProToolAtomically({
         userId: caller.userId,
         toolSlug,
         accountName: Array.isArray(accountNameHeader) ? accountNameHeader[0] : accountNameHeader,
         email: Array.isArray(emailHeader) ? emailHeader[0] : emailHeader,
+        bearerToken: caller.bearerToken,
+        settings,
       });
       if (!result.ok) {
         res.status(safeHttpStatus(result.status, 400)).json(result);

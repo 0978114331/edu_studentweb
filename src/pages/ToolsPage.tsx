@@ -9,7 +9,9 @@ import { useAuth } from '@/context/AuthContext';
 import { useLang } from '@/context/LanguageContext';
 import { translateCategory, translateTool } from '@/lib/i18nCatalog';
 import { isCatalogFallbackId, mergeToolsWithCatalog } from '@/lib/toolCatalogSync';
+import { DEFAULT_CREDITS_PER_USD } from '@/lib/pricingConfig';
 import { useToolPermissions } from '@/lib/useToolPermissions';
+import { fetchWalletTools } from '@/lib/walletApi';
 
 type SortKey = 'rating' | 'name' | 'newest';
 
@@ -22,6 +24,7 @@ export default function ToolsPage() {
   const [loading, setLoading] = useState(true);
   const [sort, setSort] = useState<SortKey>('rating');
   const [filterPro, setFilterPro] = useState<'all' | 'free' | 'pro'>('all');
+  const [creditPerUsd, setCreditPerUsd] = useState<number>(DEFAULT_CREDITS_PER_USD);
   const { isVisibleInCatalog, resolveToolPlan } = useToolPermissions();
   const canUsePhotoStudio = isVisibleInCatalog('photo-studio');
 
@@ -50,14 +53,32 @@ export default function ToolsPage() {
         });
     };
 
+    const loadCreditRate = () => {
+      fetchWalletTools()
+        .then((res) => {
+          if (active && res.creditPerUsd) {
+            setCreditPerUsd(res.creditPerUsd);
+          }
+        })
+        .catch(() => {
+          // Keep default conversion rate gracefully
+        });
+    };
+
     loadTools();
-    const handleSync = () => loadTools();
+    loadCreditRate();
+    const handleSync = () => {
+      loadTools();
+      loadCreditRate();
+    };
     window.addEventListener('edu-tool-settings-updated', handleSync);
     window.addEventListener('edu-site-content-updated', handleSync);
+    window.addEventListener('edu-wallet-updated', loadCreditRate);
     return () => {
       active = false;
       window.removeEventListener('edu-tool-settings-updated', handleSync);
       window.removeEventListener('edu-site-content-updated', handleSync);
+      window.removeEventListener('edu-wallet-updated', loadCreditRate);
     };
   }, [category, sort]);
 
@@ -76,7 +97,7 @@ export default function ToolsPage() {
     return tools
       .filter((item) => isVisibleInCatalog(item.slug))
       .map((item) => {
-        const plan = resolveToolPlan(item);
+        const plan = resolveToolPlan(item, creditPerUsd);
         return {
           ...item,
           is_pro: plan.is_pro,
@@ -88,7 +109,7 @@ export default function ToolsPage() {
         if (filterPro === 'pro') return item.is_pro;
         return true;
       });
-  }, [tools, isVisibleInCatalog, resolveToolPlan, filterPro]);
+  }, [tools, isVisibleInCatalog, resolveToolPlan, creditPerUsd, filterPro]);
 
   const filtered = useMemo(() => {
     if (!q) return accessibleTools;

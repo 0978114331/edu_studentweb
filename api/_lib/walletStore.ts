@@ -437,6 +437,81 @@ const SERVER_TOOL_MAP = new Map<string, ServerToolDefinition>(
   SERVER_TOOLS.map((tool) => [tool.slug, tool])
 );
 
+let cachedRemoteAiTools: ServerToolDefinition[] = [];
+let lastRemoteAiToolsFetchMs = 0;
+
+export function invalidateServerToolsCatalogCache(): void {
+  lastRemoteAiToolsFetchMs = 0;
+}
+
+async function fetchRemoteAiToolsCatalog(): Promise<ServerToolDefinition[]> {
+  const supaUrl = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const supaKey = (
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.VITE_SUPABASE_ANON_KEY ||
+    process.env.SUPABASE_ANON_KEY ||
+    ''
+  ).trim();
+  if (!supaUrl || !supaKey) return [];
+
+  const now = Date.now();
+  if (now - lastRemoteAiToolsFetchMs < 5_000 && cachedRemoteAiTools.length > 0) {
+    return cachedRemoteAiTools;
+  }
+
+  try {
+    lastRemoteAiToolsFetchMs = now;
+    const res = await fetch(
+      `${supaUrl}/rest/v1/ai_tools?select=slug,name_en,description_en,is_pro,price,is_active&limit=150`,
+      {
+        headers: {
+          apikey: supaKey,
+          Authorization: `Bearer ${supaKey}`,
+        },
+        signal: AbortSignal.timeout(2500),
+      }
+    );
+    if (!res.ok) return cachedRemoteAiTools;
+    const rows = (await res.json()) as Array<{
+      slug?: string | null;
+      name_en?: string | null;
+      description_en?: string | null;
+      is_pro?: boolean | null;
+      price?: number | string | null;
+      is_active?: boolean | null;
+    }>;
+    if (!Array.isArray(rows)) return cachedRemoteAiTools;
+
+    const rate = getCreditPerUsd();
+    const mapped: ServerToolDefinition[] = [];
+    for (const row of rows) {
+      const slug = String(row.slug || '').trim();
+      if (!slug) continue;
+      const base = SERVER_TOOL_MAP.get(slug);
+      const parsedPrice = Number(row.price ?? 0);
+      const safePrice =
+        Number.isFinite(parsedPrice) && parsedPrice > 0
+          ? Math.round(parsedPrice * 100) / 100
+          : base?.price ?? 0;
+      const isPro = typeof row.is_pro === 'boolean' ? row.is_pro : Boolean(base?.is_pro);
+      mapped.push({
+        slug,
+        name: String(row.name_en || base?.name || slug).trim(),
+        description: String(row.description_en || base?.description || '').trim(),
+        is_pro: isPro,
+        cost: isPro ? Math.max(1, Math.round(safePrice * rate) || base?.cost || 1) : 0,
+        ...(isPro && safePrice > 0 ? { price: safePrice } : {}),
+        active: row.is_active !== false,
+        route: base?.route || `/tools/${slug}`,
+      });
+    }
+    cachedRemoteAiTools = mapped;
+    return mapped;
+  } catch {
+    return cachedRemoteAiTools;
+  }
+}
+
 export function getServerToolBySlug(
   slug: string | null | undefined,
   settings?: Partial<AdminPlatformSettings> | null
@@ -453,6 +528,43 @@ export function getServerToolBySlug(
   );
   return {
     ...base,
+    is_pro: effective.is_pro,
+    cost: effective.creditCost,
+    price: effective.price,
+  };
+}
+
+export async function getServerToolBySlugAsync(
+  slug: string | null | undefined,
+  settings?: Partial<AdminPlatformSettings> | null
+): Promise<ServerToolDefinition | null> {
+  const cleanSlug = String(slug || '').trim();
+  if (!cleanSlug) return null;
+  const base = SERVER_TOOL_MAP.get(cleanSlug);
+  const remoteRows = await fetchRemoteAiToolsCatalog();
+  const remote = remoteRows.find((r) => r.slug === cleanSlug) || null;
+  const combined: ServerToolDefinition | null = remote
+    ? {
+        ...(base || remote),
+        name: remote.name || base?.name || cleanSlug,
+        description: remote.description || base?.description || '',
+        is_pro: remote.is_pro,
+        price: remote.price ?? base?.price,
+        cost: remote.cost ?? base?.cost ?? (remote.is_pro ? 1 : 0),
+        active: remote.active,
+        route: base?.route || remote.route,
+      }
+    : base || null;
+
+  if (!combined) return null;
+  if (!settings) return combined;
+  const effective = resolveEffectiveToolPlan(
+    combined,
+    { toolPlanOverrides: settings.toolPlanOverrides },
+    getCreditPerUsd()
+  );
+  return {
+    ...combined,
     is_pro: effective.is_pro,
     cost: effective.creditCost,
     price: effective.price,
@@ -2625,6 +2737,56 @@ export function getPublicToolCatalog(settings?: Partial<AdminPlatformSettings>) 
   };
 }
 
+export async function getPublicToolCatalogAsync(settings?: Partial<AdminPlatformSettings>) {
+  await hydrateCreditRateFromSupabase();
+  const rate = getCreditPerUsd();
+  const disabledSet = new Set(settings?.disabledTools ?? []);
+  const deletedSet = new Set(settings?.deletedTools ?? []);
+  const catalogSettings = settings ? { toolPlanOverrides: settings.toolPlanOverrides } : undefined;
+
+  const remoteTools = await fetchRemoteAiToolsCatalog();
+  const mergedMap = new Map<string, ServerToolDefinition>();
+  for (const base of SERVER_TOOLS) {
+    mergedMap.set(base.slug, base);
+  }
+  for (const remote of remoteTools) {
+    const existing = mergedMap.get(remote.slug);
+    mergedMap.set(
+      remote.slug,
+      existing
+        ? {
+            ...existing,
+            is_pro: remote.is_pro,
+            price: remote.price ?? existing.price,
+            cost: remote.cost ?? existing.cost,
+            active: remote.active,
+          }
+        : remote
+    );
+  }
+
+  const tools: ServerToolDefinition[] = [];
+  for (const rawTool of mergedMap.values()) {
+    if (!rawTool.active || disabledSet.has(rawTool.slug) || deletedSet.has(rawTool.slug)) {
+      continue;
+    }
+    const effective = resolveEffectiveToolPlan(rawTool, catalogSettings, rate);
+    tools.push({
+      ...rawTool,
+      is_pro: effective.is_pro,
+      cost: effective.creditCost,
+      price: effective.price,
+    });
+  }
+
+  return {
+    creditPerUsd: rate,
+    defaultCreditPerUsd: getDefaultCreditPerUsd(),
+    defaultCreditExpiryDays: getCreditExpiryDays(),
+    tools,
+  };
+}
+
 export function getUserWalletRecord(
   userId: string,
   defaults?: { accountName?: string | null; email?: string | null }
@@ -2912,11 +3074,27 @@ export async function getAuthoritativeProPlanPriceUsd(cycle: '1m' | '1y'): Promi
 
 const DEFAULT_PRO_TOOL_USD_PRICE = 4.99;
 
-export async function getAuthoritativeToolUnlockPriceUsd(toolSlug: string): Promise<number> {
+export async function getAuthoritativeToolUnlockPriceUsd(
+  toolSlug: string,
+  settings?: Partial<AdminPlatformSettings> | null
+): Promise<number> {
   const cleanSlug = String(toolSlug || '').trim();
   const base = SERVER_TOOL_MAP.get(cleanSlug);
   const fallback =
     typeof base?.price === 'number' && base.price > 0 ? base.price : DEFAULT_PRO_TOOL_USD_PRICE;
+
+  const override = cleanSlug ? settings?.toolPlanOverrides?.[cleanSlug] : undefined;
+  if (override) {
+    const effective = resolveEffectiveToolPlan(
+      base ?? { slug: cleanSlug, is_pro: override.is_pro, price: override.price, cost: override.cost },
+      { toolPlanOverrides: settings?.toolPlanOverrides },
+      getCreditPerUsd()
+    );
+    if (effective.is_pro && effective.price >= 0.01 && effective.price <= 10_000) {
+      return Math.round(effective.price * 100) / 100;
+    }
+  }
+
   const supa = getSupabaseServiceEnv();
   if (!supa || !cleanSlug) return fallback;
   try {
@@ -2933,7 +3111,7 @@ export async function getAuthoritativeToolUnlockPriceUsd(toolSlug: string): Prom
     if (res.ok) {
       const rows = (await res.json()) as Array<{ price?: number | string | null }>;
       const parsed = Number(rows?.[0]?.price);
-      if (Number.isFinite(parsed) && parsed >= 0.5 && parsed <= 10_000) {
+      if (Number.isFinite(parsed) && parsed >= 0.01 && parsed <= 10_000) {
         return Math.round(parsed * 100) / 100;
       }
     }
@@ -2953,6 +3131,7 @@ export async function createPendingPayment(params: {
   toolSlug?: unknown;
   accountName?: string | null;
   email?: string | null;
+  settings?: Partial<AdminPlatformSettings> | null;
 }): Promise<
   | {
       ok: true;
@@ -3025,7 +3204,7 @@ export async function createPendingPayment(params: {
   const rawToolSlug = typeof params.toolSlug === 'string' ? params.toolSlug.trim() : '';
   let resolvedToolSlug: string | null = null;
   if (rawToolSlug) {
-    const matchedTool = SERVER_TOOL_MAP.get(rawToolSlug);
+    const matchedTool = await getServerToolBySlugAsync(rawToolSlug, params.settings);
     if (!matchedTool || !matchedTool.active) {
       return {
         ok: false,
@@ -3041,7 +3220,7 @@ export async function createPendingPayment(params: {
   let amountUsdEquivalent: number;
 
   if (resolvedToolSlug) {
-    const catalogUsd = await getAuthoritativeToolUnlockPriceUsd(resolvedToolSlug);
+    const catalogUsd = await getAuthoritativeToolUnlockPriceUsd(resolvedToolSlug, params.settings);
     amountUsdEquivalent = catalogUsd;
     roundedAmount = currency === 'KHR' ? Math.round(catalogUsd * 4000) : catalogUsd;
   } else if (requestedPlanId === 'pro') {
@@ -6869,11 +7048,98 @@ export async function verifySandboxPaymentForOwner(params: {
   return processVerifiedPaymentWebhook(payload);
 }
 
+async function hydrateColdStartUserFromSupabase(
+  user: WalletUserRecord,
+  toolSlug: string,
+  bearerToken?: string | null
+): Promise<void> {
+  const supa = getSupabaseServiceEnv();
+  const supaUrl = supa?.url || (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const supaKey =
+    supa?.serviceKey ||
+    (process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || '').trim();
+  const authToken = supa?.serviceKey || bearerToken || '';
+  if (!supaUrl || !supaKey || !authToken || !user.userId) return;
+
+  try {
+    const profRes = await fetch(
+      `${supaUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(user.userId)}&select=plan,pro_expires_at,credit,balance,full_name&limit=1`,
+      {
+        headers: { apikey: supaKey, Authorization: `Bearer ${authToken}` },
+        signal: AbortSignal.timeout(2500),
+      }
+    );
+    if (profRes.ok) {
+      const rows = (await profRes.json()) as Array<{
+        plan?: string | null;
+        pro_expires_at?: string | null;
+        credit?: number | string | null;
+        balance?: number | string | null;
+        full_name?: string | null;
+      }>;
+      const prof = rows?.[0];
+      if (prof) {
+        const remoteCredit = Math.max(0, Math.round(Number(prof.credit ?? 0) || 0));
+        const remoteBalance = Math.max(0, Math.round((Number(prof.balance ?? 0) || 0) * 100) / 100);
+        if (remoteCredit > user.credit) user.credit = remoteCredit;
+        if (remoteBalance > user.balance) user.balance = remoteBalance;
+        if (prof.plan === 'pro') {
+          user.plan = 'pro';
+          if (prof.pro_expires_at) user.proExpiresAt = prof.pro_expires_at;
+        }
+        if (prof.full_name && (!user.accountName || user.accountName === 'Student')) {
+          user.accountName = prof.full_name;
+        }
+      }
+    }
+
+    const currentUnlocked = Array.isArray(user.unlockedTools) ? user.unlockedTools : [];
+    if (toolSlug && !currentUnlocked.includes(toolSlug)) {
+      const purchRes = await fetch(
+        `${supaUrl}/rest/v1/purchases?user_id=eq.${encodeURIComponent(user.userId)}&item_type=eq.tool&status=eq.completed&select=item_id&limit=30`,
+        {
+          headers: { apikey: supaKey, Authorization: `Bearer ${authToken}` },
+          signal: AbortSignal.timeout(2500),
+        }
+      );
+      if (purchRes.ok) {
+        const pRows = (await purchRes.json()) as Array<{ item_id?: string | null }>;
+        if (Array.isArray(pRows) && pRows.length > 0) {
+          let matchedToolId: string | null = null;
+          if (!pRows.some((p) => p.item_id === toolSlug)) {
+            const toolLookup = await fetch(
+              `${supaUrl}/rest/v1/ai_tools?slug=eq.${encodeURIComponent(toolSlug)}&select=id&limit=1`,
+              {
+                headers: { apikey: supaKey, Authorization: `Bearer ${authToken}` },
+                signal: AbortSignal.timeout(2000),
+              }
+            ).catch(() => null);
+            if (toolLookup && toolLookup.ok) {
+              const tRows = (await toolLookup.json()) as Array<{ id?: string }>;
+              matchedToolId = tRows?.[0]?.id ?? null;
+            }
+          }
+          if (
+            pRows.some(
+              (p) => p.item_id === toolSlug || (matchedToolId && p.item_id === matchedToolId)
+            )
+          ) {
+            user.unlockedTools = Array.from(new Set([...currentUnlocked, toolSlug]));
+          }
+        }
+      }
+    }
+  } catch {
+    // Non-blocking cold-start hydration fallback
+  }
+}
+
 export async function consumeProToolAtomically(params: {
   userId: string;
   toolSlug: string;
   accountName?: string | null;
   email?: string | null;
+  bearerToken?: string | null;
   settings?: Partial<AdminPlatformSettings>;
 }): Promise<
   | {
@@ -6882,6 +7148,8 @@ export async function consumeProToolAtomically(params: {
       charged: number;
       balance: number;
       credit: number;
+      creditPerUsd?: number;
+      toolSlug?: string;
       transaction: WalletTransactionRecord | null;
     }
   | {
@@ -6896,7 +7164,7 @@ export async function consumeProToolAtomically(params: {
     }
 > {
   const slug = String(params.toolSlug || '').trim();
-  const tool = getServerToolBySlug(slug, params.settings);
+  const tool = await getServerToolBySlugAsync(slug, params.settings);
   const disabledByAdmin =
     params.settings?.disabledTools?.includes(slug) ||
     params.settings?.deletedTools?.includes(slug);
@@ -6911,19 +7179,29 @@ export async function consumeProToolAtomically(params: {
 
   return withTxLock(async () => {
     const store = loadLedger();
+    const userExistedInLedger = Boolean(store.users[params.userId]);
     const user = ensureUserRecord(store, params.userId, {
       accountName: params.accountName,
       email: params.email,
     });
+    if (!userExistedInLedger) {
+      await hydrateColdStartUserFromSupabase(user, slug, params.bearerToken);
+    }
     applyAutomaticCreditExpirationIfNeeded(store, user);
 
-    if (!tool.is_pro || tool.cost <= 0) {
+    if (
+      !tool.is_pro ||
+      tool.cost <= 0 ||
+      (Array.isArray(user.unlockedTools) && user.unlockedTools.includes(slug))
+    ) {
       return {
         ok: true,
         tool,
         charged: 0,
         balance: user.balance,
         credit: user.credit,
+        creditPerUsd: getCreditPerUsd(),
+        toolSlug: slug,
         transaction: null,
       };
     }
@@ -6976,7 +7254,118 @@ export async function consumeProToolAtomically(params: {
       charged: tool.cost,
       balance: user.balance,
       credit: user.credit,
+      creditPerUsd: rate,
+      toolSlug: slug,
       transaction: tx,
+    };
+  });
+}
+
+export async function consumeToolCreditAfterAiSuccess(params: {
+  slug: string | null;
+  userId: string | null;
+  role: string | null;
+  profile: { plan?: string | null; role?: string | null; pro_expires_at?: string | null } | null;
+  bearerToken?: string | null;
+  accountName?: string | null;
+  email?: string | null;
+  settings?: Partial<AdminPlatformSettings> | null;
+}): Promise<{
+  charged: number;
+  credit: number;
+  balance: number;
+  creditPerUsd: number;
+  toolSlug: string | null;
+} | null> {
+  const cleanSlug = String(params.slug || '').trim();
+  if (!cleanSlug || !params.userId) return null;
+
+  const effectiveRole = params.role || params.profile?.role || null;
+  if (effectiveRole === 'admin' || effectiveRole === 'teacher') {
+    return null;
+  }
+
+  const tool = await getServerToolBySlugAsync(cleanSlug, params.settings);
+  if (!tool || !tool.is_pro || tool.cost <= 0) {
+    return null;
+  }
+
+  return withTxLock(async () => {
+    const store = loadLedger();
+    const userExistedInLedger = Boolean(store.users[params.userId!]);
+    const user = ensureUserRecord(store, params.userId!, {
+      accountName: params.accountName,
+      email: params.email,
+    });
+    if (!userExistedInLedger) {
+      await hydrateColdStartUserFromSupabase(user, cleanSlug, params.bearerToken);
+    }
+    applyAutomaticCreditExpirationIfNeeded(store, user);
+    const rate = getCreditPerUsd();
+
+    if (Array.isArray(user.unlockedTools) && user.unlockedTools.includes(cleanSlug)) {
+      saveLedger(store);
+      return {
+        charged: 0,
+        credit: user.credit,
+        balance: user.balance,
+        creditPerUsd: rate,
+        toolSlug: cleanSlug,
+      };
+    }
+
+    if (user.credit < tool.cost) {
+      const profileProActive =
+        params.profile?.plan === 'pro' &&
+        (!params.profile.pro_expires_at ||
+          Number.isNaN(Date.parse(params.profile.pro_expires_at)) ||
+          Date.parse(params.profile.pro_expires_at) > Date.now());
+      if (profileProActive || resolveActiveWalletPlan(user) === 'pro') {
+        saveLedger(store);
+        return {
+          charged: 0,
+          credit: user.credit,
+          balance: user.balance,
+          creditPerUsd: rate,
+          toolSlug: cleanSlug,
+        };
+      }
+      return null;
+    }
+
+    const now = new Date().toISOString();
+    const beforeBalance = Math.max(0, Number(user.balance) || 0);
+    user.credit -= tool.cost;
+    user.balance =
+      user.credit <= 0
+        ? 0
+        : Math.max(0, Math.round(Math.min(beforeBalance, creditsToUsd(user.credit, rate)) * 100) / 100);
+    user.updatedAt = now;
+
+    const tx: WalletTransactionRecord = {
+      id: crypto.randomUUID(),
+      userId: user.userId,
+      type: 'tool_use',
+      description: `Used ${tool.name}`,
+      creditDelta: -tool.cost,
+      amountUsd: null,
+      createdAt: now,
+    };
+    store.transactions.unshift(tx);
+    emitAutoAccountWarningsIfNeeded(store, user);
+    saveLedger(store);
+
+    await Promise.all([
+      mirrorProfileToSupabase(user),
+      mirrorTransactionToSupabase(tx),
+    ]);
+
+    return {
+      charged: tool.cost,
+      credit: user.credit,
+      balance: user.balance,
+      creditPerUsd: rate,
+      toolSlug: cleanSlug,
     };
   });
 }
@@ -9690,16 +10079,18 @@ export async function resolveServerToolEntitlement(params: {
   role: string | null;
   profile: { plan?: string | null; role?: string | null; pro_expires_at?: string | null } | null;
   bearerToken?: string | null;
+  settings?: Partial<AdminPlatformSettings> | null;
 }): Promise<
   | { entitled: true }
   | { entitled: false; status: 401 | 403; code: 'AUTHENTICATION_REQUIRED' | 'PRO_REQUIRED'; error: string }
 > {
   const cleanSlug = String(params.slug || '').trim();
   if (!cleanSlug) return { entitled: true };
-  const tool = SERVER_TOOL_MAP.get(cleanSlug);
+  const tool = await getServerToolBySlugAsync(cleanSlug, params.settings);
   if (!tool || !tool.is_pro) return { entitled: true };
 
-  if (params.role === 'admin' || params.role === 'teacher') {
+  const effectiveRole = params.role || params.profile?.role || null;
+  if (effectiveRole === 'admin' || effectiveRole === 'teacher') {
     return { entitled: true };
   }
 
@@ -9720,22 +10111,31 @@ export async function resolveServerToolEntitlement(params: {
     }
   }
 
-  // 2. Check local wallet ledger (Pro plan or sufficient credits >= tool.cost)
+  const requiredCost = Math.max(1, tool.cost || 1);
+
+  // 2. Check local wallet ledger (Pro plan, single-tool unlock, or sufficient credits >= requiredCost)
   const store = loadLedger();
   const walletUser = store.users[params.userId];
   if (walletUser) {
+    if (Array.isArray(walletUser.unlockedTools) && walletUser.unlockedTools.includes(cleanSlug)) {
+      return { entitled: true };
+    }
     if (resolveActiveWalletPlan(walletUser) === 'pro') {
       return { entitled: true };
     }
-    if ((Number(walletUser.credit) || 0) >= Math.max(1, tool.cost)) {
+    if ((Number(walletUser.credit) || 0) >= requiredCost) {
       return { entitled: true };
     }
   }
 
   // 3. Check Supabase profile balance/credits and completed tool purchases
   const supa = getSupabaseServiceEnv();
-  const supaUrl = supa?.url || (process.env.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
-  const supaKey = supa?.serviceKey || (process.env.VITE_SUPABASE_ANON_KEY || '').trim();
+  const supaUrl =
+    supa?.url ||
+    (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const supaKey =
+    supa?.serviceKey ||
+    (process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || '').trim();
   const authToken = supa?.serviceKey || params.bearerToken || '';
   if (supaUrl && supaKey && authToken) {
     try {
@@ -9760,7 +10160,7 @@ export async function resolveServerToolEntitlement(params: {
               return { entitled: true };
             }
           }
-          if (Number(prof.credit ?? 0) >= Math.max(1, tool.cost)) {
+          if (Number(prof.credit ?? 0) >= requiredCost) {
             return { entitled: true };
           }
         }

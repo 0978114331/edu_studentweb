@@ -17,7 +17,7 @@ import { isOpenAiConfigured, runOpenAiPrompt } from '../_lib/openai';
 import { createRateLimiter, extractClientIp } from '../_lib/rateLimit';
 import { applyCorsHeaders, applySecurityHeaders } from '../_lib/security';
 import { assertToolEnabledForRequest } from '../_lib/toolPermissions';
-import { resolveServerToolEntitlement } from '../_lib/walletStore';
+import { consumeToolCreditAfterAiSuccess, resolveServerToolEntitlement } from '../_lib/walletStore';
 
 const aiToolRateLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 40 });
 
@@ -147,6 +147,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       role: caller.role,
       profile: caller.profile,
       bearerToken: caller.bearerToken,
+      settings: perm.settings,
     });
     if (!entitlement.entitled) {
       sendJson(res, entitlement.status, { error: entitlement.error, code: entitlement.code });
@@ -207,12 +208,23 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         status,
         runners,
       });
+      const wallet = await consumeToolCreditAfterAiSuccess({
+        slug,
+        userId: caller.userId,
+        role: caller.role,
+        profile: caller.profile,
+        bearerToken: caller.bearerToken,
+        accountName: caller.accountName,
+        email: caller.email,
+        settings: perm.settings,
+      });
       sendJson(res, 200, {
         output: collab.text,
         engine: collab.primaryEngine,
         model: collab.model,
         enginesUsed: collab.enginesUsed,
         ...(collab.fallbackFrom ? { fallbackFrom: collab.fallbackFrom } : {}),
+        ...(wallet ? { wallet } : {}),
       });
       return;
     }
@@ -223,12 +235,23 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       input,
       runners,
     });
+    const wallet = await consumeToolCreditAfterAiSuccess({
+      slug,
+      userId: caller.userId,
+      role: caller.role,
+      profile: caller.profile,
+      bearerToken: caller.bearerToken,
+      accountName: caller.accountName,
+      email: caller.email,
+      settings: perm.settings,
+    });
     sendJson(res, 200, {
       output: result.text,
       engine: result.engine,
       model: result.model,
       enginesUsed: [result.engine],
       ...(result.fallbackFrom ? { fallbackFrom: result.fallbackFrom } : {}),
+      ...(wallet ? { wallet } : {}),
     });
   } catch (err) {
     const mapped = mapGeminiError(

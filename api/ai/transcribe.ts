@@ -107,7 +107,9 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
 
     const targetSlug = resolveToolSlugForAiRoute('/api/ai/transcribe', body);
-    const perm = await assertToolEnabledForRequest(req, targetSlug);
+    const perm = await assertToolEnabledForRequest(req, targetSlug, {
+      consumeQuota: mode === 'meeting',
+    });
     if (!perm.allowed) {
       sendJson(res, perm.status, { error: perm.error, code: perm.code });
       return;
@@ -140,6 +142,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       role: caller.role,
       profile: caller.profile,
       bearerToken: caller.bearerToken,
+      settings: perm.settings,
     });
     if (!entitlement.entitled) {
       sendJson(res, entitlement.status, { error: entitlement.error, code: entitlement.code });

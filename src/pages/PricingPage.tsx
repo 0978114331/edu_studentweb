@@ -24,17 +24,26 @@ export default function PricingPage() {
 
   useEffect(() => {
     let active = true;
-    fetchWalletTools()
-      .then((res) => {
-        if (active && res.creditPerUsd) {
-          setCreditPerUsd(res.creditPerUsd);
-        }
-      })
-      .catch(() => {
-        // Use default conversion rate gracefully
-      });
+    const syncRate = () => {
+      fetchWalletTools()
+        .then((res) => {
+          if (active && res.creditPerUsd) {
+            setCreditPerUsd(res.creditPerUsd);
+          }
+        })
+        .catch(() => {
+          // Use default conversion rate gracefully
+        });
+    };
+    syncRate();
+    window.addEventListener('edu-tool-settings-updated', syncRate);
+    window.addEventListener('edu-site-content-updated', syncRate);
+    window.addEventListener('edu-wallet-updated', syncRate);
     return () => {
       active = false;
+      window.removeEventListener('edu-tool-settings-updated', syncRate);
+      window.removeEventListener('edu-site-content-updated', syncRate);
+      window.removeEventListener('edu-wallet-updated', syncRate);
     };
   }, []);
 

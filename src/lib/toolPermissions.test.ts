@@ -150,4 +150,25 @@ test('resolveEffectiveToolPlan respects Admin toolPlanOverrides for Free->Pro an
   assert.deepEqual(defaultPro, { is_pro: true, price: 0.05, creditCost: 1 });
 });
 
+test('resolveEffectiveToolPlan recalculates USD price dynamically when override.cost and creditPerUsd change', () => {
+  const settings = normalizeAdminToolSettings({
+    toolPlanOverrides: {
+      'ai-writing': { is_pro: true, price: 0.15, cost: 3 },
+    },
+  });
+
+  const atDefaultRate = resolveEffectiveToolPlan(
+    { slug: 'ai-writing', is_pro: false, price: 0 },
+    settings,
+    20
+  );
+  assert.deepEqual(atDefaultRate, { is_pro: true, price: 0.15, creditCost: 3 });
+
+  const atPromotionalRate = resolveEffectiveToolPlan(
+    { slug: 'ai-writing', is_pro: false, price: 0 },
+    settings,
+    50
+  );
+  assert.deepEqual(atPromotionalRate, { is_pro: true, price: 0.06, creditCost: 3 });
+});
 

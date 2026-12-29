@@ -23,7 +23,7 @@ import { isOpenAiConfigured, runOpenAiPrompt, streamOpenAiChat } from '../_lib/o
 import { createRateLimiter, extractClientIp } from '../_lib/rateLimit';
 import { applyCorsHeaders, applySecurityHeaders } from '../_lib/security';
 import { assertToolEnabledForRequest, resolveToolSlugForAiRoute } from '../_lib/toolPermissions';
-import { resolveServerToolEntitlement } from '../_lib/walletStore';
+import { consumeToolCreditAfterAiSuccess, resolveServerToolEntitlement } from '../_lib/walletStore';
 
 const aiChatRateLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 40 });
 
@@ -169,6 +169,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       role: caller.role,
       profile: caller.profile,
       bearerToken: caller.bearerToken,
+      settings: perm.settings,
     });
     if (!entitlement.entitled) {
       sendJson(res, entitlement.status, { error: entitlement.error, code: entitlement.code });
@@ -262,6 +263,19 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
               })}\n\n`
             );
             res.write(`data: ${JSON.stringify({ text: collab.text })}\n\n`);
+            const wallet = await consumeToolCreditAfterAiSuccess({
+              slug: activeSlug ?? null,
+              userId: caller.userId,
+              role: caller.role,
+              profile: caller.profile,
+              bearerToken: caller.bearerToken,
+              accountName: caller.accountName,
+              email: caller.email,
+              settings: perm.settings,
+            });
+            if (wallet) {
+              res.write(`data: ${JSON.stringify({ wallet })}\n\n`);
+            }
             res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
             res.end();
             return;
@@ -357,6 +371,19 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         }
 
         if (yieldedForProvider) {
+          const wallet = await consumeToolCreditAfterAiSuccess({
+            slug: activeSlug ?? null,
+            userId: caller.userId,
+            role: caller.role,
+            profile: caller.profile,
+            bearerToken: caller.bearerToken,
+            accountName: caller.accountName,
+            email: caller.email,
+            settings: perm.settings,
+          });
+          if (wallet) {
+            res.write(`data: ${JSON.stringify({ wallet })}\n\n`);
+          }
           res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
           res.end();
           return;

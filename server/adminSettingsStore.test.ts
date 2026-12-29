@@ -188,3 +188,44 @@ test('getAuthoritativeAdminSettings keeps newer local settings when Supabase ret
   }
 });
 
+test('checkToolPermissionOnServer enforces toolPlanOverrides and email-keyed userDailyLimits', async () => {
+  resetServerStoreForTests();
+  const settings = saveLocalAdminSettings({
+    disabledTools: [],
+    defaultDailyLimit: null,
+    toolDailyLimits: {},
+    userDailyLimits: { 'student.cap@example.com': 1 },
+    toolPlanOverrides: {
+      'ai-writing': { is_pro: true, price: 0.15, cost: 3 },
+      'ai-image-generator': { is_pro: false, price: 0, cost: 0 },
+    },
+    updatedAt: '2026-12-20T00:00:00Z',
+  });
+
+  const authHeaders = {
+    authorization: 'Bearer mock-access-token-user-email-cap',
+  };
+  const caller = {
+    authenticated: true,
+    userId: 'user-email-cap',
+    email: 'student.cap@example.com',
+    role: 'user',
+    profile: { id: 'user-email-cap', email: 'student.cap@example.com', role: 'user', plan: 'free' },
+    bearerToken: 'mock-access-token-user-email-cap',
+  };
+
+  // Email-keyed daily cap of 1 allows first request and blocks second
+  const firstQuota = checkAndConsumeServerQuota({ caller, slug: 'ai-writing', settings });
+  assert.equal(firstQuota.allowed, true);
+  const secondQuota = checkAndConsumeServerQuota({ caller, slug: 'ai-writing', settings });
+  assert.equal(secondQuota.allowed, false);
+  if (!secondQuota.allowed) {
+    assert.equal(secondQuota.status, 429);
+    assert.equal(secondQuota.code, 'DAILY_LIMIT_REACHED');
+  }
+
+  // Pro->Free override allows Pro-catalog tool immediately for a 0-credit free user
+  const proToFree = await checkToolPermissionOnServer('ai-image-generator', authHeaders);
+  assert.equal(proToFree.allowed, true);
+  resetServerStoreForTests();
+});

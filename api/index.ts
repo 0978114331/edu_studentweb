@@ -15,7 +15,10 @@ import {
   getGatewayReadiness,
 } from './_lib/paymentGateway';
 import { createRateLimiter, extractClientIp } from './_lib/rateLimit';
-import { normalizeAdminToolSettings } from './_lib/toolPermissions';
+import {
+  invalidateServerlessToolSettingsCache,
+  normalizeAdminToolSettings,
+} from './_lib/toolPermissions';
 import {
   adminManageUserProAndCreditsInStore,
   approveManualVerificationCase,
@@ -39,9 +42,11 @@ import {
   getManualGrantAuditLogs,
   getPaymentStatusForOwner,
   getPublicToolCatalog,
+  getPublicToolCatalogAsync,
   getUserNotificationsForCaller,
   getWalletSummaryAsync,
   grantManualEntitlement,
+  invalidateServerToolsCatalogCache,
   markAdminAlertsRead,
   markUserNotificationsRead,
   recheckPaymentByAdmin,
@@ -248,6 +253,7 @@ app.all('/api/stats', async (req, res) => {
 app.get('/api/tools/settings', async (req, res) => {
   try {
     const publicSettings = await getPublicSettingsForCaller(req.headers);
+    res.setHeader('Cache-Control', 'no-store');
     res.json(publicSettings);
   } catch {
     res.status(500).json({ error: 'Failed to load tool settings.', code: 'INTERNAL_ERROR' });
@@ -264,6 +270,7 @@ app.get('/api/admin/tool-settings', async (req, res) => {
     return;
   }
   const settings = await getAuthoritativeAdminSettings(true);
+  res.setHeader('Cache-Control', 'no-store');
   res.json({ settings });
 });
 
@@ -318,6 +325,8 @@ app.post('/api/admin/tool-settings', async (req, res) => {
   });
 
   const saved = saveLocalAdminSettings(merged);
+  invalidateServerlessToolSettingsCache(saved);
+  invalidateServerToolsCatalogCache();
   if (auth.caller.bearerToken) {
     await syncAdminSettingsToSupabase(saved, auth.caller.bearerToken);
   }
@@ -337,8 +346,15 @@ app.post('/api/admin/tool-settings', async (req, res) => {
 // Credit Wallet, Payments (Bakong KHQR / ABA PayWay), Webhooks & Admin Alerts
 // ---------------------------------------------------------------------------
 
-app.get('/api/wallet/tools', (_req, res) => {
-  res.json(getPublicToolCatalog());
+app.get('/api/wallet/tools', async (_req, res) => {
+  try {
+    const settings = await getAuthoritativeAdminSettings();
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(await getPublicToolCatalogAsync(settings));
+  } catch {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(getPublicToolCatalog());
+  }
 });
 
 app.get('/api/wallet/me', async (req, res) => {
@@ -460,6 +476,7 @@ async function handleInitiatePayment(req: express.Request, res: express.Response
       (Array.isArray(accountNameHeader) ? accountNameHeader[0] : accountNameHeader) || 'Student';
     const resolvedEmail =
       caller.email || (Array.isArray(emailHeader) ? emailHeader[0] : emailHeader) || '';
+    const settings = body.toolSlug ? await getAuthoritativeAdminSettings() : undefined;
     const result = await createPendingPayment({
       userId: caller.userId,
       amountUsd: body.amount ?? body.amountUsd ?? body.amount_usd,
@@ -470,6 +487,7 @@ async function handleInitiatePayment(req: express.Request, res: express.Response
       toolSlug: body.toolSlug,
       accountName: resolvedName,
       email: resolvedEmail,
+      settings,
     });
     if (!result.ok) {
       res.status(safeHttpStatus(result.status, 400)).json({
@@ -1181,11 +1199,14 @@ app.post('/api/tools/use', async (req, res) => {
     }
     const accountNameHeader = req.headers['x-user-name'];
     const emailHeader = req.headers['x-user-email'];
+    const settings = await getAuthoritativeAdminSettings();
     const result = await consumeProToolAtomically({
       userId: caller.userId,
       toolSlug,
       accountName: Array.isArray(accountNameHeader) ? accountNameHeader[0] : accountNameHeader,
       email: Array.isArray(emailHeader) ? emailHeader[0] : emailHeader,
+      bearerToken: caller.bearerToken,
+      settings,
     });
     if (!result.ok) {
       res.status(safeHttpStatus(result.status, 400)).json(result);

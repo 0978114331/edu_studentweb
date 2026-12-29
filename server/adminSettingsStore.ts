@@ -12,7 +12,7 @@ import {
 } from '../src/lib/toolPermissions.ts';
 import { getEffectiveDailyQuota, type EffectiveQuotaResult } from '../src/lib/subscriptionEngine.ts';
 import type { Profile } from '../src/lib/supabase.ts';
-import { checkUserProToolEntitlement, getServerToolBySlug } from './walletStore.ts';
+import { checkUserProToolEntitlement, getServerToolBySlugAsync } from './walletStore.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), '.data');
 const SETTINGS_FILE_PATH = path.resolve(DATA_DIR, 'admin-tool-settings.json');
@@ -41,8 +41,8 @@ function getTodayUtcDate(): string {
 }
 
 function getSupabaseEnv(): { url: string; anonKey: string } | null {
-  const url = (process.env.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
-  const anonKey = (process.env.VITE_SUPABASE_ANON_KEY || '').trim();
+  const url = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const anonKey = (process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || '').trim();
   if (!url || !anonKey) return null;
   return { url, anonKey };
 }
@@ -295,7 +295,13 @@ export async function getPublicSettingsForCaller(
 ): Promise<PublicToolSettings> {
   const settings = await getAuthoritativeAdminSettings();
   const caller = await verifyCallerIdentity(headers);
-  return sanitizePublicToolSettings(settings, caller.userId);
+  const userKey =
+    caller.userId && settings.userDailyLimits[caller.userId] !== undefined
+      ? caller.userId
+      : caller.email && settings.userDailyLimits[caller.email] !== undefined
+        ? caller.email
+        : caller.userId;
+  return sanitizePublicToolSettings(settings, userKey);
 }
 
 export async function checkToolPermissionOnServer(
@@ -313,13 +319,14 @@ export async function checkToolPermissionOnServer(
     };
   }
   if (slug) {
-    const serverTool = getServerToolBySlug(slug, settings);
+    const serverTool = await getServerToolBySlugAsync(slug, settings);
     if (serverTool?.is_pro) {
       const entitlement = checkUserProToolEntitlement({
         userId: caller.userId,
         role: caller.role,
         profile: caller.profile,
         toolSlug: slug,
+        settings,
       });
       if (!entitlement.entitled) {
         if (entitlement.reason === 'UNAUTHENTICATED') {
@@ -406,7 +413,12 @@ export function checkAndConsumeServerQuota(params: {
 
   const store = loadDailyUsageStore();
   const usedToday = Number(store.counts[userKey] ?? 0);
-  const adminUserLimit = settings.userDailyLimits[userKey] ?? null;
+  const adminUserLimit =
+    settings.userDailyLimits[userKey] !== undefined
+      ? settings.userDailyLimits[userKey]
+      : caller.email && settings.userDailyLimits[caller.email] !== undefined
+        ? settings.userDailyLimits[caller.email]
+        : null;
   const adminToolLimit = slug ? (settings.toolDailyLimits[slug] ?? null) : null;
 
   const quota = getEffectiveDailyQuota({

@@ -13,7 +13,7 @@ import {
 } from './toolPermissions';
 import { getEffectiveDailyQuota, type EffectiveQuotaResult } from './subscriptionEngine';
 import type { Profile } from './subscriptionEngine';
-import { checkUserProToolEntitlement, getServerToolBySlug } from './walletStore';
+import { checkUserProToolEntitlement, getServerToolBySlugAsync } from './walletStore';
 
 const DATA_DIR = process.env.VERCEL ? path.resolve(os.tmpdir(), 'edu-data') : path.resolve(process.cwd(), '.data');
 const SETTINGS_FILE_PATH = path.resolve(DATA_DIR, 'admin-tool-settings.json');
@@ -296,7 +296,13 @@ export async function getPublicSettingsForCaller(
 ): Promise<PublicToolSettings> {
   const settings = await getAuthoritativeAdminSettings();
   const caller = await verifyCallerIdentity(headers);
-  return sanitizePublicToolSettings(settings, caller.userId);
+  const userKey =
+    caller.userId && settings.userDailyLimits[caller.userId] !== undefined
+      ? caller.userId
+      : caller.email && settings.userDailyLimits[caller.email] !== undefined
+        ? caller.email
+        : caller.userId;
+  return sanitizePublicToolSettings(settings, userKey);
 }
 
 export async function checkToolPermissionOnServer(
@@ -314,13 +320,14 @@ export async function checkToolPermissionOnServer(
     };
   }
   if (slug) {
-    const serverTool = getServerToolBySlug(slug, settings);
+    const serverTool = await getServerToolBySlugAsync(slug, settings);
     if (serverTool?.is_pro) {
       const entitlement = checkUserProToolEntitlement({
         userId: caller.userId,
         role: caller.role,
         profile: caller.profile,
         toolSlug: slug,
+        settings,
       });
       if (!entitlement.entitled) {
         if (entitlement.reason === 'UNAUTHENTICATED') {
@@ -407,7 +414,12 @@ export function checkAndConsumeServerQuota(params: {
 
   const store = loadDailyUsageStore();
   const usedToday = Number(store.counts[userKey] ?? 0);
-  const adminUserLimit = settings.userDailyLimits[userKey] ?? null;
+  const adminUserLimit =
+    settings.userDailyLimits[userKey] !== undefined
+      ? settings.userDailyLimits[userKey]
+      : caller.email && settings.userDailyLimits[caller.email] !== undefined
+        ? settings.userDailyLimits[caller.email]
+        : null;
   const adminToolLimit = slug ? (settings.toolDailyLimits[slug] ?? null) : null;
 
   const quota = getEffectiveDailyQuota({

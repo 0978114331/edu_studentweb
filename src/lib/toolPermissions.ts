@@ -225,10 +225,12 @@ export function resolveEffectiveToolPlan(
             : typeof tool.price === 'number' && tool.price > 0
               ? Math.max(1, Math.round(tool.price * rate))
               : DEFAULT_PRO_TOOL_COSTS[cleanSlug] ?? 1;
-    const resolvedPrice =
-      typeof override.price === 'number' && override.price > 0
+    const hasCustomCost = typeof override.cost === 'number' && override.cost > 0;
+    const resolvedPrice = hasCustomCost
+      ? Math.max(0.01, Math.round((baseCost / rate) * 100) / 100)
+      : typeof override.price === 'number' && override.price > 0
         ? Math.round(override.price * 100) / 100
-        : Math.round((baseCost / rate) * 100) / 100;
+        : Math.max(0.01, Math.round((baseCost / rate) * 100) / 100);
     return {
       is_pro: true,
       price: resolvedPrice,

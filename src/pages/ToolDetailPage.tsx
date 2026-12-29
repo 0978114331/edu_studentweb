@@ -55,7 +55,7 @@ import {
   parsePresentationSlides,
 } from '@/lib/pdfExport';
 import { downloadDocxDocument } from '@/lib/wordExport';
-import { getEffectiveDailyQuota } from '@/lib/subscriptionEngine';
+import { getEffectiveDailyQuota, isProActive } from '@/lib/subscriptionEngine';
 import { useToolPermissions } from '@/lib/useToolPermissions';
 import { formatFriendlyAiError, getToolStarterPrompts } from '@/lib/toolPrompts';
 import { translateTool } from '@/lib/i18nCatalog';
@@ -180,6 +180,7 @@ export default function ToolDetailPage() {
   const [limitBannerDismissed, setLimitBannerDismissed] = useState(false);
   const [walletCredit, setWalletCredit] = useState<number | null>(null);
   const [walletCreditPerUsd, setWalletCreditPerUsd] = useState<number>(20);
+  const [walletUnlockedTools, setWalletUnlockedTools] = useState<string[]>([]);
   const [lastFailedTurn, setLastFailedTurn] = useState<{
     prompt: string;
     attachments: ChatAttachment[];
@@ -319,6 +320,7 @@ export default function ToolDetailPage() {
           if (!active) return;
           setWalletCredit(Number(res.credit ?? res.user?.credit ?? 0) || 0);
           if (res.creditPerUsd) setWalletCreditPerUsd(res.creditPerUsd);
+          setWalletUnlockedTools(Array.isArray(res.user?.unlockedTools) ? res.user.unlockedTools : []);
         })
         .catch(() => {
           // Leave existing balance readout intact
@@ -714,7 +716,14 @@ export default function ToolDetailPage() {
     }
 
     const activePlan = resolveToolPlan(tool, walletCreditPerUsd);
+    const hasBypass =
+      profile?.role === 'admin' ||
+      profile?.role === 'teacher' ||
+      isProActive(profile) ||
+      hasPurchased ||
+      walletUnlockedTools.includes(tool.slug);
     if (
+      !hasBypass &&
       activePlan.is_pro &&
       activePlan.creditCost > 0 &&
       walletCredit !== null &&
@@ -1342,7 +1351,14 @@ export default function ToolDetailPage() {
     }
     if (options?.checkCredit !== false) {
       const activePlan = resolveToolPlan(tool, walletCreditPerUsd);
+      const hasBypass =
+        profile?.role === 'admin' ||
+        profile?.role === 'teacher' ||
+        isProActive(profile) ||
+        hasPurchased ||
+        walletUnlockedTools.includes(tool.slug);
       if (
+        !hasBypass &&
         activePlan.is_pro &&
         activePlan.creditCost > 0 &&
         walletCredit !== null &&

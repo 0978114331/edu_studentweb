@@ -553,12 +553,20 @@ export default function AdminDashboardPage() {
   const [toolSettings, setToolSettings] = useState<AdminPlatformSettings>(() =>
     parseAdminSettingsFromJson(content['admin.tool_settings']?.value_en)
   );
+  const lastLocalToolSettingsAtRef = useRef<number>(0);
   const [defaultLimitInput, setDefaultLimitInput] = useState<string>('');
   const [toolSettingsSaving, setToolSettingsSaving] = useState(false);
   const [toolSettingsNotice, setToolSettingsNotice] = useState<string | null>(null);
 
   useEffect(() => {
     const parsed = parseAdminSettingsFromJson(content['admin.tool_settings']?.value_en);
+    const nextTs = parsed.updatedAt ? Date.parse(parsed.updatedAt) : 0;
+    if (
+      lastLocalToolSettingsAtRef.current > 0 &&
+      (!Number.isFinite(nextTs) || nextTs < lastLocalToolSettingsAtRef.current)
+    ) {
+      return;
+    }
     setToolSettings(parsed);
     setDefaultLimitInput(
       parsed.defaultDailyLimit !== null && parsed.defaultDailyLimit !== undefined
@@ -572,6 +580,7 @@ export default function AdminDashboardPage() {
       ...nextRaw,
       updatedAt: new Date().toISOString(),
     });
+    lastLocalToolSettingsAtRef.current = Date.parse(normalized.updatedAt) || Date.now();
     setToolSettings(normalized);
     setToolSettingsSaving(true);
     const serialized = JSON.stringify(normalized);
@@ -586,27 +595,40 @@ export default function AdminDashboardPage() {
       { onConflict: 'section,key' }
     );
 
-    // Best-effort sync to Node/Express backend store when running on stateful server
+    let apiOk = false;
+    let apiErrorMsg: string | null = null;
     try {
       const { data: sessionData } = await supabase.auth.getSession();
       const accessToken = sessionData.session?.access_token;
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
       if (accessToken) {
-        await fetch('/api/admin/tool-settings', {
+        headers.Authorization = `Bearer ${accessToken}`;
+      }
+      if (verifiedAdminCode) {
+        headers['x-admin-code'] = verifiedAdminCode;
+      }
+      if (accessToken || verifiedAdminCode) {
+        const res = await fetch('/api/admin/tool-settings', {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${accessToken}`,
-          },
+          headers,
           body: serialized,
         });
+        if (res.ok) {
+          apiOk = true;
+        } else {
+          const payload = (await res.json().catch(() => null)) as { error?: string } | null;
+          apiErrorMsg = payload?.error || `HTTP ${res.status}`;
+        }
       }
     } catch {
       // Serverless deployments read directly from Supabase site_content
     }
 
     setToolSettingsSaving(false);
-    if (error) {
-      setToolSettingsNotice(`Error: ${error.message}`);
+    if (error && !apiOk) {
+      setToolSettingsNotice(`Error: ${apiErrorMsg || error.message}`);
     } else {
       window.dispatchEvent(new Event('edu-tool-settings-updated'));
       refreshContent();
@@ -3176,7 +3198,12 @@ export default function AdminDashboardPage() {
                                         key={`${tool.slug}-${toolCap ?? 'none'}`}
                                         defaultValue={toolCap ?? ''}
                                         placeholder={lang === 'km' ? '0=បិទ' : '0=Off'}
-                                        onBlur={(e) => {
+                                        onKeyDown={(e) => {
+                                          if (e.key === 'Enter') {
+                                            e.currentTarget.blur();
+                                          }
+                                        }}
+                                        onBlur={async (e) => {
                                           const raw = e.target.value.trim();
                                           const parsed = Number(raw);
                                           const nextVal =
@@ -3190,7 +3217,21 @@ export default function AdminDashboardPage() {
                                           } else {
                                             nextLimits[tool.slug] = nextVal;
                                           }
-                                          void saveToolSettings({
+                                          const dbLimit = nextVal ?? toolSettings.defaultDailyLimit ?? 30;
+                                          setTools((prev) =>
+                                            prev.map((item) =>
+                                              item.slug === tool.slug
+                                                ? { ...item, usage_limit_free: dbLimit }
+                                                : item
+                                            )
+                                          );
+                                          if (!isCatalogFallbackId(tool.id)) {
+                                            await supabase
+                                              .from('ai_tools')
+                                              .update({ usage_limit_free: dbLimit })
+                                              .eq('id', tool.id);
+                                          }
+                                          await saveToolSettings({
                                             ...toolSettings,
                                             toolDailyLimits: nextLimits,
                                           });
@@ -3461,7 +3502,12 @@ export default function AdminDashboardPage() {
                                         key={`mobile-${tool.slug}-${toolCap ?? 'none'}`}
                                         defaultValue={toolCap ?? ''}
                                         placeholder={lang === 'km' ? '0=បិទ' : '0=Off'}
-                                        onBlur={(e) => {
+                                        onKeyDown={(e) => {
+                                          if (e.key === 'Enter') {
+                                            e.currentTarget.blur();
+                                          }
+                                        }}
+                                        onBlur={async (e) => {
                                           const raw = e.target.value.trim();
                                           const parsed = Number(raw);
                                           const nextVal =
@@ -3475,7 +3521,21 @@ export default function AdminDashboardPage() {
                                           } else {
                                             nextLimits[tool.slug] = nextVal;
                                           }
-                                          void saveToolSettings({
+                                          const dbLimit = nextVal ?? toolSettings.defaultDailyLimit ?? 30;
+                                          setTools((prev) =>
+                                            prev.map((item) =>
+                                              item.slug === tool.slug
+                                                ? { ...item, usage_limit_free: dbLimit }
+                                                : item
+                                            )
+                                          );
+                                          if (!isCatalogFallbackId(tool.id)) {
+                                            await supabase
+                                              .from('ai_tools')
+                                              .update({ usage_limit_free: dbLimit })
+                                              .eq('id', tool.id);
+                                          }
+                                          await saveToolSettings({
                                             ...toolSettings,
                                             toolDailyLimits: nextLimits,
                                           });
@@ -6111,8 +6171,13 @@ export default function AdminDashboardPage() {
                 ).creditCost
               : 1
           }
+          initialDailyLimit={
+            editingTool
+              ? toolSettings.toolDailyLimits?.[editingTool.slug] ?? null
+              : null
+          }
           onClose={() => setShowToolModal(false)}
-          onSave={async (saved, creditCost) => {
+          onSave={async (saved, creditCost, dailyLimit) => {
             if (editingTool) {
               setTools((prev) => prev.map((t) => (t.id === saved.id ? saved : t)));
             } else {
@@ -6130,10 +6195,17 @@ export default function AdminDashboardPage() {
               !editingTool && hasCustomHome
                 ? Array.from(new Set([...(toolSettings.homeToolSlugs ?? []), saved.slug]))
                 : toolSettings.homeToolSlugs ?? null;
+            const nextDailyLimits = { ...(toolSettings.toolDailyLimits ?? {}) };
+            if (dailyLimit === null || dailyLimit === undefined) {
+              delete nextDailyLimits[saved.slug];
+            } else {
+              nextDailyLimits[saved.slug] = Math.max(0, Math.floor(dailyLimit));
+            }
             await saveToolSettings({
               ...toolSettings,
               deletedTools: nextDeleted,
               homeToolSlugs: nextHome,
+              toolDailyLimits: nextDailyLimits,
               toolPlanOverrides: {
                 ...(toolSettings.toolPlanOverrides ?? {}),
                 [saved.slug]: {
@@ -7190,15 +7262,17 @@ function PurchaseTable({
 function ToolModal({
   tool,
   initialCost = 1,
+  initialDailyLimit = null,
   creditPerUsd = DEFAULT_CREDITS_PER_USD,
   onClose,
   onSave,
 }: {
   tool: AITool | null;
   initialCost?: number;
+  initialDailyLimit?: number | null;
   creditPerUsd?: number;
   onClose: () => void;
-  onSave: (t: AITool, creditCost: number) => void;
+  onSave: (t: AITool, creditCost: number, dailyLimit: number | null) => void;
 }) {
   const { t, lang } = useLang();
   const safeRate = Math.max(1, Math.round(creditPerUsd || DEFAULT_CREDITS_PER_USD));
@@ -7209,7 +7283,11 @@ function ToolModal({
     icon: tool?.icon ?? 'MessageSquare',
     category: tool?.category ?? 'Writing',
     is_pro: tool?.is_pro ?? false,
-    usage_limit_free: tool?.usage_limit_free ?? 5,
+    usage_limit_free: tool?.usage_limit_free ?? 30,
+    dailyLimitInput:
+      initialDailyLimit !== null && initialDailyLimit !== undefined
+        ? String(initialDailyLimit)
+        : '',
     creditCost: tool?.is_pro ? Math.max(1, Math.round(initialCost || 1)) : 0,
     price: tool?.price ?? 0,
     rating: tool?.rating ?? 0,
@@ -7228,6 +7306,12 @@ function ToolModal({
     const normalizedPrice = form.is_pro
       ? Math.round((normalizedCost / safeRate) * 100) / 100
       : 0;
+    const trimmedDaily = form.dailyLimitInput.trim();
+    const parsedDaily = Number(trimmedDaily);
+    const normalizedDailyLimit =
+      trimmedDaily !== '' && Number.isFinite(parsedDaily) && parsedDaily >= 0
+        ? Math.floor(parsedDaily)
+        : null;
     const payload = {
       name: form.name,
       slug: form.slug || form.name.toLowerCase().replace(/\s+/g, '-'),
@@ -7235,14 +7319,14 @@ function ToolModal({
       icon: form.icon,
       category: form.category,
       is_pro: form.is_pro,
-      usage_limit_free: Number(form.usage_limit_free),
+      usage_limit_free: normalizedDailyLimit ?? (Number(form.usage_limit_free) || 30),
       price: normalizedPrice,
       rating: Number(form.rating),
       reviews_count: Number(form.reviews_count),
     };
     if (tool && isCatalogFallbackId(tool.id)) {
       setSaving(false);
-      onSave({ ...tool, ...payload }, normalizedCost);
+      onSave({ ...tool, ...payload }, normalizedCost, normalizedDailyLimit);
       return;
     }
     let result;
@@ -7258,7 +7342,8 @@ function ToolModal({
     }
     onSave(
       (result.data as AITool | null) ?? ({ ...(tool ?? {}), ...payload } as AITool),
-      normalizedCost
+      normalizedCost,
+      normalizedDailyLimit
     );
   }
 
@@ -7292,7 +7377,14 @@ function ToolModal({
         </div>
         <div className="grid grid-cols-3 gap-3">
           <Field label={t('admin.toolUsageLimit')}>
-            <input type="number" value={form.usage_limit_free} onChange={(e) => setForm({ ...form, usage_limit_free: Number(e.target.value) })} className="input" />
+            <input
+              type="number"
+              min={0}
+              value={form.dailyLimitInput}
+              placeholder={lang === 'km' ? '0=បិទ / ទំនេរ' : '0=Off / Default'}
+              onChange={(e) => setForm({ ...form, dailyLimitInput: e.target.value })}
+              className="input"
+            />
           </Field>
           <Field label={lang === 'km' ? 'កាត់ Credit / ដង' : 'Credit / use'}>
             <input

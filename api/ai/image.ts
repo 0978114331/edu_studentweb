@@ -15,7 +15,7 @@ import {
 import { createRateLimiter, extractClientIp } from '../_lib/rateLimit';
 import { applyCorsHeaders, applySecurityHeaders } from '../_lib/security';
 import { assertToolEnabledForRequest, resolveToolSlugForAiRoute } from '../_lib/toolPermissions';
-import { resolveServerToolEntitlement } from '../_lib/walletStore';
+import { consumeToolCreditAfterAiSuccess, resolveServerToolEntitlement } from '../_lib/walletStore';
 
 const aiImageRateLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 40 });
 
@@ -97,6 +97,20 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     const perm = await assertToolEnabledForRequest(req, targetSlug);
     if (!perm.allowed) {
       sendJson(res, perm.status, { error: perm.error, code: perm.code });
+      return;
+    }
+
+    const caller = await verifyCallerIdentity(req.headers);
+    const entitlement = await resolveServerToolEntitlement({
+      slug: targetSlug,
+      userId: caller.userId,
+      role: caller.role,
+      profile: caller.profile,
+      bearerToken: caller.bearerToken,
+      settings: perm.settings,
+    });
+    if (!entitlement.entitled) {
+      sendJson(res, entitlement.status, { error: entitlement.error, code: entitlement.code });
       return;
     }
 
@@ -188,11 +202,22 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
                   mode,
                 });
 
+          const wallet = await consumeToolCreditAfterAiSuccess({
+            slug: targetSlug,
+            userId: caller.userId,
+            role: caller.role,
+            profile: caller.profile,
+            bearerToken: caller.bearerToken,
+            accountName: caller.accountName,
+            email: caller.email,
+            settings: perm.settings,
+          });
           sendJson(res, 200, {
             ...result,
             engine: provider,
             enginesTried,
             fallbackFrom: enginesTried.length > 1 ? enginesTried[0] : undefined,
+            ...(wallet ? { wallet } : {}),
           });
           return;
         } catch {
@@ -202,12 +227,23 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
       // Tier 3: Resilient Cloud Studio fallback keeps pre-cutout & studio lighting seamless
       enginesTried.push('cloud');
+      const wallet = await consumeToolCreditAfterAiSuccess({
+        slug: targetSlug,
+        userId: caller.userId,
+        role: caller.role,
+        profile: caller.profile,
+        bearerToken: caller.bearerToken,
+        accountName: caller.accountName,
+        email: caller.email,
+        settings: perm.settings,
+      });
       sendJson(res, 200, {
         imageDataUrl: personDataUrl,
         model: 'edu-cloud-studio',
         engine: 'cloud',
         enginesTried,
         fallbackFrom: enginesTried[0] !== 'cloud' ? enginesTried[0] : undefined,
+        ...(wallet ? { wallet } : {}),
       });
       return;
     }
@@ -232,19 +268,6 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       return;
     }
 
-    const caller = await verifyCallerIdentity(req.headers);
-    const entitlement = await resolveServerToolEntitlement({
-      slug: targetSlug,
-      userId: caller.userId,
-      role: caller.role,
-      profile: caller.profile,
-      bearerToken: caller.bearerToken,
-    });
-    if (!entitlement.entitled) {
-      sendJson(res, entitlement.status, { error: entitlement.error, code: entitlement.code });
-      return;
-    }
-
     const rawSize = typeof body.size === 'string' ? body.size : '1024x1024';
     const size = VALID_IMAGE_SIZES.has(rawSize)
       ? (rawSize as '1024x1024' | '1536x1024' | '1024x1536')
@@ -266,11 +289,22 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
             ? await generateGeminiImage({ prompt: prompt.slice(0, 4000), size, styleHint })
             : await generateOpenAiImage({ prompt: prompt.slice(0, 4000), size, styleHint });
 
+        const wallet = await consumeToolCreditAfterAiSuccess({
+          slug: targetSlug,
+          userId: caller.userId,
+          role: caller.role,
+          profile: caller.profile,
+          bearerToken: caller.bearerToken,
+          accountName: caller.accountName,
+          email: caller.email,
+          settings: perm.settings,
+        });
         sendJson(res, 200, {
           ...result,
           engine: provider,
           enginesTried,
           fallbackFrom: enginesTried.length > 1 ? enginesTried[0] : undefined,
+          ...(wallet ? { wallet } : {}),
         });
         return;
       } catch (err) {

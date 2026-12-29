@@ -36,6 +36,8 @@ import {
   approveManualVerificationCase,
   rejectManualVerificationCase,
   listManualVerificationCases,
+  resolveServerToolEntitlement,
+  consumeToolCreditAfterAiSuccess,
 } from './walletStore.ts';
 import {
   buildPayWayPurchasePayload,
@@ -1783,6 +1785,102 @@ describe('walletStore', () => {
       false
     );
   });
-});
 
+  it('synchronizes Admin Free/Pro overrides, custom credit costs, single-tool checkout price, and post-AI credit deduction', async () => {
+    const settings = {
+      toolPlanOverrides: {
+        'ai-writing': { is_pro: true, price: 0.15, cost: 3 },
+        'ai-image-generator': { is_pro: false, price: 0, cost: 0 },
+      },
+      disabledTools: ['ai-translator'],
+      deletedTools: ['ai-summarizer'],
+    };
+
+    const { tools: catalog } = getPublicToolCatalog(settings);
+    const writingCatalog = catalog.find((item) => item.slug === 'ai-writing');
+    const imageCatalog = catalog.find((item) => item.slug === 'ai-image-generator');
+    assert.equal(writingCatalog?.is_pro, true);
+    assert.equal(writingCatalog?.cost, 3);
+    assert.equal(writingCatalog?.price, 0.15);
+    assert.equal(imageCatalog?.is_pro, false);
+    assert.equal(imageCatalog?.cost, 0);
+    assert.equal(catalog.some((item) => item.slug === 'ai-translator'), false);
+    assert.equal(catalog.some((item) => item.slug === 'ai-summarizer'), false);
+
+    // Free user with 0 credits is blocked on Admin-overridden Pro tool ('ai-writing')
+    const denied = await resolveServerToolEntitlement({
+      userId: 'user-sync-1',
+      role: 'user',
+      profile: { plan: 'free', role: 'user', pro_expires_at: null },
+      slug: 'ai-writing',
+      settings,
+    });
+    assert.equal(denied.entitled, false);
+    if (!denied.entitled) {
+      assert.equal(denied.code, 'PRO_REQUIRED');
+    }
+
+    // Free user with 0 credits IS allowed on Admin-overridden Free tool ('ai-image-generator')
+    const allowedFreeOverride = await resolveServerToolEntitlement({
+      userId: 'user-sync-1',
+      role: 'user',
+      profile: { plan: 'free', role: 'user', pro_expires_at: null },
+      slug: 'ai-image-generator',
+      settings,
+    });
+    assert.equal(allowedFreeOverride.entitled, true);
+
+    // Single-tool checkout honors Admin override ($0.15) instead of stale default price
+    const checkout = await createPendingPayment({
+      userId: 'user-sync-1',
+      amountUsd: 0.01,
+      currency: 'USD',
+      method: 'KHQR',
+      toolSlug: 'ai-writing',
+      settings,
+    });
+    assert.equal(checkout.ok, true);
+    if (checkout.ok) {
+      assert.equal(checkout.amount, 0.15);
+    }
+
+    // Grant 10 credits to user-sync-2 and test post-AI credit deduction of 3 credits
+    await adminManageUserProAndCreditsInStore({
+      adminId: 'admin-root',
+      userId: 'user-sync-2',
+      creditMode: 'add',
+      creditAmount: 10,
+      note: 'Test credits',
+    });
+    const entitlement = await resolveServerToolEntitlement({
+      userId: 'user-sync-2',
+      role: 'user',
+      profile: { plan: 'free', role: 'user', pro_expires_at: null },
+      slug: 'ai-writing',
+      settings,
+    });
+    assert.equal(entitlement.entitled, true);
+
+    const deducted = await consumeToolCreditAfterAiSuccess({
+      slug: 'ai-writing',
+      userId: 'user-sync-2',
+      role: 'user',
+      profile: { plan: 'free', role: 'user', pro_expires_at: null },
+      settings,
+    });
+    assert.equal(deducted?.charged, 3);
+    assert.equal(deducted?.credit, 7);
+
+    // Free-overridden tool must not deduct credits after AI success
+    const freeRun = await consumeToolCreditAfterAiSuccess({
+      slug: 'ai-image-generator',
+      userId: 'user-sync-2',
+      role: 'user',
+      profile: { plan: 'free', role: 'user', pro_expires_at: null },
+      settings,
+    });
+    assert.equal(freeRun, null);
+    assert.equal(getWalletSummary({ userId: 'user-sync-2' }).credit, 7);
+  });
+});
 
