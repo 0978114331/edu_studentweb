@@ -174,6 +174,8 @@ export default function CoursesPage() {
                       <img
                         src={course.coverUrl}
                         alt={isKm ? course.titleKm : course.titleEn}
+                        loading="lazy"
+                        decoding="async"
                         className="w-full h-full object-cover"
                       />
                     ) : (

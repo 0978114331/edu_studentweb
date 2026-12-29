@@ -1,7 +1,14 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Download, RefreshCw, WifiOff, X } from 'lucide-react';
 import { useRegisterSW } from 'virtual:pwa-register/react';
 import { useLang } from '@/context/LanguageContext';
+import {
+  PWA_RELOAD_STORAGE_KEY,
+  PWA_UPDATE_POLL_INTERVAL_MS,
+  shouldAllowPwaReload,
+  shouldCheckForPwaUpdate,
+  shouldClearRuntimeCacheKey,
+} from '@/lib/pwaUpdatePolicy';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -179,10 +186,28 @@ async function clearRuntimeCaches() {
   if (typeof window === 'undefined' || !('caches' in window)) return;
   try {
     const keys = await window.caches.keys();
-    await Promise.all(keys.map((key) => window.caches.delete(key)));
+    await Promise.all(
+      keys.filter(shouldClearRuntimeCacheKey).map((key) => window.caches.delete(key))
+    );
   } catch {
     // Best-effort cache cleanup
   }
+}
+
+function reloadOnceSafely(): boolean {
+  if (typeof window === 'undefined') return false;
+  const now = Date.now();
+  try {
+    const lastReload = window.sessionStorage.getItem(PWA_RELOAD_STORAGE_KEY);
+    if (!shouldAllowPwaReload(now, lastReload)) {
+      return false;
+    }
+    window.sessionStorage.setItem(PWA_RELOAD_STORAGE_KEY, String(now));
+  } catch {
+    // Proceed cleanly if sessionStorage is unavailable
+  }
+  window.location.reload();
+  return true;
 }
 
 export function PWAConnectivityAndUpdate() {
@@ -196,6 +221,7 @@ export function PWAConnectivityAndUpdate() {
   const [remoteBundlePath, setRemoteBundlePath] = useState<string | null>(null);
   const [dismissedBundlePath, setDismissedBundlePath] = useState<string | null>(null);
   const [isUpdating, setIsUpdating] = useState(false);
+  const lastCheckAtRef = useRef<number | null>(null);
 
   const {
     needRefresh: [needRefresh, setNeedRefresh],
@@ -220,8 +246,13 @@ export function PWAConnectivityAndUpdate() {
   }, []);
 
   useEffect(() => {
-    const checkForUpdates = async () => {
+    const checkForUpdates = async (force = false) => {
       if (!navigator.onLine) return;
+      const now = Date.now();
+      if (!force && !shouldCheckForPwaUpdate(now, lastCheckAtRef.current)) {
+        return;
+      }
+      lastCheckAtRef.current = now;
 
       if (swRegistration) {
         try {
@@ -237,8 +268,8 @@ export function PWAConnectivityAndUpdate() {
       if (!currentEntry) return;
 
       try {
-        const res = await fetch(`/index.html?_v=${Date.now()}`, {
-          cache: 'no-store',
+        const res = await fetch('/index.html', {
+          cache: 'no-cache',
           headers: { Accept: 'text/html' },
         });
         if (!res.ok) return;
@@ -253,8 +284,12 @@ export function PWAConnectivityAndUpdate() {
       }
     };
 
-    const initialTimer = window.setTimeout(checkForUpdates, 5000);
-    const intervalId = window.setInterval(checkForUpdates, 60_000);
+    const initialTimer = window.setTimeout(() => {
+      void checkForUpdates(lastCheckAtRef.current === null);
+    }, 4000);
+    const intervalId = window.setInterval(() => {
+      void checkForUpdates();
+    }, PWA_UPDATE_POLL_INTERVAL_MS);
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
         void checkForUpdates();
@@ -287,7 +322,9 @@ export function PWAConnectivityAndUpdate() {
       const onControllerChange = () => {
         if (reloaded) return;
         reloaded = true;
-        window.location.reload();
+        if (!reloadOnceSafely()) {
+          setIsUpdating(false);
+        }
       };
       navigator.serviceWorker?.addEventListener('controllerchange', onControllerChange, {
         once: true,
@@ -297,7 +334,9 @@ export function PWAConnectivityAndUpdate() {
         if (reloaded) return;
         reloaded = true;
         await clearRuntimeCaches();
-        window.location.reload();
+        if (!reloadOnceSafely()) {
+          setIsUpdating(false);
+        }
       }, 1500);
 
       try {
@@ -306,14 +345,18 @@ export function PWAConnectivityAndUpdate() {
         if (!reloaded) {
           reloaded = true;
           await clearRuntimeCaches();
-          window.location.reload();
+          if (!reloadOnceSafely()) {
+            setIsUpdating(false);
+          }
         }
       }
       return;
     }
 
     await clearRuntimeCaches();
-    window.location.reload();
+    if (!reloadOnceSafely()) {
+      setIsUpdating(false);
+    }
   };
 
   const handleDismissUpdate = () => {

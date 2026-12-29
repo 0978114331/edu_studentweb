@@ -111,9 +111,45 @@
       "notifyOnSystemError": true,
       "notifyOnUserActivity": true
     },
-    "updatedAt": "2026-12-28T09:41:59.834Z"
+    "updatedAt": "2026-12-29T05:36:34.525Z"
   },
   "recentLogs": [
+    {
+      "id": "tg_1798522594525_taeyl",
+      "timestamp": "2026-12-29T05:36:34.525Z",
+      "chatIdMask": "••0111",
+      "senderLabel": "@admin_boss",
+      "incomingPreview": "[Payment Approve] EDU-OLD-1",
+      "matchedType": "payment_approve",
+      "delivered": true
+    },
+    {
+      "id": "tg_1798522594517_9eazx",
+      "timestamp": "2026-12-29T05:36:34.517Z",
+      "chatIdMask": "••0111",
+      "senderLabel": "@admin_boss",
+      "incomingPreview": "/confirm EDU-OLD-1",
+      "matchedType": "admin_confirm",
+      "delivered": true
+    },
+    {
+      "id": "tg_1798522594471_0yxpe",
+      "timestamp": "2026-12-29T05:36:34.471Z",
+      "chatIdMask": "••0111",
+      "senderLabel": "@admin_boss",
+      "incomingPreview": "/find oldbuyer@example.com",
+      "matchedType": "admin_find",
+      "delivered": true
+    },
+    {
+      "id": "tg_1798522594468_f7vim",
+      "timestamp": "2026-12-29T05:36:34.468Z",
+      "chatIdMask": "••9999",
+      "senderLabel": "@intruder",
+      "incomingPreview": "[Denied] pay_ok:EDU-OLD-1",
+      "matchedType": "payment_review_denied",
+      "delivered": false
+    },
     {
       "id": "tg_1798450919833_3ik49",
       "timestamp": "2026-12-28T09:41:59.833Z",
@@ -299,12 +335,12 @@
     {
       "chatId": "555000111",
       "username": "@admin_boss",
-      "seenAt": "2026-12-28T09:41:59.829Z"
+      "seenAt": "2026-12-29T05:36:34.521Z"
     },
     {
       "chatId": "999999",
       "username": "@intruder",
-      "seenAt": "2026-12-28T09:41:59.819Z"
+      "seenAt": "2026-12-29T05:36:34.466Z"
     }
   ],
   "dailyChatUsage": {}

@@ -51,9 +51,10 @@ export default defineConfig({
         ],
       },
       workbox: {
-        maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+        maximumFileSizeToCacheInBytes: 2 * 1024 * 1024,
         cleanupOutdatedCaches: true,
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+        globPatterns: ['**/*.{js,css,html,ico,woff2}'],
+        globIgnores: ['assets/aistudio/**', 'assets/photo-studio/**'],
         navigateFallbackDenylist: [
           /^\/api\//,
           /^\/assets\//,
@@ -63,6 +64,23 @@ export default defineConfig({
           {
             urlPattern: /^\/api\/.*/i,
             handler: 'NetworkOnly',
+          },
+          {
+            urlPattern: ({ url, sameOrigin }) =>
+              sameOrigin &&
+              url.pathname.startsWith('/assets/') &&
+              /\.(?:png|jpe?g|webp|svg|gif)$/i.test(url.pathname),
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'edu-static-images-v1',
+              expiration: {
+                maxEntries: 60,
+                maxAgeSeconds: 60 * 60 * 24 * 30,
+              },
+              cacheableResponse: {
+                statuses: [0, 200],
+              },
+            },
           },
           {
             urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,

@@ -736,6 +736,8 @@ export default function LandingPage() {
             src="/assets/aistudio/image_f1d7f28c.png"
             alt=""
             aria-hidden="true"
+            loading="lazy"
+            decoding="async"
             className="pointer-events-none absolute inset-0 h-full w-full object-cover object-right opacity-25 dark:opacity-20"
           />
           <div
