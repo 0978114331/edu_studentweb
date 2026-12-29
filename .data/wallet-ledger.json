@@ -11,14 +11,28 @@
       "notificationsEnabled": true,
       "createdAt": "2026-12-25T11:32:16.041Z",
       "updatedAt": "2026-12-25T11:32:16.041Z"
+    },
+    "user-student-1": {
+      "userId": "user-student-1",
+      "accountName": "Sopheap Ly",
+      "email": "student@edu.app",
+      "credit": 0,
+      "balance": 0,
+      "language": "km",
+      "theme": "dark",
+      "notificationsEnabled": true,
+      "createdAt": "2026-12-29T08:17:19.290Z",
+      "updatedAt": "2026-12-29T08:17:19.290Z"
     }
   },
   "transactions": [],
   "payments": [],
   "alerts": [],
   "auditLogs": [],
+  "manualGrants": [],
   "manualCases": [],
   "adminActionLogs": [],
+  "userNotifications": [],
   "processedWebhookEvents": {},
   "bankInfo": {
     "bankName": "ABA Bank",
