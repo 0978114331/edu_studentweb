@@ -23,6 +23,7 @@ export default function ToolsPage() {
   const [sort, setSort] = useState<SortKey>('rating');
   const [filterPro, setFilterPro] = useState<'all' | 'free' | 'pro'>('all');
   const { isVisibleInCatalog, resolveToolPlan } = useToolPermissions();
+  
   const canUsePhotoStudio = isVisibleInCatalog('photo-studio');
 
   const q = searchParams.get('q') ?? '';
