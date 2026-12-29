@@ -7840,7 +7840,21 @@ function TestimonialModal({
     role_km:
       testimonial?.role_km ??
       (testimonial ? siteContent[`creators.item.${testimonial.id}.role`]?.value_km ?? initialKm?.role ?? '' : ''),
-    avatar_url: testimonial?.avatar_url ?? '',
+    avatar_url:
+      testimonial?.avatar_url ??
+      (testimonial ? siteContent[`creators.item.${testimonial.id}.photo`]?.value_en ?? '' : ''),
+    portfolio_url:
+      testimonial?.portfolio_url ??
+      (testimonial ? siteContent[`creators.item.${testimonial.id}.portfolio`]?.value_en ?? '' : ''),
+    facebook_url:
+      testimonial?.facebook_url ??
+      (testimonial ? siteContent[`creators.item.${testimonial.id}.facebook`]?.value_en ?? '' : ''),
+    telegram_url:
+      testimonial?.telegram_url ??
+      (testimonial ? siteContent[`creators.item.${testimonial.id}.telegram`]?.value_en ?? '' : ''),
+    github_url:
+      testimonial?.github_url ??
+      (testimonial ? siteContent[`creators.item.${testimonial.id}.github`]?.value_en ?? '' : ''),
     text: testimonial?.text ?? '',
     text_km:
       testimonial?.text_km ??
@@ -7858,11 +7872,16 @@ function TestimonialModal({
     const trimmedRoleKm = form.role_km.trim();
     const trimmedTextEn = form.text.trim();
     const trimmedTextKm = form.text_km.trim();
+    const trimmedPhoto = form.avatar_url.trim();
+    const trimmedPortfolio = form.portfolio_url.trim();
+    const trimmedFacebook = form.facebook_url.trim();
+    const trimmedTelegram = form.telegram_url.trim();
+    const trimmedGithub = form.github_url.trim();
 
     const basePayload = {
       name: form.name.trim(),
       role: trimmedRoleEn,
-      avatar_url: form.avatar_url.trim(),
+      avatar_url: trimmedPhoto,
       text: trimmedTextEn,
       rating: Number(form.rating),
     };
@@ -7911,6 +7930,41 @@ function TestimonialModal({
             value_km: trimmedTextKm || trimmedTextEn,
             updated_at: now,
           },
+          {
+            section: 'creators',
+            key: `item.${savedRow.id}.photo`,
+            value_en: trimmedPhoto,
+            value_km: trimmedPhoto,
+            updated_at: now,
+          },
+          {
+            section: 'creators',
+            key: `item.${savedRow.id}.portfolio`,
+            value_en: trimmedPortfolio,
+            value_km: trimmedPortfolio,
+            updated_at: now,
+          },
+          {
+            section: 'creators',
+            key: `item.${savedRow.id}.facebook`,
+            value_en: trimmedFacebook,
+            value_km: trimmedFacebook,
+            updated_at: now,
+          },
+          {
+            section: 'creators',
+            key: `item.${savedRow.id}.telegram`,
+            value_en: trimmedTelegram,
+            value_km: trimmedTelegram,
+            updated_at: now,
+          },
+          {
+            section: 'creators',
+            key: `item.${savedRow.id}.github`,
+            value_en: trimmedGithub,
+            value_km: trimmedGithub,
+            updated_at: now,
+          },
         ],
         { onConflict: 'section,key' }
       );
@@ -7924,6 +7978,10 @@ function TestimonialModal({
       ...savedRow,
       role_km: trimmedRoleKm || trimmedRoleEn,
       text_km: trimmedTextKm || trimmedTextEn,
+      portfolio_url: trimmedPortfolio || null,
+      facebook_url: trimmedFacebook || null,
+      telegram_url: trimmedTelegram || null,
+      github_url: trimmedGithub || null,
     });
   }
 
@@ -7959,14 +8017,58 @@ function TestimonialModal({
             />
           </Field>
         </div>
-        <Field label={t('admin.testimonialAvatar')}>
+        <Field label={`${t('admin.testimonialAvatar')} (Photo URL)`}>
           <input
+            data-testid="creator-photo-input"
+            type="url"
             value={form.avatar_url}
             onChange={(e) => setForm({ ...form, avatar_url: e.target.value })}
             className="input"
             placeholder="https://..."
           />
         </Field>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <Field label="Portfolio URL">
+            <input
+              data-testid="creator-portfolio-input"
+              type="url"
+              value={form.portfolio_url}
+              onChange={(e) => setForm({ ...form, portfolio_url: e.target.value })}
+              className="input"
+              placeholder="https://portfolio.example.com"
+            />
+          </Field>
+          <Field label="Facebook URL">
+            <input
+              data-testid="creator-facebook-input"
+              type="url"
+              value={form.facebook_url}
+              onChange={(e) => setForm({ ...form, facebook_url: e.target.value })}
+              className="input"
+              placeholder="https://facebook.com/..."
+            />
+          </Field>
+          <Field label="Telegram URL">
+            <input
+              data-testid="creator-telegram-input"
+              type="url"
+              value={form.telegram_url}
+              onChange={(e) => setForm({ ...form, telegram_url: e.target.value })}
+              className="input"
+              placeholder="https://t.me/..."
+            />
+          </Field>
+          <Field label="GitHub URL">
+            <input
+              data-testid="creator-github-input"
+              type="url"
+              value={form.github_url}
+              onChange={(e) => setForm({ ...form, github_url: e.target.value })}
+              className="input"
+              placeholder="https://github.com/..."
+            />
+          </Field>
+        </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <Field label={`${t('admin.testimonialText')} (EN)`}>
             <textarea

@@ -247,16 +247,66 @@ html.dark .home-cta-secondary {
 
 @media (prefers-reduced-motion: reduce) {
   .home-glass-chip,
-  .home-robot-fallback-float {
+  .home-robot-fallback-float,
+  .creator-float,
+  .creator-spin-ring {
     animation: none !important;
   }
   .home-tape-line {
     animation: none !important;
     clip-path: none !important;
   }
-  .home-scroll-reveal {
+  .home-scroll-reveal,
+  .creator-reveal {
     opacity: 1 !important;
     transform: none !important;
     transition: none !important;
   }
 }
+
+/* Creators Section Animations */
+@keyframes creatorFloat {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -6px, 0);
+  }
+}
+
+@keyframes creatorRingSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.creator-float {
+  animation: creatorFloat 4.6s ease-in-out infinite;
+  will-change: transform;
+}
+
+.group:hover .creator-spin-ring,
+.group:focus-visible .creator-spin-ring,
+.group:active .creator-spin-ring {
+  animation: creatorRingSpin 3s linear infinite;
+}
+
+.creator-reveal {
+  opacity: 0;
+  transform: translate3d(0, 18px, 0);
+  transition: opacity 520ms cubic-bezier(0.16, 1, 0.3, 1), transform 520ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.creator-reveal.is-visible {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+}
+
+.creator-modal-banner-dots {
+  background-image: radial-gradient(rgba(255, 255, 255, 0.5) 1px, transparent 1px);
+  background-size: 16px 16px;
+}
+

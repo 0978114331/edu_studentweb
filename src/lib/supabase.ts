@@ -101,6 +101,10 @@ export interface Testimonial {
   role: string | null;
   role_km?: string | null;
   avatar_url: string | null;
+  portfolio_url?: string | null;
+  facebook_url?: string | null;
+  telegram_url?: string | null;
+  github_url?: string | null;
   text: string;
   text_km?: string | null;
   rating: number;

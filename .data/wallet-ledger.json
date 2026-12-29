@@ -1,0 +1,33 @@
+{
+  "users": {
+    "153f0133-f03f-46cd-b64a-79977f075e62": {
+      "userId": "153f0133-f03f-46cd-b64a-79977f075e62",
+      "accountName": "Student",
+      "email": "admin@edu.app",
+      "credit": 0,
+      "balance": 0,
+      "language": "km",
+      "theme": "dark",
+      "notificationsEnabled": true,
+      "createdAt": "2026-12-29T21:07:21.347Z",
+      "updatedAt": "2026-12-29T21:13:38.508Z"
+    }
+  },
+  "transactions": [],
+  "payments": [],
+  "alerts": [],
+  "auditLogs": [],
+  "manualGrants": [],
+  "manualCases": [],
+  "adminActionLogs": [],
+  "userNotifications": [],
+  "processedWebhookEvents": {},
+  "bankInfo": {
+    "bankName": "ABA Bank",
+    "accountNumber": "017958107",
+    "accountHolder": "SOPHEAK PHY",
+    "bakongAccountId": "abaakhppxxx@abaa",
+    "note": "",
+    "updatedAt": ""
+  }
+}

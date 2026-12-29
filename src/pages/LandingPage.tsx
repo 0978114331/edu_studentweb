@@ -37,11 +37,11 @@ import HeroAiTutorCard from '@/components/HeroAiTutorCard';
 const HomeHeroRobot3D = lazy(() => import('@/components/HomeHeroRobot3D'));
 import CountUpNumber from '@/components/CountUpNumber';
 import SubjectMarqueeStrip, { type MarqueeExtraItem } from '@/components/SubjectMarqueeStrip';
-import UserAvatar from '@/components/UserAvatar';
+import CreatorsSection from '@/components/CreatorsSection';
 import './homePage.css';
 import { TESTIMONIALS as FALLBACK_CREATORS, getToolIcon } from '@/data/catalog';
 import { SUBJECTS } from '@/data/lmsCatalog';
-import { translateCreator, translateTool } from '@/lib/i18nCatalog';
+import { translateTool } from '@/lib/i18nCatalog';
 import { BUILT_IN_CATALOG_TOOLS, DEFAULT_HOME_TOOL_SLUGS, isBuiltInCatalogSlug } from '@/lib/toolCatalogSync';
 import { supabase, type AITool, type Testimonial, type SiteStats } from '@/lib/supabase';
 import { useLang } from '@/context/LanguageContext';
@@ -847,55 +847,13 @@ export default function LandingPage() {
         </div>
       </section>
 
-      {/* Creator Team (Crsp card on mobile, Glassmorphism on desktop) */}
-      <section id="creators" className="section py-14 bg-transparent home-scroll-reveal">
-        <div className="text-center max-w-2xl mx-auto mb-10">
-          <div className="inline-flex items-center gap-2 text-xs font-semibold tracking-wide text-brand-600 dark:text-brand-400 md:text-sky-600 md:dark:text-sky-400 mb-2">
-            <Code2 className="w-4 h-4" />
-            <span>{isKm ? 'កម្មវិធី EDU Web App' : 'EDU Web App'}</span>
-          </div>
-          <h2 className="text-slate-900 dark:text-white home-desktop-gradient-text text-2xl sm:text-3xl font-extrabold">{t('section.creators')}</h2>
-          <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 mt-2">
-            {t('section.creators.desc')}
-          </p>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-          {creators.map((member, idx) => {
-            const trMember = translateCreator(member, lang, content);
-            return (
-              <article
-                key={member.id ?? `${member.name}-${idx}`}
-                className="card home-desktop-glass group relative rounded-2xl p-6 hover:-translate-y-1 flex flex-col"
-              >
-                <div className="flex items-center gap-4">
-                  <UserAvatar
-                    fullName={member.name}
-                    profileAvatarUrl={member.avatar_url || undefined}
-                    size="lg"
-                    className="!w-16 !h-16 !rounded-2xl md:ring-2 md:ring-sky-400/30"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                      0{idx + 1} · {isKm ? 'អ្នកបង្កើតស្នូល' : 'Core Creator'}
-                    </div>
-                    <h3 className="font-bold text-lg text-slate-900 dark:text-slate-100 truncate mt-0.5">
-                      {member.name}
-                    </h3>
-                    <p className="text-xs font-medium text-brand-600 dark:text-brand-400 md:text-sky-600 md:dark:text-sky-400 truncate">
-                      {trMember.role}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="mt-4 pt-4 border-t border-slate-200/60 dark:border-white/10 text-sm text-slate-600 dark:text-slate-300 leading-relaxed flex-1">
-                  {trMember.text}
-                </div>
-              </article>
-            );
-          })}
-        </div>
-      </section>
+      <CreatorsSection
+        creators={creators}
+        lang={lang}
+        sectionTitle={t('section.creators')}
+        sectionDesc={t('section.creators.desc')}
+        siteContent={content}
+      />
 
       {/* Pricing Teaser synced with Admin CMS & Credits */}
       {(() => {
