@@ -23,8 +23,9 @@ import {
 import {
   resolveEffectiveToolPlan,
   type AdminPlatformSettings,
-} from '../src/lib/toolPermissions.ts';
+} from '../client/lib/toolPermissions.ts';
 import { publishPaymentEvent } from './paymentEvents.ts';
+import { sharedServerDeduplicator } from './utils/requestDedupe.ts';
 
 export type WalletLanguage = 'km' | 'en';
 export type WalletTheme = 'dark' | 'light';
@@ -441,6 +442,7 @@ let lastRemoteAiToolsFetchMs = 0;
 
 export function invalidateServerToolsCatalogCache(): void {
   lastRemoteAiToolsFetchMs = 0;
+  sharedServerDeduplicator.invalidate('wallet:remoteAiTools');
 }
 
 async function fetchRemoteAiToolsCatalog(): Promise<ServerToolDefinition[]> {
@@ -458,57 +460,63 @@ async function fetchRemoteAiToolsCatalog(): Promise<ServerToolDefinition[]> {
     return cachedRemoteAiTools;
   }
 
-  try {
-    lastRemoteAiToolsFetchMs = now;
-    const res = await fetch(
-      `${supaUrl}/rest/v1/ai_tools?select=slug,name_en,description_en,is_pro,price,is_active&limit=150`,
-      {
-        headers: {
-          apikey: supaKey,
-          Authorization: `Bearer ${supaKey}`,
-        },
-        signal: AbortSignal.timeout(2500),
-      }
-    );
-    if (!res.ok) return cachedRemoteAiTools;
-    const rows = (await res.json()) as Array<{
-      slug?: string | null;
-      name_en?: string | null;
-      description_en?: string | null;
-      is_pro?: boolean | null;
-      price?: number | string | null;
-      is_active?: boolean | null;
-    }>;
-    if (!Array.isArray(rows)) return cachedRemoteAiTools;
+  return sharedServerDeduplicator.run(
+    'wallet:remoteAiTools',
+    async () => {
+      try {
+        lastRemoteAiToolsFetchMs = Date.now();
+        const res = await fetch(
+          `${supaUrl}/rest/v1/ai_tools?select=slug,name_en,description_en,is_pro,price,is_active&limit=150`,
+          {
+            headers: {
+              apikey: supaKey,
+              Authorization: `Bearer ${supaKey}`,
+            },
+            signal: AbortSignal.timeout(2500),
+          }
+        );
+        if (!res.ok) return cachedRemoteAiTools;
+        const rows = (await res.json()) as Array<{
+          slug?: string | null;
+          name_en?: string | null;
+          description_en?: string | null;
+          is_pro?: boolean | null;
+          price?: number | string | null;
+          is_active?: boolean | null;
+        }>;
+        if (!Array.isArray(rows)) return cachedRemoteAiTools;
 
-    const rate = getCreditPerUsd();
-    const mapped: ServerToolDefinition[] = [];
-    for (const row of rows) {
-      const slug = String(row.slug || '').trim();
-      if (!slug) continue;
-      const base = SERVER_TOOL_MAP.get(slug);
-      const parsedPrice = Number(row.price ?? 0);
-      const safePrice =
-        Number.isFinite(parsedPrice) && parsedPrice > 0
-          ? Math.round(parsedPrice * 100) / 100
-          : base?.price ?? 0;
-      const isPro = typeof row.is_pro === 'boolean' ? row.is_pro : Boolean(base?.is_pro);
-      mapped.push({
-        slug,
-        name: String(row.name_en || base?.name || slug).trim(),
-        description: String(row.description_en || base?.description || '').trim(),
-        is_pro: isPro,
-        cost: isPro ? Math.max(1, Math.round(safePrice * rate) || base?.cost || 1) : 0,
-        ...(isPro && safePrice > 0 ? { price: safePrice } : {}),
-        active: row.is_active !== false,
-        route: base?.route || `/tools/${slug}`,
-      });
-    }
-    cachedRemoteAiTools = mapped;
-    return mapped;
-  } catch {
-    return cachedRemoteAiTools;
-  }
+        const rate = getCreditPerUsd();
+        const mapped: ServerToolDefinition[] = [];
+        for (const row of rows) {
+          const slug = String(row.slug || '').trim();
+          if (!slug) continue;
+          const base = SERVER_TOOL_MAP.get(slug);
+          const parsedPrice = Number(row.price ?? 0);
+          const safePrice =
+            Number.isFinite(parsedPrice) && parsedPrice > 0
+              ? Math.round(parsedPrice * 100) / 100
+              : base?.price ?? 0;
+          const isPro = typeof row.is_pro === 'boolean' ? row.is_pro : Boolean(base?.is_pro);
+          mapped.push({
+            slug,
+            name: String(row.name_en || base?.name || slug).trim(),
+            description: String(row.description_en || base?.description || '').trim(),
+            is_pro: isPro,
+            cost: isPro ? Math.max(1, Math.round(safePrice * rate) || base?.cost || 1) : 0,
+            ...(isPro && safePrice > 0 ? { price: safePrice } : {}),
+            active: row.is_active !== false,
+            route: base?.route || `/tools/${slug}`,
+          });
+        }
+        cachedRemoteAiTools = mapped;
+        return mapped;
+      } catch {
+        return cachedRemoteAiTools;
+      }
+    },
+    { ttlMs: 5_000 }
+  );
 }
 
 export function getServerToolBySlug(
@@ -1077,34 +1085,40 @@ export function getCreditPerUsd(): number {
 export async function hydrateCreditRateFromSupabase(): Promise<number> {
   const supa = getSupabaseServiceEnv();
   if (!supa) return getCreditPerUsd();
-  try {
-    const res = await fetch(
-      `${supa.url}/rest/v1/site_content?id=eq.wallet.credit_per_usd&select=value_en&limit=1`,
-      {
-        headers: {
-          apikey: supa.serviceKey,
-          Authorization: `Bearer ${supa.serviceKey}`,
-        },
-        signal: AbortSignal.timeout(3000),
-      }
-    );
-    if (res.ok) {
-      const rows = (await res.json()) as Array<{ value_en?: string | null }>;
-      const raw = Number(rows?.[0]?.value_en);
-      if (Number.isFinite(raw) && raw >= 1 && raw <= 10_000) {
-        const store = loadLedger();
-        const rounded = Math.round(raw);
-        if (store.creditPerUsd !== rounded) {
-          store.creditPerUsd = rounded;
-          saveLedger(store);
+  return sharedServerDeduplicator.run(
+    'wallet:creditRate',
+    async () => {
+      try {
+        const res = await fetch(
+          `${supa.url}/rest/v1/site_content?id=eq.wallet.credit_per_usd&select=value_en&limit=1`,
+          {
+            headers: {
+              apikey: supa.serviceKey,
+              Authorization: `Bearer ${supa.serviceKey}`,
+            },
+            signal: AbortSignal.timeout(3000),
+          }
+        );
+        if (res.ok) {
+          const rows = (await res.json()) as Array<{ value_en?: string | null }>;
+          const raw = Number(rows?.[0]?.value_en);
+          if (Number.isFinite(raw) && raw >= 1 && raw <= 10_000) {
+            const store = loadLedger();
+            const rounded = Math.round(raw);
+            if (store.creditPerUsd !== rounded) {
+              store.creditPerUsd = rounded;
+              saveLedger(store);
+            }
+            return rounded;
+          }
         }
-        return rounded;
+      } catch {
+        // Non-blocking remote read fallback
       }
-    }
-  } catch {
-    // Non-blocking remote read fallback
-  }
-  return getCreditPerUsd();
+      return getCreditPerUsd();
+    },
+    { ttlMs: 10_000 }
+  );
 }
 
 export async function setAdminCreditPerUsd(
@@ -1151,6 +1165,7 @@ export async function setAdminCreditPerUsd(
       delete store.creditPerUsd;
     }
     saveLedger(store);
+    sharedServerDeduplicator.invalidate('wallet:creditRate');
 
     const effectiveRate = nextCustomRate ?? defaultRate;
     const supa = getSupabaseServiceEnv();

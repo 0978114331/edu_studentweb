@@ -1,4 +1,4 @@
-import type { AdminPlatformSettings } from '../src/lib/toolPermissions.ts';
+import type { AdminPlatformSettings } from '../client/lib/toolPermissions.ts';
 
 export type AiEngine = 'openai' | 'gemini' | 'anthropic';
 

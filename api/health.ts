@@ -33,6 +33,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
   res.statusCode = 200;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'no-store');
   res.end(
     JSON.stringify({
       ok: true,

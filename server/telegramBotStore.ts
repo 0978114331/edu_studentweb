@@ -16,7 +16,7 @@ import {
   type TelegramBotConfig,
   type TelegramDailyUsageEntry,
   type TelegramInlineButton,
-} from '../src/lib/telegramBot.ts';
+} from '../client/lib/telegramBot.ts';
 
 const DATA_DIR = process.env.VERCEL
   ? path.resolve(os.tmpdir(), 'edu-data')

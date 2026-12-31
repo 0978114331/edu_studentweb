@@ -9,10 +9,11 @@ import {
   sanitizePublicToolSettings,
   type AdminPlatformSettings,
   type PublicToolSettings,
-} from '../src/lib/toolPermissions.ts';
-import { getEffectiveDailyQuota, type EffectiveQuotaResult } from '../src/lib/subscriptionEngine.ts';
-import type { Profile } from '../src/lib/supabase.ts';
+} from '../client/lib/toolPermissions.ts';
+import { getEffectiveDailyQuota, type EffectiveQuotaResult } from '../client/lib/subscriptionEngine.ts';
+import type { Profile } from '../client/lib/supabase.ts';
 import { checkUserProToolEntitlement, getServerToolBySlugAsync } from './walletStore.ts';
+import { sharedServerDeduplicator } from './utils/requestDedupe.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), '.data');
 const SETTINGS_FILE_PATH = path.resolve(DATA_DIR, 'admin-tool-settings.json');
@@ -74,6 +75,7 @@ export function saveLocalAdminSettings(next: Partial<AdminPlatformSettings>): Ad
     updatedAt: next.updatedAt || new Date().toISOString(),
   });
   cachedSettings = normalized;
+  sharedServerDeduplicator.invalidate('adminSettings:');
   try {
     ensureDataDir();
     fs.writeFileSync(SETTINGS_FILE_PATH, JSON.stringify(normalized, null, 2), 'utf8');
@@ -93,40 +95,48 @@ export async function getAuthoritativeAdminSettings(forceRefresh = false): Promi
     return cachedSettings;
   }
 
-  try {
-    lastSupabaseReadMs = nowMs;
-    const queryUrl = `${supa.url}/rest/v1/site_content?section=eq.admin&key=eq.tool_settings&select=value_en&limit=1`;
-    const res = await fetch(queryUrl, {
-      headers: {
-        apikey: supa.anonKey,
-        Authorization: `Bearer ${supa.anonKey}`,
-      },
-      signal: AbortSignal.timeout(2500),
-    });
-    if (res.ok) {
-      const rows = (await res.json()) as Array<{ value_en?: string }>;
-      if (Array.isArray(rows) && rows[0]?.value_en) {
-        const parsed = parseAdminSettingsFromJson(rows[0].value_en);
-        const localMs = Date.parse(local.updatedAt || '');
-        const remoteMs = Date.parse(parsed.updatedAt || '');
-        if (Number.isFinite(localMs) && (!Number.isFinite(remoteMs) || localMs > remoteMs)) {
-          cachedSettings = local;
-          return local;
+  return sharedServerDeduplicator.run(
+    'adminSettings:authoritative',
+    async () => {
+      try {
+        lastSupabaseReadMs = Date.now();
+        const queryUrl = `${supa.url}/rest/v1/site_content?section=eq.admin&key=eq.tool_settings&select=value_en&limit=1`;
+        const res = await fetch(queryUrl, {
+          headers: {
+            apikey: supa.anonKey,
+            Authorization: `Bearer ${supa.anonKey}`,
+          },
+          signal: AbortSignal.timeout(2500),
+        });
+        if (res.ok) {
+          const rows = (await res.json()) as Array<{ value_en?: string }>;
+          if (Array.isArray(rows) && rows[0]?.value_en) {
+            const parsed = parseAdminSettingsFromJson(rows[0].value_en);
+            const currentLocal = loadLocalAdminSettings();
+            const localMs = Date.parse(currentLocal.updatedAt || '');
+            const remoteMs = Date.parse(parsed.updatedAt || '');
+            if (Number.isFinite(localMs) && (!Number.isFinite(remoteMs) || localMs > remoteMs)) {
+              cachedSettings = currentLocal;
+              return currentLocal;
+            }
+            cachedSettings = parsed;
+            return parsed;
+          }
         }
-        cachedSettings = parsed;
-        return parsed;
+      } catch {
+        // Fall back gracefully to local cache
       }
-    }
-  } catch {
-    // Fall back gracefully to local cache
-  }
-  return local;
+      return loadLocalAdminSettings();
+    },
+    { ttlMs: 5_000, bypassCache: forceRefresh }
+  );
 }
 
 export async function syncAdminSettingsToSupabase(
   settings: AdminPlatformSettings,
   bearerToken: string
 ): Promise<void> {
+  sharedServerDeduplicator.invalidate('adminSettings:');
   const supa = getSupabaseEnv();
   if (!supa || !bearerToken) return;
 
@@ -447,6 +457,7 @@ export function checkAndConsumeServerQuota(params: {
 export function resetServerStoreForTests(): void {
   cachedSettings = null;
   lastSupabaseReadMs = 0;
+  sharedServerDeduplicator.invalidate('adminSettings:');
   try {
     if (fs.existsSync(SETTINGS_FILE_PATH)) fs.unlinkSync(SETTINGS_FILE_PATH);
     if (fs.existsSync(USAGE_FILE_PATH)) fs.unlinkSync(USAGE_FILE_PATH);

@@ -12,12 +12,17 @@ import {
   isOpenAiConfigured,
   virtualTryOnOpenAi,
 } from '../_lib/openai';
-import { createRateLimiter, extractClientIp } from '../_lib/rateLimit';
+import { createDistributedRateLimiter } from '../_lib/rateLimit';
 import { applyCorsHeaders, applySecurityHeaders } from '../_lib/security';
 import { assertToolEnabledForRequest, resolveToolSlugForAiRoute } from '../_lib/toolPermissions';
 import { consumeToolCreditAfterAiSuccess, resolveServerToolEntitlement } from '../_lib/walletStore';
 
-const aiImageRateLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 40 });
+const aiImageRateLimiter = createDistributedRateLimiter({
+  id: 'ai_image',
+  windowMs: 60_000,
+  maxRequests: 35,
+  ipBurstMaxRequests: 70,
+});
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.statusCode = status;
@@ -53,7 +58,7 @@ type ImageProvider = 'openai' | 'gemini';
 
 export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
   try {
-    applySecurityHeaders(res, { isApiRoute: true });
+    applySecurityHeaders(res, { isApiRoute: true, noStore: true });
     applyCorsHeaders(req, res);
 
     if (req.method === 'OPTIONS') {
@@ -68,9 +73,13 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       return;
     }
 
-    const ip = extractClientIp(req.headers, req.socket?.remoteAddress);
-    const verdict = aiImageRateLimiter.check(ip);
+    const verdict = await aiImageRateLimiter.checkRequest({
+      headers: req.headers,
+      remoteAddress: req.socket?.remoteAddress,
+    });
+    res.setHeader('X-RateLimit-Limit', String(verdict.limit));
     res.setHeader('X-RateLimit-Remaining', String(verdict.remaining));
+    res.setHeader('X-RateLimit-Reset', String(verdict.resetAfterSec));
     if (!verdict.allowed) {
       res.setHeader('Retry-After', String(verdict.resetAfterSec));
       sendJson(res, 429, {

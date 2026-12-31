@@ -392,7 +392,9 @@ export default function KhqrPaymentModal({
       if (graceStartedAt !== null && Date.now() - graceStartedAt > 120_000) {
         return;
       }
+      if (timeoutId !== null) window.clearTimeout(timeoutId);
       timeoutId = window.setTimeout(() => {
+        timeoutId = null;
         void pollOnce();
       }, delayMs);
     };
@@ -400,6 +402,10 @@ export default function KhqrPaymentModal({
     const pollOnce = async () => {
       if (cancelled || inFlight) return;
       if (graceStartedAt !== null && Date.now() - graceStartedAt > 120_000) {
+        return;
+      }
+      if (typeof document !== 'undefined' && document.hidden) {
+        scheduleNext(Math.max(baseIntervalMs, 10_000));
         return;
       }
       inFlight = true;
@@ -420,10 +426,27 @@ export default function KhqrPaymentModal({
       }
     };
 
+    const handleVisibilityChange = () => {
+      if (!cancelled && typeof document !== 'undefined' && !document.hidden) {
+        if (timeoutId !== null) {
+          window.clearTimeout(timeoutId);
+          timeoutId = null;
+        }
+        void pollOnce();
+      }
+    };
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+
     void pollOnce();
     return () => {
       cancelled = true;
       if (timeoutId !== null) window.clearTimeout(timeoutId);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
     };
   }, [payment, tranId, qrMd5, authHeaders, status, isGatewayUnconfigured, runStatusCheck, dict.topup.modalTimeoutNotice]);
 

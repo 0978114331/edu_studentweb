@@ -111,9 +111,117 @@
       "notifyOnSystemError": true,
       "notifyOnUserActivity": true
     },
-    "updatedAt": "2026-12-29T19:27:10.174Z"
+    "updatedAt": "2026-12-31T06:13:26.219Z"
   },
   "recentLogs": [
+    {
+      "id": "tg_1798697606219_8kzpl",
+      "timestamp": "2026-12-31T06:13:26.219Z",
+      "chatIdMask": "••0111",
+      "senderLabel": "@admin_boss",
+      "incomingPreview": "[Payment Approve] EDU-OLD-1",
+      "matchedType": "payment_approve",
+      "delivered": true
+    },
+    {
+      "id": "tg_1798697606215_r6ejz",
+      "timestamp": "2026-12-31T06:13:26.215Z",
+      "chatIdMask": "••0111",
+      "senderLabel": "@admin_boss",
+      "incomingPreview": "/confirm EDU-OLD-1",
+      "matchedType": "admin_confirm",
+      "delivered": true
+    },
+    {
+      "id": "tg_1798697606212_c6rfs",
+      "timestamp": "2026-12-31T06:13:26.212Z",
+      "chatIdMask": "••0111",
+      "senderLabel": "@admin_boss",
+      "incomingPreview": "/find oldbuyer@example.com",
+      "matchedType": "admin_find",
+      "delivered": true
+    },
+    {
+      "id": "tg_1798697606211_j01ip",
+      "timestamp": "2026-12-31T06:13:26.211Z",
+      "chatIdMask": "••9999",
+      "senderLabel": "@intruder",
+      "incomingPreview": "[Denied] pay_ok:EDU-OLD-1",
+      "matchedType": "payment_review_denied",
+      "delivered": false
+    },
+    {
+      "id": "tg_1798696996495_bzi6y",
+      "timestamp": "2026-12-31T06:03:16.495Z",
+      "chatIdMask": "••0111",
+      "senderLabel": "@admin_boss",
+      "incomingPreview": "[Payment Approve] EDU-OLD-1",
+      "matchedType": "payment_approve",
+      "delivered": true
+    },
+    {
+      "id": "tg_1798696996489_hoynj",
+      "timestamp": "2026-12-31T06:03:16.489Z",
+      "chatIdMask": "••0111",
+      "senderLabel": "@admin_boss",
+      "incomingPreview": "/confirm EDU-OLD-1",
+      "matchedType": "admin_confirm",
+      "delivered": true
+    },
+    {
+      "id": "tg_1798696996483_6zuvl",
+      "timestamp": "2026-12-31T06:03:16.483Z",
+      "chatIdMask": "••0111",
+      "senderLabel": "@admin_boss",
+      "incomingPreview": "/find oldbuyer@example.com",
+      "matchedType": "admin_find",
+      "delivered": true
+    },
+    {
+      "id": "tg_1798696996480_4kzws",
+      "timestamp": "2026-12-31T06:03:16.480Z",
+      "chatIdMask": "••9999",
+      "senderLabel": "@intruder",
+      "incomingPreview": "[Denied] pay_ok:EDU-OLD-1",
+      "matchedType": "payment_review_denied",
+      "delivered": false
+    },
+    {
+      "id": "tg_1798696968288_pjw5l",
+      "timestamp": "2026-12-31T06:02:48.288Z",
+      "chatIdMask": "••0111",
+      "senderLabel": "@admin_boss",
+      "incomingPreview": "[Payment Approve] EDU-OLD-1",
+      "matchedType": "payment_approve",
+      "delivered": true
+    },
+    {
+      "id": "tg_1798696968284_55llp",
+      "timestamp": "2026-12-31T06:02:48.284Z",
+      "chatIdMask": "••0111",
+      "senderLabel": "@admin_boss",
+      "incomingPreview": "/confirm EDU-OLD-1",
+      "matchedType": "admin_confirm",
+      "delivered": true
+    },
+    {
+      "id": "tg_1798696968280_aizk5",
+      "timestamp": "2026-12-31T06:02:48.280Z",
+      "chatIdMask": "••0111",
+      "senderLabel": "@admin_boss",
+      "incomingPreview": "/find oldbuyer@example.com",
+      "matchedType": "admin_find",
+      "delivered": true
+    },
+    {
+      "id": "tg_1798696968278_e2w7v",
+      "timestamp": "2026-12-31T06:02:48.278Z",
+      "chatIdMask": "••9999",
+      "senderLabel": "@intruder",
+      "incomingPreview": "[Denied] pay_ok:EDU-OLD-1",
+      "matchedType": "payment_review_denied",
+      "delivered": false
+    },
     {
       "id": "tg_1798572430174_empht",
       "timestamp": "2026-12-29T19:27:10.174Z",
@@ -230,126 +338,18 @@
       "incomingPreview": "[Payment Approve] EDU-OLD-1",
       "matchedType": "payment_approve",
       "delivered": true
-    },
-    {
-      "id": "tg_1798572208269_opmf4",
-      "timestamp": "2026-12-29T19:23:28.269Z",
-      "chatIdMask": "••0111",
-      "senderLabel": "@admin_boss",
-      "incomingPreview": "/confirm EDU-OLD-1",
-      "matchedType": "admin_confirm",
-      "delivered": true
-    },
-    {
-      "id": "tg_1798572208265_1tg9x",
-      "timestamp": "2026-12-29T19:23:28.265Z",
-      "chatIdMask": "••0111",
-      "senderLabel": "@admin_boss",
-      "incomingPreview": "/find oldbuyer@example.com",
-      "matchedType": "admin_find",
-      "delivered": true
-    },
-    {
-      "id": "tg_1798572208257_e075x",
-      "timestamp": "2026-12-29T19:23:28.257Z",
-      "chatIdMask": "••9999",
-      "senderLabel": "@intruder",
-      "incomingPreview": "[Denied] pay_ok:EDU-OLD-1",
-      "matchedType": "payment_review_denied",
-      "delivered": false
-    },
-    {
-      "id": "tg_1798572150882_d8oj8",
-      "timestamp": "2026-12-29T19:22:30.882Z",
-      "chatIdMask": "••0111",
-      "senderLabel": "@admin_boss",
-      "incomingPreview": "[Payment Approve] EDU-OLD-1",
-      "matchedType": "payment_approve",
-      "delivered": true
-    },
-    {
-      "id": "tg_1798572150876_3jbdc",
-      "timestamp": "2026-12-29T19:22:30.876Z",
-      "chatIdMask": "••0111",
-      "senderLabel": "@admin_boss",
-      "incomingPreview": "/confirm EDU-OLD-1",
-      "matchedType": "admin_confirm",
-      "delivered": true
-    },
-    {
-      "id": "tg_1798572150867_1a6pi",
-      "timestamp": "2026-12-29T19:22:30.867Z",
-      "chatIdMask": "••0111",
-      "senderLabel": "@admin_boss",
-      "incomingPreview": "/find oldbuyer@example.com",
-      "matchedType": "admin_find",
-      "delivered": true
-    },
-    {
-      "id": "tg_1798572150865_8lg9h",
-      "timestamp": "2026-12-29T19:22:30.865Z",
-      "chatIdMask": "••9999",
-      "senderLabel": "@intruder",
-      "incomingPreview": "[Denied] pay_ok:EDU-OLD-1",
-      "matchedType": "payment_review_denied",
-      "delivered": false
-    },
-    {
-      "id": "tg_1798572035740_u5bxv",
-      "timestamp": "2026-12-29T19:20:35.740Z",
-      "chatIdMask": "••0111",
-      "senderLabel": "@admin_boss",
-      "incomingPreview": "[Payment Approve] EDU-OLD-1",
-      "matchedType": "payment_approve",
-      "delivered": true
-    },
-    {
-      "id": "tg_1798572035737_vyzyk",
-      "timestamp": "2026-12-29T19:20:35.737Z",
-      "chatIdMask": "••0111",
-      "senderLabel": "@admin_boss",
-      "incomingPreview": "/confirm EDU-OLD-1",
-      "matchedType": "admin_confirm",
-      "delivered": true
-    },
-    {
-      "id": "tg_1798572035731_8m2vh",
-      "timestamp": "2026-12-29T19:20:35.731Z",
-      "chatIdMask": "••0111",
-      "senderLabel": "@admin_boss",
-      "incomingPreview": "/find oldbuyer@example.com",
-      "matchedType": "admin_find",
-      "delivered": true
-    },
-    {
-      "id": "tg_1798572035726_b42tm",
-      "timestamp": "2026-12-29T19:20:35.726Z",
-      "chatIdMask": "••9999",
-      "senderLabel": "@intruder",
-      "incomingPreview": "[Denied] pay_ok:EDU-OLD-1",
-      "matchedType": "payment_review_denied",
-      "delivered": false
-    },
-    {
-      "id": "tg_1798522594525_taeyl",
-      "timestamp": "2026-12-29T05:36:34.525Z",
-      "chatIdMask": "••0111",
-      "senderLabel": "@admin_boss",
-      "incomingPreview": "[Payment Approve] EDU-OLD-1",
-      "matchedType": "payment_approve",
-      "delivered": true
     }
   ],
   "recentChats": [
     {
       "chatId": "555000111",
       "username": "@admin_boss",
-      "seenAt": "2026-12-29T19:27:10.170Z"
+      "seenAt": "2026-12-31T06:13:26.216Z"
     },
     {
       "chatId": "999999",
       "username": "@intruder",
-      "seenAt": "2026-12-29T19:27:10.162Z"
+      "seenAt": "2026-12-31T06:13:26.209Z"
     }
   ],
   "dailyChatUsage": {}

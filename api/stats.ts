@@ -167,6 +167,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   const payload = await getCachedStatsPayload();
   res.statusCode = 200;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Cache-Control', 'public, s-maxage=30, max-age=30, stale-while-revalidate=60');
   res.end(JSON.stringify(payload));
 }

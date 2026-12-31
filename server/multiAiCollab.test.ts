@@ -12,7 +12,7 @@ import {
   resolvePreferredEngine,
   resolveProviderOrder,
 } from './aiRouter.ts';
-import { cleanBilingualTranscript } from '../src/lib/transcriptClean.ts';
+import { cleanBilingualTranscript } from '../client/lib/transcriptClean.ts';
 
 test('buildResilientProviderOrder prioritizes preferred engine and preserves remaining configured engines', () => {
   const order = buildResilientProviderOrder('gemini', {

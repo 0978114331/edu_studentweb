@@ -14,12 +14,17 @@ import {
 } from '../_lib/multiAiCollab';
 import { verifyCallerIdentity } from '../_lib/adminSettingsStore';
 import { isOpenAiConfigured, runOpenAiPrompt } from '../_lib/openai';
-import { createRateLimiter, extractClientIp } from '../_lib/rateLimit';
+import { createDistributedRateLimiter } from '../_lib/rateLimit';
 import { applyCorsHeaders, applySecurityHeaders } from '../_lib/security';
 import { assertToolEnabledForRequest } from '../_lib/toolPermissions';
 import { consumeToolCreditAfterAiSuccess, resolveServerToolEntitlement } from '../_lib/walletStore';
 
-const aiToolRateLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 40 });
+const aiToolRateLimiter = createDistributedRateLimiter({
+  id: 'ai_tool',
+  windowMs: 60_000,
+  maxRequests: 35,
+  ipBurstMaxRequests: 70,
+});
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.statusCode = status;
@@ -52,7 +57,7 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
 export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
   let singleEngineHint: 'openai' | 'gemini' | 'anthropic' | undefined;
   try {
-    applySecurityHeaders(res, { isApiRoute: true });
+    applySecurityHeaders(res, { isApiRoute: true, noStore: true });
     applyCorsHeaders(req, res);
 
     if (req.method === 'OPTIONS') {
@@ -67,9 +72,13 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       return;
     }
 
-    const ip = extractClientIp(req.headers, req.socket?.remoteAddress);
-    const verdict = aiToolRateLimiter.check(ip);
+    const verdict = await aiToolRateLimiter.checkRequest({
+      headers: req.headers,
+      remoteAddress: req.socket?.remoteAddress,
+    });
+    res.setHeader('X-RateLimit-Limit', String(verdict.limit));
     res.setHeader('X-RateLimit-Remaining', String(verdict.remaining));
+    res.setHeader('X-RateLimit-Reset', String(verdict.resetAfterSec));
     if (!verdict.allowed) {
       res.setHeader('Retry-After', String(verdict.resetAfterSec));
       sendJson(res, 429, {

@@ -14,7 +14,7 @@ import {
 import {
   getGatewayReadiness,
 } from './_lib/paymentGateway';
-import { createRateLimiter, extractClientIp } from './_lib/rateLimit';
+import { createDistributedRateLimiter } from './_lib/rateLimit';
 import {
   invalidateServerlessToolSettingsCache,
   normalizeAdminToolSettings,
@@ -176,11 +176,17 @@ app.use((req, res, next) => {
     // Keep original req.url if URL parsing fails
   }
 
+  // Ensure dynamic / authenticated API responses default to no-store
+  if (!res.getHeader('Cache-Control')) {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+  }
+
   const originHeader = req.headers.origin;
   if (typeof originHeader === 'string' && allowedCorsOrigins.has(originHeader)) {
     res.setHeader('Access-Control-Allow-Origin', originHeader);
     res.setHeader('Vary', 'Origin');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
     res.setHeader(
       'Access-Control-Allow-Headers',
       'Content-Type, Authorization, x-admin-code, x-user-name, x-user-email, x-webhook-signature'
@@ -207,28 +213,87 @@ const captureWebhookRawBody = (
   }
 };
 
-app.use(
-  express.json({
-    limit: '16mb',
-    verify: captureWebhookRawBody,
-  })
-);
+const jsonDefaultParser = express.json({ limit: '256kb', verify: captureWebhookRawBody });
+const jsonPublicParser = express.json({ limit: '64kb', verify: captureWebhookRawBody });
+const jsonElevatedParser = express.json({ limit: '16mb', verify: captureWebhookRawBody });
 
-const walletRateLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 60 });
-app.use(['/api/payments', '/api/bakong', '/api/wallet', '/api/tools/use'], (req, res, next) => {
-  if (req.path.includes('/webhook') || req.path.includes('/payway/callback')) {
-    next();
+app.use((req, res, next) => {
+  const p = req.path || '';
+  if (p.startsWith('/api/ai/') || p === '/api/admin/hero-slides/upload' || p.includes('/manual-verify')) {
+    jsonElevatedParser(req, res, next);
     return;
   }
-  const ip = extractClientIp(req.headers, req.socket.remoteAddress);
-  const verdict = walletRateLimiter.check(ip);
+  if (p === '/api/contact' || p === '/api/alerts/event') {
+    jsonPublicParser(req, res, next);
+    return;
+  }
+  jsonDefaultParser(req, res, next);
+});
+
+const authRateLimiter = createDistributedRateLimiter({ id: 'auth', windowMs: 60_000, maxRequests: 15, ipBurstMaxRequests: 30 });
+const walletRateLimiter = createDistributedRateLimiter({ id: 'wallet', windowMs: 60_000, maxRequests: 60, ipBurstMaxRequests: 120 });
+const paymentRateLimiter = createDistributedRateLimiter({ id: 'payments', windowMs: 60_000, maxRequests: 45, ipBurstMaxRequests: 90 });
+const adminRateLimiter = createDistributedRateLimiter({ id: 'admin', windowMs: 60_000, maxRequests: 90, ipBurstMaxRequests: 150 });
+const publicAlertLimiter = createDistributedRateLimiter({ id: 'contact', windowMs: 60_000, maxRequests: 10, ipBurstMaxRequests: 20 });
+const mediaInspectLimiter = createDistributedRateLimiter({ id: 'media_inspect', windowMs: 60_000, maxRequests: 30, ipBurstMaxRequests: 60 });
+const mediaDownloadLimiter = createDistributedRateLimiter({ id: 'media_download', windowMs: 60_000, maxRequests: 15, ipBurstMaxRequests: 30 });
+
+async function enforceLimiter(
+  limiter: ReturnType<typeof createDistributedRateLimiter>,
+  req: express.Request,
+  res: express.Response,
+  errorMessage: string
+): Promise<boolean> {
+  const verdict = await limiter.checkRequest({
+    headers: req.headers,
+    remoteAddress: req.socket?.remoteAddress,
+  });
+  res.setHeader('X-RateLimit-Limit', String(verdict.limit));
   res.setHeader('X-RateLimit-Remaining', String(verdict.remaining));
+  res.setHeader('X-RateLimit-Reset', String(verdict.resetAfterSec));
   if (!verdict.allowed) {
     res.setHeader('Retry-After', String(verdict.resetAfterSec));
     res.status(429).json({
-      error: `Too many requests. Please wait ${verdict.resetAfterSec}s before trying again.`,
+      ok: false,
       code: 'RATE_LIMITED',
+      error: `${errorMessage} (${verdict.resetAfterSec}s)`,
     });
+    return false;
+  }
+  return true;
+}
+
+app.use('/api/wallet/change-password', async (req, res, next) => {
+  if (!(await enforceLimiter(authRateLimiter, req, res, 'Too many authentication attempts. Please wait before trying again.'))) {
+    return;
+  }
+  next();
+});
+
+app.use(['/api/wallet', '/api/tools/use'], async (req, res, next) => {
+  if (!(await enforceLimiter(walletRateLimiter, req, res, 'Too many wallet requests. Please wait before trying again.'))) {
+    return;
+  }
+  next();
+});
+
+app.use(['/api/payments', '/api/bakong'], async (req, res, next) => {
+  if (req.path.includes('/webhook') || req.path.includes('/payway/callback') || req.path === '/api/payments/events') {
+    next();
+    return;
+  }
+  if (!(await enforceLimiter(paymentRateLimiter, req, res, 'Too many payment requests. Please wait before trying again.'))) {
+    return;
+  }
+  next();
+});
+
+app.use(['/api/admin', '/api/telegram'], async (req, res, next) => {
+  if (req.path === '/api/telegram/webhook') {
+    next();
+    return;
+  }
+  if (!(await enforceLimiter(adminRateLimiter, req, res, 'Too many admin requests. Please slow down briefly.'))) {
     return;
   }
   next();
@@ -2936,12 +3001,8 @@ app.post('/api/telegram/test-alert', async (req, res) => {
   }
 });
 
-const publicAlertLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 25 });
-
 app.post('/api/contact', async (req, res) => {
-  const ip = extractClientIp(req.headers, req.socket.remoteAddress);
-  if (!publicAlertLimiter.check(ip).allowed) {
-    res.status(429).json({ ok: false, error: 'Too many messages. Please wait a moment.' });
+  if (!(await enforceLimiter(publicAlertLimiter, req, res, 'Too many messages. Please wait a moment.'))) {
     return;
   }
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
@@ -2965,9 +3026,7 @@ app.post('/api/contact', async (req, res) => {
 });
 
 app.post('/api/alerts/event', async (req, res) => {
-  const ip = extractClientIp(req.headers, req.socket.remoteAddress);
-  if (!publicAlertLimiter.check(ip).allowed) {
-    res.status(429).json({ ok: false, error: 'Too many events.' });
+  if (!(await enforceLimiter(publicAlertLimiter, req, res, 'Too many events. Please wait a moment.'))) {
     return;
   }
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
@@ -3437,13 +3496,8 @@ app.post('/api/telegram/webhook', async (req, res) => {
   }
 });
 
-const mediaInspectLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 30 });
-const mediaDownloadLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 15 });
-
 app.post('/api/media/inspect', async (req, res) => {
-  const ip = extractClientIp(req.headers, req.socket.remoteAddress);
-  if (!mediaInspectLimiter.check(ip).allowed) {
-    res.status(429).json({ ok: false, error: 'Too many requests. Please wait a moment.' });
+  if (!(await enforceLimiter(mediaInspectLimiter, req, res, 'Too many requests. Please wait a moment.'))) {
     return;
   }
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
@@ -3458,9 +3512,7 @@ app.post('/api/media/inspect', async (req, res) => {
 });
 
 app.get('/api/media/download', async (req, res) => {
-  const ip = extractClientIp(req.headers, req.socket.remoteAddress);
-  if (!mediaDownloadLimiter.check(ip).allowed) {
-    res.status(429).json({ error: 'Too many download requests. Please wait a moment.' });
+  if (!(await enforceLimiter(mediaDownloadLimiter, req, res, 'Too many download requests. Please wait a moment.'))) {
     return;
   }
   await streamMediaDownload(
@@ -3476,9 +3528,7 @@ app.get('/api/media/download', async (req, res) => {
 });
 
 app.get('/api/media/thumbnail', async (req, res) => {
-  const ip = extractClientIp(req.headers, req.socket.remoteAddress);
-  if (!mediaInspectLimiter.check(ip).allowed) {
-    res.status(429).json({ error: 'Too many thumbnail requests. Please wait a moment.' });
+  if (!(await enforceLimiter(mediaInspectLimiter, req, res, 'Too many thumbnail requests. Please wait a moment.'))) {
     return;
   }
   await proxyMediaThumbnail(

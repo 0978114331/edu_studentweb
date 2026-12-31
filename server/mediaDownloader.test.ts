@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { getActiveExtractorMode, inspectMediaLink } from './mediaDownloaderService.ts';
-import { parseMediaLink } from '../src/lib/mediaDownloader.ts';
+import { parseMediaLink } from '../client/lib/mediaDownloader.ts';
 
 test('getActiveExtractorMode enables native-youtube for YouTube videos/shorts without external cobalt/yt-dlp', async () => {
   const savedCobalt = process.env.COBALT_API_URL;

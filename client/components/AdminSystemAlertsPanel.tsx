@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BellRing,
@@ -53,28 +53,52 @@ export default function AdminSystemAlertsPanel({
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState(false);
 
+  const inFlightRef = useRef(false);
+  const abortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+    };
+  }, []);
+
   const loadAlerts = useCallback(
     async (silent = false) => {
       if (!session?.access_token) return;
-      if (!silent) setLoading(true);
+      if (silent && inFlightRef.current) return;
+      if (!silent) {
+        abortRef.current?.abort();
+        setLoading(true);
+      }
+      const controller = new AbortController();
+      abortRef.current = controller;
+      inFlightRef.current = true;
       try {
         const res = await fetch(
           `/api/admin/system-alerts?category=${encodeURIComponent(categoryFilter)}`,
           {
             headers: { Authorization: `Bearer ${session.access_token}` },
+            signal: controller.signal,
           }
         );
-        if (!res.ok) return;
+        if (!res.ok || !mountedRef.current) return;
         const data = (await res.json()) as {
           alerts?: SystemAlertRow[];
           unreadCount?: number;
         };
+        if (!mountedRef.current) return;
         if (Array.isArray(data.alerts)) setAlerts(data.alerts);
         if (typeof data.unreadCount === 'number') setUnreadCount(data.unreadCount);
       } catch {
-        // Non-fatal polling error
+        // Non-fatal polling / abort error
       } finally {
-        if (!silent) setLoading(false);
+        if (abortRef.current === controller) {
+          inFlightRef.current = false;
+          if (!silent && mountedRef.current) setLoading(false);
+        }
       }
     },
     [session?.access_token, categoryFilter]
@@ -85,7 +109,15 @@ export default function AdminSystemAlertsPanel({
     const timer = window.setInterval(() => {
       if (!document.hidden) void loadAlerts(true);
     }, 15_000);
-    return () => window.clearInterval(timer);
+    const handleVisibility = () => {
+      if (!document.hidden) void loadAlerts(true);
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      abortRef.current?.abort();
+    };
   }, [loadAlerts]);
 
   async function handleMarkAllRead() {

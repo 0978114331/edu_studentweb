@@ -20,12 +20,17 @@ import { verifyCallerIdentity } from '../_lib/adminSettingsStore';
 import { isGeminiConfigured, runToolPrompt, streamChatReply } from '../_lib/gemini';
 import { collaborateMeetingReportSynthesis, type CollabEngine } from '../_lib/multiAiCollab';
 import { isOpenAiConfigured, runOpenAiPrompt, streamOpenAiChat } from '../_lib/openai';
-import { createRateLimiter, extractClientIp } from '../_lib/rateLimit';
+import { createDistributedRateLimiter } from '../_lib/rateLimit';
 import { applyCorsHeaders, applySecurityHeaders } from '../_lib/security';
 import { assertToolEnabledForRequest, resolveToolSlugForAiRoute } from '../_lib/toolPermissions';
 import { consumeToolCreditAfterAiSuccess, resolveServerToolEntitlement } from '../_lib/walletStore';
 
-const aiChatRateLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 40 });
+const aiChatRateLimiter = createDistributedRateLimiter({
+  id: 'ai_chat',
+  windowMs: 60_000,
+  maxRequests: 35,
+  ipBurstMaxRequests: 70,
+});
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.statusCode = status;
@@ -57,7 +62,7 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
 
 export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
   try {
-    applySecurityHeaders(res, { isApiRoute: true });
+    applySecurityHeaders(res, { isApiRoute: true, noStore: true });
     applyCorsHeaders(req, res);
 
     if (req.method === 'OPTIONS') {
@@ -72,9 +77,13 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       return;
     }
 
-    const ip = extractClientIp(req.headers, req.socket?.remoteAddress);
-    const verdict = aiChatRateLimiter.check(ip);
+    const verdict = await aiChatRateLimiter.checkRequest({
+      headers: req.headers,
+      remoteAddress: req.socket?.remoteAddress,
+    });
+    res.setHeader('X-RateLimit-Limit', String(verdict.limit));
     res.setHeader('X-RateLimit-Remaining', String(verdict.remaining));
+    res.setHeader('X-RateLimit-Reset', String(verdict.resetAfterSec));
     if (!verdict.allowed) {
       res.setHeader('Retry-After', String(verdict.resetAfterSec));
       sendJson(res, 429, {

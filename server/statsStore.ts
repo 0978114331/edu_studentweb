@@ -1,5 +1,5 @@
 import process from 'node:process';
-import type { SiteStats } from '../src/lib/supabase.ts';
+import type { SiteStats } from '../client/lib/supabase.ts';
 
 export interface CachedStatsResponse {
   configured: boolean;
