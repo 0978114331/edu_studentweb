@@ -23,6 +23,7 @@ export interface AdminPlatformSettings {
   toolDailyLimits: Record<string, number | null>;
   userDailyLimits: Record<string, number | null>;
   toolPlanOverrides?: Record<string, ToolPlanOverride>;
+  proToolFreeTrials?: Record<string, number>;
   enabledEngines: EnabledAiEnginesMap;
   defaultAiEngine: GlobalAiEngineSetting;
   autoFailover: boolean;
@@ -44,6 +45,7 @@ export const DEFAULT_ADMIN_PLATFORM_SETTINGS: AdminPlatformSettings = {
   toolDailyLimits: {},
   userDailyLimits: {},
   toolPlanOverrides: {},
+  proToolFreeTrials: {},
   enabledEngines: { ...DEFAULT_ENABLED_AI_ENGINES },
   defaultAiEngine: 'auto',
   autoFailover: true,
@@ -150,6 +152,20 @@ function normalizeLimitRecord(raw: unknown): Record<string, number | null> {
   return result;
 }
 
+function normalizeTrialRecord(raw: unknown): Record<string, number> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const result: Record<string, number> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    const cleanKey = key.trim();
+    if (!cleanKey) continue;
+    const num = normalizeNonNegativeLimit(value);
+    if (num !== null && num > 0) {
+      result[cleanKey] = Math.min(100, num);
+    }
+  }
+  return result;
+}
+
 function normalizeSlugList(raw: unknown): string[] {
   const set = new Set<string>();
   if (Array.isArray(raw)) {
@@ -171,6 +187,7 @@ export function normalizeAdminToolSettings(raw: unknown): AdminPlatformSettings 
       toolDailyLimits: {},
       userDailyLimits: {},
       toolPlanOverrides: {},
+      proToolFreeTrials: {},
       toolAiEngines: {},
     };
   }
@@ -184,6 +201,7 @@ export function normalizeAdminToolSettings(raw: unknown): AdminPlatformSettings 
     toolDailyLimits: normalizeLimitRecord(obj.toolDailyLimits),
     userDailyLimits: normalizeLimitRecord(obj.userDailyLimits),
     toolPlanOverrides: normalizeToolPlanOverrides(obj.toolPlanOverrides),
+    proToolFreeTrials: normalizeTrialRecord(obj.proToolFreeTrials),
     enabledEngines: normalizeEnabledEngines(obj.enabledEngines),
     defaultAiEngine: normalizeDefaultAiEngine(obj.defaultAiEngine),
     autoFailover: typeof obj.autoFailover === 'boolean' ? obj.autoFailover : true,
@@ -280,6 +298,47 @@ export function canUserAccessTool(
   return !settings.disabledTools.includes(clean);
 }
 
+export interface ProToolFreeTrialInfo {
+  trialLimit: number;
+  usedTrials: number;
+  remainingTrials: number;
+  hasFreeTrialAvailable: boolean;
+}
+
+export function getProToolFreeTrialInfo(params: {
+  slug: string | null | undefined;
+  isProTool: boolean;
+  settings?: Pick<AdminPlatformSettings, 'proToolFreeTrials'> | null;
+  toolTrialUsage?: Record<string, number> | null;
+}): ProToolFreeTrialInfo {
+  const cleanSlug = String(params.slug || '').trim();
+  if (!cleanSlug || !params.isProTool) {
+    return {
+      trialLimit: 0,
+      usedTrials: 0,
+      remainingTrials: 0,
+      hasFreeTrialAvailable: false,
+    };
+  }
+  const rawLimit = params.settings?.proToolFreeTrials?.[cleanSlug];
+  const trialLimit =
+    typeof rawLimit === 'number' && Number.isFinite(rawLimit) && rawLimit > 0
+      ? Math.min(100, Math.floor(rawLimit))
+      : 0;
+  const rawUsed = params.toolTrialUsage?.[cleanSlug];
+  const usedTrials =
+    typeof rawUsed === 'number' && Number.isFinite(rawUsed) && rawUsed > 0
+      ? Math.floor(rawUsed)
+      : 0;
+  const remainingTrials = Math.max(0, trialLimit - usedTrials);
+  return {
+    trialLimit,
+    usedTrials,
+    remainingTrials,
+    hasFreeTrialAvailable: remainingTrials > 0,
+  };
+}
+
 export interface PublicToolSettings {
   disabledTools: string[];
   deletedTools?: string[];
@@ -288,6 +347,7 @@ export interface PublicToolSettings {
   toolDailyLimits: Record<string, number | null>;
   userDailyLimit: number | null;
   toolPlanOverrides?: Record<string, ToolPlanOverride>;
+  proToolFreeTrials?: Record<string, number>;
 }
 
 export function sanitizePublicToolSettings(
@@ -303,6 +363,7 @@ export function sanitizePublicToolSettings(
     toolDailyLimits: { ...settings.toolDailyLimits },
     userDailyLimit: key ? (settings.userDailyLimits[key] ?? null) : null,
     toolPlanOverrides: { ...(settings.toolPlanOverrides ?? {}) },
+    proToolFreeTrials: { ...(settings.proToolFreeTrials ?? {}) },
   };
 }
 

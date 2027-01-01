@@ -20,8 +20,8 @@
   },
   "include": [
     "vite.config.ts",
-    "server.ts",
-    "server/**/*",
+    "Server/**/*",
+    "Backend/**/*",
     "api/**/*"
   ]
 }

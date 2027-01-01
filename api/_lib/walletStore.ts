@@ -59,6 +59,7 @@ export interface WalletUserRecord {
   proDailyLimit?: number | null;
   role?: 'user' | 'teacher' | 'admin';
   unlockedTools?: string[];
+  toolTrialUsage?: Record<string, number>;
   creditExpiresAt?: string | null;
   expiredCreditAmount?: number;
   creditsExpired?: boolean;
@@ -571,6 +572,51 @@ export async function getServerToolBySlugAsync(
   };
 }
 
+function getConfiguredProToolTrialLimit(
+  slug: string,
+  settings?: Partial<AdminPlatformSettings> | null
+): number {
+  const cleanSlug = String(slug || '').trim();
+  if (!cleanSlug) return 0;
+  const raw = settings?.proToolFreeTrials?.[cleanSlug];
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return 0;
+  return Math.min(100, Math.floor(raw));
+}
+
+function getUserToolTrialCount(user: Pick<WalletUserRecord, 'toolTrialUsage'> | undefined, slug: string): number {
+  const cleanSlug = String(slug || '').trim();
+  if (!user || !cleanSlug || !user.toolTrialUsage) return 0;
+  const raw = user.toolTrialUsage[cleanSlug];
+  return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
+}
+
+function mergeTrialCountsFromTransactions(
+  user: WalletUserRecord,
+  transactions: WalletTransactionRecord[]
+): boolean {
+  const counts: Record<string, number> = {};
+  for (const tx of transactions) {
+    if (tx.userId !== user.userId || !tx.description) continue;
+    const match = tx.description.match(/\[trial:([a-z0-9-]+)\]\s*$/i);
+    if (!match?.[1]) continue;
+    const slug = match[1].trim();
+    if (!slug) continue;
+    counts[slug] = (counts[slug] ?? 0) + 1;
+  }
+  let changed = false;
+  if (Object.keys(counts).length > 0) {
+    user.toolTrialUsage = { ...(user.toolTrialUsage ?? {}) };
+    for (const [slug, count] of Object.entries(counts)) {
+      const existing = user.toolTrialUsage[slug] ?? 0;
+      if (count > existing) {
+        user.toolTrialUsage[slug] = count;
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
 export function checkUserProToolEntitlement(params: {
   userId: string | null;
   role: string | null;
@@ -610,6 +656,11 @@ export function checkUserProToolEntitlement(params: {
     if ((Number(walletUser.credit) || 0) >= requiredCost) {
       return { entitled: true };
     }
+  }
+  const trialLimit = getConfiguredProToolTrialLimit(params.toolSlug, params.settings);
+  const usedTrials = getUserToolTrialCount(walletUser, params.toolSlug);
+  if (trialLimit > 0 && usedTrials < trialLimit) {
+    return { entitled: true };
   }
   return { entitled: false, reason: 'PRO_ENTITLEMENT_REQUIRED' };
 }
@@ -2019,6 +2070,7 @@ async function hydrateUserWalletFromSupabase(
         }));
         const otherUsers = store.transactions.filter((tx) => tx.userId !== userId);
         store.transactions = [...mapped, ...otherUsers];
+        mergeTrialCountsFromTransactions(user, mapped);
         dirty = true;
       }
     }
@@ -2490,6 +2542,7 @@ function safePublicUser(user: WalletUserRecord) {
     credit: user.credit,
     balance: user.balance,
     unlockedTools: Array.isArray(user.unlockedTools) ? [...user.unlockedTools] : [],
+    toolTrialUsage: user.toolTrialUsage ? { ...user.toolTrialUsage } : {},
     ...(activePlan ? { plan: activePlan } : {}),
     ...(user.proExpiresAt !== undefined ? { proExpiresAt: user.proExpiresAt } : {}),
     creditExpiresAt: user.creditExpiresAt ?? null,
@@ -6608,7 +6661,7 @@ export async function confirmAdminPurchaseById(params: {
     };
   }
 
-  let purchaseRow: {
+  type FallbackPurchaseRow = {
     id?: string;
     user_id?: string;
     item_type?: string;
@@ -6618,7 +6671,8 @@ export async function confirmAdminPurchaseById(params: {
     plan_months?: number | null;
     invoice_number?: string | null;
     expires_at?: string | null;
-  } | null = null;
+  };
+  let purchaseRow: FallbackPurchaseRow | null = null;
 
   const lookupFilter = cleanId
     ? `id=eq.${encodeURIComponent(cleanId)}`
@@ -6631,7 +6685,7 @@ export async function confirmAdminPurchaseById(params: {
     signal: AbortSignal.timeout(4000),
   });
   if (fetchRes.ok) {
-    const rows = (await fetchRes.json()) as Array<typeof purchaseRow>;
+    const rows = (await fetchRes.json()) as FallbackPurchaseRow[];
     if (Array.isArray(rows) && rows.length > 0 && rows[0]) {
       purchaseRow = rows[0];
     }
@@ -6657,7 +6711,7 @@ export async function confirmAdminPurchaseById(params: {
       creditsAdded: 0,
       newBalance: u?.balance ?? 0,
       newCredit: u?.credit ?? 0,
-      plan: resolveActiveWalletPlan(u),
+      plan: resolveActiveWalletPlan(u) ?? 'free',
       proExpiresAt: u?.proExpiresAt ?? null,
       alreadyProcessed: true,
     };
@@ -6673,14 +6727,17 @@ export async function confirmAdminPurchaseById(params: {
         ? '1m'
         : null;
 
+  const confirmedPurchaseId = purchaseRow.id || cleanId;
+  const confirmedUserId = purchaseRow.user_id;
+  const confirmedInvoiceRef = purchaseRow.invoice_number || purchaseRow.id || cleanId;
+
   return withTxLock(async () => {
     const store = loadLedger();
-    const user = ensureUserRecord(store, purchaseRow!.user_id!, {});
+    const user = ensureUserRecord(store, confirmedUserId, {});
     const now = new Date().toISOString();
     if (creditsAdded > 0) {
       user.credit = Math.round((user.credit + creditsAdded) * 100) / 100;
       user.balance = Math.round((user.credit / Math.max(1, rate)) * 10000) / 10000;
-      user.totalPurchasedUsd = Math.round((user.totalPurchasedUsd + amountUsd) * 100) / 100;
       user.creditsExpired = false;
       user.expiredCreditAmount = 0;
       const nextExp = computeNewCreditExpiresAt();
@@ -6691,22 +6748,19 @@ export async function confirmAdminPurchaseById(params: {
       user.proExpiresAt = addSubscriptionDurationIso(billingCycle, user.proExpiresAt ?? null);
     }
     user.updatedAt = now;
-    const txRecord: WalletTransaction = {
+    const txRecord: WalletTransactionRecord = {
       id: crypto.randomUUID(),
       userId: user.userId,
       type: 'topup',
-      toolSlug: null,
-      amount: amountUsd,
       creditDelta: creditsAdded,
-      balanceAfter: user.balance,
-      creditAfter: user.credit,
-      description: `Admin confirmed purchase ${purchaseRow!.invoice_number || purchaseRow!.id}`,
+      amountUsd,
+      description: `Admin confirmed purchase ${confirmedInvoiceRef}`,
       createdAt: now,
     };
     store.transactions.unshift(txRecord);
     saveLedger(store);
 
-    await fetch(`${supa.url}/rest/v1/purchases?id=eq.${encodeURIComponent(purchaseRow!.id || cleanId)}`, {
+    await fetch(`${supa.url}/rest/v1/purchases?id=eq.${encodeURIComponent(confirmedPurchaseId)}`, {
       method: 'PATCH',
       headers: {
         apikey: supa.serviceKey,
@@ -6724,17 +6778,18 @@ export async function confirmAdminPurchaseById(params: {
     if (billingCycle) {
       await activateProSubscriptionOnSupabase(user.userId, billingCycle);
     }
-    await mirrorUserWalletToSupabase(user);
+    await mirrorProfileToSupabase(user);
+    await mirrorTransactionToSupabase(txRecord);
 
     return {
       ok: true,
       status: 200,
-      purchaseId: purchaseRow!.id || cleanId,
+      purchaseId: confirmedPurchaseId,
       userId: user.userId,
       creditsAdded,
       newBalance: user.balance,
       newCredit: user.credit,
-      plan: resolveActiveWalletPlan(user),
+      plan: resolveActiveWalletPlan(user) ?? 'free',
       proExpiresAt: user.proExpiresAt ?? null,
       alreadyProcessed: false,
     };
@@ -7129,6 +7184,24 @@ async function hydrateColdStartUserFromSupabase(
         }
       }
     }
+
+    if (toolSlug) {
+      const trialTag = `[trial:${toolSlug}]`;
+      const trialRes = await fetch(
+        `${supaUrl}/rest/v1/transactions?user_id=eq.${encodeURIComponent(user.userId)}&description=like.${encodeURIComponent(`*${trialTag}*`)}&select=id&limit=100`,
+        {
+          headers: { apikey: supaKey, Authorization: `Bearer ${authToken}` },
+          signal: AbortSignal.timeout(2500),
+        }
+      ).catch(() => null);
+      if (trialRes && trialRes.ok) {
+        const tRows = (await trialRes.json()) as Array<{ id?: string }>;
+        if (Array.isArray(tRows) && tRows.length > 0) {
+          user.toolTrialUsage = { ...(user.toolTrialUsage ?? {}) };
+          user.toolTrialUsage[toolSlug] = Math.max(user.toolTrialUsage[toolSlug] ?? 0, tRows.length);
+        }
+      }
+    }
   } catch {
     // Non-blocking cold-start hydration fallback
   }
@@ -7276,6 +7349,8 @@ export async function consumeToolCreditAfterAiSuccess(params: {
   balance: number;
   creditPerUsd: number;
   toolSlug: string | null;
+  trialUsed?: boolean;
+  toolTrialUsage?: Record<string, number>;
 } | null> {
   const cleanSlug = String(params.slug || '').trim();
   if (!cleanSlug || !params.userId) return null;
@@ -7311,6 +7386,7 @@ export async function consumeToolCreditAfterAiSuccess(params: {
         balance: user.balance,
         creditPerUsd: rate,
         toolSlug: cleanSlug,
+        toolTrialUsage: user.toolTrialUsage ? { ...user.toolTrialUsage } : {},
       };
     }
 
@@ -7328,6 +7404,39 @@ export async function consumeToolCreditAfterAiSuccess(params: {
           balance: user.balance,
           creditPerUsd: rate,
           toolSlug: cleanSlug,
+          toolTrialUsage: user.toolTrialUsage ? { ...user.toolTrialUsage } : {},
+        };
+      }
+      const trialLimit = getConfiguredProToolTrialLimit(cleanSlug, params.settings);
+      const usedTrials = getUserToolTrialCount(user, cleanSlug);
+      if (trialLimit > 0 && usedTrials < trialLimit) {
+        const now = new Date().toISOString();
+        user.toolTrialUsage = { ...(user.toolTrialUsage ?? {}) };
+        user.toolTrialUsage[cleanSlug] = usedTrials + 1;
+        user.updatedAt = now;
+
+        const tx: WalletTransactionRecord = {
+          id: crypto.randomUUID(),
+          userId: user.userId,
+          type: 'tool_use',
+          description: `Free trial (${usedTrials + 1}/${trialLimit}): ${tool.name} [trial:${cleanSlug}]`,
+          creditDelta: 0,
+          amountUsd: null,
+          createdAt: now,
+        };
+        store.transactions.unshift(tx);
+        saveLedger(store);
+
+        await mirrorTransactionToSupabase(tx);
+
+        return {
+          charged: 0,
+          credit: user.credit,
+          balance: user.balance,
+          creditPerUsd: rate,
+          toolSlug: cleanSlug,
+          trialUsed: true,
+          toolTrialUsage: { ...user.toolTrialUsage },
         };
       }
       return null;
@@ -7366,6 +7475,7 @@ export async function consumeToolCreditAfterAiSuccess(params: {
       balance: user.balance,
       creditPerUsd: rate,
       toolSlug: cleanSlug,
+      toolTrialUsage: user.toolTrialUsage ? { ...user.toolTrialUsage } : {},
     };
   });
 }
@@ -7510,7 +7620,7 @@ export async function getAdminPaymentRecordAsync(params: {
   }
 
   const matchedAlerts: AdminAlertRecord[] = [];
-  let fetchedCase: ManualVerificationCase | null = null;
+  let fetchedCase: ManualVerificationCaseRecord | null = null;
   let walletUser: {
     userId: string;
     email: string;
@@ -7705,7 +7815,8 @@ export async function getAdminPaymentRecordAsync(params: {
         if (c?.case_id) {
           const existingLocalCase = (store.manualCases ?? []).find((item) => item.caseId === c.case_id);
           const caseCurrency: 'USD' | 'KHR' = localPayment?.currency === 'KHR' ? 'KHR' : 'USD';
-          const mappedCase: ManualVerificationCase = {
+          const mappedCase: ManualVerificationCaseRecord = {
+            id: existingLocalCase?.id || c.case_id,
             caseId: c.case_id,
             paymentId: localPayment?.id || c.tran_id || c.case_id,
             tranId: c.tran_id || localPayment?.tranId || tranId || c.case_id,
@@ -7720,8 +7831,11 @@ export async function getAdminPaymentRecordAsync(params: {
             receiptUrl: c.receipt_url ?? existingLocalCase?.receiptUrl ?? null,
             receiptImageData: existingLocalCase?.receiptImageData ?? null,
             receiptFileName: existingLocalCase?.receiptFileName ?? null,
-            receiptMime: c.receipt_mime ?? existingLocalCase?.receiptMime ?? null,
-            receiptSize: typeof c.receipt_size === 'number' ? c.receipt_size : (existingLocalCase?.receiptSize ?? null),
+            receiptMimeType: c.receipt_mime ?? existingLocalCase?.receiptMimeType ?? null,
+            receiptSizeBytes:
+              typeof c.receipt_size === 'number'
+                ? c.receipt_size
+                : (existingLocalCase?.receiptSizeBytes ?? null),
             hasReceiptImage: Boolean(
               c.receipt_url || existingLocalCase?.receiptImageData || existingLocalCase?.hasReceiptImage
             ),
@@ -7730,6 +7844,7 @@ export async function getAdminPaymentRecordAsync(params: {
               c.status === 'approved' || c.status === 'rejected' ? c.status : 'open',
             reviewedBy: c.reviewed_by ?? existingLocalCase?.reviewedBy ?? null,
             reviewedAt: c.reviewed_at ?? existingLocalCase?.reviewedAt ?? null,
+            reviewedChannel: existingLocalCase?.reviewedChannel ?? null,
             rejectedReason: existingLocalCase?.rejectedReason ?? null,
             createdAt: c.created_at || existingLocalCase?.createdAt || new Date().toISOString(),
             updatedAt: c.updated_at || existingLocalCase?.updatedAt || new Date().toISOString(),
@@ -10113,9 +10228,11 @@ export async function resolveServerToolEntitlement(params: {
 
   const requiredCost = Math.max(1, tool.cost || 1);
 
-  // 2. Check local wallet ledger (Pro plan, single-tool unlock, or sufficient credits >= requiredCost)
+  // 2. Check local wallet ledger (Pro plan, single-tool unlock, sufficient credits, or Pro free trial)
   const store = loadLedger();
   const walletUser = store.users[params.userId];
+  const trialLimit = getConfiguredProToolTrialLimit(cleanSlug, params.settings);
+  const localUsedTrials = getUserToolTrialCount(walletUser, cleanSlug);
   if (walletUser) {
     if (Array.isArray(walletUser.unlockedTools) && walletUser.unlockedTools.includes(cleanSlug)) {
       return { entitled: true };
@@ -10127,8 +10244,19 @@ export async function resolveServerToolEntitlement(params: {
       return { entitled: true };
     }
   }
+  if (trialLimit > 0 && localUsedTrials < trialLimit && (!walletUser || walletUser.userId)) {
+    const hasSupa = Boolean(
+      getSupabaseServiceEnv() ||
+        ((process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').trim() &&
+          (process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || '').trim() &&
+          params.bearerToken)
+    );
+    if (!hasSupa || walletUser) {
+      return { entitled: true };
+    }
+  }
 
-  // 3. Check Supabase profile balance/credits and completed tool purchases
+  // 3. Check Supabase profile balance/credits, completed tool purchases, and free trial usage
   const supa = getSupabaseServiceEnv();
   const supaUrl =
     supa?.url ||
@@ -10163,6 +10291,24 @@ export async function resolveServerToolEntitlement(params: {
           if (Number(prof.credit ?? 0) >= requiredCost) {
             return { entitled: true };
           }
+        }
+      }
+
+      if (trialLimit > 0) {
+        const trialTag = `[trial:${cleanSlug}]`;
+        const trialRes = await fetch(
+          `${supaUrl}/rest/v1/transactions?user_id=eq.${encodeURIComponent(params.userId)}&description=like.${encodeURIComponent(`*${trialTag}*`)}&select=id&limit=100`,
+          {
+            headers: { apikey: supaKey, Authorization: `Bearer ${authToken}` },
+            signal: AbortSignal.timeout(2500),
+          }
+        ).catch(() => null);
+        const remoteTrials =
+          trialRes && trialRes.ok
+            ? (((await trialRes.json()) as Array<{ id?: string }>)?.length ?? 0)
+            : 0;
+        if (Math.max(localUsedTrials, remoteTrials) < trialLimit) {
+          return { entitled: true };
         }
       }
 
@@ -10204,6 +10350,8 @@ export async function resolveServerToolEntitlement(params: {
     } catch {
       // Fall through to deny if remote lookup fails
     }
+  } else if (trialLimit > 0 && localUsedTrials < trialLimit) {
+    return { entitled: true };
   }
 
   return {

@@ -4,8 +4,8 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "tsx server.ts",
-    "start": "node server.ts",
+    "dev": "tsx Server/server.ts",
+    "start": "node Server/server.ts",
     "build": "vite build",
     "lint": "eslint .",
     "preview": "vite preview",

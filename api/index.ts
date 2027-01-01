@@ -386,6 +386,10 @@ app.post('/api/admin/tool-settings', async (req, res) => {
       body.toolPlanOverrides && typeof body.toolPlanOverrides === 'object'
         ? body.toolPlanOverrides
         : current.toolPlanOverrides,
+    proToolFreeTrials:
+      body.proToolFreeTrials && typeof body.proToolFreeTrials === 'object'
+        ? body.proToolFreeTrials
+        : current.proToolFreeTrials,
     updatedAt: new Date().toISOString(),
   });
 
