@@ -954,7 +954,7 @@ async function fetchNativeYoutubeData(parsed: ParsedMediaLink): Promise<{
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : '';
-    if (/bot|sign in|login|confirm/i.test(msg)) {
+    if (/bot|sign in|login|confirm|403/i.test(msg)) {
       botCheckHit = true;
     }
   } finally {
@@ -1041,7 +1041,11 @@ async function fetchNativeYoutubeData(parsed: ParsedMediaLink): Promise<{
     durationSeconds,
     extractedLinks,
     extractorWarning:
-      extractedLinks.length === 0 && botCheckHit ? 'youtube_bot_check' : null,
+      extractedLinks.length === 0
+        ? botCheckHit
+          ? 'youtube_bot_check'
+          : 'youtube_unavailable'
+        : null,
   };
 }
 
@@ -1059,7 +1063,6 @@ export async function inspectMediaLink(rawUrl: string): Promise<MediaInspectResu
   const parsed = await resolveShortMediaLink(initialParsed);
   const extractorMode = await getActiveExtractorMode(parsed);
   const extractorConfigured = extractorMode !== 'metadata_only';
-  const canDirectDownload = extractorConfigured && !parsed.drmProtected;
 
   let title: string | null = null;
   let author: string | null = null;
@@ -1150,13 +1153,19 @@ export async function inspectMediaLink(rawUrl: string): Promise<MediaInspectResu
     }
   }
 
+  const canDirectDownload =
+    extractorConfigured &&
+    !parsed.drmProtected &&
+    extractorWarning !== 'youtube_bot_check' &&
+    extractorWarning !== 'youtube_unavailable';
+
   let note: string;
   if (parsed.drmProtected) {
     note = 'Spotify streams are DRM-protected. You can preview the track, copy the link, and download the cover artwork.';
   } else if (extractedLinks.length > 0) {
     note = `Extracted ${extractedLinks.length} direct media link${extractedLinks.length > 1 ? 's' : ''} ready to copy, open, or download.`;
-  } else if (extractorWarning === 'youtube_bot_check') {
-    note = 'Preview and cover are ready. YouTube temporarily requested bot verification from this server IP for direct video extraction.';
+  } else if (extractorWarning === 'youtube_bot_check' || extractorWarning === 'youtube_unavailable') {
+    note = 'Preview and cover are ready. YouTube temporarily restricted direct stream extraction for this video on our server.';
   } else if (canDirectDownload) {
     note = 'Direct video and audio downloads are ready for this link.';
   } else {
@@ -1556,7 +1565,10 @@ async function fetchInnerTubePlayerFallback(
       timeoutMs: 8_000,
       validateUrl: (u) => u.hostname === 'www.youtube.com',
     });
-    if (!res.ok || signal.aborted) continue;
+    if (!res.ok || signal.aborted) {
+      if (res.status === 403 || res.status === 429) botCheckHit = true;
+      continue;
+    }
     const raw = await readResponseWithLimit(res, 2 * 1024 * 1024);
     const json = JSON.parse(raw.toString('utf8')) as Record<string, unknown>;
     const playStatus = (json.playabilityStatus as Record<string, unknown> | undefined)?.status;
@@ -1675,7 +1687,7 @@ async function streamNativeYoutubeDownload(params: {
       info = await ytdl.getInfo(parsed.normalizedUrl, { signal: controller.signal });
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
-      if (/bot|sign in|login|confirm/i.test(msg)) {
+      if (/bot|sign in|login|confirm|403/i.test(msg)) {
         botCheckHit = true;
       }
       info = null;

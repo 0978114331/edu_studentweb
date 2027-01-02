@@ -30,6 +30,30 @@ test('parseMediaLink recognizes YouTube, Shorts, Music, and Playlists', () => {
   const music = parseMediaLink('https://music.youtube.com/watch?v=dQw4w9WgXcQ');
   assert.equal(music?.platform, 'youtube');
   assert.equal(music?.contentType, 'music');
+
+  const embed = parseMediaLink('https://www.youtube.com/embed/dQw4w9WgXcQ?si=123');
+  assert.equal(embed?.platform, 'youtube');
+  assert.equal(embed?.mediaId, 'dQw4w9WgXcQ');
+  assert.equal(embed?.normalizedUrl, 'https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+
+  const nocookieEmbed = parseMediaLink('https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ');
+  assert.equal(nocookieEmbed?.platform, 'youtube');
+  assert.equal(nocookieEmbed?.mediaId, 'dQw4w9WgXcQ');
+  assert.equal(nocookieEmbed?.embedUrl, 'https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ');
+
+  const legacyV = parseMediaLink('https://www.youtube.com/v/dQw4w9WgXcQ');
+  assert.equal(legacyV?.platform, 'youtube');
+  assert.equal(legacyV?.mediaId, 'dQw4w9WgXcQ');
+
+  const playlist = parseMediaLink('https://www.youtube.com/playlist?list=PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI');
+  assert.equal(playlist?.platform, 'youtube');
+  assert.equal(playlist?.contentType, 'playlist');
+  assert.equal(playlist?.mediaId, 'PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI');
+
+  const embedPlaylist = parseMediaLink('https://www.youtube-nocookie.com/embed/videoseries?list=PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI');
+  assert.equal(embedPlaylist?.platform, 'youtube');
+  assert.equal(embedPlaylist?.contentType, 'playlist');
+  assert.equal(embedPlaylist?.mediaId, 'PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI');
 });
 
 test('parseMediaLink recognizes Facebook, TikTok, Instagram, and Spotify links', () => {

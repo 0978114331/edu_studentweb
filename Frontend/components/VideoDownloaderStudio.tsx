@@ -388,6 +388,13 @@ export default function VideoDownloaderStudio() {
     const raw = result?.extractedLinks ?? [];
     return raw.filter((item) => Boolean(sanitizeMediaUrl(item.url)));
   }, [result]);
+  const directDownloadUnavailable = Boolean(
+    result &&
+      !result.parsed.drmProtected &&
+      (!result.canDirectDownload ||
+        result.extractorWarning === 'youtube_bot_check' ||
+        result.extractorWarning === 'youtube_unavailable')
+  );
 
   return (
     <div className="space-y-6" data-testid="video-downloader-studio">
@@ -712,19 +719,30 @@ export default function VideoDownloaderStudio() {
                   </p>
                 )}
 
-                {result.extractorWarning === 'youtube_bot_check' && (
-                  <p className="rounded-xl bg-amber-50/90 px-3.5 py-2.5 text-xs leading-relaxed text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+                {(result.extractorWarning === 'youtube_bot_check' ||
+                  result.extractorWarning === 'youtube_unavailable') && (
+                  <p
+                    data-testid="video-downloader-warning"
+                    className="rounded-xl bg-amber-50/90 px-3.5 py-2.5 text-xs leading-relaxed text-amber-800 dark:bg-amber-950/40 dark:text-amber-300"
+                  >
                     {isKm
-                      ? 'ការមើលជាមុន និងទាញយក Cover ដំណើរការបាន។ YouTube បានស្នើសុំការផ្ទៀងផ្ទាត់សុវត្ថិភាពបណ្តោះអាសន្នពីម៉ាស៊ីនមេសម្រាប់ការស្រង់តំណផ្ទាល់។'
-                      : 'Preview and cover download are ready. YouTube temporarily requested bot verification from this server IP for direct video extraction.'}
+                      ? 'ការមើលជាមុន និងទាញយករូបភាព Cover ដំណើរការបាន។ YouTube បានកម្រិតការទាញយកវីដេអូនេះពីម៉ាស៊ីនមេបណ្តោះអាសន្ន ដូច្នេះមិនអាចទាញយក MP4/MP3 ផ្ទាល់បានទេនៅពេលនេះ។'
+                      : 'Preview and cover download are active. YouTube currently restricts direct stream extraction for this video from our server, so direct MP4/MP3 downloads are unavailable right now.'}
                   </p>
                 )}
 
                 {!result.extractorWarning && !result.canDirectDownload && !result.parsed.drmProtected && (
-                  <p className="rounded-xl bg-amber-50/90 px-3.5 py-2.5 text-xs leading-relaxed text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
-                    {isKm
-                      ? 'ការមើលជាមុន និងទាញយករូបភាព Cover ដំណើរការបានសម្រាប់តំណភ្ជាប់ប្រភេទនេះ។'
-                      : 'Metadata preview, link tools, and thumbnail download are active for this link type.'}
+                  <p
+                    data-testid="video-downloader-warning"
+                    className="rounded-xl bg-amber-50/90 px-3.5 py-2.5 text-xs leading-relaxed text-amber-800 dark:bg-amber-950/40 dark:text-amber-300"
+                  >
+                    {result.parsed.contentType === 'playlist'
+                      ? isKm
+                        ? 'តំណ Playlist គាំទ្រការមើលជាមុន និងទាញយក Cover។ សូមបិទភ្ជាប់តំណវីដេអូនីមួយៗដើម្បីទាញយក MP4 ឬ MP3។'
+                        : 'Playlist links support preview and cover download. Paste an individual video link to download MP4 or MP3.'
+                      : isKm
+                        ? 'ការមើលជាមុន និងទាញយករូបភាព Cover ដំណើរការបានសម្រាប់តំណភ្ជាប់ប្រភេទនេះ។'
+                        : 'Metadata preview, link tools, and thumbnail download are active for this link type.'}
                   </p>
                 )}
 
@@ -732,7 +750,10 @@ export default function VideoDownloaderStudio() {
                   result.canDirectDownload &&
                   !result.parsed.drmProtected &&
                   extractedLinks.length === 0 && (
-                    <p className="rounded-xl bg-amber-50/90 px-3.5 py-2.5 text-xs leading-relaxed text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+                    <p
+                      data-testid="video-downloader-warning"
+                      className="rounded-xl bg-amber-50/90 px-3.5 py-2.5 text-xs leading-relaxed text-amber-800 dark:bg-amber-950/40 dark:text-amber-300"
+                    >
                       {isKm
                         ? 'មិនទាន់រកឃើញតំណវីដេអូសាធារណៈផ្ទាល់ទេ (អាចជាប៉ុស្តិ៍ឯកជន ឬត្រូវការការចូលគណនី)។ អ្នកអាចសាកល្បងទាញយក ឬប្រើតំណខាងក្រោម។'
                         : 'No direct public stream link was exposed for this post (it may be private or restricted). Preview and cover download remain active.'}
@@ -750,25 +771,34 @@ export default function VideoDownloaderStudio() {
                   <button
                     type="button"
                     onClick={() => void handleDownloadMedia()}
-                    disabled={downloading}
+                    disabled={downloading || directDownloadUnavailable}
+                    data-testid="video-downloader-action-btn"
                     className={`w-full min-h-11 inline-flex items-center justify-center gap-2 rounded-xl px-4 text-sm font-semibold transition ${
-                      result.canDirectDownload
-                        ? 'btn-primary'
-                        : 'bg-brand-600/90 text-white hover:bg-brand-700'
-                    } disabled:opacity-60`}
+                      directDownloadUnavailable
+                        ? 'cursor-not-allowed bg-slate-200 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+                        : 'btn-primary'
+                    } disabled:opacity-75`}
                   >
                     {downloading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
                     {downloading
                       ? isKm
                         ? 'កំពុងទាញយក...'
                         : 'Downloading...'
-                      : mode === 'audio'
-                        ? isKm
-                          ? `ទាញយក ${audioFormat.toUpperCase()}`
-                          : `Download ${audioFormat.toUpperCase()}`
-                        : isKm
-                          ? `ទាញយក MP4 (${quality === 'max' ? 'ល្អបំផុត' : `${quality}p`})`
-                          : `Download MP4 (${quality === 'max' ? 'Best' : `${quality}p`})`}
+                      : directDownloadUnavailable
+                        ? result.parsed.contentType === 'playlist'
+                          ? isKm
+                            ? 'មិនគាំទ្រទាញយក Playlist ផ្ទាល់ទេ'
+                            : 'Playlist download unavailable'
+                          : isKm
+                            ? 'មិនអាចទាញយកផ្ទាល់បានទេ'
+                            : 'Direct download unavailable'
+                        : mode === 'audio'
+                          ? isKm
+                            ? `ទាញយក ${audioFormat.toUpperCase()}`
+                            : `Download ${audioFormat.toUpperCase()}`
+                          : isKm
+                            ? `ទាញយក MP4 (${quality === 'max' ? 'ល្អបំផុត' : `${quality}p`})`
+                            : `Download MP4 (${quality === 'max' ? 'Best' : `${quality}p`})`}
                   </button>
                 )}
 

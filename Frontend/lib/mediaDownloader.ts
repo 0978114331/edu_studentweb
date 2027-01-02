@@ -62,7 +62,7 @@ export const SUPPORTED_MEDIA_PLATFORMS: readonly MediaPlatformInfo[] = [
     supportsVideo: true,
     supportsAudio: true,
     drmProtected: false,
-    allowedHosts: ['youtube.com', 'youtu.be', 'music.youtube.com'],
+    allowedHosts: ['youtube.com', 'youtu.be', 'music.youtube.com', 'youtube-nocookie.com'],
   },
   {
     id: 'facebook',
@@ -287,10 +287,26 @@ function parseYouTubeDetails(url: URL): { contentType: MediaContentType; mediaId
     const match = /^\/shorts\/([a-zA-Z0-9_-]{6,20})/.exec(path);
     videoId = match ? match[1] : null;
     contentType = 'short';
-  } else if (path.startsWith('/embed/') || path.startsWith('/live/')) {
-    const match = /^\/(?:embed|live)\/([a-zA-Z0-9_-]{6,20})/.exec(path);
+  } else if (path === '/embed/videoseries') {
+    const listId = url.searchParams.get('list');
+    if (listId && /^[a-zA-Z0-9_-]{6,64}$/.test(listId)) {
+      return {
+        contentType: 'playlist',
+        mediaId: listId,
+        embedUrl: `https://www.youtube-nocookie.com/embed/videoseries?list=${encodeURIComponent(listId)}`,
+        normalizedUrl: `https://www.youtube.com/playlist?list=${encodeURIComponent(listId)}`,
+      };
+    }
+  } else if (
+    path.startsWith('/embed/') ||
+    path.startsWith('/live/') ||
+    path.startsWith('/v/') ||
+    path.startsWith('/e/') ||
+    path.startsWith('/watch/')
+  ) {
+    const match = /^\/(?:embed|live|v|e|watch)\/([a-zA-Z0-9_-]{6,20})/.exec(path);
     videoId = match ? match[1] : null;
-  } else if (path === '/watch') {
+  } else if (path === '/watch' || path === '/' || path === '') {
     const v = url.searchParams.get('v');
     if (v && /^[a-zA-Z0-9_-]{6,20}$/.test(v)) {
       videoId = v;

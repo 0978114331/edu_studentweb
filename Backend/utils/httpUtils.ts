@@ -33,10 +33,14 @@ export function emitUserNotificationEvent(notif: UserNotificationRecord | null):
 export function createRequestTimeoutMiddleware(timeoutMs: number): express.RequestHandler {
   return (req, res, next) => {
     // Never abort long-lived SSE or streaming downloads with a tight request timeout
+    const fullPath = req.originalUrl || req.path || '';
     if (
-      req.path === '/api/payments/events' ||
-      req.path.startsWith('/api/media/download') ||
-      req.path.startsWith('/api/ai/')
+      fullPath.startsWith('/api/payments/events') ||
+      fullPath.startsWith('/api/media/download') ||
+      fullPath.startsWith('/api/ai/') ||
+      req.path === '/payments/events' ||
+      req.path.startsWith('/media/download') ||
+      req.path.startsWith('/ai/')
     ) {
       next();
       return;

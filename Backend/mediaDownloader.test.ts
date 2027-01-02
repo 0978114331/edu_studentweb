@@ -57,7 +57,10 @@ test('inspectMediaLink returns direct-download readiness for YouTube and rejects
       assert.equal(yt.parsed.platform, 'youtube');
       assert.equal(yt.extractorMode, 'native-youtube');
       assert.equal(yt.extractorConfigured, true);
-      assert.equal(yt.canDirectDownload, true);
+      assert.equal(
+        yt.canDirectDownload,
+        yt.extractorWarning !== 'youtube_bot_check' && yt.extractorWarning !== 'youtube_unavailable'
+      );
       assert.ok(Array.isArray(yt.extractedLinks));
       assert.ok(yt.thumbnailUrl?.includes('dQw4w9WgXcQ'));
     }
