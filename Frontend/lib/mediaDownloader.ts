@@ -27,6 +27,19 @@ export interface MediaPlatformInfo {
   allowedHosts: readonly string[];
 }
 
+export interface ExtractedMediaLink {
+  id: string;
+  label: string;
+  quality: string;
+  format: string;
+  type: MediaDownloadMode;
+  url: string;
+  hasAudio: boolean;
+  sizeBytes?: number | null;
+  proxyQuality?: VideoQualityOption;
+  proxyAudioFormat?: AudioFormatOption;
+}
+
 export interface ParsedMediaLink {
   platform: MediaPlatformId;
   contentType: MediaContentType;
@@ -106,6 +119,11 @@ export const ALLOWED_THUMBNAIL_HOSTS: readonly string[] = [
   'tiktokcdn.com',
   'tiktokcdn-us.com',
   'tiktokcdn-eu.com',
+  'tiktokv.com',
+  'tikwm.com',
+  'ibytedtos.com',
+  'byteimg.com',
+  'muscdn.com',
   'fbcdn.net',
   'cdninstagram.com',
   'scdn.co',
@@ -473,4 +491,14 @@ export function formatDurationLabel(seconds: number | null | undefined): string 
     return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
   }
   return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
+export function formatBytesLabel(bytes: number | null | undefined): string | null {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) return null;
+  if (bytes < 1024) return `${bytes} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb.toFixed(0)} KB`;
+  const mb = kb / 1024;
+  if (mb < 1024) return `${mb.toFixed(1)} MB`;
+  return `${(mb / 1024).toFixed(2)} GB`;
 }

@@ -17,6 +17,21 @@ import {
   Layers,
   Mic,
   Camera,
+  Download,
+  QrCode,
+  FileImage,
+  Files,
+  Type,
+  Percent,
+  Ruler,
+  CalendarDays,
+  CalendarRange,
+  ReceiptText,
+  TicketPercent,
+  Landmark,
+  GraduationCap,
+  Timer,
+  CaseUpper,
   type LucideIcon,
 } from 'lucide-react';
 import mathCover from '@/assets/images/course_math_cover_1796999802965.jpg';
@@ -56,6 +71,7 @@ export const TOOL_CATEGORIES = [
   'Research',
   'Study',
   'Audio',
+  'Everyday',
 ] as const;
 
 export const TOOL_ICONS: Record<string, LucideIcon> = {
@@ -77,6 +93,21 @@ export const TOOL_ICONS: Record<string, LucideIcon> = {
   Layers,
   Mic,
   Camera,
+  Download,
+  QrCode,
+  FileImage,
+  Files,
+  Type,
+  Percent,
+  Ruler,
+  CalendarDays,
+  CalendarRange,
+  ReceiptText,
+  TicketPercent,
+  Landmark,
+  GraduationCap,
+  Timer,
+  CaseUpper,
 };
 
 export function getToolIcon(name: string): LucideIcon {

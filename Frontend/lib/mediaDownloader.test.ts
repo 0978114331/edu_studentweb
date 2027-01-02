@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  formatBytesLabel,
   formatDurationLabel,
   isAllowedThumbnailUrl,
   isPrivateOrReservedIpOrHost,
@@ -80,10 +81,15 @@ test('parseMediaLink and sanitizeMediaUrl reject unsafe schemes, spoofing hosts,
   assert.equal(isAllowedThumbnailUrl('https://evil.example/pic.jpg'), false);
 });
 
-test('sanitizeDownloadFilename and formatDurationLabel handle edge cases', () => {
+test('sanitizeDownloadFilename, formatDurationLabel, and formatBytesLabel handle edge cases', () => {
   assert.equal(sanitizeDownloadFilename('My Video: Part 1/2?*<>', 'mp4'), 'My Video Part 1 2.mp4');
   assert.equal(sanitizeDownloadFilename('', 'mp3'), 'media-download.mp3');
   assert.equal(formatDurationLabel(125), '2:05');
   assert.equal(formatDurationLabel(3661), '1:01:01');
   assert.equal(formatDurationLabel(null), null);
+  assert.equal(formatBytesLabel(512), '512 B');
+  assert.equal(formatBytesLabel(4096), '4 KB');
+  assert.equal(formatBytesLabel(2_621_440), '2.5 MB');
+  assert.equal(formatBytesLabel(0), null);
+  assert.equal(isAllowedThumbnailUrl('https://www.tikwm.com/video/media/cover/sample.webp'), true);
 });

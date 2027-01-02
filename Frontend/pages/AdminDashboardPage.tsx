@@ -84,6 +84,10 @@ import {
   isCatalogFallbackId,
 } from '@/lib/toolCatalogSync';
 import {
+  isEverydayToolSlug,
+  mergeAdminManageableTools,
+} from '@/lib/everydayToolsCatalog';
+import {
   normalizeAdminToolSettings,
   parseAdminSettingsFromJson,
   resolveEffectiveToolPlan,
@@ -435,6 +439,7 @@ export default function AdminDashboardPage() {
   const [usersRoleFilter, setUsersRoleFilter] = useState<UsersRoleFilter>('all');
   const [usersPlanFilter, setUsersPlanFilter] = useState<UsersPlanFilter>('all');
   const [toolSearch, setToolSearch] = useState('');
+  const [toolScopeFilter, setToolScopeFilter] = useState<'all' | 'ai' | 'everyday'>('all');
   const [resourceSearch, setResourceSearch] = useState('');
   const [userCohort, setUserCohort] = useState<UserCohort>('all');
   const [purchaseBenefitsView, setPurchaseBenefitsView] = useState<'all' | 'grant_form' | 'subscribers'>('all');
@@ -820,7 +825,7 @@ export default function AdminDashboardPage() {
           loadedTools = [...(insertedTools as AITool[]), ...loadedTools];
         }
       }
-      setTools(loadedTools);
+      setTools(mergeAdminManageableTools(loadedTools, remoteSettings.deletedTools ?? []));
       setResources((resRes.data as Resource[]) ?? []);
       const loadedUsers =
         !adminUsersRpcRes.error && Array.isArray(adminUsersRpcRes.data) && adminUsersRpcRes.data.length > 0
@@ -2046,7 +2051,9 @@ export default function AdminDashboardPage() {
   async function deleteTool(id: string) {
     if (!confirm(t('admin.confirmDelete'))) return;
     const targetTool = tools.find((tl) => tl.id === id);
-    await supabase.from('ai_tools').delete().eq('id', id);
+    if (!isCatalogFallbackId(id)) {
+      await supabase.from('ai_tools').delete().eq('id', id);
+    }
     setTools((prev) => prev.filter((tl) => tl.id !== id));
     if (targetTool?.slug) {
       const nextDeleted = Array.from(
@@ -3068,7 +3075,7 @@ export default function AdminDashboardPage() {
                     (tl) => !deletedSet.has(tl.slug) && !toolSettings.disabledTools.includes(tl.slug)
                   );
                   const customSlugs = activeTools
-                    .filter((tl) => !isBuiltInCatalogSlug(tl.slug))
+                    .filter((tl) => !isBuiltInCatalogSlug(tl.slug) && !isEverydayToolSlug(tl.slug))
                     .map((tl) => tl.slug);
                   const effectiveHomeSlugs =
                     toolSettings.homeToolSlugs ?? [...DEFAULT_HOME_TOOL_SLUGS, ...customSlugs];
@@ -3141,22 +3148,81 @@ export default function AdminDashboardPage() {
                   );
                 })()}
 
-                <div className="relative mb-4">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    value={toolSearch}
-                    onChange={(e) => setToolSearch(e.target.value)}
-                    placeholder={
-                      lang === 'km'
-                        ? 'ស្វែងរកឧបករណ៍តាមឈ្មោះ ឬប្រភេទ...'
-                        : 'Filter AI tools by name or category...'
-                    }
-                    className="input !pl-10"
-                  />
+                {(toolSettings.deletedTools?.length ?? 0) > 0 && (
+                  <div className="mb-4 rounded-xl border border-amber-200/80 dark:border-amber-800/60 bg-amber-50/60 dark:bg-amber-950/30 px-3.5 py-2.5 flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-semibold text-amber-800 dark:text-amber-300">
+                      {lang === 'km' ? 'ឧបករណ៍ដែលបានលុប:' : 'Deleted tools:'}
+                    </span>
+                    {(toolSettings.deletedTools ?? []).map((deletedSlug) => (
+                      <button
+                        key={`restore-deleted-${deletedSlug}`}
+                        type="button"
+                        disabled={toolSettingsSaving}
+                        onClick={async () => {
+                          const nextDeleted = (toolSettings.deletedTools ?? []).filter((s) => s !== deletedSlug);
+                          await saveToolSettings({
+                            ...toolSettings,
+                            deletedTools: nextDeleted,
+                          });
+                          setTools((prev) => mergeAdminManageableTools(prev, nextDeleted));
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-brand-500 transition"
+                      >
+                        <RotateCcw className="w-3 h-3 text-brand-600" />
+                        <span>{deletedSlug}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <div className="flex flex-col sm:flex-row gap-2.5 mb-4">
+                  <div className="relative flex-1">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      value={toolSearch}
+                      onChange={(e) => setToolSearch(e.target.value)}
+                      placeholder={
+                        lang === 'km'
+                          ? 'ស្វែងរកឧបករណ៍តាមឈ្មោះ ឬប្រភេទ...'
+                          : 'Filter AI & everyday tools by name or category...'
+                      }
+                      className="input !pl-10"
+                    />
+                  </div>
+                  <div
+                    role="group"
+                    aria-label={lang === 'km' ? 'ប្រភេទឧបករណ៍' : 'Tool group filter'}
+                    className="inline-flex items-center rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 p-1 shrink-0"
+                  >
+                    {(
+                      [
+                        { id: 'all', labelEn: 'All', labelKm: 'ទាំងអស់' },
+                        { id: 'ai', labelEn: 'AI Tools', labelKm: 'AI Tools' },
+                        { id: 'everyday', labelEn: 'Everyday', labelKm: 'ប្រចាំថ្ងៃ' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`admin-tools-filter-${opt.id}`}
+                        onClick={() => setToolScopeFilter(opt.id)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition whitespace-nowrap ${
+                          toolScopeFilter === opt.id
+                            ? 'bg-white dark:bg-slate-800 text-brand-700 dark:text-brand-300 shadow-xs'
+                            : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        {lang === 'km' ? opt.labelKm : opt.labelEn}
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
                 {(() => {
                   const filteredTools = tools.filter((tool) => {
+                    const isEveryday = isEverydayToolSlug(tool.slug);
+                    if (toolScopeFilter === 'ai' && isEveryday) return false;
+                    if (toolScopeFilter === 'everyday' && !isEveryday) return false;
                     const q = toolSearch.trim().toLowerCase();
                     if (!q) return true;
                     const trTool = translateTool(tool, lang);
@@ -3328,31 +3394,37 @@ export default function AdminDashboardPage() {
                                     </div>
                                   </td>
                                   <td className="p-3">
-                                    <select
-                                      aria-label={`${trTool.name} AI Engine`}
-                                      data-testid={`admin-tool-engine-${tool.slug}`}
-                                      disabled={toolSettingsSaving}
-                                      value={toolSettings.toolAiEngines[tool.slug] ?? 'default'}
-                                      onChange={(e) => {
-                                        const val = e.target.value as ToolAiEngineSetting;
-                                        const nextMap = { ...toolSettings.toolAiEngines };
-                                        if (val === 'default') {
-                                          delete nextMap[tool.slug];
-                                        } else {
-                                          nextMap[tool.slug] = val;
-                                        }
-                                        void saveToolSettings({
-                                          ...toolSettings,
-                                          toolAiEngines: nextMap,
-                                        });
-                                      }}
-                                      className="input !w-28 !py-1 !px-2 text-xs"
-                                    >
-                                      <option value="default">{lang === 'km' ? 'តាមទូទៅ (Auto)' : 'Default'}</option>
-                                      <option value="gemini">Gemini</option>
-                                      <option value="openai">OpenAI</option>
-                                      <option value="anthropic">Claude</option>
-                                    </select>
+                                    {isEverydayToolSlug(tool.slug) ? (
+                                      <span className="text-xs font-medium text-slate-400 dark:text-slate-500 whitespace-nowrap">
+                                        {lang === 'km' ? 'ប្រព័ន្ធដើម' : 'Built-in'}
+                                      </span>
+                                    ) : (
+                                      <select
+                                        aria-label={`${trTool.name} AI Engine`}
+                                        data-testid={`admin-tool-engine-${tool.slug}`}
+                                        disabled={toolSettingsSaving}
+                                        value={toolSettings.toolAiEngines[tool.slug] ?? 'default'}
+                                        onChange={(e) => {
+                                          const val = e.target.value as ToolAiEngineSetting;
+                                          const nextMap = { ...toolSettings.toolAiEngines };
+                                          if (val === 'default') {
+                                            delete nextMap[tool.slug];
+                                          } else {
+                                            nextMap[tool.slug] = val;
+                                          }
+                                          void saveToolSettings({
+                                            ...toolSettings,
+                                            toolAiEngines: nextMap,
+                                          });
+                                        }}
+                                        className="input !w-28 !py-1 !px-2 text-xs"
+                                      >
+                                        <option value="default">{lang === 'km' ? 'តាមទូទៅ (Auto)' : 'Default'}</option>
+                                        <option value="gemini">Gemini</option>
+                                        <option value="openai">OpenAI</option>
+                                        <option value="anthropic">Claude</option>
+                                      </select>
+                                    )}
                                   </td>
                                   <td className="p-3">
                                     {effectivePlan.is_pro ? (
@@ -3610,30 +3682,32 @@ export default function AdminDashboardPage() {
                                           : 'Enabled'}
                                     </button>
                                     <div className="flex flex-wrap items-center gap-1.5">
-                                      <select
-                                        aria-label={`${trTool.name} AI Engine mobile`}
-                                        disabled={toolSettingsSaving}
-                                        value={toolSettings.toolAiEngines[tool.slug] ?? 'default'}
-                                        onChange={(e) => {
-                                          const val = e.target.value as ToolAiEngineSetting;
-                                          const nextMap = { ...toolSettings.toolAiEngines };
-                                          if (val === 'default') {
-                                            delete nextMap[tool.slug];
-                                          } else {
-                                            nextMap[tool.slug] = val;
-                                          }
-                                          void saveToolSettings({
-                                            ...toolSettings,
-                                            toolAiEngines: nextMap,
-                                          });
-                                        }}
-                                        className="input !w-24 !py-1 !px-2 text-xs"
-                                      >
-                                        <option value="default">{lang === 'km' ? 'Auto' : 'Default'}</option>
-                                        <option value="gemini">Gemini</option>
-                                        <option value="openai">OpenAI</option>
-                                        <option value="anthropic">Claude</option>
-                                      </select>
+                                      {!isEverydayToolSlug(tool.slug) && (
+                                        <select
+                                          aria-label={`${trTool.name} AI Engine mobile`}
+                                          disabled={toolSettingsSaving}
+                                          value={toolSettings.toolAiEngines[tool.slug] ?? 'default'}
+                                          onChange={(e) => {
+                                            const val = e.target.value as ToolAiEngineSetting;
+                                            const nextMap = { ...toolSettings.toolAiEngines };
+                                            if (val === 'default') {
+                                              delete nextMap[tool.slug];
+                                            } else {
+                                              nextMap[tool.slug] = val;
+                                            }
+                                            void saveToolSettings({
+                                              ...toolSettings,
+                                              toolAiEngines: nextMap,
+                                            });
+                                          }}
+                                          className="input !w-24 !py-1 !px-2 text-xs"
+                                        >
+                                          <option value="default">{lang === 'km' ? 'Auto' : 'Default'}</option>
+                                          <option value="gemini">Gemini</option>
+                                          <option value="openai">OpenAI</option>
+                                          <option value="anthropic">Claude</option>
+                                        </select>
+                                      )}
                                       <input
                                         type="number"
                                         min={0}

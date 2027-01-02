@@ -18,6 +18,7 @@ import {
 import { useLang } from '@/context/LanguageContext';
 import {
   AUDIO_FORMAT_OPTIONS,
+  formatBytesLabel,
   formatDurationLabel,
   getPlatformInfo,
   parseMediaLink,
@@ -25,6 +26,7 @@ import {
   SUPPORTED_MEDIA_PLATFORMS,
   VIDEO_QUALITY_OPTIONS,
   type AudioFormatOption,
+  type ExtractedMediaLink,
   type MediaDownloadMode,
   type MediaPlatformId,
   type ParsedMediaLink,
@@ -39,9 +41,18 @@ interface MediaInspectResponse {
   description: string | null;
   thumbnailUrl: string | null;
   durationSeconds: number | null;
-  extractorMode: 'cobalt' | 'yt-dlp' | 'native-youtube' | 'metadata_only';
+  extractorMode:
+    | 'cobalt'
+    | 'yt-dlp'
+    | 'native-youtube'
+    | 'native-tiktok'
+    | 'native-facebook'
+    | 'native-instagram'
+    | 'metadata_only';
   extractorConfigured: boolean;
   canDirectDownload: boolean;
+  extractedLinks?: ExtractedMediaLink[];
+  extractorWarning?: string | null;
   videoQualities: VideoQualityOption[];
   audioFormats: AudioFormatOption[];
   note: string;
@@ -143,6 +154,7 @@ export default function VideoDownloaderStudio() {
   const [downloading, setDownloading] = useState(false);
   const [downloadNotice, setDownloadNotice] = useState('');
   const [copiedLink, setCopiedLink] = useState(false);
+  const [copiedItemId, setCopiedItemId] = useState<string | null>(null);
   const [history, setHistory] = useState<RecentHistoryItem[]>([]);
 
   useEffect(() => {
@@ -245,66 +257,89 @@ export default function VideoDownloaderStudio() {
     }
   }, [inspectUrl, isKm]);
 
-  const handleDownloadMedia = useCallback(async () => {
-    if (!result) return;
-    setError('');
-    setDownloadNotice('');
+  const triggerMediaDownload = useCallback(
+    async (opts?: {
+      mode?: MediaDownloadMode;
+      quality?: VideoQualityOption;
+      audioFormat?: AudioFormatOption;
+    }) => {
+      if (!result) return;
+      setError('');
+      setDownloadNotice('');
 
-    if (result.parsed.drmProtected) {
-      setDownloadNotice(
-        isKm
-          ? 'Spotify ការពារដោយ DRM ដូច្នេះមិនអាចទាញយកឯកសារសំឡេងផ្ទាល់បានទេ។ អ្នកអាចទាញយករូបភាព Cover ឬចាក់មើលជាមុនបាន។'
-          : 'Spotify streams are DRM-protected. You can download the cover artwork or play the preview embed.'
-      );
-      return;
-    }
-
-    if (!result.canDirectDownload) {
-      setDownloadNotice(
-        isKm
-          ? 'ការមើលជាមុន និងទាញយករូបភាព Cover ដំណើរការបានហើយ។ ដើម្បីបើកការទាញយក MP4/MP3 ផ្ទាល់ សូមកំណត់ COBALT_API_URL ឬដំឡើង yt-dlp នៅលើម៉ាស៊ីនមេ។'
-          : 'Preview and cover download are active now. To enable direct MP4/MP3 file downloads, set COBALT_API_URL in server settings or install yt-dlp on the server.'
-      );
-      return;
-    }
-
-    setDownloading(true);
-    try {
-      const params = new URLSearchParams({
-        url: result.parsed.normalizedUrl,
-        mode,
-        quality,
-        audioFormat,
-        title: result.title || `${result.parsed.platform}-media`,
-      });
-      const response = await fetch(`/api/media/download?${params.toString()}`);
-      if (!response.ok) {
-        const errBody = (await response.json().catch(() => null)) as { error?: string } | null;
-        setError(errBody?.error || (isKm ? 'មិនអាចទាញយកឯកសារបានទេ។' : 'Could not download this media file.'));
+      if (result.parsed.drmProtected) {
+        setDownloadNotice(
+          isKm
+            ? 'Spotify ការពារដោយ DRM ដូច្នេះមិនអាចទាញយកឯកសារសំឡេងផ្ទាល់បានទេ។ អ្នកអាចទាញយករូបភាព Cover ឬចាក់មើលជាមុនបាន។'
+            : 'Spotify streams are DRM-protected. You can download the cover artwork or play the preview embed.'
+        );
         return;
       }
 
-      const blob = await response.blob();
-      const disposition = response.headers.get('content-disposition') || '';
-      const filenameMatch = /filename="([^"]+)"/i.exec(disposition);
-      const fallbackExt = mode === 'audio' ? audioFormat : 'mp4';
-      const filename = filenameMatch?.[1] || `media-download.${fallbackExt}`;
+      if (!result.canDirectDownload) {
+        setDownloadNotice(
+          isKm
+            ? 'ការមើលជាមុន តំណភ្ជាប់ និងទាញយករូបភាព Cover ដំណើរការបានសម្រាប់ប្រភេទតំណនេះ។'
+            : 'Metadata preview, link tools, and cover download are active for this link type.'
+        );
+        return;
+      }
 
-      const objectUrl = URL.createObjectURL(blob);
-      const anchor = document.createElement('a');
-      anchor.href = objectUrl;
-      anchor.download = filename;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
-      setDownloadNotice(isKm ? 'បានចាប់ផ្ដើមទាញយកឯកសាររួចរាល់!' : 'Your download has started.');
-    } catch {
-      setError(isKm ? 'ការទាញយកមានបញ្ហា។ សូមព្យាយាមម្តងទៀត។' : 'Download failed. Please try again.');
-    } finally {
-      setDownloading(false);
-    }
-  }, [audioFormat, isKm, mode, quality, result]);
+      const activeMode = opts?.mode ?? mode;
+      const activeQuality = opts?.quality ?? quality;
+      const activeAudioFormat = opts?.audioFormat ?? audioFormat;
+
+      setDownloading(true);
+      try {
+        const params = new URLSearchParams({
+          url: result.parsed.normalizedUrl,
+          mode: activeMode,
+          quality: activeQuality,
+          audioFormat: activeAudioFormat,
+          title: result.title || `${result.parsed.platform}-media`,
+        });
+        const response = await fetch(`/api/media/download?${params.toString()}`);
+        if (!response.ok) {
+          const errBody = (await response.json().catch(() => null)) as { error?: string; code?: string } | null;
+          if (errBody?.code === 'YOUTUBE_BOT_CHECK') {
+            setError(
+              isKm
+                ? 'YouTube ទាមទារការផ្ទៀងផ្ទាត់អត្តសញ្ញាណសម្រាប់វីដេអូនេះពីម៉ាស៊ីនមេ ដូច្នេះមិនអាចទាញយកផ្ទាល់បានទេនៅពេលនេះ។ អ្នកអាចចាក់មើលជាមុន ឬទាញយក Cover បាន។'
+                : 'YouTube requires sign-in verification for this video from our server, so direct download is unavailable right now. Preview and cover download remain active.'
+            );
+          } else {
+            setError(errBody?.error || (isKm ? 'មិនអាចទាញយកឯកសារបានទេ។' : 'Could not download this media file.'));
+          }
+          return;
+        }
+
+        const blob = await response.blob();
+        const disposition = response.headers.get('content-disposition') || '';
+        const filenameMatch = /filename="([^"]+)"/i.exec(disposition);
+        const fallbackExt = activeMode === 'audio' ? activeAudioFormat : 'mp4';
+        const filename = filenameMatch?.[1] || `media-download.${fallbackExt}`;
+
+        const objectUrl = URL.createObjectURL(blob);
+        const anchor = document.createElement('a');
+        anchor.href = objectUrl;
+        anchor.download = filename;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+        setDownloadNotice(isKm ? 'បានចាប់ផ្ដើមទាញយកឯកសាររួចរាល់!' : 'Your download has started.');
+      } catch {
+        setError(isKm ? 'ការទាញយកមានបញ្ហា។ សូមព្យាយាមម្តងទៀត។' : 'Download failed. Please try again.');
+      } finally {
+        setDownloading(false);
+      }
+    },
+    [audioFormat, isKm, mode, quality, result]
+  );
+
+  const handleDownloadMedia = useCallback(async () => {
+    await triggerMediaDownload();
+  }, [triggerMediaDownload]);
 
   const handleDownloadThumbnail = useCallback(() => {
     if (!result?.thumbnailUrl) return;
@@ -331,9 +366,28 @@ export default function VideoDownloaderStudio() {
     }
   }, [isKm, result]);
 
+  const handleCopyExtracted = useCallback(
+    async (item: ExtractedMediaLink) => {
+      const safe = sanitizeMediaUrl(item.url);
+      if (!safe) return;
+      try {
+        await navigator.clipboard.writeText(safe);
+        setCopiedItemId(item.id);
+        window.setTimeout(() => setCopiedItemId((prev) => (prev === item.id ? null : prev)), 1800);
+      } catch {
+        setError(isKm ? 'មិនអាចចម្លងតំណបានទេ។' : 'Could not copy the link.');
+      }
+    },
+    [isKm]
+  );
+
   const safeOriginalUrl = result ? sanitizeMediaUrl(result.parsed.normalizedUrl) : null;
   const safeEmbedUrl = result?.parsed.embedUrl ? sanitizeMediaUrl(result.parsed.embedUrl) : null;
   const durationLabel = formatDurationLabel(result?.durationSeconds);
+  const extractedLinks = useMemo(() => {
+    const raw = result?.extractedLinks ?? [];
+    return raw.filter((item) => Boolean(sanitizeMediaUrl(item.url)));
+  }, [result]);
 
   return (
     <div className="space-y-6" data-testid="video-downloader-studio">
@@ -498,16 +552,16 @@ export default function VideoDownloaderStudio() {
             className="mt-6 grid items-stretch gap-6 border-t border-slate-100 pt-6 dark:border-slate-800 lg:grid-cols-[1.15fr_0.85fr]"
           >
             {/* Preview column */}
-            <div className="flex flex-col">
+            <div className="flex min-w-0 flex-col">
               <div className="relative aspect-video w-full overflow-hidden rounded-xl bg-slate-100 dark:bg-slate-800">
                 {showEmbed && safeEmbedUrl ? (
                   <iframe
                     src={safeEmbedUrl}
                     title={result.title || 'Media preview'}
                     className="h-full w-full border-0"
-                    sandbox="allow-scripts allow-same-origin allow-presentation allow-popups"
+                    sandbox="allow-scripts allow-same-origin allow-presentation allow-popups allow-popups-to-escape-sandbox"
                     allow="accelerometer; autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture"
-                    referrerPolicy="no-referrer"
+                    referrerPolicy="strict-origin-when-cross-origin"
                     allowFullScreen
                   />
                 ) : result.thumbnailUrl && !thumbFailed ? (
@@ -549,7 +603,7 @@ export default function VideoDownloaderStudio() {
             </div>
 
             {/* Metadata & download controls column */}
-            <div className="flex flex-col justify-between gap-5">
+            <div className="flex min-w-0 flex-col justify-between gap-5">
               <div className="space-y-4">
                 <div>
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-medium text-slate-500 dark:text-slate-400">
@@ -658,13 +712,32 @@ export default function VideoDownloaderStudio() {
                   </p>
                 )}
 
-                {!result.canDirectDownload && !result.parsed.drmProtected && (
+                {result.extractorWarning === 'youtube_bot_check' && (
                   <p className="rounded-xl bg-amber-50/90 px-3.5 py-2.5 text-xs leading-relaxed text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
                     {isKm
-                      ? 'ព័ត៌មានវីដេអូ មើលជាមុន និងទាញយក Cover ដំណើរការបានភ្លាមៗ។ ដើម្បីទាញយក MP4/MP3 ផ្ទាល់ សូមកំណត់ COBALT_API_URL ឬដំឡើង yt-dlp នៅលើម៉ាស៊ីនមេ។'
-                      : 'Metadata, preview, and thumbnail download are active. Set COBALT_API_URL or install yt-dlp on the server to enable direct MP4/MP3 file downloads.'}
+                      ? 'ការមើលជាមុន និងទាញយក Cover ដំណើរការបាន។ YouTube បានស្នើសុំការផ្ទៀងផ្ទាត់សុវត្ថិភាពបណ្តោះអាសន្នពីម៉ាស៊ីនមេសម្រាប់ការស្រង់តំណផ្ទាល់។'
+                      : 'Preview and cover download are ready. YouTube temporarily requested bot verification from this server IP for direct video extraction.'}
                   </p>
                 )}
+
+                {!result.extractorWarning && !result.canDirectDownload && !result.parsed.drmProtected && (
+                  <p className="rounded-xl bg-amber-50/90 px-3.5 py-2.5 text-xs leading-relaxed text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+                    {isKm
+                      ? 'ការមើលជាមុន និងទាញយករូបភាព Cover ដំណើរការបានសម្រាប់តំណភ្ជាប់ប្រភេទនេះ។'
+                      : 'Metadata preview, link tools, and thumbnail download are active for this link type.'}
+                  </p>
+                )}
+
+                {!result.extractorWarning &&
+                  result.canDirectDownload &&
+                  !result.parsed.drmProtected &&
+                  extractedLinks.length === 0 && (
+                    <p className="rounded-xl bg-amber-50/90 px-3.5 py-2.5 text-xs leading-relaxed text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+                      {isKm
+                        ? 'មិនទាន់រកឃើញតំណវីដេអូសាធារណៈផ្ទាល់ទេ (អាចជាប៉ុស្តិ៍ឯកជន ឬត្រូវការការចូលគណនី)។ អ្នកអាចសាកល្បងទាញយក ឬប្រើតំណខាងក្រោម។'
+                        : 'No direct public stream link was exposed for this post (it may be private or restricted). Preview and cover download remain active.'}
+                    </p>
+                  )}
 
                 {downloadNotice && (
                   <p className="text-xs font-medium text-brand-700 dark:text-brand-300">{downloadNotice}</p>
@@ -733,6 +806,104 @@ export default function VideoDownloaderStudio() {
                 )}
               </div>
             </div>
+
+            {/* Extracted direct video & audio links */}
+            {extractedLinks.length > 0 && (
+              <div
+                data-testid="extracted-media-links"
+                className="min-w-0 lg:col-span-2 border-t border-slate-100 pt-5 dark:border-slate-800"
+              >
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-sm font-bold text-slate-900 dark:text-white">
+                    {isKm ? 'តំណភ្ជាប់វីដេអូ និងសំឡេងដែលបានស្រង់ចេញ' : 'Extracted video & audio links'}
+                  </div>
+                  <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 tabular-nums">
+                    {extractedLinks.length} {isKm ? 'តំណភ្ជាប់' : extractedLinks.length === 1 ? 'link ready' : 'links ready'}
+                  </span>
+                </div>
+                <div className="divide-y divide-slate-100 rounded-xl border border-slate-200/80 bg-slate-50/60 dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-950/40">
+                  {extractedLinks.map((item) => {
+                    const safeItemUrl = sanitizeMediaUrl(item.url);
+                    if (!safeItemUrl) return null;
+                    const sizeLabel = formatBytesLabel(item.sizeBytes);
+                    const isCopied = copiedItemId === item.id;
+                    return (
+                      <div
+                        key={item.id}
+                        data-testid={`extracted-link-row-${item.id}`}
+                        className="flex min-w-0 flex-col gap-2.5 px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between"
+                      >
+                        <div className="flex min-w-0 flex-1 items-center gap-3">
+                          <span
+                            className={`grid h-9 w-9 shrink-0 place-items-center rounded-lg ${
+                              item.type === 'audio'
+                                ? 'bg-violet-50 text-violet-600 dark:bg-violet-950/50 dark:text-violet-400'
+                                : 'bg-brand-50 text-brand-600 dark:bg-brand-950/50 dark:text-brand-400'
+                            }`}
+                          >
+                            {item.type === 'audio' ? <Music className="h-4 w-4" /> : <Film className="h-4 w-4" />}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                                {item.label}
+                              </span>
+                              <span className="rounded-md bg-slate-200/80 px-1.5 py-0.5 text-[10px] font-bold uppercase text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                                {item.quality} · {item.format}
+                              </span>
+                              {sizeLabel && (
+                                <span className="text-[11px] font-medium tabular-nums text-slate-500 dark:text-slate-400">
+                                  {sizeLabel}
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-0.5 truncate text-xs text-slate-400 dark:text-slate-500">
+                              {safeItemUrl}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyExtracted(item)}
+                            data-testid={`copy-extracted-${item.id}`}
+                            className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                          >
+                            {isCopied ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+                            {isCopied ? (isKm ? 'បានចម្លង' : 'Copied') : isKm ? 'ចម្លងតំណ' : 'Copy link'}
+                          </button>
+                          <a
+                            href={safeItemUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                            {isKm ? 'បើកតំណ' : 'Open'}
+                          </a>
+                          <button
+                            type="button"
+                            disabled={downloading}
+                            onClick={() =>
+                              void triggerMediaDownload({
+                                mode: item.type,
+                                quality: item.proxyQuality ?? quality,
+                                audioFormat: item.proxyAudioFormat ?? audioFormat,
+                              })
+                            }
+                            className="inline-flex min-h-8 items-center gap-1.5 rounded-lg bg-brand-600 px-2.5 text-xs font-semibold text-white transition hover:bg-brand-700 disabled:opacity-60"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                            {isKm ? 'ទាញយក' : 'Save'}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>

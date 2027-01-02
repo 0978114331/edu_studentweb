@@ -18,6 +18,22 @@ test('getActiveExtractorMode enables native-youtube for YouTube videos/shorts wi
     const ytPlaylist = parseMediaLink('https://www.youtube.com/playlist?list=PL1234567890');
     assert.ok(ytPlaylist);
     assert.equal(await getActiveExtractorMode(ytPlaylist), 'metadata_only');
+
+    const tt = parseMediaLink('https://www.tiktok.com/@scout2015/video/6718335390845095173');
+    assert.ok(tt);
+    assert.equal(await getActiveExtractorMode(tt), 'native-tiktok');
+
+    const fb = parseMediaLink('https://www.facebook.com/watch/?v=10153231379946729');
+    assert.ok(fb);
+    assert.equal(await getActiveExtractorMode(fb), 'native-facebook');
+
+    const ig = parseMediaLink('https://www.instagram.com/reel/C12345abcde/');
+    assert.ok(ig);
+    assert.equal(await getActiveExtractorMode(ig), 'native-instagram');
+
+    const sp = parseMediaLink('https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT');
+    assert.ok(sp);
+    assert.equal(await getActiveExtractorMode(sp), 'metadata_only');
   } finally {
     if (savedCobalt !== undefined) process.env.COBALT_API_URL = savedCobalt;
     if (savedYtdlp !== undefined) process.env.YTDLP_BINARY_PATH = savedYtdlp;
@@ -42,6 +58,7 @@ test('inspectMediaLink returns direct-download readiness for YouTube and rejects
       assert.equal(yt.extractorMode, 'native-youtube');
       assert.equal(yt.extractorConfigured, true);
       assert.equal(yt.canDirectDownload, true);
+      assert.ok(Array.isArray(yt.extractedLinks));
       assert.ok(yt.thumbnailUrl?.includes('dQw4w9WgXcQ'));
     }
   } finally {

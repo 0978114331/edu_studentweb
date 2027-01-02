@@ -80,6 +80,7 @@ import {
 } from '@/lib/invoiceModel';
 import KhqrPaymentModal from '@/components/KhqrPaymentModal';
 import BankReceivingCard from '@/components/BankReceivingCard';
+import PullToRefresh from '@/components/PullToRefresh';
 import UserAvatar from '@/components/UserAvatar';
 import { WavingFlagIcon } from '@/components/WavingFlagToggle';
 import { TelegramPlaneIcon } from '@/pages/TelegramBotPage';
@@ -369,7 +370,7 @@ export default function DashboardPage() {
   const { showToast } = useToast();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { isVisibleInCatalog } = useToolPermissions();
+  const { isVisibleInCatalog, resolveToolPlan } = useToolPermissions();
 
   const dict = getDashboardDict(lang);
   const isKm = lang === 'km';
@@ -721,6 +722,16 @@ export default function DashboardPage() {
         (tool) => !tool.is_pro && (catalogBySlug.size === 0 || isVisibleInCatalog(tool.slug))
       ),
     [serverTools, catalogBySlug.size, isVisibleInCatalog]
+  );
+
+  const visibleBrowserFreeTools = useMemo(
+    () =>
+      BROWSER_FREE_TOOLS.filter(
+        (tool) =>
+          isVisibleInCatalog(tool.id) &&
+          !resolveToolPlan({ slug: tool.id, is_pro: false, price: 0 }).is_pro
+      ),
+    [isVisibleInCatalog, resolveToolPlan]
   );
 
   const proAiTools = useMemo(
@@ -1534,7 +1545,10 @@ export default function DashboardPage() {
 
           {/* 1. TOP UP CREDIT */}
           {activeTab === 'topup' && (
-            <section className="mx-auto max-w-5xl space-y-6">
+            <section data-testid="dashboard-topup-section" className="mx-auto max-w-5xl space-y-6">
+              {!activeKhqrPayment && !activeInvoice && !signOutModalOpen && !mobileDrawerOpen && (
+                <PullToRefresh />
+              )}
               <p className="text-sm text-slate-500 dark:text-zinc-400">
                 {dict.topup.subtitle}
               </p>
@@ -2203,13 +2217,13 @@ export default function DashboardPage() {
                 </p>
                 <span className="rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-semibold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
                   {formatTemplate(dict.freeTools.count, {
-                    count: BROWSER_FREE_TOOLS.length + freeAiTools.length,
+                    count: visibleBrowserFreeTools.length + freeAiTools.length,
                   })}
                 </span>
               </div>
 
               <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-3.5 lg:grid-cols-4">
-                {BROWSER_FREE_TOOLS.map((tool) => {
+                {visibleBrowserFreeTools.map((tool) => {
                   const Icon = tool.icon;
                   const cardContent = (
                     <>

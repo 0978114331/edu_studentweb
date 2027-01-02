@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   ArrowUpRight,
   BadgePercent,
@@ -8,6 +9,7 @@ import {
   ChevronDown,
   GraduationCap,
   Landmark,
+  Lock,
   Percent,
   ReceiptText,
   Ruler,
@@ -15,7 +17,9 @@ import {
   TicketPercent,
   type LucideIcon,
 } from 'lucide-react';
+import { useAuth } from '@/context/AuthContext';
 import { useLang } from '@/context/LanguageContext';
+import { useToolPermissions } from '@/lib/useToolPermissions';
 import MoreEverydayToolDialog, { type MoreEverydayToolId } from './MoreEverydayToolDialog';
 
 type ToolCard = {
@@ -121,11 +125,66 @@ const MORE_TOOLS: ToolCard[] = [
   },
 ];
 
+const EXTRA_TOOL_IDS = new Set<MoreEverydayToolId>(MORE_TOOLS.map((t) => t.id));
+
 export default function MoreEverydayTools() {
   const { lang } = useLang();
+  const { profile } = useAuth();
+  const { isVisibleInCatalog, canAccessTool, resolveToolPlan, getQuotaParamsForTool } = useToolPermissions();
+  const [searchParams, setSearchParams] = useSearchParams();
   const isKm = lang === 'km';
   const [expanded, setExpanded] = useState(false);
   const [activeTool, setActiveTool] = useState<MoreEverydayToolId | null>(null);
+  const [accessNotice, setAccessNotice] = useState<string | null>(null);
+
+  const visibleTools = useMemo(
+    () => MORE_TOOLS.filter((tool) => isVisibleInCatalog(tool.id)),
+    [isVisibleInCatalog]
+  );
+
+  const isPrivilegedUser = profile?.plan === 'pro' || profile?.role === 'admin';
+
+  const handleOpenTool = (toolId: MoreEverydayToolId) => {
+    setAccessNotice(null);
+    if (!canAccessTool(toolId)) {
+      setAccessNotice(
+        isKm
+          ? 'ឧបករណ៍នេះត្រូវបានបិទបណ្តោះអាសន្នដោយ Admin។'
+          : 'This tool is currently disabled by Admin.'
+      );
+      return;
+    }
+    const quota = getQuotaParamsForTool(toolId);
+    const effectiveLimit = quota.adminToolLimit ?? quota.adminDefaultLimit;
+    if (effectiveLimit === 0 && profile?.role !== 'admin') {
+      setAccessNotice(
+        isKm
+          ? 'ឧបករណ៍នេះត្រូវបានកំណត់កម្រិតប្រើប្រាស់ប្រចាំថ្ងៃស្មើ 0 ដោយ Admin។'
+          : 'Daily usage limit for this tool is currently set to 0 by Admin.'
+      );
+      return;
+    }
+    const plan = resolveToolPlan({ slug: toolId, is_pro: false, price: 0 });
+    if (plan.is_pro && !isPrivilegedUser) {
+      setAccessNotice(
+        isKm
+          ? 'ឧបករណ៍នេះត្រូវការគម្រោង Pro។ សូមដំឡើងទៅ Pro នៅក្នុង Dashboard របស់អ្នក។'
+          : 'This tool requires a Pro plan. Upgrade to Pro in your Dashboard to unlock it.'
+      );
+      return;
+    }
+    setActiveTool(toolId);
+  };
+
+  useEffect(() => {
+    const requested = searchParams.get('open') as MoreEverydayToolId | null;
+    if (!requested || !EXTRA_TOOL_IDS.has(requested)) return;
+    if (!isVisibleInCatalog(requested)) return;
+    setExpanded(true);
+    handleOpenTool(requested);
+  }, [searchParams, isVisibleInCatalog]);
+
+  if (visibleTools.length === 0) return null;
 
   return (
     <div className="mt-5 border-t border-slate-200/80 pt-4 dark:border-slate-800">
@@ -142,27 +201,50 @@ export default function MoreEverydayTools() {
             ? 'បិទឧបករណ៍បន្ថែម'
             : 'Hide extra tools'
           : isKm
-            ? 'មើលឧបករណ៍មានប្រយោជន៍ ១០ បន្ថែម'
-            : 'Explore 10 more helpful tools'}
+            ? `មើលឧបករណ៍មានប្រយោជន៍ ${visibleTools.length} បន្ថែម`
+            : `Explore ${visibleTools.length} more helpful tools`}
         <ChevronDown className={`h-4 w-4 transition-transform ${expanded ? 'rotate-180' : ''}`} />
       </button>
 
+      {accessNotice && (
+        <div
+          role="status"
+          className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-300"
+        >
+          <span>{accessNotice}</span>
+          <Link
+            to={profile ? '/dashboard?tab=topup' : '/login'}
+            className="rounded-lg bg-brand-600 px-3 py-1.5 text-white hover:bg-brand-700 transition"
+          >
+            {profile ? (isKm ? 'ដំឡើង Pro' : 'Upgrade to Pro') : isKm ? 'ចូលគណនី' : 'Sign in'}
+          </Link>
+        </div>
+      )}
+
       {expanded && (
         <div id="more-everyday-tools" className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
-          {MORE_TOOLS.map((tool) => {
+          {visibleTools.map((tool) => {
             const Icon = tool.icon;
+            const plan = resolveToolPlan({ slug: tool.id, is_pro: false, price: 0 });
             return (
               <button
                 key={tool.id}
                 type="button"
-                onClick={() => setActiveTool(tool.id)}
+                onClick={() => handleOpenTool(tool.id)}
                 className="group flex min-h-36 flex-col rounded-2xl border border-slate-200/80 bg-white p-3 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-brand-300 hover:shadow-md dark:border-slate-800 dark:bg-slate-900 dark:hover:border-brand-700 sm:p-4"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className={`grid h-9 w-9 place-items-center rounded-xl ${tool.tone}`}>
                     <Icon className="h-4 w-4" />
                   </div>
-                  <ArrowUpRight className="h-4 w-4 text-slate-400 transition group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-brand-600" />
+                  {plan.is_pro ? (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-700 dark:bg-amber-950/60 dark:text-amber-300">
+                      <Lock className="h-2.5 w-2.5" />
+                      PRO
+                    </span>
+                  ) : (
+                    <ArrowUpRight className="h-4 w-4 text-slate-400 transition group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-brand-600" />
+                  )}
                 </div>
                 <h3 className="mt-3 text-sm font-bold text-slate-900 dark:text-slate-100">
                   {isKm ? tool.titleKm : tool.titleEn}
@@ -176,7 +258,20 @@ export default function MoreEverydayTools() {
         </div>
       )}
 
-      {activeTool && <MoreEverydayToolDialog tool={activeTool} onClose={() => setActiveTool(null)} />}
+      {activeTool && (
+        <MoreEverydayToolDialog
+          tool={activeTool}
+          onClose={() => {
+            setActiveTool(null);
+            if (searchParams.has('open')) {
+              const next = new URLSearchParams(searchParams);
+              next.delete('open');
+              setSearchParams(next, { replace: true });
+            }
+          }}
+        />
+      )}
     </div>
   );
 }
+

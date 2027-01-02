@@ -80,6 +80,70 @@ export const TOOL_I18N_MAP: Record<string, BiText> = {
     nameKm: 'ស្ទូឌីយោរូបថត 4x6 AI',
     descKm: 'បង្កើតរូបថត 4x6 ផ្តាច់ Background ប្តូរឈុតអាវផ្លូវការ វែនតា និងទាញយកព្រីន។',
   },
+  'video-downloader': {
+    nameKm: 'ទាញយកវីដេអូ & ចម្រៀង',
+    descKm: 'ស្រង់តំណភ្ជាប់វីដេអូ/សំឡេង ឬទាញយកវីដេអូ ចម្រៀង និង Cover ពី YouTube, Facebook, TikTok, Instagram និង Spotify។',
+  },
+  'qr-code': {
+    nameKm: 'បង្កើត QR Code',
+    descKm: 'បង្កើត QR code សម្រាប់តំណភ្ជាប់ សារ ឬ Wi-Fi និងកែពណ៌តាមចិត្ត។',
+  },
+  'image-to-pdf': {
+    nameKm: 'រូបភាពទៅជា PDF',
+    descKm: 'បញ្ចូលរូបភាពជាមួយគ្នាទៅជា PDF និងដាក់ឈ្មោះឯកសារងាយស្រួលស្វែងរក។',
+  },
+  'merge-pdf': {
+    nameKm: 'បញ្ចូលឯកសារ PDF',
+    descKm: 'បញ្ចូលកំណត់ត្រា និងឯកសារមេរៀនទៅក្នុងឯកសារតែមួយ។',
+  },
+  'image-compressor': {
+    nameKm: 'បង្រួមទំហំរូបភាព',
+    descKm: 'បង្រួមទំហំរូបភាពសម្រាប់ចែករំលែក ផ្ទុកឡើង ឬសន្សំទំហំ។',
+  },
+  'word-counter': {
+    nameKm: 'រាប់ចំនួនពាក្យ',
+    descKm: 'ពិនិត្យចំនួនពាក្យ និងតួអក្សរក្នុងអត្ថបទ ឬកិច្ចការរបស់អ្នក។',
+  },
+  percentage: {
+    nameKm: 'គណនាភាគរយ',
+    descKm: 'គណនាភាគរយ ឬប្រៀបធៀបចំនួនពីរ។',
+  },
+  'unit-converter': {
+    nameKm: 'បម្លែងឯកតា',
+    descKm: 'បម្លែងប្រវែង ទម្ងន់ និងសីតុណ្ហភាព។',
+  },
+  'date-calculator': {
+    nameKm: 'គណនាកាលបរិច្ឆេទ',
+    descKm: 'រកកាលបរិច្ឆេទដោយបូក ឬដកចំនួនថ្ងៃ។',
+  },
+  'age-calculator': {
+    nameKm: 'គណនាអាយុ',
+    descKm: 'មើលអាយុជាឆ្នាំ ខែ និងថ្ងៃ។',
+  },
+  'tip-splitter': {
+    nameKm: 'ចែករំលែកវិក្កយបត្រ',
+    descKm: 'គណនាប្រាក់ធីប និងចែកវិក្កយបត្រតាមចំនួនមនុស្ស។',
+  },
+  'discount-calculator': {
+    nameKm: 'គណនាតម្លៃបញ្ចុះ',
+    descKm: 'គណនាតម្លៃក្រោយបញ្ចុះ និងចំនួនប្រាក់ដែលសន្សំបាន។',
+  },
+  'loan-estimator': {
+    nameKm: 'ប៉ាន់ស្មានការបង់ប្រាក់កម្ចី',
+    descKm: 'ប៉ាន់ស្មានការបង់ប្រចាំខែ និងការប្រាក់សរុប។',
+  },
+  'grade-average': {
+    nameKm: 'មធ្យមភាគពិន្ទុ',
+    descKm: 'គណនាមធ្យមភាគពិន្ទុកិច្ចការ ឬប្រឡងបានភ្លាមៗ។',
+  },
+  pomodoro: {
+    nameKm: 'កម្មវិធីកំណត់ពេលផ្តោតអារម្មណ៍',
+    descKm: 'រៀនដោយផ្តោតអារម្មណ៍ និងសម្រាកខ្លីៗតាមពេលកំណត់។',
+  },
+  'text-case': {
+    nameKm: 'បម្លែងអក្សរធំ និងតូច',
+    descKm: 'បម្លែងអត្ថបទជាអក្សរធំ អក្សរតូច ឬអក្សរដើមពាក្យធំ។',
+  },
 };
 
 export const RESOURCE_I18N_MAP: Record<string, BiText> = {
@@ -133,6 +197,7 @@ export const CATEGORY_KM_MAP: Record<string, string> = {
   Science: 'វិទ្យាសាស្ត្រ',
   Audio: 'សំឡេង & របាយការណ៍',
   Photo: 'រូបថត 4x6',
+  Everyday: 'ឧបករណ៍ប្រចាំថ្ងៃ',
   General: 'ទូទៅ',
 };
 

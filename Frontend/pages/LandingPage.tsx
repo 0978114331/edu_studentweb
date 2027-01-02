@@ -42,6 +42,7 @@ import { TESTIMONIALS as FALLBACK_CREATORS, getToolIcon } from '@/data/catalog';
 import { SUBJECTS } from '@/data/lmsCatalog';
 import { translateTool } from '@/lib/i18nCatalog';
 import { BUILT_IN_CATALOG_TOOLS, DEFAULT_HOME_TOOL_SLUGS, isBuiltInCatalogSlug } from '@/lib/toolCatalogSync';
+import { EVERYDAY_TOOLS_CATALOG, getEverydayToolsAsCatalogAiTools, isEverydayToolSlug } from '@/lib/everydayToolsCatalog';
 import { supabase, type AITool, type Testimonial, type SiteStats } from '@/lib/supabase';
 import { useLang } from '@/context/LanguageContext';
 import { useSiteContent } from '@/context/SiteContentContext';
@@ -449,9 +450,25 @@ export default function LandingPage() {
         to: '/photo-studio',
       },
     ],
+    ...EVERYDAY_TOOLS_CATALOG.map((item) => [
+      item.slug,
+      {
+        slug: item.slug,
+        titleEn: item.name,
+        titleKm: item.nameKm,
+        descEn: item.description,
+        descKm: item.descriptionKm,
+        icon: getToolIcon(item.icon),
+        tone: item.tone,
+        to: item.route,
+      },
+    ] as const),
   ]);
 
   const allCatalogToolsMap = new Map<string, AITool>();
+  for (const tl of getEverydayToolsAsCatalogAiTools()) {
+    allCatalogToolsMap.set(tl.slug, tl);
+  }
   for (const tl of BUILT_IN_CATALOG_TOOLS) {
     allCatalogToolsMap.set(tl.slug, tl);
   }
@@ -460,7 +477,7 @@ export default function LandingPage() {
   }
 
   const customDbSlugs = remoteTools
-    .filter((tl) => !isBuiltInCatalogSlug(tl.slug))
+    .filter((tl) => !isBuiltInCatalogSlug(tl.slug) && !isEverydayToolSlug(tl.slug))
     .map((tl) => tl.slug);
   const selectedToolSlugs = Array.isArray(settings.homeToolSlugs)
     ? settings.homeToolSlugs
@@ -503,6 +520,7 @@ export default function LandingPage() {
     })
     .filter((item): item is NonNullable<typeof item> => item !== null);
 
+  const qrAlreadyFeatured = featuredToolCards.some((card) => card.slug === 'qr-code');
   const staticShortcuts = [
     {
       key: 'courses-home',
@@ -516,18 +534,22 @@ export default function LandingPage() {
       rating: 4.9,
       isPro: false,
     },
-    {
-      key: 'qr-home',
-      titleEn: 'QR Studio',
-      titleKm: 'បង្កើត QR',
-      descEn: 'Create a custom QR code',
-      descKm: 'បង្កើត QR code តាមចិត្ត',
-      icon: QrCode,
-      tone: 'bg-sky-50 text-sky-600 dark:bg-sky-950/60 dark:text-sky-400',
-      to: '/toolmore',
-      rating: 4.8,
-      isPro: false,
-    },
+    ...(isVisibleInCatalog('qr-code') && !qrAlreadyFeatured
+      ? [
+          {
+            key: 'qr-home',
+            titleEn: 'QR Studio',
+            titleKm: 'បង្កើត QR',
+            descEn: 'Create a custom QR code',
+            descKm: 'បង្កើត QR code តាមចិត្ត',
+            icon: QrCode,
+            tone: 'bg-sky-50 text-sky-600 dark:bg-sky-950/60 dark:text-sky-400',
+            to: '/toolmore',
+            rating: 4.8,
+            isPro: resolveToolPlan({ slug: 'qr-code', is_pro: false, price: 0 }).is_pro,
+          },
+        ]
+      : []),
   ];
 
   const quickTools = [
@@ -576,15 +598,32 @@ export default function LandingPage() {
           },
         ]
       : []),
-    {
-      id: 'qr-studio',
-      to: '/toolmore',
-      labelKm: 'បង្កើត QR',
-      labelEn: 'QR Studio',
-      icon: QrCode,
-      accentBg: 'bg-sky-50 dark:bg-sky-950/60',
-      accentText: 'text-sky-600 dark:text-sky-400',
-    },
+    ...(isVisibleInCatalog('qr-code')
+      ? [
+          {
+            id: 'qr-studio',
+            to: '/toolmore',
+            labelKm: 'បង្កើត QR',
+            labelEn: 'QR Studio',
+            icon: QrCode,
+            accentBg: 'bg-sky-50 dark:bg-sky-950/60',
+            accentText: 'text-sky-600 dark:text-sky-400',
+          },
+        ]
+      : []),
+    ...(isVisibleInCatalog('video-downloader')
+      ? [
+          {
+            id: 'video-downloader',
+            to: '/video-downloader',
+            labelKm: 'ទាញយកវីដេអូ',
+            labelEn: 'Video Saver',
+            icon: getToolIcon('Download'),
+            accentBg: 'bg-sky-50 dark:bg-sky-950/60',
+            accentText: 'text-sky-600 dark:text-sky-400',
+          },
+        ]
+      : []),
     ...(isVisibleInCatalog('ai-resume-builder')
       ? [
           {

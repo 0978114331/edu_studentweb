@@ -3,11 +3,13 @@ import FloatingWorkspaceBar from '@/components/FloatingWorkspaceBar';
 import HomeEverydayTool from '@/components/HomeEverydayTools';
 import QRCodeStudio from '@/components/QRCodeStudio';
 import { useLang } from '@/context/LanguageContext';
+import { useToolPermissions } from '@/lib/useToolPermissions';
 import { useWindowFloatingBar } from '@/lib/useWindowFloatingBar';
 
 export default function ToolMore() {
   const navigate = useNavigate();
   const { lang } = useLang();
+  const { isVisibleInCatalog } = useToolPermissions();
   const isKm = lang === 'km';
   const floatingVisible = useWindowFloatingBar(true);
 
@@ -28,9 +30,11 @@ export default function ToolMore() {
       />
       <section className="section pt-14 sm:pt-16 pb-8 sm:pb-12 space-y-6">
         <HomeEverydayTool />
-        <div id="qr-code-studio" className="scroll-mt-20">
-          <QRCodeStudio />
-        </div>
+        {isVisibleInCatalog('qr-code') && (
+          <div id="qr-code-studio" className="scroll-mt-20">
+            <QRCodeStudio />
+          </div>
+        )}
       </section>
     </div>
   );
