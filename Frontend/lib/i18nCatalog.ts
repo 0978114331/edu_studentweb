@@ -41,8 +41,8 @@ export const TOOL_I18N_MAP: Record<string, BiText> = {
     descKm: 'បង្កើតស្លាយ Slide Deck និង PDF បទបង្ហាញពីប្រធានបទណាមួយ។',
   },
   'ai-resume-builder': {
-    nameKm: 'បង្កើត CV / Resume AI',
-    descKm: 'រៀបចំប្រវត្តិរូបសង្ខេប (CV) សម្រាប់ការងារ និងអាហារូបករណ៍។',
+    nameKm: 'បង្កើត CV / ប្រវត្តិរូប',
+    descKm: 'រៀបចំប្រវត្តិរូបសង្ខេប (CV) ស្អាត និងបោះពុម្ពជា PDF ដោយឥតគិតថ្លៃ មិនប្រើ AI។',
   },
   'ai-programming': {
     nameKm: 'ជំនួយការសរសេរកូដ AI',

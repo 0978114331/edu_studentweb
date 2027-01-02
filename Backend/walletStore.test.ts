@@ -1979,6 +1979,47 @@ describe('walletStore', () => {
     assert.equal(run4?.charged, 1);
     assert.equal(run4?.credit, 4);
   });
+
+  it('admin Pro membership upgrade and downgrade persist across wallet summary reloads', async () => {
+    const memberId = `user-pro-toggle-${Date.now()}`;
+    const upgraded = await adminManageUserProAndCreditsInStore({
+      adminId: 'user-admin-1',
+      userId: memberId,
+      email: `${memberId}@edu.app`,
+      creditMode: 'none',
+      plan: 'pro',
+      proDuration: 'permanent',
+      proExpiresAt: null,
+    });
+    assert.equal(upgraded.ok, true);
+    if (upgraded.ok) {
+      assert.equal(upgraded.user.plan, 'pro');
+      assert.equal(upgraded.user.pro_expires_at, null);
+    }
+
+    const summaryAfterUpgrade = getWalletSummary({ userId: memberId });
+    assert.equal(summaryAfterUpgrade.user.plan, 'pro');
+    assert.equal(summaryAfterUpgrade.user.proExpiresAt, null);
+
+    const downgraded = await adminManageUserProAndCreditsInStore({
+      adminId: 'user-admin-1',
+      userId: memberId,
+      email: `${memberId}@edu.app`,
+      creditMode: 'none',
+      plan: 'free',
+      proDuration: 'clear',
+      proExpiresAt: null,
+    });
+    assert.equal(downgraded.ok, true);
+    if (downgraded.ok) {
+      assert.equal(downgraded.user.plan, 'free');
+      assert.equal(downgraded.user.pro_expires_at, null);
+    }
+
+    const summaryAfterDowngrade = getWalletSummary({ userId: memberId });
+    assert.equal(summaryAfterDowngrade.user.plan, 'free');
+    assert.equal(summaryAfterDowngrade.user.proExpiresAt, null);
+  });
 });
 
 

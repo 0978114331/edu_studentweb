@@ -92,7 +92,7 @@ export const TOOL_CATALOG: ToolMeta[] = [
   { name: 'AI Image Generator', slug: 'ai-image-generator', description: 'Create stunning images from text prompts.', icon: 'Image', category: 'Creative', is_pro: true, usage_limit_free: 2 },
   { name: 'AI Logo Generator', slug: 'ai-logo-generator', description: 'Design professional logos in seconds.', icon: 'Palette', category: 'Creative', is_pro: true, usage_limit_free: 2 },
   { name: 'AI Presentation Generator', slug: 'ai-presentation', description: 'Build slide decks from a topic outline.', icon: 'Presentation', category: 'Creative', is_pro: true, usage_limit_free: 2 },
-  { name: 'AI Resume Builder', slug: 'ai-resume-builder', description: 'Craft a polished resume with AI guidance.', icon: 'Briefcase', category: 'Career', is_pro: false, usage_limit_free: 5 },
+  { name: 'CV Builder', slug: 'ai-resume-builder', description: 'Create a clean, print-ready A4 CV for free without AI.', icon: 'Briefcase', category: 'Career', is_pro: false, usage_limit_free: 0 },
   { name: 'AI Programming Assistant', slug: 'ai-programming', description: 'Get help writing and debugging code.', icon: 'Code2', category: 'Coding', is_pro: false, usage_limit_free: 10 },
   { name: 'AI Coding Helper', slug: 'ai-coding-helper', description: 'Explain snippets and suggest improvements.', icon: 'Braces', category: 'Coding', is_pro: false, usage_limit_free: 10 },
   { name: 'AI Chat Assistant', slug: 'ai-chat', description: 'Conversational AI for any study question.', icon: 'MessageSquare', category: 'Assistant', is_pro: false, usage_limit_free: 20 },

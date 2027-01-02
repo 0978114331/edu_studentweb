@@ -5,6 +5,7 @@ import process from 'node:process';
 import {
   DEFAULT_ADMIN_PLATFORM_SETTINGS,
   canUserAccessTool,
+  invalidateServerlessToolSettingsCache,
   normalizeAdminToolSettings,
   parseAdminSettingsFromJson,
   sanitizePublicToolSettings,
@@ -13,7 +14,7 @@ import {
 } from './toolPermissions';
 import { getEffectiveDailyQuota, type EffectiveQuotaResult } from './subscriptionEngine';
 import type { Profile } from './subscriptionEngine';
-import { checkUserProToolEntitlement, getServerToolBySlugAsync } from './walletStore';
+import { resolveServerToolEntitlement } from './walletStore';
 
 const DATA_DIR = process.env.VERCEL ? path.resolve(os.tmpdir(), 'edu-data') : path.resolve(process.cwd(), '.data');
 const SETTINGS_FILE_PATH = path.resolve(DATA_DIR, 'admin-tool-settings.json');
@@ -41,11 +42,12 @@ function getTodayUtcDate(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
-function getSupabaseEnv(): { url: string; anonKey: string } | null {
+function getSupabaseEnv(): { url: string; anonKey: string; serviceKey: string } | null {
   const url = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
   const anonKey = (process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || '').trim();
-  if (!url || !anonKey) return null;
-  return { url, anonKey };
+  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (!url || (!anonKey && !serviceKey)) return null;
+  return { url, anonKey: anonKey || serviceKey, serviceKey };
 }
 
 function ensureDataDir(): void {
@@ -75,6 +77,8 @@ export function saveLocalAdminSettings(next: Partial<AdminPlatformSettings>): Ad
     updatedAt: next.updatedAt || new Date().toISOString(),
   });
   cachedSettings = normalized;
+  lastSupabaseReadMs = Date.now();
+  invalidateServerlessToolSettingsCache();
   try {
     ensureDataDir();
     fs.writeFileSync(SETTINGS_FILE_PATH, JSON.stringify(normalized, null, 2), 'utf8');
@@ -90,17 +94,18 @@ export async function getAuthoritativeAdminSettings(forceRefresh = false): Promi
   if (!supa) return local;
 
   const nowMs = Date.now();
-  if (!forceRefresh && nowMs - lastSupabaseReadMs < 5_000 && cachedSettings) {
+  if (!forceRefresh && nowMs - lastSupabaseReadMs < 3_000 && cachedSettings) {
     return cachedSettings;
   }
 
   try {
     lastSupabaseReadMs = nowMs;
+    const readKey = supa.serviceKey || supa.anonKey;
     const queryUrl = `${supa.url}/rest/v1/site_content?section=eq.admin&key=eq.tool_settings&select=value_en&limit=1`;
     const res = await fetch(queryUrl, {
       headers: {
-        apikey: supa.anonKey,
-        Authorization: `Bearer ${supa.anonKey}`,
+        apikey: readKey,
+        Authorization: `Bearer ${readKey}`,
       },
       signal: AbortSignal.timeout(2500),
     });
@@ -127,17 +132,23 @@ export async function getAuthoritativeAdminSettings(forceRefresh = false): Promi
 export async function syncAdminSettingsToSupabase(
   settings: AdminPlatformSettings,
   bearerToken: string
-): Promise<void> {
+): Promise<{ ok: boolean; error?: string }> {
   const supa = getSupabaseEnv();
-  if (!supa || !bearerToken) return;
+  if (!supa) return { ok: true };
+  const authToken = supa.serviceKey || bearerToken;
+  const apiKey = supa.serviceKey || supa.anonKey;
+  if (!authToken || !apiKey) {
+    return { ok: false, error: 'Missing Supabase credentials for tool settings sync.' };
+  }
 
   try {
-    const serialized = JSON.stringify(normalizeAdminToolSettings(settings));
-    await fetch(`${supa.url}/rest/v1/site_content?on_conflict=section,key`, {
+    const normalized = normalizeAdminToolSettings(settings);
+    const serialized = JSON.stringify(normalized);
+    const res = await fetch(`${supa.url}/rest/v1/site_content?on_conflict=section,key`, {
       method: 'POST',
       headers: {
-        apikey: supa.anonKey,
-        Authorization: `Bearer ${bearerToken}`,
+        apikey: apiKey,
+        Authorization: `Bearer ${authToken}`,
         'Content-Type': 'application/json',
         Prefer: 'resolution=merge-duplicates',
       },
@@ -147,12 +158,26 @@ export async function syncAdminSettingsToSupabase(
           key: 'tool_settings',
           value_en: serialized,
           value_km: serialized,
+          updated_at: normalized.updatedAt || new Date().toISOString(),
         },
       ]),
       signal: AbortSignal.timeout(4000),
     });
-  } catch {
-    // Local file store remains updated even if Supabase mirror fails transiently
+    if (!res.ok) {
+      const msg = await res.text().catch(() => '');
+      return {
+        ok: false,
+        error: `Supabase site_content sync failed (${res.status})${msg ? `: ${msg.slice(0, 140)}` : ''}`,
+      };
+    }
+    cachedSettings = normalized;
+    lastSupabaseReadMs = Date.now();
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Supabase site_content sync failed.',
+    };
   }
 }
 
@@ -296,19 +321,26 @@ export async function getPublicSettingsForCaller(
 ): Promise<PublicToolSettings> {
   const settings = await getAuthoritativeAdminSettings();
   const caller = await verifyCallerIdentity(headers);
-  const userKey =
-    caller.userId && settings.userDailyLimits[caller.userId] !== undefined
-      ? caller.userId
-      : caller.email && settings.userDailyLimits[caller.email] !== undefined
-        ? caller.email
-        : caller.userId;
-  return sanitizePublicToolSettings(settings, userKey);
+  return sanitizePublicToolSettings(settings, caller.userId);
 }
 
 export async function checkToolPermissionOnServer(
   slug: string | null,
   headers: Record<string, string | string[] | undefined>
-): Promise<{ allowed: true; caller: VerifiedCaller; settings: AdminPlatformSettings } | { allowed: false; status: number; code: string; error: string }> {
+): Promise<
+  | { allowed: true; caller: VerifiedCaller; settings: AdminPlatformSettings }
+  | {
+      allowed: false;
+      status: number;
+      code: string;
+      error: string;
+      required?: number;
+      credit?: number;
+      balance?: number;
+      toolName?: string;
+      toolSlug?: string;
+    }
+> {
   const settings = await getAuthoritativeAdminSettings();
   const caller = await verifyCallerIdentity(headers);
   if (slug && !canUserAccessTool(slug, settings, caller.role)) {
@@ -320,31 +352,34 @@ export async function checkToolPermissionOnServer(
     };
   }
   if (slug) {
-    const serverTool = await getServerToolBySlugAsync(slug, settings);
-    if (serverTool?.is_pro) {
-      const entitlement = checkUserProToolEntitlement({
-        userId: caller.userId,
-        role: caller.role,
-        profile: caller.profile,
-        toolSlug: slug,
-        settings,
-      });
-      if (!entitlement.entitled) {
-        if (entitlement.reason === 'UNAUTHENTICATED') {
-          return {
-            allowed: false,
-            status: 401,
-            code: 'UNAUTHENTICATED',
-            error: 'Authentication is required to use paid Pro tools.',
-          };
-        }
+    const entitlement = await resolveServerToolEntitlement({
+      slug,
+      userId: caller.userId,
+      role: caller.role,
+      profile: caller.profile,
+      bearerToken: caller.bearerToken,
+      settings,
+    });
+    if (!entitlement.entitled) {
+      if (entitlement.code === 'AUTHENTICATION_REQUIRED') {
         return {
           allowed: false,
-          status: 403,
-          code: 'PRO_ENTITLEMENT_REQUIRED',
-          error: 'An active Pro plan, tool unlock, or sufficient credits is required to use this tool.',
+          status: 401,
+          code: 'UNAUTHENTICATED',
+          error: 'Authentication is required to use paid Pro tools.',
         };
       }
+      return {
+        allowed: false,
+        status: entitlement.status,
+        code: entitlement.code,
+        error: entitlement.error,
+        required: entitlement.required,
+        credit: entitlement.credit,
+        balance: entitlement.balance,
+        toolName: entitlement.toolName,
+        toolSlug: entitlement.toolSlug,
+      };
     }
   }
   return { allowed: true, caller, settings };
@@ -413,14 +448,10 @@ export function checkAndConsumeServerQuota(params: {
   }
 
   const store = loadDailyUsageStore();
-  const usedToday = Number(store.counts[userKey] ?? 0);
-  const adminUserLimit =
-    settings.userDailyLimits[userKey] !== undefined
-      ? settings.userDailyLimits[userKey]
-      : caller.email && settings.userDailyLimits[caller.email] !== undefined
-        ? settings.userDailyLimits[caller.email]
-        : null;
+  const adminUserLimit = settings.userDailyLimits[userKey] ?? null;
   const adminToolLimit = slug ? (settings.toolDailyLimits[slug] ?? null) : null;
+  const countKey = adminToolLimit !== null && slug ? `${userKey}::${slug}` : userKey;
+  const usedToday = Number(store.counts[countKey] ?? 0);
 
   const quota = getEffectiveDailyQuota({
     profile: caller.profile,
@@ -439,7 +470,7 @@ export function checkAndConsumeServerQuota(params: {
     };
   }
 
-  store.counts[userKey] = usedToday + 1;
+  store.counts[countKey] = usedToday + 1;
   saveDailyUsageStore(store);
 
   return { allowed: true, quota };
@@ -448,6 +479,7 @@ export function checkAndConsumeServerQuota(params: {
 export function resetServerStoreForTests(): void {
   cachedSettings = null;
   lastSupabaseReadMs = 0;
+  invalidateServerlessToolSettingsCache();
   try {
     if (fs.existsSync(SETTINGS_FILE_PATH)) fs.unlinkSync(SETTINGS_FILE_PATH);
     if (fs.existsSync(USAGE_FILE_PATH)) fs.unlinkSync(USAGE_FILE_PATH);

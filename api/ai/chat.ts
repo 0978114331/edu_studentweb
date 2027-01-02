@@ -23,7 +23,7 @@ import { isOpenAiConfigured, runOpenAiPrompt, streamOpenAiChat } from '../_lib/o
 import { createDistributedRateLimiter } from '../_lib/rateLimit';
 import { applyCorsHeaders, applySecurityHeaders } from '../_lib/security';
 import { assertToolEnabledForRequest, resolveToolSlugForAiRoute } from '../_lib/toolPermissions';
-import { consumeToolCreditAfterAiSuccess, resolveServerToolEntitlement } from '../_lib/walletStore';
+import { consumeToolCreditAfterAiOutput, resolveServerToolEntitlement } from '../_lib/walletStore';
 
 const aiChatRateLimiter = createDistributedRateLimiter({
   id: 'ai_chat',
@@ -181,7 +181,15 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       settings: perm.settings,
     });
     if (!entitlement.entitled) {
-      sendJson(res, entitlement.status, { error: entitlement.error, code: entitlement.code });
+      sendJson(res, entitlement.status, {
+        error: entitlement.error,
+        code: entitlement.code,
+        ...(typeof entitlement.required === 'number' ? { required: entitlement.required } : {}),
+        ...(typeof entitlement.credit === 'number' ? { credit: entitlement.credit } : {}),
+        ...(typeof entitlement.balance === 'number' ? { balance: entitlement.balance } : {}),
+        ...(entitlement.toolName ? { toolName: entitlement.toolName } : {}),
+        ...(entitlement.toolSlug ? { toolSlug: entitlement.toolSlug } : {}),
+      });
       return;
     }
 
@@ -272,18 +280,17 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
               })}\n\n`
             );
             res.write(`data: ${JSON.stringify({ text: collab.text })}\n\n`);
-            const wallet = await consumeToolCreditAfterAiSuccess({
+            const creditRes = await consumeToolCreditAfterAiOutput({
               slug: activeSlug ?? null,
               userId: caller.userId,
               role: caller.role,
-              profile: caller.profile,
-              bearerToken: caller.bearerToken,
               accountName: caller.accountName,
               email: caller.email,
+              bearerToken: caller.bearerToken,
               settings: perm.settings,
             });
-            if (wallet) {
-              res.write(`data: ${JSON.stringify({ wallet })}\n\n`);
+            if (creditRes.ok && creditRes.wallet) {
+              res.write(`data: ${JSON.stringify({ wallet: creditRes.wallet })}\n\n`);
             }
             res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
             res.end();
@@ -380,18 +387,17 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         }
 
         if (yieldedForProvider) {
-          const wallet = await consumeToolCreditAfterAiSuccess({
+          const creditRes = await consumeToolCreditAfterAiOutput({
             slug: activeSlug ?? null,
             userId: caller.userId,
             role: caller.role,
-            profile: caller.profile,
-            bearerToken: caller.bearerToken,
             accountName: caller.accountName,
             email: caller.email,
+            bearerToken: caller.bearerToken,
             settings: perm.settings,
           });
-          if (wallet) {
-            res.write(`data: ${JSON.stringify({ wallet })}\n\n`);
+          if (creditRes.ok && creditRes.wallet) {
+            res.write(`data: ${JSON.stringify({ wallet: creditRes.wallet })}\n\n`);
           }
           res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
           res.end();

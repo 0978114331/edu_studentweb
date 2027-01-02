@@ -1,7 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import {
-  Search,
   Camera,
   Mail,
   MapPin,
@@ -125,7 +124,6 @@ export default function LandingPage() {
   const { session, profile } = useAuth();
   const { courses } = useEducation();
   const { settings, isVisibleInCatalog, resolveToolPlan } = useToolPermissions();
-  const [query, setQuery] = useState('');
   const [contactForm, setContactForm] = useState({ name: '', email: '', message: '' });
   const [sent, setSent] = useState(false);
   const [remoteTools, setRemoteTools] = useState<AITool[]>([]);
@@ -146,7 +144,6 @@ export default function LandingPage() {
       }
     );
   });
-  const navigate = useNavigate();
   const isKm = lang === 'km';
 
   useEffect(() => {
@@ -247,20 +244,6 @@ export default function LandingPage() {
     for (const el of targets) observer.observe(el);
     return () => observer.disconnect();
   }, []);
-
-  function handleSearch(e: React.FormEvent) {
-    e.preventDefault();
-    const trimmed = query.trim();
-    if (!trimmed) {
-      navigate('/courses');
-      return;
-    }
-    if (trimmed.endsWith('?') || trimmed.toLowerCase().startsWith('how ') || trimmed.toLowerCase().startsWith('what ')) {
-      navigate(`/assistant?q=${encodeURIComponent(trimmed)}`);
-      return;
-    }
-    navigate(`/courses?q=${encodeURIComponent(trimmed)}`);
-  }
 
   async function handleContact(e: React.FormEvent) {
     e.preventDefault();
@@ -508,7 +491,12 @@ export default function LandingPage() {
         descKm: trKm.description,
         icon: getToolIcon(dbTool.icon),
         tone: 'bg-brand-50 text-brand-600 dark:bg-brand-950/50 dark:text-brand-400',
-        to: dbTool.slug === 'photo-studio' ? '/photo-studio' : `/tools/${dbTool.slug}`,
+        to:
+          dbTool.slug === 'photo-studio'
+            ? '/photo-studio'
+            : dbTool.slug === 'ai-resume-builder'
+              ? '/cv-builder'
+              : `/tools/${dbTool.slug}`,
         rating,
         isPro,
       };
@@ -601,7 +589,7 @@ export default function LandingPage() {
       ? [
           {
             id: 'ai-resume-builder',
-            to: '/tools/ai-resume-builder',
+            to: '/cv-builder',
             labelKm: 'ធ្វើ CV',
             labelEn: 'CV Builder',
             icon: Briefcase,
@@ -729,7 +717,7 @@ export default function LandingPage() {
         </div>
       </section>
 
-      {/* MOBILE APP SEARCH, GREETING, AI TUTOR & SUBJECT STRIP */}
+      {/* MOBILE APP GREETING, AI TUTOR & SUBJECT STRIP */}
       <section className="md:hidden section pt-2 pb-4 space-y-3.5 bg-transparent">
         <div className="card relative overflow-hidden p-4">
           <img
@@ -761,22 +749,6 @@ export default function LandingPage() {
             </p>
           </div>
         </div>
-
-        <form onSubmit={handleSearch} className="relative">
-          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-          <input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={t('mobile.searchPlaceholder')}
-            className="w-full h-12 pl-10 pr-20 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-soft text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-brand-500"
-          />
-          <button
-            type="submit"
-            className="btn-primary absolute right-1.5 top-1/2 -translate-y-1/2 !px-3.5 !py-1.5 !min-h-[36px] text-xs font-bold"
-          >
-            {t('common.search')}
-          </button>
-        </form>
 
         <HeroAiTutorCard
           isKm={isKm}

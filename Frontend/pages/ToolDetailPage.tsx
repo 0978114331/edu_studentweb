@@ -271,6 +271,10 @@ export default function ToolDetailPage() {
       navigate('/photo-studio', { replace: true });
       return;
     }
+    if (slug === 'ai-resume-builder') {
+      navigate('/cv-builder', { replace: true });
+      return;
+    }
     abortRef.current?.abort();
     setLoading(true);
     setMessages([]);

@@ -38,6 +38,7 @@ const ResourcesPage = lazy(() => importWithRetry(() => import('@/pages/Resources
 const ResourceDetailPage = lazy(() => importWithRetry(() => import('@/pages/ResourceDetailPage')));
 const AssistantPage = lazy(() => importWithRetry(() => import('@/pages/AssistantPage')));
 const PhotoStudioPage = lazy(() => importWithRetry(() => import('@/pages/PhotoStudioPage')));
+const CVBuilderPage = lazy(() => importWithRetry(() => import('@/pages/CVBuilderPage')));
 const PricingPage = lazy(() => importWithRetry(() => import('@/pages/PricingPage')));
 const AuthPage = lazy(() => importWithRetry(() => import('@/pages/AuthPage')));
 const DashboardPage = lazy(() => importWithRetry(() => import('@/pages/DashboardPage')));
@@ -79,11 +80,13 @@ function AppShell() {
   const isAuthenticatedUser = Boolean(session?.user?.id);
   const isAdminUser = Boolean(session && isAdminRole(profile?.role));
   const isWorkspaceRoute = pathname === '/assistant' || pathname.startsWith('/tools/');
+  const isCvBuilderRoute =
+    pathname === '/cv-builder' || pathname === '/tools/ai-resume-builder';
   const isDashboardRoute = pathname === '/dashboard' || pathname.startsWith('/dashboard/');
   const isAnalyticsRoute = pathname === '/analytics' || pathname.startsWith('/analytics/');
   const isTelegramRoute = pathname === '/telegram-bot' || pathname.startsWith('/telegram-bot/');
   const isAdminRoute = pathname === '/admin' || pathname.startsWith('/admin/');
-  const hideGlobalNavbar = isDashboardRoute || isAnalyticsRoute;
+  const hideGlobalNavbar = isDashboardRoute || isAnalyticsRoute || isCvBuilderRoute;
 
   useEffect(() => {
     if (!session || pathname === '/login' || pathname === '/signup') return;
@@ -138,11 +141,13 @@ function AppShell() {
               <Route path="/teacher" element={<TeacherPortalPage />} />
               <Route path="/tools" element={<ToolsPage />} />
               <Route path="/toolai" element={<ToolsPage />} />
+              <Route path="/tools/ai-resume-builder" element={<CVBuilderPage />} />
               <Route path="/tools/:slug" element={<ToolDetailPage />} />
               <Route path="/resources" element={<ResourcesPage />} />
               <Route path="/resources/:id" element={<ResourceDetailPage />} />
               <Route path="/assistant" element={<AssistantPage />} />
               <Route path="/photo-studio" element={<PhotoStudioPage />} />
+              <Route path="/cv-builder" element={<CVBuilderPage />} />
               <Route path="/pricing" element={<PricingPage />} />
               <Route path="/login" element={<AuthPage mode="login" />} />
               <Route path="/signup" element={<AuthPage mode="signup" />} />
@@ -162,7 +167,7 @@ function AppShell() {
           </Suspense>
         </ChunkErrorBoundary>
       )}
-      {!hideGlobalNavbar && !isTelegramRoute && (
+      {!hideGlobalNavbar && !isTelegramRoute && !isCvBuilderRoute && (
         <ChunkErrorBoundary fallback={null}>
           <Suspense fallback={null}>
             <FloatingAiTutor />

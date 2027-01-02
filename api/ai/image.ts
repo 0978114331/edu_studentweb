@@ -15,7 +15,7 @@ import {
 import { createDistributedRateLimiter } from '../_lib/rateLimit';
 import { applyCorsHeaders, applySecurityHeaders } from '../_lib/security';
 import { assertToolEnabledForRequest, resolveToolSlugForAiRoute } from '../_lib/toolPermissions';
-import { consumeToolCreditAfterAiSuccess, resolveServerToolEntitlement } from '../_lib/walletStore';
+import { consumeToolCreditAfterAiOutput, resolveServerToolEntitlement } from '../_lib/walletStore';
 
 const aiImageRateLimiter = createDistributedRateLimiter({
   id: 'ai_image',
@@ -109,20 +109,6 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       return;
     }
 
-    const caller = await verifyCallerIdentity(req.headers);
-    const entitlement = await resolveServerToolEntitlement({
-      slug: targetSlug,
-      userId: caller.userId,
-      role: caller.role,
-      profile: caller.profile,
-      bearerToken: caller.bearerToken,
-      settings: perm.settings,
-    });
-    if (!entitlement.entitled) {
-      sendJson(res, entitlement.status, { error: entitlement.error, code: entitlement.code });
-      return;
-    }
-
     const providers = resolveImageProviderOrder({
       slug: targetSlug ?? undefined,
       settings: perm.settings,
@@ -135,6 +121,28 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         sendJson(res, 400, {
           error: 'Please upload a valid portrait photo for studio enhancement.',
           code: 'BAD_IMAGE',
+        });
+        return;
+      }
+
+      const caller = await verifyCallerIdentity(req.headers);
+      const entitlement = await resolveServerToolEntitlement({
+        slug: targetSlug,
+        userId: caller.userId,
+        role: caller.role,
+        profile: caller.profile,
+        bearerToken: caller.bearerToken,
+        settings: perm.settings,
+      });
+      if (!entitlement.entitled) {
+        sendJson(res, entitlement.status, {
+          error: entitlement.error,
+          code: entitlement.code,
+          ...(typeof entitlement.required === 'number' ? { required: entitlement.required } : {}),
+          ...(typeof entitlement.credit === 'number' ? { credit: entitlement.credit } : {}),
+          ...(typeof entitlement.balance === 'number' ? { balance: entitlement.balance } : {}),
+          ...(entitlement.toolName ? { toolName: entitlement.toolName } : {}),
+          ...(entitlement.toolSlug ? { toolSlug: entitlement.toolSlug } : {}),
         });
         return;
       }
@@ -211,14 +219,13 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
                   mode,
                 });
 
-          const wallet = await consumeToolCreditAfterAiSuccess({
+          const creditRes = await consumeToolCreditAfterAiOutput({
             slug: targetSlug,
             userId: caller.userId,
             role: caller.role,
-            profile: caller.profile,
-            bearerToken: caller.bearerToken,
             accountName: caller.accountName,
             email: caller.email,
+            bearerToken: caller.bearerToken,
             settings: perm.settings,
           });
           sendJson(res, 200, {
@@ -226,7 +233,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
             engine: provider,
             enginesTried,
             fallbackFrom: enginesTried.length > 1 ? enginesTried[0] : undefined,
-            ...(wallet ? { wallet } : {}),
+            ...(creditRes.ok && creditRes.wallet ? { wallet: creditRes.wallet } : {}),
           });
           return;
         } catch {
@@ -236,23 +243,12 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
       // Tier 3: Resilient Cloud Studio fallback keeps pre-cutout & studio lighting seamless
       enginesTried.push('cloud');
-      const wallet = await consumeToolCreditAfterAiSuccess({
-        slug: targetSlug,
-        userId: caller.userId,
-        role: caller.role,
-        profile: caller.profile,
-        bearerToken: caller.bearerToken,
-        accountName: caller.accountName,
-        email: caller.email,
-        settings: perm.settings,
-      });
       sendJson(res, 200, {
         imageDataUrl: personDataUrl,
         model: 'edu-cloud-studio',
         engine: 'cloud',
         enginesTried,
         fallbackFrom: enginesTried[0] !== 'cloud' ? enginesTried[0] : undefined,
-        ...(wallet ? { wallet } : {}),
       });
       return;
     }
@@ -273,6 +269,28 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       sendJson(res, 400, {
         error: 'Please enter a prompt describing the image you want to generate.',
         code: 'BAD_REQUEST',
+      });
+      return;
+    }
+
+    const caller = await verifyCallerIdentity(req.headers);
+    const entitlement = await resolveServerToolEntitlement({
+      slug: targetSlug,
+      userId: caller.userId,
+      role: caller.role,
+      profile: caller.profile,
+      bearerToken: caller.bearerToken,
+      settings: perm.settings,
+    });
+    if (!entitlement.entitled) {
+      sendJson(res, entitlement.status, {
+        error: entitlement.error,
+        code: entitlement.code,
+        ...(typeof entitlement.required === 'number' ? { required: entitlement.required } : {}),
+        ...(typeof entitlement.credit === 'number' ? { credit: entitlement.credit } : {}),
+        ...(typeof entitlement.balance === 'number' ? { balance: entitlement.balance } : {}),
+        ...(entitlement.toolName ? { toolName: entitlement.toolName } : {}),
+        ...(entitlement.toolSlug ? { toolSlug: entitlement.toolSlug } : {}),
       });
       return;
     }
@@ -298,14 +316,13 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
             ? await generateGeminiImage({ prompt: prompt.slice(0, 4000), size, styleHint })
             : await generateOpenAiImage({ prompt: prompt.slice(0, 4000), size, styleHint });
 
-        const wallet = await consumeToolCreditAfterAiSuccess({
+        const creditRes = await consumeToolCreditAfterAiOutput({
           slug: targetSlug,
           userId: caller.userId,
           role: caller.role,
-          profile: caller.profile,
-          bearerToken: caller.bearerToken,
           accountName: caller.accountName,
           email: caller.email,
+          bearerToken: caller.bearerToken,
           settings: perm.settings,
         });
         sendJson(res, 200, {
@@ -313,7 +330,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           engine: provider,
           enginesTried,
           fallbackFrom: enginesTried.length > 1 ? enginesTried[0] : undefined,
-          ...(wallet ? { wallet } : {}),
+          ...(creditRes.ok && creditRes.wallet ? { wallet: creditRes.wallet } : {}),
         });
         return;
       } catch (err) {

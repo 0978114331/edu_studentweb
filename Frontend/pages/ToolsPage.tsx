@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Search, SlidersHorizontal, Bot, Camera } from 'lucide-react';
+import { Search, SlidersHorizontal, Bot, Camera, FileText } from 'lucide-react';
 import type { AITool } from '@/lib/supabase';
 import { supabase } from '@/lib/supabase';
 import { TOOL_CATEGORIES } from '@/data/catalog';
@@ -25,6 +25,7 @@ export default function ToolsPage() {
   const [creditPerUsd, setCreditPerUsd] = useState<number>(DEFAULT_CREDITS_PER_USD);
   const { isVisibleInCatalog, resolveToolPlan } = useToolPermissions();
   const canUsePhotoStudio = isVisibleInCatalog('photo-studio');
+  const canUseCvBuilder = isVisibleInCatalog('ai-resume-builder');
 
   const q = searchParams.get('q') ?? '';
   const category = searchParams.get('category') ?? '';
@@ -140,6 +141,12 @@ export default function ToolsPage() {
               <Link to="/photo-studio" className="btn-outline text-sm">
                 <Camera className="w-4 h-4" />
                 {t('nav.photoStudio')}
+              </Link>
+            )}
+            {canUseCvBuilder && (
+              <Link to="/cv-builder" className="btn-outline text-sm">
+                <FileText className="w-4 h-4" />
+                {lang === 'km' ? 'បង្កើត CV (ឥតគិតថ្លៃ)' : 'CV Builder'}
               </Link>
             )}
           </div>

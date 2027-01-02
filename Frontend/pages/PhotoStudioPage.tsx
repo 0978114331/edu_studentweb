@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   Camera,
   CheckCircle2,
@@ -332,6 +332,19 @@ export default function PhotoStudioPage() {
   const [insufficientCreditOpen, setInsufficientCreditOpen] = useState<boolean>(false);
   const [historyDeleteTarget, setHistoryDeleteTarget] = useState<StudioHistoryItem | null>(null);
   const navigate = useNavigate();
+  const location = useLocation();
+  const initialLocationState = location.state as {
+    returnToCv?: unknown;
+    sourcePhoto?: unknown;
+  } | null;
+  const [returnToCv] = useState<boolean>(() => Boolean(initialLocationState?.returnToCv));
+  const [initialCvSourcePhoto] = useState<string | null>(() =>
+    typeof initialLocationState?.sourcePhoto === 'string' &&
+    initialLocationState.sourcePhoto.startsWith('data:image/')
+      ? initialLocationState.sourcePhoto
+      : null
+  );
+  const consumedCvSourceRef = useRef(false);
   const floatingBarVisible = useWindowFloatingBar(true);
   const { canAccessTool, getQuotaParamsForTool, getProTrialInfoForTool, resolveToolPlan } =
     useToolPermissions();
@@ -802,16 +815,25 @@ export default function PhotoStudioPage() {
     [isKm, runFreeBgCutout]
   );
 
-  // Load default student sample portrait automatically (and auto-cut background for free)
+  // Load initial CV photo or default student sample portrait automatically (and auto-cut background for free)
   useEffect(() => {
     if (!sourceImg) {
+      if (returnToCv && initialCvSourcePhoto && !consumedCvSourceRef.current) {
+        consumedCvSourceRef.current = true;
+        loadImageUrl(initialCvSourcePhoto, 'cv-photo', {
+          resetCharge: true,
+          autoRemoveBg: true,
+          isUserUpload: true,
+        });
+        return;
+      }
       loadImageUrl(DEFAULT_SAMPLE_PORTRAIT_URL, 'sample-man', {
         resetCharge: true,
         autoRemoveBg: true,
         isUserUpload: false,
       });
     }
-  }, [sourceImg, loadImageUrl]);
+  }, [sourceImg, loadImageUrl, returnToCv, initialCvSourcePhoto]);
 
   const selectedTemplate = useMemo(
     () => studioCatalog.outfits.find((o) => o.id === selectedTemplateId),
@@ -1881,9 +1903,17 @@ export default function PhotoStudioPage() {
     <div className="min-h-screen bg-transparent pb-24 md:pb-14">
       <FloatingWorkspaceBar
         visible={floatingBarVisible}
-        onBack={() => navigate('/tools')}
-        backLabel={isKm ? 'ត្រឡប់' : 'Back'}
-        backAriaLabel={isKm ? 'ត្រឡប់ទៅឧបករណ៍ AI' : 'Back to AI Tools'}
+        onBack={() => navigate(returnToCv ? '/cv-builder' : '/tools')}
+        backLabel={returnToCv ? (isKm ? 'ត្រឡប់ទៅ CV' : 'Back to CV') : isKm ? 'ត្រឡប់' : 'Back'}
+        backAriaLabel={
+          returnToCv
+            ? isKm
+              ? 'ត្រឡប់ទៅកម្មវិធីបង្កើត CV'
+              : 'Back to CV Builder'
+            : isKm
+              ? 'ត្រឡប់ទៅឧបករណ៍ AI'
+              : 'Back to AI Tools'
+        }
       />
       <div className="section pt-24 sm:pt-28 pb-8">
         {/* Clean Header + Male/Female Sample Portrait Switcher */}
@@ -3219,6 +3249,25 @@ export default function PhotoStudioPage() {
                   {isKm ? 'ទាញ A4 (8 រូប)' : '8-Up A4 (8)'}
                 </button>
               </div>
+
+              {returnToCv && (
+                <div className="mt-2.5">
+                  <button
+                    type="button"
+                    data-testid="use-photo-in-cv"
+                    onClick={() => {
+                      const dataUrl = buildSingleExportDataUrl('jpeg');
+                      if (dataUrl) {
+                        navigate('/cv-builder', { state: { cvPhotoDataUrl: dataUrl } });
+                      }
+                    }}
+                    className="btn-primary w-full justify-center text-xs !py-2.5"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    {isKm ? 'ប្រើរូបនេះក្នុង CV' : 'Use This Photo in CV'}
+                  </button>
+                </div>
+              )}
 
               <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
                 <span>

@@ -59,7 +59,6 @@ export interface WalletUserRecord {
   proDailyLimit?: number | null;
   role?: 'user' | 'teacher' | 'admin';
   unlockedTools?: string[];
-  toolTrialUsage?: Record<string, number>;
   creditExpiresAt?: string | null;
   expiredCreditAmount?: number;
   creditsExpired?: boolean;
@@ -293,12 +292,12 @@ export const SERVER_TOOLS: readonly ServerToolDefinition[] = [
   },
   {
     slug: 'ai-resume-builder',
-    name: 'AI Resume Builder',
-    description: 'Craft a polished resume with AI guidance.',
+    name: 'CV Builder',
+    description: 'Create a clean, print-ready A4 CV for free without AI.',
     is_pro: false,
     cost: 0,
     active: true,
-    route: '/tools/ai-resume-builder',
+    route: '/cv-builder',
   },
   {
     slug: 'ai-programming',
@@ -438,89 +437,94 @@ const SERVER_TOOL_MAP = new Map<string, ServerToolDefinition>(
   SERVER_TOOLS.map((tool) => [tool.slug, tool])
 );
 
-let cachedRemoteAiTools: ServerToolDefinition[] = [];
-let lastRemoteAiToolsFetchMs = 0;
+let cachedSupabaseTools: ServerToolDefinition[] | null = null;
+let cachedSupabaseToolsFetchedAt = 0;
 
-export function invalidateServerToolsCatalogCache(): void {
-  lastRemoteAiToolsFetchMs = 0;
-}
-
-async function fetchRemoteAiToolsCatalog(): Promise<ServerToolDefinition[]> {
-  const supaUrl = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
-  const supaKey = (
+function getSupabaseCatalogReadEnv(): { url: string; key: string } | null {
+  const url = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '')
+    .trim()
+    .replace(/\/+$/, '');
+  const key = (
     process.env.SUPABASE_SERVICE_ROLE_KEY ||
     process.env.VITE_SUPABASE_ANON_KEY ||
     process.env.SUPABASE_ANON_KEY ||
     ''
   ).trim();
-  if (!supaUrl || !supaKey) return [];
+  if (!url || !key) return null;
+  return { url, key };
+}
 
+export function invalidateSupabaseToolCatalogCache(): void {
+  cachedSupabaseTools = null;
+  cachedSupabaseToolsFetchedAt = 0;
+}
+
+async function fetchSupabaseToolsCatalog(forceRefresh = false): Promise<ServerToolDefinition[]> {
+  const env = getSupabaseCatalogReadEnv();
+  if (!env) return [];
   const now = Date.now();
-  if (now - lastRemoteAiToolsFetchMs < 5_000 && cachedRemoteAiTools.length > 0) {
-    return cachedRemoteAiTools;
+  if (!forceRefresh && cachedSupabaseTools && now - cachedSupabaseToolsFetchedAt < 5_000) {
+    return cachedSupabaseTools;
   }
-
   try {
-    lastRemoteAiToolsFetchMs = now;
     const res = await fetch(
-      `${supaUrl}/rest/v1/ai_tools?select=slug,name_en,description_en,is_pro,price,is_active&limit=150`,
+      `${env.url}/rest/v1/ai_tools?select=slug,name,description,is_pro,price,is_active&limit=120`,
       {
-        headers: {
-          apikey: supaKey,
-          Authorization: `Bearer ${supaKey}`,
-        },
+        headers: { apikey: env.key, Authorization: `Bearer ${env.key}` },
         signal: AbortSignal.timeout(2500),
       }
     );
-    if (!res.ok) return cachedRemoteAiTools;
+    if (!res.ok) {
+      return cachedSupabaseTools ?? [];
+    }
     const rows = (await res.json()) as Array<{
       slug?: string | null;
-      name_en?: string | null;
-      description_en?: string | null;
+      name?: string | null;
+      description?: string | null;
       is_pro?: boolean | null;
       price?: number | string | null;
       is_active?: boolean | null;
     }>;
-    if (!Array.isArray(rows)) return cachedRemoteAiTools;
-
+    if (!Array.isArray(rows)) {
+      return cachedSupabaseTools ?? [];
+    }
     const rate = getCreditPerUsd();
     const mapped: ServerToolDefinition[] = [];
     for (const row of rows) {
       const slug = String(row.slug || '').trim();
       if (!slug) continue;
-      const base = SERVER_TOOL_MAP.get(slug);
-      const parsedPrice = Number(row.price ?? 0);
-      const safePrice =
-        Number.isFinite(parsedPrice) && parsedPrice > 0
-          ? Math.round(parsedPrice * 100) / 100
-          : base?.price ?? 0;
-      const isPro = typeof row.is_pro === 'boolean' ? row.is_pro : Boolean(base?.is_pro);
+      const numericPrice = typeof row.price === 'number' ? row.price : Number(row.price ?? 0);
+      const safePrice = Number.isFinite(numericPrice) && numericPrice >= 0 ? Math.round(numericPrice * 100) / 100 : 0;
+      const isPro = Boolean(row.is_pro);
+      const cost = isPro ? Math.max(1, Math.round(safePrice > 0 ? safePrice * rate : 1)) : 0;
       mapped.push({
         slug,
-        name: String(row.name_en || base?.name || slug).trim(),
-        description: String(row.description_en || base?.description || '').trim(),
+        name: String(row.name || slug).trim() || slug,
+        description: String(row.description || '').trim(),
         is_pro: isPro,
-        cost: isPro ? Math.max(1, Math.round(safePrice * rate) || base?.cost || 1) : 0,
-        ...(isPro && safePrice > 0 ? { price: safePrice } : {}),
+        cost,
+        price: isPro ? (safePrice > 0 ? safePrice : Math.round((cost / rate) * 100) / 100) : 0,
         active: row.is_active !== false,
-        route: base?.route || `/tools/${slug}`,
+        route:
+          slug === 'photo-studio'
+            ? '/photo-studio'
+            : slug === 'ai-resume-builder'
+              ? '/cv-builder'
+              : `/tools/${slug}`,
       });
     }
-    cachedRemoteAiTools = mapped;
+    cachedSupabaseTools = mapped;
+    cachedSupabaseToolsFetchedAt = now;
     return mapped;
   } catch {
-    return cachedRemoteAiTools;
+    return cachedSupabaseTools ?? [];
   }
 }
 
-export function getServerToolBySlug(
-  slug: string | null | undefined,
+function applyEffectivePlanToBaseTool(
+  base: ServerToolDefinition,
   settings?: Partial<AdminPlatformSettings> | null
-): ServerToolDefinition | null {
-  const cleanSlug = String(slug || '').trim();
-  if (!cleanSlug) return null;
-  const base = SERVER_TOOL_MAP.get(cleanSlug);
-  if (!base) return null;
+): ServerToolDefinition {
   if (!settings) return base;
   const effective = resolveEffectiveToolPlan(
     base,
@@ -535,86 +539,41 @@ export function getServerToolBySlug(
   };
 }
 
+export function getServerToolBySlug(
+  slug: string | null | undefined,
+  settings?: Partial<AdminPlatformSettings> | null
+): ServerToolDefinition | null {
+  const cleanSlug = String(slug || '').trim();
+  if (!cleanSlug) return null;
+  const base = SERVER_TOOL_MAP.get(cleanSlug);
+  if (!base) return null;
+  return applyEffectivePlanToBaseTool(base, settings);
+}
+
 export async function getServerToolBySlugAsync(
   slug: string | null | undefined,
   settings?: Partial<AdminPlatformSettings> | null
 ): Promise<ServerToolDefinition | null> {
   const cleanSlug = String(slug || '').trim();
   if (!cleanSlug) return null;
-  const base = SERVER_TOOL_MAP.get(cleanSlug);
-  const remoteRows = await fetchRemoteAiToolsCatalog();
-  const remote = remoteRows.find((r) => r.slug === cleanSlug) || null;
-  const combined: ServerToolDefinition | null = remote
-    ? {
-        ...(base || remote),
-        name: remote.name || base?.name || cleanSlug,
-        description: remote.description || base?.description || '',
-        is_pro: remote.is_pro,
-        price: remote.price ?? base?.price,
-        cost: remote.cost ?? base?.cost ?? (remote.is_pro ? 1 : 0),
-        active: remote.active,
-        route: base?.route || remote.route,
-      }
-    : base || null;
-
-  if (!combined) return null;
-  if (!settings) return combined;
-  const effective = resolveEffectiveToolPlan(
-    combined,
-    { toolPlanOverrides: settings.toolPlanOverrides },
-    getCreditPerUsd()
-  );
-  return {
-    ...combined,
-    is_pro: effective.is_pro,
-    cost: effective.creditCost,
-    price: effective.price,
-  };
-}
-
-function getConfiguredProToolTrialLimit(
-  slug: string,
-  settings?: Partial<AdminPlatformSettings> | null
-): number {
-  const cleanSlug = String(slug || '').trim();
-  if (!cleanSlug) return 0;
-  const raw = settings?.proToolFreeTrials?.[cleanSlug];
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return 0;
-  return Math.min(100, Math.floor(raw));
-}
-
-function getUserToolTrialCount(user: Pick<WalletUserRecord, 'toolTrialUsage'> | undefined, slug: string): number {
-  const cleanSlug = String(slug || '').trim();
-  if (!user || !cleanSlug || !user.toolTrialUsage) return 0;
-  const raw = user.toolTrialUsage[cleanSlug];
-  return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
-}
-
-function mergeTrialCountsFromTransactions(
-  user: WalletUserRecord,
-  transactions: WalletTransactionRecord[]
-): boolean {
-  const counts: Record<string, number> = {};
-  for (const tx of transactions) {
-    if (tx.userId !== user.userId || !tx.description) continue;
-    const match = tx.description.match(/\[trial:([a-z0-9-]+)\]\s*$/i);
-    if (!match?.[1]) continue;
-    const slug = match[1].trim();
-    if (!slug) continue;
-    counts[slug] = (counts[slug] ?? 0) + 1;
-  }
-  let changed = false;
-  if (Object.keys(counts).length > 0) {
-    user.toolTrialUsage = { ...(user.toolTrialUsage ?? {}) };
-    for (const [slug, count] of Object.entries(counts)) {
-      const existing = user.toolTrialUsage[slug] ?? 0;
-      if (count > existing) {
-        user.toolTrialUsage[slug] = count;
-        changed = true;
-      }
-    }
-  }
-  return changed;
+  const remoteTools = await fetchSupabaseToolsCatalog();
+  const remote = remoteTools.find((t) => t.slug === cleanSlug) || null;
+  const builtIn = SERVER_TOOL_MAP.get(cleanSlug) || null;
+  const base = builtIn
+    ? remote
+      ? {
+          ...builtIn,
+          name: remote.name || builtIn.name,
+          description: remote.description || builtIn.description,
+          is_pro: remote.is_pro,
+          cost: remote.is_pro ? (remote.cost > 0 ? remote.cost : builtIn.cost || 1) : 0,
+          price: remote.is_pro ? (remote.price && remote.price > 0 ? remote.price : builtIn.price) : 0,
+          active: remote.active,
+        }
+      : builtIn
+    : remote;
+  if (!base) return null;
+  return applyEffectivePlanToBaseTool(base, settings);
 }
 
 export function checkUserProToolEntitlement(params: {
@@ -656,11 +615,6 @@ export function checkUserProToolEntitlement(params: {
     if ((Number(walletUser.credit) || 0) >= requiredCost) {
       return { entitled: true };
     }
-  }
-  const trialLimit = getConfiguredProToolTrialLimit(params.toolSlug, params.settings);
-  const usedTrials = getUserToolTrialCount(walletUser, params.toolSlug);
-  if (trialLimit > 0 && usedTrials < trialLimit) {
-    return { entitled: true };
   }
   return { entitled: false, reason: 'PRO_ENTITLEMENT_REQUIRED' };
 }
@@ -2070,7 +2024,6 @@ async function hydrateUserWalletFromSupabase(
         }));
         const otherUsers = store.transactions.filter((tx) => tx.userId !== userId);
         store.transactions = [...mapped, ...otherUsers];
-        mergeTrialCountsFromTransactions(user, mapped);
         dirty = true;
       }
     }
@@ -2542,7 +2495,6 @@ function safePublicUser(user: WalletUserRecord) {
     credit: user.credit,
     balance: user.balance,
     unlockedTools: Array.isArray(user.unlockedTools) ? [...user.unlockedTools] : [],
-    toolTrialUsage: user.toolTrialUsage ? { ...user.toolTrialUsage } : {},
     ...(activePlan ? { plan: activePlan } : {}),
     ...(user.proExpiresAt !== undefined ? { proExpiresAt: user.proExpiresAt } : {}),
     creditExpiresAt: user.creditExpiresAt ?? null,
@@ -2791,52 +2743,37 @@ export function getPublicToolCatalog(settings?: Partial<AdminPlatformSettings>) 
 }
 
 export async function getPublicToolCatalogAsync(settings?: Partial<AdminPlatformSettings>) {
-  await hydrateCreditRateFromSupabase();
-  const rate = getCreditPerUsd();
   const disabledSet = new Set(settings?.disabledTools ?? []);
   const deletedSet = new Set(settings?.deletedTools ?? []);
   const catalogSettings = settings ? { toolPlanOverrides: settings.toolPlanOverrides } : undefined;
-
-  const remoteTools = await fetchRemoteAiToolsCatalog();
-  const mergedMap = new Map<string, ServerToolDefinition>();
-  for (const base of SERVER_TOOLS) {
-    mergedMap.set(base.slug, base);
+  const remoteTools = await fetchSupabaseToolsCatalog();
+  const bySlug = new Map<string, ServerToolDefinition>();
+  for (const builtIn of SERVER_TOOLS) {
+    bySlug.set(builtIn.slug, builtIn);
   }
   for (const remote of remoteTools) {
-    const existing = mergedMap.get(remote.slug);
-    mergedMap.set(
-      remote.slug,
-      existing
-        ? {
-            ...existing,
-            is_pro: remote.is_pro,
-            price: remote.price ?? existing.price,
-            cost: remote.cost ?? existing.cost,
-            active: remote.active,
-          }
-        : remote
-    );
-  }
-
-  const tools: ServerToolDefinition[] = [];
-  for (const rawTool of mergedMap.values()) {
-    if (!rawTool.active || disabledSet.has(rawTool.slug) || deletedSet.has(rawTool.slug)) {
-      continue;
+    const existing = bySlug.get(remote.slug);
+    if (existing) {
+      bySlug.set(remote.slug, {
+        ...existing,
+        name: remote.name || existing.name,
+        description: remote.description || existing.description,
+        is_pro: remote.is_pro,
+        cost: remote.is_pro ? (remote.cost > 0 ? remote.cost : existing.cost || 1) : 0,
+        price: remote.is_pro ? (remote.price && remote.price > 0 ? remote.price : existing.price) : 0,
+        active: remote.active,
+      });
+    } else {
+      bySlug.set(remote.slug, remote);
     }
-    const effective = resolveEffectiveToolPlan(rawTool, catalogSettings, rate);
-    tools.push({
-      ...rawTool,
-      is_pro: effective.is_pro,
-      cost: effective.creditCost,
-      price: effective.price,
-    });
   }
-
   return {
-    creditPerUsd: rate,
+    creditPerUsd: getCreditPerUsd(),
     defaultCreditPerUsd: getDefaultCreditPerUsd(),
     defaultCreditExpiryDays: getCreditExpiryDays(),
-    tools,
+    tools: Array.from(bySlug.values())
+      .filter((tool) => tool.active && !disabledSet.has(tool.slug) && !deletedSet.has(tool.slug))
+      .map((tool) => applyEffectivePlanToBaseTool(tool, catalogSettings)),
   };
 }
 
@@ -3127,27 +3064,11 @@ export async function getAuthoritativeProPlanPriceUsd(cycle: '1m' | '1y'): Promi
 
 const DEFAULT_PRO_TOOL_USD_PRICE = 4.99;
 
-export async function getAuthoritativeToolUnlockPriceUsd(
-  toolSlug: string,
-  settings?: Partial<AdminPlatformSettings> | null
-): Promise<number> {
+export async function getAuthoritativeToolUnlockPriceUsd(toolSlug: string): Promise<number> {
   const cleanSlug = String(toolSlug || '').trim();
   const base = SERVER_TOOL_MAP.get(cleanSlug);
   const fallback =
     typeof base?.price === 'number' && base.price > 0 ? base.price : DEFAULT_PRO_TOOL_USD_PRICE;
-
-  const override = cleanSlug ? settings?.toolPlanOverrides?.[cleanSlug] : undefined;
-  if (override) {
-    const effective = resolveEffectiveToolPlan(
-      base ?? { slug: cleanSlug, is_pro: override.is_pro, price: override.price, cost: override.cost },
-      { toolPlanOverrides: settings?.toolPlanOverrides },
-      getCreditPerUsd()
-    );
-    if (effective.is_pro && effective.price >= 0.01 && effective.price <= 10_000) {
-      return Math.round(effective.price * 100) / 100;
-    }
-  }
-
   const supa = getSupabaseServiceEnv();
   if (!supa || !cleanSlug) return fallback;
   try {
@@ -3164,7 +3085,7 @@ export async function getAuthoritativeToolUnlockPriceUsd(
     if (res.ok) {
       const rows = (await res.json()) as Array<{ price?: number | string | null }>;
       const parsed = Number(rows?.[0]?.price);
-      if (Number.isFinite(parsed) && parsed >= 0.01 && parsed <= 10_000) {
+      if (Number.isFinite(parsed) && parsed >= 0.5 && parsed <= 10_000) {
         return Math.round(parsed * 100) / 100;
       }
     }
@@ -3184,7 +3105,6 @@ export async function createPendingPayment(params: {
   toolSlug?: unknown;
   accountName?: string | null;
   email?: string | null;
-  settings?: Partial<AdminPlatformSettings> | null;
 }): Promise<
   | {
       ok: true;
@@ -3257,7 +3177,7 @@ export async function createPendingPayment(params: {
   const rawToolSlug = typeof params.toolSlug === 'string' ? params.toolSlug.trim() : '';
   let resolvedToolSlug: string | null = null;
   if (rawToolSlug) {
-    const matchedTool = await getServerToolBySlugAsync(rawToolSlug, params.settings);
+    const matchedTool = SERVER_TOOL_MAP.get(rawToolSlug);
     if (!matchedTool || !matchedTool.active) {
       return {
         ok: false,
@@ -3273,7 +3193,7 @@ export async function createPendingPayment(params: {
   let amountUsdEquivalent: number;
 
   if (resolvedToolSlug) {
-    const catalogUsd = await getAuthoritativeToolUnlockPriceUsd(resolvedToolSlug, params.settings);
+    const catalogUsd = await getAuthoritativeToolUnlockPriceUsd(resolvedToolSlug);
     amountUsdEquivalent = catalogUsd;
     roundedAmount = currency === 'KHR' ? Math.round(catalogUsd * 4000) : catalogUsd;
   } else if (requestedPlanId === 'pro') {
@@ -6661,7 +6581,7 @@ export async function confirmAdminPurchaseById(params: {
     };
   }
 
-  type FallbackPurchaseRow = {
+  let purchaseRow: {
     id?: string;
     user_id?: string;
     item_type?: string;
@@ -6671,8 +6591,7 @@ export async function confirmAdminPurchaseById(params: {
     plan_months?: number | null;
     invoice_number?: string | null;
     expires_at?: string | null;
-  };
-  let purchaseRow: FallbackPurchaseRow | null = null;
+  } | null = null;
 
   const lookupFilter = cleanId
     ? `id=eq.${encodeURIComponent(cleanId)}`
@@ -6685,7 +6604,7 @@ export async function confirmAdminPurchaseById(params: {
     signal: AbortSignal.timeout(4000),
   });
   if (fetchRes.ok) {
-    const rows = (await fetchRes.json()) as FallbackPurchaseRow[];
+    const rows = (await fetchRes.json()) as Array<typeof purchaseRow>;
     if (Array.isArray(rows) && rows.length > 0 && rows[0]) {
       purchaseRow = rows[0];
     }
@@ -6711,7 +6630,7 @@ export async function confirmAdminPurchaseById(params: {
       creditsAdded: 0,
       newBalance: u?.balance ?? 0,
       newCredit: u?.credit ?? 0,
-      plan: resolveActiveWalletPlan(u) ?? 'free',
+      plan: resolveActiveWalletPlan(u),
       proExpiresAt: u?.proExpiresAt ?? null,
       alreadyProcessed: true,
     };
@@ -6727,17 +6646,14 @@ export async function confirmAdminPurchaseById(params: {
         ? '1m'
         : null;
 
-  const confirmedPurchaseId = purchaseRow.id || cleanId;
-  const confirmedUserId = purchaseRow.user_id;
-  const confirmedInvoiceRef = purchaseRow.invoice_number || purchaseRow.id || cleanId;
-
   return withTxLock(async () => {
     const store = loadLedger();
-    const user = ensureUserRecord(store, confirmedUserId, {});
+    const user = ensureUserRecord(store, purchaseRow!.user_id!, {});
     const now = new Date().toISOString();
     if (creditsAdded > 0) {
       user.credit = Math.round((user.credit + creditsAdded) * 100) / 100;
       user.balance = Math.round((user.credit / Math.max(1, rate)) * 10000) / 10000;
+      user.totalPurchasedUsd = Math.round((user.totalPurchasedUsd + amountUsd) * 100) / 100;
       user.creditsExpired = false;
       user.expiredCreditAmount = 0;
       const nextExp = computeNewCreditExpiresAt();
@@ -6748,19 +6664,22 @@ export async function confirmAdminPurchaseById(params: {
       user.proExpiresAt = addSubscriptionDurationIso(billingCycle, user.proExpiresAt ?? null);
     }
     user.updatedAt = now;
-    const txRecord: WalletTransactionRecord = {
+    const txRecord: WalletTransaction = {
       id: crypto.randomUUID(),
       userId: user.userId,
       type: 'topup',
+      toolSlug: null,
+      amount: amountUsd,
       creditDelta: creditsAdded,
-      amountUsd,
-      description: `Admin confirmed purchase ${confirmedInvoiceRef}`,
+      balanceAfter: user.balance,
+      creditAfter: user.credit,
+      description: `Admin confirmed purchase ${purchaseRow!.invoice_number || purchaseRow!.id}`,
       createdAt: now,
     };
     store.transactions.unshift(txRecord);
     saveLedger(store);
 
-    await fetch(`${supa.url}/rest/v1/purchases?id=eq.${encodeURIComponent(confirmedPurchaseId)}`, {
+    await fetch(`${supa.url}/rest/v1/purchases?id=eq.${encodeURIComponent(purchaseRow!.id || cleanId)}`, {
       method: 'PATCH',
       headers: {
         apikey: supa.serviceKey,
@@ -6778,18 +6697,17 @@ export async function confirmAdminPurchaseById(params: {
     if (billingCycle) {
       await activateProSubscriptionOnSupabase(user.userId, billingCycle);
     }
-    await mirrorProfileToSupabase(user);
-    await mirrorTransactionToSupabase(txRecord);
+    await mirrorUserWalletToSupabase(user);
 
     return {
       ok: true,
       status: 200,
-      purchaseId: confirmedPurchaseId,
+      purchaseId: purchaseRow!.id || cleanId,
       userId: user.userId,
       creditsAdded,
       newBalance: user.balance,
       newCredit: user.credit,
-      plan: resolveActiveWalletPlan(user) ?? 'free',
+      plan: resolveActiveWalletPlan(user),
       proExpiresAt: user.proExpiresAt ?? null,
       alreadyProcessed: false,
     };
@@ -7103,116 +7021,11 @@ export async function verifySandboxPaymentForOwner(params: {
   return processVerifiedPaymentWebhook(payload);
 }
 
-async function hydrateColdStartUserFromSupabase(
-  user: WalletUserRecord,
-  toolSlug: string,
-  bearerToken?: string | null
-): Promise<void> {
-  const supa = getSupabaseServiceEnv();
-  const supaUrl = supa?.url || (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
-  const supaKey =
-    supa?.serviceKey ||
-    (process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || '').trim();
-  const authToken = supa?.serviceKey || bearerToken || '';
-  if (!supaUrl || !supaKey || !authToken || !user.userId) return;
-
-  try {
-    const profRes = await fetch(
-      `${supaUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(user.userId)}&select=plan,pro_expires_at,credit,balance,full_name&limit=1`,
-      {
-        headers: { apikey: supaKey, Authorization: `Bearer ${authToken}` },
-        signal: AbortSignal.timeout(2500),
-      }
-    );
-    if (profRes.ok) {
-      const rows = (await profRes.json()) as Array<{
-        plan?: string | null;
-        pro_expires_at?: string | null;
-        credit?: number | string | null;
-        balance?: number | string | null;
-        full_name?: string | null;
-      }>;
-      const prof = rows?.[0];
-      if (prof) {
-        const remoteCredit = Math.max(0, Math.round(Number(prof.credit ?? 0) || 0));
-        const remoteBalance = Math.max(0, Math.round((Number(prof.balance ?? 0) || 0) * 100) / 100);
-        if (remoteCredit > user.credit) user.credit = remoteCredit;
-        if (remoteBalance > user.balance) user.balance = remoteBalance;
-        if (prof.plan === 'pro') {
-          user.plan = 'pro';
-          if (prof.pro_expires_at) user.proExpiresAt = prof.pro_expires_at;
-        }
-        if (prof.full_name && (!user.accountName || user.accountName === 'Student')) {
-          user.accountName = prof.full_name;
-        }
-      }
-    }
-
-    const currentUnlocked = Array.isArray(user.unlockedTools) ? user.unlockedTools : [];
-    if (toolSlug && !currentUnlocked.includes(toolSlug)) {
-      const purchRes = await fetch(
-        `${supaUrl}/rest/v1/purchases?user_id=eq.${encodeURIComponent(user.userId)}&item_type=eq.tool&status=eq.completed&select=item_id&limit=30`,
-        {
-          headers: { apikey: supaKey, Authorization: `Bearer ${authToken}` },
-          signal: AbortSignal.timeout(2500),
-        }
-      );
-      if (purchRes.ok) {
-        const pRows = (await purchRes.json()) as Array<{ item_id?: string | null }>;
-        if (Array.isArray(pRows) && pRows.length > 0) {
-          let matchedToolId: string | null = null;
-          if (!pRows.some((p) => p.item_id === toolSlug)) {
-            const toolLookup = await fetch(
-              `${supaUrl}/rest/v1/ai_tools?slug=eq.${encodeURIComponent(toolSlug)}&select=id&limit=1`,
-              {
-                headers: { apikey: supaKey, Authorization: `Bearer ${authToken}` },
-                signal: AbortSignal.timeout(2000),
-              }
-            ).catch(() => null);
-            if (toolLookup && toolLookup.ok) {
-              const tRows = (await toolLookup.json()) as Array<{ id?: string }>;
-              matchedToolId = tRows?.[0]?.id ?? null;
-            }
-          }
-          if (
-            pRows.some(
-              (p) => p.item_id === toolSlug || (matchedToolId && p.item_id === matchedToolId)
-            )
-          ) {
-            user.unlockedTools = Array.from(new Set([...currentUnlocked, toolSlug]));
-          }
-        }
-      }
-    }
-
-    if (toolSlug) {
-      const trialTag = `[trial:${toolSlug}]`;
-      const trialRes = await fetch(
-        `${supaUrl}/rest/v1/transactions?user_id=eq.${encodeURIComponent(user.userId)}&description=like.${encodeURIComponent(`*${trialTag}*`)}&select=id&limit=100`,
-        {
-          headers: { apikey: supaKey, Authorization: `Bearer ${authToken}` },
-          signal: AbortSignal.timeout(2500),
-        }
-      ).catch(() => null);
-      if (trialRes && trialRes.ok) {
-        const tRows = (await trialRes.json()) as Array<{ id?: string }>;
-        if (Array.isArray(tRows) && tRows.length > 0) {
-          user.toolTrialUsage = { ...(user.toolTrialUsage ?? {}) };
-          user.toolTrialUsage[toolSlug] = Math.max(user.toolTrialUsage[toolSlug] ?? 0, tRows.length);
-        }
-      }
-    }
-  } catch {
-    // Non-blocking cold-start hydration fallback
-  }
-}
-
 export async function consumeProToolAtomically(params: {
   userId: string;
   toolSlug: string;
   accountName?: string | null;
   email?: string | null;
-  bearerToken?: string | null;
   settings?: Partial<AdminPlatformSettings>;
 }): Promise<
   | {
@@ -7221,8 +7034,6 @@ export async function consumeProToolAtomically(params: {
       charged: number;
       balance: number;
       credit: number;
-      creditPerUsd?: number;
-      toolSlug?: string;
       transaction: WalletTransactionRecord | null;
     }
   | {
@@ -7251,30 +7062,24 @@ export async function consumeProToolAtomically(params: {
   }
 
   return withTxLock(async () => {
+    await hydrateUserWalletFromSupabase(params.userId, {
+      accountName: params.accountName,
+      email: params.email,
+    });
     const store = loadLedger();
-    const userExistedInLedger = Boolean(store.users[params.userId]);
     const user = ensureUserRecord(store, params.userId, {
       accountName: params.accountName,
       email: params.email,
     });
-    if (!userExistedInLedger) {
-      await hydrateColdStartUserFromSupabase(user, slug, params.bearerToken);
-    }
     applyAutomaticCreditExpirationIfNeeded(store, user);
 
-    if (
-      !tool.is_pro ||
-      tool.cost <= 0 ||
-      (Array.isArray(user.unlockedTools) && user.unlockedTools.includes(slug))
-    ) {
+    if (!tool.is_pro || tool.cost <= 0) {
       return {
         ok: true,
         tool,
         charged: 0,
         balance: user.balance,
         credit: user.credit,
-        creditPerUsd: getCreditPerUsd(),
-        toolSlug: slug,
         transaction: null,
       };
     }
@@ -7327,155 +7132,7 @@ export async function consumeProToolAtomically(params: {
       charged: tool.cost,
       balance: user.balance,
       credit: user.credit,
-      creditPerUsd: rate,
-      toolSlug: slug,
       transaction: tx,
-    };
-  });
-}
-
-export async function consumeToolCreditAfterAiSuccess(params: {
-  slug: string | null;
-  userId: string | null;
-  role: string | null;
-  profile: { plan?: string | null; role?: string | null; pro_expires_at?: string | null } | null;
-  bearerToken?: string | null;
-  accountName?: string | null;
-  email?: string | null;
-  settings?: Partial<AdminPlatformSettings> | null;
-}): Promise<{
-  charged: number;
-  credit: number;
-  balance: number;
-  creditPerUsd: number;
-  toolSlug: string | null;
-  trialUsed?: boolean;
-  toolTrialUsage?: Record<string, number>;
-} | null> {
-  const cleanSlug = String(params.slug || '').trim();
-  if (!cleanSlug || !params.userId) return null;
-
-  const effectiveRole = params.role || params.profile?.role || null;
-  if (effectiveRole === 'admin' || effectiveRole === 'teacher') {
-    return null;
-  }
-
-  const tool = await getServerToolBySlugAsync(cleanSlug, params.settings);
-  if (!tool || !tool.is_pro || tool.cost <= 0) {
-    return null;
-  }
-
-  return withTxLock(async () => {
-    const store = loadLedger();
-    const userExistedInLedger = Boolean(store.users[params.userId!]);
-    const user = ensureUserRecord(store, params.userId!, {
-      accountName: params.accountName,
-      email: params.email,
-    });
-    if (!userExistedInLedger) {
-      await hydrateColdStartUserFromSupabase(user, cleanSlug, params.bearerToken);
-    }
-    applyAutomaticCreditExpirationIfNeeded(store, user);
-    const rate = getCreditPerUsd();
-
-    if (Array.isArray(user.unlockedTools) && user.unlockedTools.includes(cleanSlug)) {
-      saveLedger(store);
-      return {
-        charged: 0,
-        credit: user.credit,
-        balance: user.balance,
-        creditPerUsd: rate,
-        toolSlug: cleanSlug,
-        toolTrialUsage: user.toolTrialUsage ? { ...user.toolTrialUsage } : {},
-      };
-    }
-
-    if (user.credit < tool.cost) {
-      const profileProActive =
-        params.profile?.plan === 'pro' &&
-        (!params.profile.pro_expires_at ||
-          Number.isNaN(Date.parse(params.profile.pro_expires_at)) ||
-          Date.parse(params.profile.pro_expires_at) > Date.now());
-      if (profileProActive || resolveActiveWalletPlan(user) === 'pro') {
-        saveLedger(store);
-        return {
-          charged: 0,
-          credit: user.credit,
-          balance: user.balance,
-          creditPerUsd: rate,
-          toolSlug: cleanSlug,
-          toolTrialUsage: user.toolTrialUsage ? { ...user.toolTrialUsage } : {},
-        };
-      }
-      const trialLimit = getConfiguredProToolTrialLimit(cleanSlug, params.settings);
-      const usedTrials = getUserToolTrialCount(user, cleanSlug);
-      if (trialLimit > 0 && usedTrials < trialLimit) {
-        const now = new Date().toISOString();
-        user.toolTrialUsage = { ...(user.toolTrialUsage ?? {}) };
-        user.toolTrialUsage[cleanSlug] = usedTrials + 1;
-        user.updatedAt = now;
-
-        const tx: WalletTransactionRecord = {
-          id: crypto.randomUUID(),
-          userId: user.userId,
-          type: 'tool_use',
-          description: `Free trial (${usedTrials + 1}/${trialLimit}): ${tool.name} [trial:${cleanSlug}]`,
-          creditDelta: 0,
-          amountUsd: null,
-          createdAt: now,
-        };
-        store.transactions.unshift(tx);
-        saveLedger(store);
-
-        await mirrorTransactionToSupabase(tx);
-
-        return {
-          charged: 0,
-          credit: user.credit,
-          balance: user.balance,
-          creditPerUsd: rate,
-          toolSlug: cleanSlug,
-          trialUsed: true,
-          toolTrialUsage: { ...user.toolTrialUsage },
-        };
-      }
-      return null;
-    }
-
-    const now = new Date().toISOString();
-    const beforeBalance = Math.max(0, Number(user.balance) || 0);
-    user.credit -= tool.cost;
-    user.balance =
-      user.credit <= 0
-        ? 0
-        : Math.max(0, Math.round(Math.min(beforeBalance, creditsToUsd(user.credit, rate)) * 100) / 100);
-    user.updatedAt = now;
-
-    const tx: WalletTransactionRecord = {
-      id: crypto.randomUUID(),
-      userId: user.userId,
-      type: 'tool_use',
-      description: `Used ${tool.name}`,
-      creditDelta: -tool.cost,
-      amountUsd: null,
-      createdAt: now,
-    };
-    store.transactions.unshift(tx);
-    emitAutoAccountWarningsIfNeeded(store, user);
-    saveLedger(store);
-
-    await Promise.all([
-      mirrorProfileToSupabase(user),
-      mirrorTransactionToSupabase(tx),
-    ]);
-
-    return {
-      charged: tool.cost,
-      credit: user.credit,
-      balance: user.balance,
-      creditPerUsd: rate,
-      toolSlug: cleanSlug,
-      toolTrialUsage: user.toolTrialUsage ? { ...user.toolTrialUsage } : {},
     };
   });
 }
@@ -7620,7 +7277,7 @@ export async function getAdminPaymentRecordAsync(params: {
   }
 
   const matchedAlerts: AdminAlertRecord[] = [];
-  let fetchedCase: ManualVerificationCaseRecord | null = null;
+  let fetchedCase: ManualVerificationCase | null = null;
   let walletUser: {
     userId: string;
     email: string;
@@ -7815,8 +7472,7 @@ export async function getAdminPaymentRecordAsync(params: {
         if (c?.case_id) {
           const existingLocalCase = (store.manualCases ?? []).find((item) => item.caseId === c.case_id);
           const caseCurrency: 'USD' | 'KHR' = localPayment?.currency === 'KHR' ? 'KHR' : 'USD';
-          const mappedCase: ManualVerificationCaseRecord = {
-            id: existingLocalCase?.id || c.case_id,
+          const mappedCase: ManualVerificationCase = {
             caseId: c.case_id,
             paymentId: localPayment?.id || c.tran_id || c.case_id,
             tranId: c.tran_id || localPayment?.tranId || tranId || c.case_id,
@@ -7831,11 +7487,8 @@ export async function getAdminPaymentRecordAsync(params: {
             receiptUrl: c.receipt_url ?? existingLocalCase?.receiptUrl ?? null,
             receiptImageData: existingLocalCase?.receiptImageData ?? null,
             receiptFileName: existingLocalCase?.receiptFileName ?? null,
-            receiptMimeType: c.receipt_mime ?? existingLocalCase?.receiptMimeType ?? null,
-            receiptSizeBytes:
-              typeof c.receipt_size === 'number'
-                ? c.receipt_size
-                : (existingLocalCase?.receiptSizeBytes ?? null),
+            receiptMime: c.receipt_mime ?? existingLocalCase?.receiptMime ?? null,
+            receiptSize: typeof c.receipt_size === 'number' ? c.receipt_size : (existingLocalCase?.receiptSize ?? null),
             hasReceiptImage: Boolean(
               c.receipt_url || existingLocalCase?.receiptImageData || existingLocalCase?.hasReceiptImage
             ),
@@ -7844,7 +7497,6 @@ export async function getAdminPaymentRecordAsync(params: {
               c.status === 'approved' || c.status === 'rejected' ? c.status : 'open',
             reviewedBy: c.reviewed_by ?? existingLocalCase?.reviewedBy ?? null,
             reviewedAt: c.reviewed_at ?? existingLocalCase?.reviewedAt ?? null,
-            reviewedChannel: existingLocalCase?.reviewedChannel ?? null,
             rejectedReason: existingLocalCase?.rejectedReason ?? null,
             createdAt: c.created_at || existingLocalCase?.createdAt || new Date().toISOString(),
             updatedAt: c.updated_at || existingLocalCase?.updatedAt || new Date().toISOString(),
@@ -9614,6 +9266,7 @@ export async function adminManageUserProAndCredits(input: {
               },
               body: JSON.stringify({
                 id: user.userId,
+                ...(user.email ? { email: user.email } : {}),
                 ...profilePatch,
               }),
               signal: AbortSignal.timeout(4000),
@@ -9625,6 +9278,7 @@ export async function adminManageUserProAndCredits(input: {
             credit: user.credit,
             balance: user.balance,
             ...(finalPlan ? { plan: finalPlan } : {}),
+            ...(finalExpiry !== undefined ? { pro_expires_at: finalExpiry } : {}),
             ...(parsedRole ? { role: parsedRole } : {}),
           };
           await fetch(
@@ -10188,6 +9842,50 @@ export async function deleteAdminUser(input: {
 
 export const deleteAdminUserFromStore = deleteAdminUser;
 
+async function hasPurchasedSingleToolInSupabase(params: {
+  userId: string;
+  slug: string;
+  bearerToken?: string | null;
+}): Promise<boolean> {
+  const supa = getSupabaseServiceEnv();
+  const supaUrl = supa?.url || (process.env.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const supaKey = supa?.serviceKey || (process.env.VITE_SUPABASE_ANON_KEY || '').trim();
+  const authToken = supa?.serviceKey || params.bearerToken || '';
+  if (!supaUrl || !supaKey || !authToken) return false;
+
+  try {
+    const purchRes = await fetch(
+      `${supaUrl}/rest/v1/purchases?user_id=eq.${encodeURIComponent(params.userId)}&item_type=eq.tool&status=eq.completed&select=id,item_id&limit=20`,
+      {
+        headers: { apikey: supaKey, Authorization: `Bearer ${authToken}` },
+        signal: AbortSignal.timeout(2500),
+      }
+    );
+    if (!purchRes.ok) return false;
+    const pRows = (await purchRes.json()) as Array<{ id?: string; item_id?: string | null }>;
+    if (!Array.isArray(pRows) || pRows.length === 0) return false;
+    if (pRows.some((p) => p.item_id === params.slug)) return true;
+
+    const toolLookup = await fetch(
+      `${supaUrl}/rest/v1/ai_tools?slug=eq.${encodeURIComponent(params.slug)}&select=id&limit=1`,
+      {
+        headers: { apikey: supaKey, Authorization: `Bearer ${authToken}` },
+        signal: AbortSignal.timeout(2000),
+      }
+    ).catch(() => null);
+    if (toolLookup && toolLookup.ok) {
+      const tRows = (await toolLookup.json()) as Array<{ id?: string }>;
+      const matchedToolId = tRows?.[0]?.id;
+      if (matchedToolId && pRows.some((p) => p.item_id === matchedToolId)) {
+        return true;
+      }
+    }
+  } catch {
+    // Non-blocking remote purchase lookup
+  }
+  return false;
+}
+
 export async function resolveServerToolEntitlement(params: {
   slug: string | null;
   userId: string | null;
@@ -10197,15 +9895,39 @@ export async function resolveServerToolEntitlement(params: {
   settings?: Partial<AdminPlatformSettings> | null;
 }): Promise<
   | { entitled: true }
-  | { entitled: false; status: 401 | 403; code: 'AUTHENTICATION_REQUIRED' | 'PRO_REQUIRED'; error: string }
+  | {
+      entitled: false;
+      status: 401 | 403;
+      code: 'AUTHENTICATION_REQUIRED' | 'PRO_REQUIRED' | 'INSUFFICIENT_CREDIT' | 'TOOL_DISABLED';
+      error: string;
+      required?: number;
+      credit?: number;
+      balance?: number;
+      toolName?: string;
+      toolSlug?: string;
+    }
 > {
   const cleanSlug = String(params.slug || '').trim();
   if (!cleanSlug) return { entitled: true };
-  const tool = await getServerToolBySlugAsync(cleanSlug, params.settings);
-  if (!tool || !tool.is_pro) return { entitled: true };
 
-  const effectiveRole = params.role || params.profile?.role || null;
-  if (effectiveRole === 'admin' || effectiveRole === 'teacher') {
+  if (
+    params.role !== 'admin' &&
+    (params.settings?.deletedTools?.includes(cleanSlug) ||
+      params.settings?.disabledTools?.includes(cleanSlug))
+  ) {
+    return {
+      entitled: false,
+      status: 403,
+      code: 'TOOL_DISABLED',
+      error: 'This EDU tool is currently disabled by the administrator.',
+      toolSlug: cleanSlug,
+    };
+  }
+
+  const tool = await getServerToolBySlugAsync(cleanSlug, params.settings);
+  if (!tool || !tool.is_pro || tool.cost <= 0) return { entitled: true };
+
+  if (params.role === 'admin' || params.role === 'teacher') {
     return { entitled: true };
   }
 
@@ -10215,60 +9937,36 @@ export async function resolveServerToolEntitlement(params: {
       status: 401,
       code: 'AUTHENTICATION_REQUIRED',
       error: 'Authentication and an active Pro plan, tool purchase, or wallet credits are required to use this Pro tool.',
+      toolSlug: cleanSlug,
     };
   }
 
-  // 1. Check profile Pro subscription
-  if (params.profile?.plan === 'pro') {
-    const exp = params.profile.pro_expires_at ? Date.parse(params.profile.pro_expires_at) : NaN;
-    if (!params.profile.pro_expires_at || Number.isNaN(exp) || exp > Date.now()) {
-      return { entitled: true };
-    }
-  }
+  await hydrateUserWalletFromSupabase(params.userId);
 
-  const requiredCost = Math.max(1, tool.cost || 1);
-
-  // 2. Check local wallet ledger (Pro plan, single-tool unlock, sufficient credits, or Pro free trial)
+  const requiredCost = Math.max(1, tool.cost);
   const store = loadLedger();
   const walletUser = store.users[params.userId];
-  const trialLimit = getConfiguredProToolTrialLimit(cleanSlug, params.settings);
-  const localUsedTrials = getUserToolTrialCount(walletUser, cleanSlug);
   if (walletUser) {
+    applyAutomaticCreditExpirationIfNeeded(store, walletUser);
     if (Array.isArray(walletUser.unlockedTools) && walletUser.unlockedTools.includes(cleanSlug)) {
-      return { entitled: true };
-    }
-    if (resolveActiveWalletPlan(walletUser) === 'pro') {
       return { entitled: true };
     }
     if ((Number(walletUser.credit) || 0) >= requiredCost) {
       return { entitled: true };
     }
   }
-  if (trialLimit > 0 && localUsedTrials < trialLimit && (!walletUser || walletUser.userId)) {
-    const hasSupa = Boolean(
-      getSupabaseServiceEnv() ||
-        ((process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').trim() &&
-          (process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || '').trim() &&
-          params.bearerToken)
-    );
-    if (!hasSupa || walletUser) {
-      return { entitled: true };
-    }
-  }
 
-  // 3. Check Supabase profile balance/credits, completed tool purchases, and free trial usage
+  let remoteCredit: number | null = null;
+  let remoteBalance = walletUser ? Math.max(0, Number(walletUser.balance) || 0) : 0;
+
   const supa = getSupabaseServiceEnv();
-  const supaUrl =
-    supa?.url ||
-    (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
-  const supaKey =
-    supa?.serviceKey ||
-    (process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || '').trim();
+  const supaUrl = supa?.url || (process.env.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const supaKey = supa?.serviceKey || (process.env.VITE_SUPABASE_ANON_KEY || '').trim();
   const authToken = supa?.serviceKey || params.bearerToken || '';
   if (supaUrl && supaKey && authToken) {
     try {
       const balRes = await fetch(
-        `${supaUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(params.userId)}&select=plan,pro_expires_at,credit&limit=1`,
+        `${supaUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(params.userId)}&select=plan,pro_expires_at,credit,balance&limit=1`,
         {
           headers: { apikey: supaKey, Authorization: `Bearer ${authToken}` },
           signal: AbortSignal.timeout(2500),
@@ -10276,89 +9974,142 @@ export async function resolveServerToolEntitlement(params: {
       );
       if (balRes.ok) {
         const rows = (await balRes.json()) as Array<{
-          plan?: string | null;
-          pro_expires_at?: string | null;
           credit?: number | string | null;
+          balance?: number | string | null;
         }>;
         const prof = rows?.[0];
         if (prof) {
-          if (prof.plan === 'pro') {
-            const exp = prof.pro_expires_at ? Date.parse(prof.pro_expires_at) : NaN;
-            if (!prof.pro_expires_at || Number.isNaN(exp) || exp > Date.now()) {
-              return { entitled: true };
-            }
+          const parsedCredit = Number(prof.credit ?? 0);
+          if (Number.isFinite(parsedCredit)) {
+            remoteCredit = parsedCredit;
           }
-          if (Number(prof.credit ?? 0) >= requiredCost) {
-            return { entitled: true };
+          const parsedBal = Number(prof.balance ?? 0);
+          if (Number.isFinite(parsedBal)) {
+            remoteBalance = Math.max(0, Math.round(parsedBal * 100) / 100);
           }
-        }
-      }
-
-      if (trialLimit > 0) {
-        const trialTag = `[trial:${cleanSlug}]`;
-        const trialRes = await fetch(
-          `${supaUrl}/rest/v1/transactions?user_id=eq.${encodeURIComponent(params.userId)}&description=like.${encodeURIComponent(`*${trialTag}*`)}&select=id&limit=100`,
-          {
-            headers: { apikey: supaKey, Authorization: `Bearer ${authToken}` },
-            signal: AbortSignal.timeout(2500),
-          }
-        ).catch(() => null);
-        const remoteTrials =
-          trialRes && trialRes.ok
-            ? (((await trialRes.json()) as Array<{ id?: string }>)?.length ?? 0)
-            : 0;
-        if (Math.max(localUsedTrials, remoteTrials) < trialLimit) {
-          return { entitled: true };
-        }
-      }
-
-      const purchRes = await fetch(
-        `${supaUrl}/rest/v1/purchases?user_id=eq.${encodeURIComponent(params.userId)}&item_type=eq.tool&status=eq.completed&select=id,item_id&limit=20`,
-        {
-          headers: { apikey: supaKey, Authorization: `Bearer ${authToken}` },
-          signal: AbortSignal.timeout(2500),
-        }
-      );
-      if (purchRes.ok) {
-        const pRows = (await purchRes.json()) as Array<{ id?: string; item_id?: string | null }>;
-        if (Array.isArray(pRows) && pRows.length > 0) {
-          // If tool row matches slug or user purchased tool row
-          const toolLookup = await fetch(
-            `${supaUrl}/rest/v1/ai_tools?slug=eq.${encodeURIComponent(cleanSlug)}&select=id&limit=1`,
-            {
-              headers: { apikey: supaKey, Authorization: `Bearer ${authToken}` },
-              signal: AbortSignal.timeout(2000),
-            }
-          ).catch(() => null);
-          if (toolLookup && toolLookup.ok) {
-            const tRows = (await toolLookup.json()) as Array<{ id?: string }>;
-            const matchedToolId = tRows?.[0]?.id;
-            if (
-              pRows.some(
-                (p) =>
-                  p.item_id === cleanSlug ||
-                  (matchedToolId && p.item_id === matchedToolId)
-              )
-            ) {
-              return { entitled: true };
-            }
-          } else if (pRows.some((p) => p.item_id === cleanSlug)) {
+          if (remoteCredit !== null && remoteCredit >= requiredCost) {
             return { entitled: true };
           }
         }
       }
     } catch {
-      // Fall through to deny if remote lookup fails
+      // Fall through cleanly
     }
-  } else if (trialLimit > 0 && localUsedTrials < trialLimit) {
-    return { entitled: true };
+
+    if (await hasPurchasedSingleToolInSupabase({ userId: params.userId, slug: cleanSlug, bearerToken: params.bearerToken })) {
+      return { entitled: true };
+    }
   }
 
+  const availableCredit = Math.max(
+    0,
+    Math.floor(remoteCredit !== null ? remoteCredit : Number(walletUser?.credit ?? 0) || 0)
+  );
   return {
     entitled: false,
     status: 403,
-    code: 'PRO_REQUIRED',
-    error: 'Pro subscription, single-tool unlock, or wallet credits are required to use this Pro tool.',
+    code: 'INSUFFICIENT_CREDIT',
+    error: `Not enough credit. ${requiredCost} Credit required, ${availableCredit} available.`,
+    required: requiredCost,
+    credit: availableCredit,
+    balance: remoteBalance,
+    toolName: tool.name,
+    toolSlug: cleanSlug,
+  };
+}
+
+export async function consumeToolCreditAfterAiOutput(params: {
+  slug: string | null | undefined;
+  userId: string | null;
+  role: string | null;
+  accountName?: string | null;
+  email?: string | null;
+  bearerToken?: string | null;
+  settings?: Partial<AdminPlatformSettings> | null;
+}): Promise<
+  | {
+      ok: true;
+      wallet: {
+        charged: number;
+        credit: number;
+        balance: number;
+        creditPerUsd: number;
+        toolSlug: string;
+      } | null;
+    }
+  | {
+      ok: false;
+      status: number;
+      code: 'INSUFFICIENT_CREDIT' | 'TOOL_NOT_FOUND';
+      error: string;
+      required?: number;
+      credit?: number;
+      balance?: number;
+      toolName?: string;
+    }
+> {
+  const cleanSlug = String(params.slug || '').trim();
+  if (!cleanSlug || !params.userId) {
+    return { ok: true, wallet: null };
+  }
+  if (params.role === 'admin' || params.role === 'teacher') {
+    return { ok: true, wallet: null };
+  }
+
+  const tool = await getServerToolBySlugAsync(cleanSlug, params.settings);
+  if (!tool || !tool.is_pro || tool.cost <= 0) {
+    return { ok: true, wallet: null };
+  }
+
+  const store = loadLedger();
+  const existingUser = store.users[params.userId];
+  if (existingUser?.unlockedTools?.includes(cleanSlug)) {
+    return { ok: true, wallet: null };
+  }
+  if (
+    await hasPurchasedSingleToolInSupabase({
+      userId: params.userId,
+      slug: cleanSlug,
+      bearerToken: params.bearerToken,
+    })
+  ) {
+    return { ok: true, wallet: null };
+  }
+
+  const result = await consumeProToolAtomically({
+    userId: params.userId,
+    toolSlug: cleanSlug,
+    accountName: params.accountName,
+    email: params.email,
+    settings: params.settings ?? undefined,
+  });
+
+  if (!result.ok) {
+    return {
+      ok: false,
+      status: result.status,
+      code: result.code,
+      error: result.error,
+      required: result.required,
+      credit: result.credit,
+      balance: result.balance,
+      toolName: result.toolName,
+    };
+  }
+
+  if (result.charged <= 0) {
+    return { ok: true, wallet: null };
+  }
+
+  return {
+    ok: true,
+    wallet: {
+      charged: result.charged,
+      credit: result.credit,
+      balance: result.balance,
+      creditPerUsd: getCreditPerUsd(),
+      toolSlug: cleanSlug,
+    },
   };
 }
 

@@ -293,12 +293,12 @@ export const SERVER_TOOLS: readonly ServerToolDefinition[] = [
   },
   {
     slug: 'ai-resume-builder',
-    name: 'AI Resume Builder',
-    description: 'Craft a polished resume with AI guidance.',
+    name: 'CV Builder',
+    description: 'Create a clean, print-ready A4 CV for free without AI.',
     is_pro: false,
     cost: 0,
     active: true,
-    route: '/tools/ai-resume-builder',
+    route: '/cv-builder',
   },
   {
     slug: 'ai-programming',
@@ -507,7 +507,9 @@ async function fetchRemoteAiToolsCatalog(): Promise<ServerToolDefinition[]> {
             cost: isPro ? Math.max(1, Math.round(safePrice * rate) || base?.cost || 1) : 0,
             ...(isPro && safePrice > 0 ? { price: safePrice } : {}),
             active: row.is_active !== false,
-            route: base?.route || `/tools/${slug}`,
+            route:
+              base?.route ||
+              (slug === 'ai-resume-builder' ? '/cv-builder' : `/tools/${slug}`),
           });
         }
         cachedRemoteAiTools = mapped;
@@ -9631,6 +9633,7 @@ export async function adminManageUserProAndCredits(input: {
               },
               body: JSON.stringify({
                 id: user.userId,
+                ...(user.email ? { email: user.email } : {}),
                 ...profilePatch,
               }),
               signal: AbortSignal.timeout(4000),
@@ -9642,6 +9645,7 @@ export async function adminManageUserProAndCredits(input: {
             credit: user.credit,
             balance: user.balance,
             ...(finalPlan ? { plan: finalPlan } : {}),
+            ...(finalExpiry !== undefined ? { pro_expires_at: finalExpiry } : {}),
             ...(parsedRole ? { role: parsedRole } : {}),
           };
           await fetch(

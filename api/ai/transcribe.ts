@@ -14,7 +14,7 @@ import {
   normalizeAudioMime,
 } from '../_lib/transcriptClean';
 import { assertToolEnabledForRequest, resolveToolSlugForAiRoute } from '../_lib/toolPermissions';
-import { resolveServerToolEntitlement } from '../_lib/walletStore';
+import { consumeToolCreditAfterAiOutput, resolveServerToolEntitlement } from '../_lib/walletStore';
 
 const aiTranscribeRateLimiter = createDistributedRateLimiter({
   id: 'ai_transcribe',
@@ -154,7 +154,15 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       settings: perm.settings,
     });
     if (!entitlement.entitled) {
-      sendJson(res, entitlement.status, { error: entitlement.error, code: entitlement.code });
+      sendJson(res, entitlement.status, {
+        error: entitlement.error,
+        code: entitlement.code,
+        ...(typeof entitlement.required === 'number' ? { required: entitlement.required } : {}),
+        ...(typeof entitlement.credit === 'number' ? { credit: entitlement.credit } : {}),
+        ...(typeof entitlement.balance === 'number' ? { balance: entitlement.balance } : {}),
+        ...(entitlement.toolName ? { toolName: entitlement.toolName } : {}),
+        ...(entitlement.toolSlug ? { toolSlug: entitlement.toolSlug } : {}),
+      });
       return;
     }
 
@@ -379,11 +387,22 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       }
     }
 
+    const creditRes = await consumeToolCreditAfterAiOutput({
+      slug: targetSlug,
+      userId: caller.userId,
+      role: caller.role,
+      accountName: caller.accountName,
+      email: caller.email,
+      bearerToken: caller.bearerToken,
+      settings: perm.settings,
+    });
+
     sendJson(res, 200, {
       text: finalText,
       detectedLang: detectTranscriptLanguage(finalText),
       engine: primaryEngine,
       enginesUsed,
+      ...(creditRes.ok && creditRes.wallet ? { wallet: creditRes.wallet } : {}),
     });
   } catch (err) {
     const mapped = mapGeminiError(err);

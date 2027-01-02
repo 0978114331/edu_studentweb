@@ -42,6 +42,7 @@ import {
   ChevronRight,
   Gift,
   AlertTriangle,
+  Crown,
 } from 'lucide-react';
 import type { AITool, Resource, Profile, Purchase, Testimonial, SiteContentRow, Role, UsageLog } from '@/lib/supabase';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
@@ -427,6 +428,7 @@ export default function AdminDashboardPage() {
   const [deletingUserId, setDeletingUserId] = useState<string | null>(null);
   const [deleteUserError, setDeleteUserError] = useState<string | null>(null);
   const [confirmingPurchaseId, setConfirmingPurchaseId] = useState<string | null>(null);
+  const [updatingPlanUserId, setUpdatingPlanUserId] = useState<string | null>(null);
   const [purchaseActionNotice, setPurchaseActionNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [courseSearch, setCourseSearch] = useState('');
   const [userSearch, setUserSearch] = useState('');
@@ -2071,21 +2073,11 @@ export default function AdminDashboardPage() {
   }
 
   async function updateUserPlan(uid: string, plan: 'free' | 'pro') {
-    const patch =
-      plan === 'free' ? { plan, pro_expires_at: null } : { plan };
-    const { error } = await supabase.from('profiles').update(patch).eq('id', uid);
-    if (error) {
-      await supabase.from('profiles').update({ plan }).eq('id', uid);
-    }
-    setUsers((prev) =>
-      prev.map((u) =>
-        u.id === uid
-          ? { ...u, plan, ...(plan === 'free' ? { pro_expires_at: null } : {}) }
-          : u
-      )
-    );
+    if (updatingPlanUserId === uid) return;
+    setUpdatingPlanUserId(uid);
+    setPurchaseActionNotice(null);
+    const targetUser = users.find((u) => u.id === uid);
     try {
-      const targetUser = users.find((u) => u.id === uid);
       const managed = await adminManageUserProAndCredits(
         {
           accessToken: session?.access_token,
@@ -2098,29 +2090,48 @@ export default function AdminDashboardPage() {
           email: targetUser?.email || undefined,
           creditMode: 'none',
           plan,
-          proDuration: plan === 'free' ? 'clear' : 'none',
+          proDuration: plan === 'free' ? 'clear' : 'permanent',
+          proExpiresAt: null,
         }
       );
+      const patch =
+        plan === 'free' ? { plan, pro_expires_at: null } : { plan, pro_expires_at: null };
+      const { error } = await supabase.from('profiles').update(patch).eq('id', uid);
+      if (error) {
+        await supabase.from('profiles').update({ plan }).eq('id', uid);
+      }
       applyManagedUserResult(managed);
-    } catch {
-      // ignore if offline/local
+      setPurchaseActionNotice({
+        ok: true,
+        text:
+          lang === 'km'
+            ? plan === 'pro'
+              ? 'បានដំឡើងអ្នកប្រើប្រាស់ទៅ Pro ដោយជោគជ័យ។'
+              : 'បានបន្ទាបអ្នកប្រើប្រាស់ទៅ Free ដោយជោគជ័យ។'
+            : plan === 'pro'
+              ? 'User upgraded to Pro successfully.'
+              : 'User downgraded to Free successfully.',
+      });
+    } catch (err) {
+      setPurchaseActionNotice({
+        ok: false,
+        text:
+          err instanceof Error
+            ? err.message
+            : lang === 'km'
+              ? 'មិនអាចកែប្រែស្ថានភាព Pro បានទេ។'
+              : 'Failed to update user membership status.',
+      });
+    } finally {
+      setUpdatingPlanUserId(null);
     }
   }
 
   async function extendUserPro(user: Profile, cycle: '1m' | '1y') {
+    if (updatingPlanUserId === user.id) return;
+    setUpdatingPlanUserId(user.id);
+    setPurchaseActionNotice(null);
     const nextExpiry = computeProExpiryIso(cycle, new Date(), user.pro_expires_at);
-    const { error } = await supabase
-      .from('profiles')
-      .update({ plan: 'pro', pro_expires_at: nextExpiry })
-      .eq('id', user.id);
-    if (error) {
-      await supabase.from('profiles').update({ plan: 'pro' }).eq('id', user.id);
-    }
-    setUsers((prev) =>
-      prev.map((u) =>
-        u.id === user.id ? { ...u, plan: 'pro', pro_expires_at: nextExpiry } : u
-      )
-    );
     try {
       const managed = await adminManageUserProAndCredits(
         {
@@ -2137,9 +2148,26 @@ export default function AdminDashboardPage() {
           proDuration: cycle,
         }
       );
+      const { error } = await supabase
+        .from('profiles')
+        .update({ plan: 'pro', pro_expires_at: nextExpiry })
+        .eq('id', user.id);
+      if (error) {
+        await supabase.from('profiles').update({ plan: 'pro' }).eq('id', user.id);
+      }
       applyManagedUserResult(managed);
-    } catch {
-      // ignore if offline/local
+    } catch (err) {
+      setPurchaseActionNotice({
+        ok: false,
+        text:
+          err instanceof Error
+            ? err.message
+            : lang === 'km'
+              ? 'មិនអាចបន្ថែមរយៈពេល Pro បានទេ។'
+              : 'Failed to extend Pro membership.',
+      });
+    } finally {
+      setUpdatingPlanUserId(null);
     }
   }
 
@@ -4336,8 +4364,16 @@ export default function AdminDashboardPage() {
                                   {rowIdx + 1}
                                 </td>
                                 <td className="whitespace-nowrap">
-                                  <div className="font-medium text-slate-900 dark:text-slate-100">
-                                    {u.full_name || '—'}
+                                  <div className="flex items-center gap-1.5 font-medium text-slate-900 dark:text-slate-100">
+                                    <span>{u.full_name || '—'}</span>
+                                    {planStatus === 'pro_active' && (
+                                      <span
+                                        data-testid={`admin-user-pro-badge-${u.id}`}
+                                        className="badge-pro !text-[10px] !px-1.5 !py-0.5 uppercase tracking-wide shrink-0"
+                                      >
+                                        PRO
+                                      </span>
+                                    )}
                                   </div>
                                   {u.email && (
                                     <div className="text-xs font-medium text-brand-600 dark:text-brand-400 truncate max-w-[260px]">
@@ -4416,6 +4452,30 @@ export default function AdminDashboardPage() {
                                       <option value="teacher">{translateRoleLabel('teacher', lang)}</option>
                                       <option value="admin">{translateRoleLabel('admin', lang)}</option>
                                     </select>
+                                    {planStatus !== 'pro_active' ? (
+                                      <button
+                                        type="button"
+                                        data-testid={`upgrade-user-pro-${u.id}`}
+                                        disabled={updatingPlanUserId === u.id}
+                                        onClick={() => void updateUserPlan(u.id, 'pro')}
+                                        className="btn-outline !py-1 !px-2.5 text-xs whitespace-nowrap shrink-0 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/70 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 disabled:opacity-50"
+                                        aria-label={`${t('admin.makePro')} ${u.full_name || u.email || u.id}`}
+                                      >
+                                        <Crown className="w-3.5 h-3.5" />
+                                        <span>{t('admin.makePro')}</span>
+                                      </button>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        data-testid={`downgrade-user-free-${u.id}`}
+                                        disabled={updatingPlanUserId === u.id}
+                                        onClick={() => void updateUserPlan(u.id, 'free')}
+                                        className="btn-outline !py-1 !px-2.5 text-xs whitespace-nowrap shrink-0 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
+                                        aria-label={`${t('admin.makeFree')} ${u.full_name || u.email || u.id}`}
+                                      >
+                                        <span>{t('admin.makeFree')}</span>
+                                      </button>
+                                    )}
                                     <button
                                       type="button"
                                       data-testid={`edit-user-benefits-${u.id}`}
@@ -5157,8 +5217,16 @@ export default function AdminDashboardPage() {
                                           {rowIdx + 1}
                                         </td>
                                         <td className="whitespace-nowrap">
-                                          <div className="font-medium text-slate-900 dark:text-slate-100">
-                                            {u.full_name || '—'}
+                                          <div className="flex items-center gap-1.5 font-medium text-slate-900 dark:text-slate-100">
+                                            <span>{u.full_name || '—'}</span>
+                                            {resolveUserAccountPlanStatus(u) === 'pro_active' && (
+                                              <span
+                                                data-testid={`admin-buyer-pro-badge-${u.id}`}
+                                                className="badge-pro !text-[10px] !px-1.5 !py-0.5 uppercase tracking-wide shrink-0"
+                                              >
+                                                PRO
+                                              </span>
+                                            )}
                                           </div>
                                           {u.email && (
                                             <div className="text-xs font-medium text-brand-600 dark:text-brand-400 truncate max-w-[240px]">
@@ -5271,19 +5339,21 @@ export default function AdminDashboardPage() {
                                                 <span>Credit</span>
                                               </button>
                                             )}
-                                            {u.plan === 'free' ? (
+                                            {resolveUserAccountPlanStatus(u) !== 'pro_active' ? (
                                               <button
                                                 type="button"
-                                                onClick={() => updateUserPlan(u.id, 'pro')}
-                                                className="btn-ghost !py-1 !px-2 text-xs whitespace-nowrap shrink-0"
+                                                disabled={updatingPlanUserId === u.id}
+                                                onClick={() => void updateUserPlan(u.id, 'pro')}
+                                                className="btn-ghost !py-1 !px-2 text-xs whitespace-nowrap shrink-0 disabled:opacity-50"
                                               >
                                                 {t('admin.makePro')}
                                               </button>
                                             ) : (
                                               <button
                                                 type="button"
-                                                onClick={() => updateUserPlan(u.id, 'free')}
-                                                className="btn-ghost !py-1 !px-2 text-xs whitespace-nowrap shrink-0"
+                                                disabled={updatingPlanUserId === u.id}
+                                                onClick={() => void updateUserPlan(u.id, 'free')}
+                                                className="btn-ghost !py-1 !px-2 text-xs whitespace-nowrap shrink-0 disabled:opacity-50"
                                               >
                                                 {t('admin.makeFree')}
                                               </button>
@@ -8857,30 +8927,6 @@ function EditUserModal({
       pro_daily_limit: plan === 'pro' ? parsedLimit : null,
     };
 
-    let { data, error: err } = await supabase
-      .from('profiles')
-      .update(fullPayload)
-      .eq('id', user.id)
-      .select()
-      .maybeSingle();
-
-    if (err && /column|schema|pro_expires_at|pro_daily_limit/i.test(err.message)) {
-      const fallback = await supabase
-        .from('profiles')
-        .update({ full_name: fullName.trim() || null, plan, role })
-        .eq('id', user.id)
-        .select()
-        .maybeSingle();
-      data = fallback.data;
-      err = fallback.error;
-    }
-
-    if (err) {
-      setSaving(false);
-      setError(err.message);
-      return;
-    }
-
     const serverCreditMode: 'none' | 'add' | 'set' =
       creditAction === 'none' ? 'none' : creditAction === 'set' ? 'set' : 'add';
     const serverCreditAmount =
@@ -8890,8 +8936,9 @@ function EditUserModal({
           ? 0
           : numericCreditInput;
 
+    let managedRes: AdminManageUserResponse;
     try {
-      const managed = await adminManageUserProAndCredits(authHeaders, {
+      managedRes = await adminManageUserProAndCredits(authHeaders, {
         userId: user.id,
         email: user.email || undefined,
         fullName: fullName.trim() || undefined,
@@ -8911,23 +8958,48 @@ function EditUserModal({
         proDailyLimit: plan === 'pro' ? parsedLimit : null,
         role,
       });
-      onWalletManaged(managed);
     } catch (walletErr) {
-      if (creditAction !== 'none') {
-        setSaving(false);
-        setError(
-          walletErr instanceof Error
-            ? walletErr.message
-            : 'Unable to update buyer credits.'
-        );
-        return;
-      }
+      setSaving(false);
+      setError(
+        walletErr instanceof Error
+          ? walletErr.message
+          : 'Unable to update buyer membership & credits.'
+      );
+      return;
     }
 
+    let data: Profile | null = null;
+    let supaUpdate = await supabase
+      .from('profiles')
+      .update(fullPayload)
+      .eq('id', user.id)
+      .select()
+      .maybeSingle();
+    if (supaUpdate.error && /column|schema|pro_expires_at|pro_daily_limit/i.test(supaUpdate.error.message)) {
+      supaUpdate = await supabase
+        .from('profiles')
+        .update({ full_name: fullName.trim() || null, plan, role })
+        .eq('id', user.id)
+        .select()
+        .maybeSingle();
+    }
+    data = (supaUpdate.data as Profile | null) ?? null;
+
+    onWalletManaged(managedRes);
     await onSave(
-      (data as Profile) ?? {
+      data ?? {
         ...user,
         ...fullPayload,
+        plan: managedRes.user.plan ?? plan,
+        pro_expires_at:
+          managedRes.user.pro_expires_at !== undefined
+            ? managedRes.user.pro_expires_at
+            : parsedExpiry,
+        pro_daily_limit:
+          managedRes.user.pro_daily_limit !== undefined
+            ? managedRes.user.pro_daily_limit
+            : fullPayload.pro_daily_limit,
+        role: managedRes.user.role ?? role,
       },
       parsedLimit
     );

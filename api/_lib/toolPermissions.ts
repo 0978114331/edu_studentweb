@@ -249,12 +249,10 @@ export function resolveEffectiveToolPlan(
             : typeof tool.price === 'number' && tool.price > 0
               ? Math.max(1, Math.round(tool.price * rate))
               : DEFAULT_PRO_TOOL_COSTS[cleanSlug] ?? 1;
-    const hasCustomCost = typeof override.cost === 'number' && override.cost > 0;
-    const resolvedPrice = hasCustomCost
-      ? Math.max(0.01, Math.round((baseCost / rate) * 100) / 100)
-      : typeof override.price === 'number' && override.price > 0
+    const resolvedPrice =
+      typeof override.price === 'number' && override.price > 0
         ? Math.round(override.price * 100) / 100
-        : Math.max(0.01, Math.round((baseCost / rate) * 100) / 100);
+        : Math.round((baseCost / rate) * 100) / 100;
     return {
       is_pro: true,
       price: resolvedPrice,
@@ -416,63 +414,6 @@ export function resolveToolSlugForAiRoute(
 let cachedSettings: AdminPlatformSettings | null = null;
 let lastFetchedMs = 0;
 
-const DATA_DIR = process.env.VERCEL
-  ? path.resolve(os.tmpdir(), 'edu-data')
-  : path.resolve(process.cwd(), '.data');
-const USAGE_FILE_PATH = path.resolve(DATA_DIR, 'daily-usage-counts.json');
-
-interface DailyUsageStore {
-  date: string;
-  counts: Record<string, number>;
-}
-
-function getTodayUtcDate(): string {
-  return new Date().toISOString().slice(0, 10);
-}
-
-function loadDailyUsageStore(): DailyUsageStore {
-  const today = getTodayUtcDate();
-  try {
-    if (fs.existsSync(USAGE_FILE_PATH)) {
-      const parsed = JSON.parse(fs.readFileSync(USAGE_FILE_PATH, 'utf8')) as DailyUsageStore;
-      if (parsed && parsed.date === today && parsed.counts && typeof parsed.counts === 'object') {
-        return parsed;
-      }
-    }
-  } catch {
-    // Reset cleanly on read error
-  }
-  return { date: today, counts: {} };
-}
-
-function saveDailyUsageStore(store: DailyUsageStore): void {
-  try {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-    }
-    fs.writeFileSync(USAGE_FILE_PATH, JSON.stringify(store), 'utf8');
-  } catch {
-    // Ignore read-only filesystem errors gracefully
-  }
-}
-
-export function invalidateServerlessToolSettingsCache(next?: AdminPlatformSettings | null): void {
-  if (next) {
-    cachedSettings = normalizeAdminToolSettings(next);
-    lastFetchedMs = Date.now();
-  } else {
-    cachedSettings = null;
-    lastFetchedMs = 0;
-  }
-}
-
-function getSupabaseEnv(): { url: string; anonKey: string; serviceKey: string } {
-  const url = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
-  const anonKey = (process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || '').trim();
-  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
-  return { url, anonKey, serviceKey };
-}
-
 function extractBearerToken(req: IncomingMessage): string | null {
   const raw = req.headers.authorization;
   const headerStr = Array.isArray(raw) ? raw[0] : raw;
@@ -481,22 +422,11 @@ function extractBearerToken(req: IncomingMessage): string | null {
   return match?.[1]?.trim() || null;
 }
 
-function extractClientIp(req: IncomingMessage): string {
-  const forwarded = req.headers['x-forwarded-for'];
-  const raw = Array.isArray(forwarded) ? forwarded[0] : forwarded;
-  if (typeof raw === 'string' && raw.trim()) {
-    return raw.split(',')[0].trim();
-  }
-  return req.socket?.remoteAddress || 'anon';
-}
-
 interface ResolvedCallerContext {
   userId: string | null;
-  email: string | null;
   role: string | null;
   isProActive: boolean;
   proDailyLimit: number | null;
-  bearerToken: string | null;
 }
 
 function isProfileProActive(prof: {
@@ -512,34 +442,26 @@ function isProfileProActive(prof: {
 }
 
 async function resolveCallerContext(req: IncomingMessage): Promise<ResolvedCallerContext> {
-  const empty: ResolvedCallerContext = {
-    userId: null,
-    email: null,
-    role: null,
-    isProActive: false,
-    proDailyLimit: null,
-    bearerToken: null,
-  };
+  const empty: ResolvedCallerContext = { userId: null, role: null, isProActive: false, proDailyLimit: null };
   const token = extractBearerToken(req);
   if (!token) return empty;
 
-  const { url, anonKey, serviceKey } = getSupabaseEnv();
-  if (url && (anonKey || serviceKey)) {
-    const apiKey = anonKey || serviceKey;
+  const url = (process.env.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const anonKey = (process.env.VITE_SUPABASE_ANON_KEY || '').trim();
+  if (url && anonKey) {
     try {
       const userRes = await fetch(`${url}/auth/v1/user`, {
-        headers: { apikey: apiKey, Authorization: `Bearer ${token}` },
+        headers: { apikey: anonKey, Authorization: `Bearer ${token}` },
         signal: AbortSignal.timeout(2500),
       });
       if (!userRes.ok) return empty;
-      const userData = (await userRes.json()) as { id?: string; email?: string };
+      const userData = (await userRes.json()) as { id?: string };
       if (!userData?.id) return empty;
 
-      const profileAuth = serviceKey || token;
       const profileRes = await fetch(
         `${url}/rest/v1/profiles?id=eq.${encodeURIComponent(userData.id)}&select=role,plan,pro_expires_at,pro_daily_limit&limit=1`,
         {
-          headers: { apikey: serviceKey || apiKey, Authorization: `Bearer ${profileAuth}` },
+          headers: { apikey: anonKey, Authorization: `Bearer ${token}` },
           signal: AbortSignal.timeout(2500),
         }
       );
@@ -554,22 +476,13 @@ async function resolveCallerContext(req: IncomingMessage): Promise<ResolvedCalle
         if (prof) {
           return {
             userId: userData.id,
-            email: typeof userData.email === 'string' ? userData.email : null,
             role: prof.role ?? 'user',
             isProActive: isProfileProActive(prof),
             proDailyLimit: normalizeNonNegativeLimit(prof.pro_daily_limit),
-            bearerToken: token,
           };
         }
       }
-      return {
-        userId: userData.id,
-        email: typeof userData.email === 'string' ? userData.email : null,
-        role: 'user',
-        isProActive: false,
-        proDailyLimit: null,
-        bearerToken: token,
-      };
+      return { userId: userData.id, role: 'user', isProActive: false, proDailyLimit: null };
     } catch {
       return empty;
     }
@@ -587,106 +500,165 @@ async function resolveCallerContext(req: IncomingMessage): Promise<ResolvedCalle
     const role = userId === 'user-admin-1' || hasValidAdminCode ? 'admin' : 'user';
     return {
       userId,
-      email: null,
       role,
       isProActive: role === 'admin',
       proDailyLimit: null,
-      bearerToken: token,
     };
   }
   return empty;
 }
 
-async function fetchSupabaseTodayUsageCount(userId: string, bearerToken: string | null): Promise<number> {
-  const { url, anonKey, serviceKey } = getSupabaseEnv();
-  const auth = serviceKey || bearerToken;
-  const apiKey = serviceKey || anonKey;
-  if (!url || !apiKey || !auth) return 0;
+const SERVERLESS_SETTINGS_FILE_PATH = path.resolve(
+  process.env.VERCEL ? path.resolve(os.tmpdir(), 'edu-data') : path.resolve(process.cwd(), '.data'),
+  'admin-tool-settings.json'
+);
+
+function readLocalServerlessSettingsFile(): AdminPlatformSettings | null {
   try {
-    const startOfDay = `${getTodayUtcDate()}T00:00:00.000Z`;
-    const res = await fetch(
-      `${url}/rest/v1/usage_logs?user_id=eq.${encodeURIComponent(userId)}&created_at=gte.${encodeURIComponent(startOfDay)}&select=id`,
-      {
-        headers: {
-          apikey: apiKey,
-          Authorization: `Bearer ${auth}`,
-          Prefer: 'count=exact',
-          Range: '0-0',
-        },
-        signal: AbortSignal.timeout(2500),
-      }
-    );
-    if (!res.ok) return 0;
-    const rangeHeader = res.headers.get('content-range');
-    if (rangeHeader) {
-      const slashIdx = rangeHeader.indexOf('/');
-      if (slashIdx !== -1) {
-        const total = Number(rangeHeader.slice(slashIdx + 1));
-        if (Number.isFinite(total) && total >= 0) return total;
-      }
+    if (fs.existsSync(SERVERLESS_SETTINGS_FILE_PATH)) {
+      const raw = fs.readFileSync(SERVERLESS_SETTINGS_FILE_PATH, 'utf8');
+      return parseAdminSettingsFromJson(raw);
     }
-    const rows = (await res.json()) as unknown[];
-    return Array.isArray(rows) ? rows.length : 0;
   } catch {
-    return 0;
+    // Ignore read errors and fall back to memory/Supabase/defaults
   }
+  return null;
 }
 
-export async function getServerlessToolSettings(): Promise<AdminPlatformSettings> {
-  const { url, anonKey, serviceKey } = getSupabaseEnv();
-  const apiKey = anonKey || serviceKey;
-  if (!url || !apiKey) {
-    return normalizeAdminToolSettings(null);
+export function invalidateServerlessToolSettingsCache(): void {
+  cachedSettings = null;
+  lastFetchedMs = 0;
+}
+
+export async function getServerlessToolSettings(forceRefresh = false): Promise<AdminPlatformSettings> {
+  const local = readLocalServerlessSettingsFile();
+  const url = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  const anonKey = (process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || '').trim();
+  const readKey = serviceKey || anonKey;
+  if (!url || !readKey) {
+    cachedSettings = local ?? cachedSettings ?? normalizeAdminToolSettings(null);
+    return cachedSettings;
   }
 
   const now = Date.now();
-  if (cachedSettings && now - lastFetchedMs < 5_000) {
+  if (!forceRefresh && cachedSettings && now - lastFetchedMs < 3_000) {
+    if (local) {
+      const localMs = Date.parse(local.updatedAt || '');
+      const cachedMs = Date.parse(cachedSettings.updatedAt || '');
+      if (Number.isFinite(localMs) && (!Number.isFinite(cachedMs) || localMs > cachedMs)) {
+        cachedSettings = local;
+      }
+    }
     return cachedSettings;
   }
 
   try {
     lastFetchedMs = now;
-    const auth = serviceKey || apiKey;
     const res = await fetch(
       `${url}/rest/v1/site_content?section=eq.admin&key=eq.tool_settings&select=value_en&limit=1`,
       {
-        headers: { apikey: apiKey, Authorization: `Bearer ${auth}` },
+        headers: { apikey: readKey, Authorization: `Bearer ${readKey}` },
         signal: AbortSignal.timeout(2500),
       }
     );
     if (res.ok) {
       const rows = (await res.json()) as Array<{ value_en?: string }>;
       if (Array.isArray(rows) && rows[0]?.value_en) {
-        cachedSettings = parseAdminSettingsFromJson(rows[0].value_en);
+        const remote = parseAdminSettingsFromJson(rows[0].value_en);
+        const localMs = local ? Date.parse(local.updatedAt || '') : Number.NaN;
+        const remoteMs = Date.parse(remote.updatedAt || '');
+        if (local && Number.isFinite(localMs) && (!Number.isFinite(remoteMs) || localMs > remoteMs)) {
+          cachedSettings = local;
+          return local;
+        }
+        cachedSettings = remote;
         return cachedSettings;
       }
     }
   } catch {
     // Allow fallback cleanly on network hiccup
   }
-  return cachedSettings ?? normalizeAdminToolSettings(null);
+  return local ?? cachedSettings ?? normalizeAdminToolSettings(null);
+}
+
+async function fetchTodayUsageCountFromSupabase(params: {
+  userId: string;
+  slug: string | null;
+  perToolOnly: boolean;
+  bearerToken: string | null;
+}): Promise<number | null> {
+  const url = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  const anonKey = (process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || '').trim();
+  const authToken = serviceKey || params.bearerToken || '';
+  const apiKey = serviceKey || anonKey;
+  if (!url || !apiKey || !authToken) return null;
+
+  try {
+    let toolIdFilter = '';
+    if (params.perToolOnly && params.slug) {
+      const tRes = await fetch(
+        `${url}/rest/v1/ai_tools?slug=eq.${encodeURIComponent(params.slug)}&select=id&limit=1`,
+        {
+          headers: { apikey: apiKey, Authorization: `Bearer ${authToken}` },
+          signal: AbortSignal.timeout(1800),
+        }
+      );
+      if (tRes.ok) {
+        const tRows = (await tRes.json()) as Array<{ id?: string }>;
+        if (tRows?.[0]?.id) {
+          toolIdFilter = `&tool_id=eq.${encodeURIComponent(tRows[0].id)}`;
+        }
+      }
+    }
+
+    const startOfDayIso = `${new Date().toISOString().slice(0, 10)}T00:00:00.000Z`;
+    const countRes = await fetch(
+      `${url}/rest/v1/usage_logs?user_id=eq.${encodeURIComponent(params.userId)}${toolIdFilter}&created_at=gte.${encodeURIComponent(startOfDayIso)}&select=id`,
+      {
+        method: 'GET',
+        headers: {
+          apikey: apiKey,
+          Authorization: `Bearer ${authToken}`,
+          Prefer: 'count=exact',
+          Range: '0-0',
+        },
+        signal: AbortSignal.timeout(2000),
+      }
+    );
+    if (!countRes.ok) return null;
+    const contentRange = countRes.headers.get('content-range') || '';
+    const slashIdx = contentRange.indexOf('/');
+    if (slashIdx >= 0) {
+      const parsed = Number(contentRange.slice(slashIdx + 1));
+      if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+    }
+    const rows = (await countRes.json()) as unknown[];
+    return Array.isArray(rows) ? rows.length : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function assertToolEnabledForRequest(
   req: IncomingMessage,
-  slug: string | null,
-  options?: { consumeQuota?: boolean }
+  slug: string | null
 ): Promise<
   | { allowed: true; settings: AdminPlatformSettings }
   | { allowed: false; status: number; code: string; error: string }
 > {
   const settings = await getServerlessToolSettings();
   const toolCap = slug ? (settings.toolDailyLimits[slug] ?? null) : null;
-  const hasAnyQuota =
-    toolCap !== null ||
-    settings.defaultDailyLimit !== null ||
-    Object.keys(settings.userDailyLimits).length > 0;
+  const hasAnyDefaultLimit = settings.defaultDailyLimit !== null;
+  const hasAnyUserCap = Object.keys(settings.userDailyLimits).length > 0;
+  const needsQuotaCheck = toolCap !== null || hasAnyDefaultLimit || hasAnyUserCap;
 
   const isDisabledOrDeleted =
     Boolean(slug) &&
     (settings.disabledTools.includes(slug!) || settings.deletedTools?.includes(slug!));
 
-  if (!isDisabledOrDeleted && !hasAnyQuota) {
+  if (!isDisabledOrDeleted && !needsQuotaCheck) {
     return { allowed: true, settings };
   }
 
@@ -702,22 +674,14 @@ export async function assertToolEnabledForRequest(
   }
 
   if (caller.role !== 'admin') {
-    const userCap =
-      caller.userId && settings.userDailyLimits[caller.userId] !== undefined
-        ? settings.userDailyLimits[caller.userId]
-        : caller.email && settings.userDailyLimits[caller.email] !== undefined
-          ? settings.userDailyLimits[caller.email]
-          : null;
+    const userCap = caller.userId ? (settings.userDailyLimits[caller.userId] ?? null) : null;
+    const zeroBlocked =
+      toolCap === 0 ||
+      userCap === 0 ||
+      caller.proDailyLimit === 0 ||
+      (!caller.isProActive && toolCap === null && userCap === null && settings.defaultDailyLimit === 0);
 
-    const effectiveCap = caller.isProActive
-      ? toolCap === 0
-        ? 0
-        : (caller.proDailyLimit ?? userCap)
-      : toolCap === 0
-        ? 0
-        : (userCap ?? toolCap ?? settings.defaultDailyLimit);
-
-    if (effectiveCap === 0) {
+    if (zeroBlocked) {
       return {
         allowed: false,
         status: 429,
@@ -726,27 +690,24 @@ export async function assertToolEnabledForRequest(
       };
     }
 
-    if (effectiveCap !== null && effectiveCap > 0) {
-      const counterKey = caller.userId || `guest:${extractClientIp(req)}`;
-      const store = loadDailyUsageStore();
-      const localCount = Number(store.counts[counterKey] ?? 0);
-      const supaCount = caller.userId
-        ? await fetchSupabaseTodayUsageCount(caller.userId, caller.bearerToken)
-        : 0;
-      const usedToday = Math.max(localCount, supaCount);
+    const effectiveCap = caller.isProActive
+      ? (caller.proDailyLimit ?? userCap)
+      : (userCap ?? toolCap ?? settings.defaultDailyLimit);
 
-      if (usedToday >= effectiveCap) {
+    if (typeof effectiveCap === 'number' && effectiveCap > 0 && caller.userId) {
+      const usedToday = await fetchTodayUsageCountFromSupabase({
+        userId: caller.userId,
+        slug,
+        perToolOnly: userCap === null && toolCap !== null,
+        bearerToken: extractBearerToken(req),
+      });
+      if (usedToday !== null && usedToday >= effectiveCap) {
         return {
           allowed: false,
           status: 429,
           code: 'DAILY_LIMIT_REACHED',
           error: `Daily usage limit (${effectiveCap}) reached for today.`,
         };
-      }
-
-      if (options?.consumeQuota !== false) {
-        store.counts[counterKey] = usedToday + 1;
-        saveDailyUsageStore(store);
       }
     }
   }

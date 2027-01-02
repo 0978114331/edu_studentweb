@@ -102,29 +102,41 @@ export default function PullToRefresh() {
       setPullPx(0);
     }
 
+    function onPageShow() {
+      refreshingRef.current = false;
+      pullPxRef.current = 0;
+      startYRef.current = null;
+      startXRef.current = null;
+      activeRef.current = false;
+      setRefreshing(false);
+      setPullPx(0);
+    }
+
     window.addEventListener('touchstart', onTouchStart, { passive: true });
     window.addEventListener('touchmove', onTouchMove, { passive: true });
     window.addEventListener('touchend', onTouchEnd, { passive: true });
     window.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    window.addEventListener('pageshow', onPageShow);
 
     return () => {
       window.removeEventListener('touchstart', onTouchStart);
       window.removeEventListener('touchmove', onTouchMove);
       window.removeEventListener('touchend', onTouchEnd);
       window.removeEventListener('touchcancel', onTouchEnd);
+      window.removeEventListener('pageshow', onPageShow);
     };
   }, []);
 
   if (!refreshing && pullPx < 24) return null;
 
   const { pullDistance, progress, shouldTrigger } = computePullProgress(pullPx, true);
-  const translateY = refreshing ? 18 : Math.round(pullDistance * 0.65) - 24;
+  const translateY = refreshing ? 10 : Math.max(4, Math.round(pullDistance * 0.55) - 6);
   const ready = shouldTrigger || progress >= 1;
 
   return (
     <div
       aria-hidden="true"
-      className="fixed left-1/2 top-14 z-[120] -translate-x-1/2 pointer-events-none transition-transform duration-150 ease-out"
+      className="fixed left-1/2 top-[calc(3.75rem+var(--edu-safe-top))] md:top-[calc(4.25rem+var(--edu-safe-top))] z-[120] -translate-x-1/2 pointer-events-none transition-transform duration-150 ease-out"
       style={{ transform: `translate3d(-50%, ${translateY}px, 0)` }}
     >
       <div

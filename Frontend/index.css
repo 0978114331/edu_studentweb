@@ -24,8 +24,9 @@
   }
   html,
   body {
-    overflow-x: hidden;
+    overflow-x: clip;
     overscroll-behavior-x: none;
+    overscroll-behavior-y: contain;
     -webkit-text-size-adjust: 100%;
     touch-action: pan-y;
   }
@@ -49,20 +50,6 @@
   }
   .pwa-safe-top {
     padding-top: var(--edu-safe-top);
-  }
-  .pwa-safe-top::before {
-    content: '';
-    position: fixed;
-    top: -120px;
-    left: 0;
-    right: 0;
-    height: calc(120px + var(--edu-safe-top));
-    background-color: #f8fbff;
-    pointer-events: none;
-    z-index: -1;
-  }
-  html.dark .pwa-safe-top::before {
-    background-color: #060d20;
   }
   ::selection {
     @apply bg-brand-500/25;

@@ -17,6 +17,7 @@ import {
   Users,
   CreditCard,
   Wrench,
+  Crown,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useTheme } from '@/context/ThemeContext';
@@ -27,6 +28,7 @@ import { PWAInstallButton } from '@/components/PWAControls';
 import { WavingFlagIcon } from '@/components/WavingFlagToggle';
 import { getEmailDisplayName } from '@/lib/userAvatar';
 import { isAdminRole, isTeacherOrAdmin } from '@/lib/rbac';
+import { isSubscriptionExpired } from '@/lib/subscriptionEngine';
 import { translateRoleLabel } from '@/lib/i18nCatalog';
 import { useMobileScrollChrome } from '@/lib/useMobileScrollChrome';
 import { TelegramPlaneIcon } from '@/components/TelegramPlaneIcon';
@@ -41,11 +43,12 @@ export default function Navbar() {
   const [profileOpen, setProfileOpen] = useState(false);
   const [dropdownNotifOpen, setDropdownNotifOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
-  const { scrolled, headerVisible: mobileHeaderVisible } = useMobileScrollChrome(profileOpen, pathname);
+  const { scrolled } = useMobileScrollChrome(true, pathname);
 
   const isKm = lang === 'km';
   const isAdmin = isAdminRole(profile?.role);
   const isTeacher = isTeacherOrAdmin(profile?.role);
+  const isProMember = profile?.plan === 'pro' && !isSubscriptionExpired(profile);
   const userEmail = session?.user?.email ?? null;
   const userMetadata = (session?.user?.user_metadata as Record<string, unknown> | undefined) ?? null;
   const fullName =
@@ -196,15 +199,11 @@ export default function Navbar() {
   return (
     <header
       data-testid="top-navbar"
-      data-mobile-visible={mobileHeaderVisible ? 'true' : 'false'}
-      className={`fixed top-0 inset-x-0 z-50 pwa-safe-top transition-all duration-300 ease-out will-change-transform ${
-        mobileHeaderVisible
-          ? 'translate-y-0 opacity-100'
-          : '-translate-y-full opacity-0 pointer-events-none md:translate-y-0 md:opacity-100 md:pointer-events-auto'
-      } ${
+      data-mobile-visible="true"
+      className={`fixed top-0 inset-x-0 z-50 pwa-safe-top transition-colors duration-200 ${
         scrolled
-          ? 'bg-white dark:bg-[#040711] md:bg-white/90 md:dark:bg-[#040711]/80 md:backdrop-blur-xl border-b border-slate-200/80 dark:border-slate-800/75 shadow-soft'
-          : 'bg-white dark:bg-[#040711] md:bg-white/75 md:dark:bg-[#040711]/55 md:backdrop-blur-md border-b border-slate-200/50 dark:border-white/[0.06]'
+          ? 'bg-white/95 dark:bg-[#040711]/95 md:bg-white/90 md:dark:bg-[#040711]/85 md:backdrop-blur-xl border-b border-slate-200/80 dark:border-slate-800/75 shadow-soft'
+          : 'bg-white dark:bg-[#040711] md:bg-white/80 md:dark:bg-[#040711]/65 md:backdrop-blur-md border-b border-slate-200/50 dark:border-white/[0.06]'
       }`}
     >
       <nav className="w-full px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-1.5 sm:gap-4 h-14 md:h-16">
@@ -316,6 +315,15 @@ export default function Navbar() {
                 <span className="hidden xl:inline text-xs font-semibold text-slate-700 dark:text-slate-200 max-w-[110px] truncate">
                   {displayName}
                 </span>
+                {isProMember && (
+                  <span
+                    data-testid="navbar-pro-badge"
+                    className="badge-pro inline-flex items-center gap-1 !text-[10px] !px-1.5 !py-0.5 shrink-0 whitespace-nowrap"
+                  >
+                    <Crown className="w-2.5 h-2.5" />
+                    <span>{isKm ? 'សមាជិក Pro' : 'PRO MEMBER'}</span>
+                  </span>
+                )}
                 {unreadNotificationsCount > 0 && (
                   <span
                     aria-label={`${unreadNotificationsCount} unread notifications`}
@@ -342,8 +350,17 @@ export default function Navbar() {
                       size="sm"
                     />
                     <div className="min-w-0 flex-1 leading-tight">
-                      <div className="font-bold text-[13px] text-slate-900 dark:text-slate-100 truncate">
-                        {displayName}
+                      <div className="flex items-center gap-1.5 font-bold text-[13px] text-slate-900 dark:text-slate-100">
+                        <span className="truncate">{displayName}</span>
+                        {isProMember && (
+                          <span
+                            data-testid="navbar-pro-member-badge"
+                            className="badge-pro inline-flex items-center gap-1 !text-[10px] !px-1.5 !py-0.5 shrink-0"
+                          >
+                            <Crown className="w-2.5 h-2.5" />
+                            <span>{isKm ? 'សមាជិក Pro' : 'PRO MEMBER'}</span>
+                          </span>
+                        )}
                       </div>
                       {userEmail && (
                         <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
@@ -351,7 +368,7 @@ export default function Navbar() {
                         </div>
                       )}
                       <div className="text-[11px] font-medium text-brand-600 dark:text-brand-400 mt-0.5 truncate">
-                        {profile?.plan === 'pro'
+                        {isProMember
                           ? t('dashboard.proMember')
                           : isKm
                             ? 'ផែនការឥតគិតថ្លៃ'

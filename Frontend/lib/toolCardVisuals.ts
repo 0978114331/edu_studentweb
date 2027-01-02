@@ -86,7 +86,7 @@ const COMPACT_TOOL_VISUALS: Record<string, CompactToolVisual> = {
   },
   'ai-resume-builder': {
     titleEn: 'CV Builder',
-    titleKm: 'បង្កើត CV AI',
+    titleKm: 'បង្កើត CV',
     tone: 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300',
   },
   'ai-voice-report': {

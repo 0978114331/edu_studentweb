@@ -1065,6 +1065,22 @@ export function createAdminRouter(isProd: boolean): Router {
         return;
       }
       const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      if (body.plan !== undefined && body.plan !== 'pro' && body.plan !== 'free') {
+        res.status(400).json({ ok: false, error: 'Invalid plan value. Must be "free" or "pro".' });
+        return;
+      }
+      if (
+        body.proDuration !== undefined &&
+        body.proDuration !== 'none' &&
+        body.proDuration !== '1m' &&
+        body.proDuration !== '1y' &&
+        body.proDuration !== 'permanent' &&
+        body.proDuration !== 'clear' &&
+        body.proDuration !== 'custom'
+      ) {
+        res.status(400).json({ ok: false, error: 'Invalid proDuration value.' });
+        return;
+      }
       const result = await adminManageUserProAndCreditsInStore({
         adminId: auth.caller.userId || 'admin',
         adminEmail: auth.caller.email ?? null,

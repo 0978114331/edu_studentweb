@@ -363,7 +363,7 @@ const BROWSER_FREE_TOOLS: BrowserFreeTool[] = [
 ];
 
 export default function DashboardPage() {
-  const { session, profile, loading, signOut, refreshProfile } = useAuth();
+  const { session, profile, loading, signOut, refreshProfile, syncProfileFromWallet } = useAuth();
   const { lang, setLang } = useLang();
   const { theme, setTheme } = useTheme();
   const { showToast } = useToast();
@@ -502,6 +502,11 @@ export default function DashboardPage() {
         setAccountName(data.user?.accountName || derivedAccountName);
         setNameInput(data.user?.accountName || derivedAccountName);
         setNotificationsEnabled(Boolean(data.user?.notificationsEnabled ?? true));
+        syncProfileFromWallet({
+          plan: data.user?.plan === 'pro' || data.user?.plan === 'free' ? data.user.plan : undefined,
+          proExpiresAt: data.user?.proExpiresAt,
+          fullName: data.user?.accountName,
+        });
 
         if (!prefsSyncedRef.current) {
           prefsSyncedRef.current = true;
@@ -518,7 +523,7 @@ export default function DashboardPage() {
         setWalletLoading(false);
       }
     },
-    [session?.access_token, authHeaders, derivedAccountName, setLang, setTheme]
+    [session?.access_token, authHeaders, derivedAccountName, setLang, setTheme, syncProfileFromWallet]
   );
 
   useEffect(() => {
@@ -554,6 +559,20 @@ export default function DashboardPage() {
           if (typeof evt.creditPerUsd === 'number' && evt.creditPerUsd > 0) {
             setCreditPerUsd(evt.creditPerUsd);
           }
+          if (evt.plan === 'pro' || evt.plan === 'free') {
+            setWalletPlan(evt.plan);
+          }
+          if (evt.proExpiresAt === null || typeof evt.proExpiresAt === 'string') {
+            setWalletProExpiresAt(evt.proExpiresAt);
+          }
+          syncProfileFromWallet({
+            plan: evt.plan === 'pro' || evt.plan === 'free' ? evt.plan : undefined,
+            proExpiresAt:
+              evt.proExpiresAt === null || typeof evt.proExpiresAt === 'string'
+                ? evt.proExpiresAt
+                : undefined,
+            fullName: typeof evt.fullName === 'string' ? evt.fullName : undefined,
+          });
           void loadWallet(1);
           void refreshProfile();
         } else if (evt.type === 'payments_updated') {
@@ -582,7 +601,7 @@ export default function DashboardPage() {
         }
       },
     });
-  }, [session?.access_token, userId, loadWallet, refreshProfile, signOut]);
+  }, [session?.access_token, userId, loadWallet, refreshProfile, signOut, syncProfileFromWallet]);
 
   useEffect(() => {
     if (!session?.access_token) {
@@ -1231,7 +1250,19 @@ export default function DashboardPage() {
         ))}
       </nav>
 
-      <div className="mt-auto space-y-1 border-t border-slate-200/90 px-3 py-4 dark:border-slate-800/80">
+      <div className="mt-auto">
+        {isProPlan && (
+          <div className="hidden min-[760px]:block px-3 pb-3 pt-1">
+            <span
+              data-testid="dashboard-sidebar-pro-badge"
+              className="badge-pro inline-flex items-center gap-1.5"
+            >
+              <Crown className="h-3.5 w-3.5" />
+              <span>{isKm ? 'សមាជិក Pro' : 'PRO MEMBER'}</span>
+            </span>
+          </div>
+        )}
+        <div className="space-y-1 border-t border-slate-200/90 px-3 py-4 dark:border-slate-800/80">
         {isTeacher && (
           <Link
             to="/teacher"
@@ -1289,6 +1320,7 @@ export default function DashboardPage() {
           <LogOut className="h-4 w-4 shrink-0 transition-transform duration-150 group-hover:scale-110" />
           <span className="truncate">{dict.header.signOut}</span>
         </button>
+        </div>
       </div>
     </div>
   );
@@ -1339,7 +1371,7 @@ export default function DashboardPage() {
       {/* Minimal Clean Top Header: Logo + Brand, Plain Flag Toggle, Own Account */}
       <header
         data-testid="dashboard-top-header"
-        className="sticky top-0 z-40 pwa-safe-top border-b border-slate-200/80 bg-white dark:bg-[#040711] md:bg-white/85 md:dark:bg-[#040711]/80 md:backdrop-blur-xl dark:border-white/[0.08]"
+        className="fixed top-0 inset-x-0 z-40 pwa-safe-top border-b border-slate-200/80 bg-white dark:bg-[#040711] md:bg-white/90 md:dark:bg-[#040711]/90 md:backdrop-blur-xl dark:border-white/[0.08] transition-colors duration-200"
       >
         <div className="flex h-14 md:h-16 w-full items-center justify-between gap-2 sm:gap-4 px-3 sm:px-6">
           <div className="flex min-w-0 shrink-0 items-center gap-2">
@@ -1397,7 +1429,7 @@ export default function DashboardPage() {
       </header>
 
       {/* Main Layout: Independent Left Sidebar (flush left edge) & Right Content Viewport on Desktop/iPad */}
-      <div className="flex w-full min-h-[calc(100vh-3.5rem)] min-[760px]:h-[calc(100vh-4rem)] min-[760px]:overflow-hidden">
+      <div className="flex w-full pt-[calc(3.5rem+var(--edu-safe-top))] md:pt-[calc(4rem+var(--edu-safe-top))] min-h-screen min-[760px]:h-screen min-[760px]:overflow-hidden">
         {/* Desktop Sidebar (>= 760px) — Calm Slate Surface distinct from main canvas */}
         <aside
           data-testid="dashboard-desktop-sidebar"
@@ -1721,14 +1753,17 @@ export default function DashboardPage() {
               {/* Unboxed Hero Balance Summary */}
               <div data-testid="account-hero-summary" className="space-y-4">
                 <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-slate-600 dark:text-zinc-300">
-                  {isProPlan && <Crown className="h-3.5 w-3.5 text-emerald-500" />}
-                  <span>
-                    {isProPlan
-                      ? dict.account.proBadge
-                      : isKm
-                        ? 'គម្រោងឥតគិតថ្លៃ'
-                        : 'Free plan'}
-                  </span>
+                  {isProPlan ? (
+                    <span
+                      data-testid="profile-pro-member-badge"
+                      className="badge-pro inline-flex items-center gap-1.5"
+                    >
+                      <Crown className="h-3.5 w-3.5" />
+                      <span>{isKm ? 'សមាជិក Pro' : 'PRO MEMBER'}</span>
+                    </span>
+                  ) : (
+                    <span>{isKm ? 'គម្រោងឥតគិតថ្លៃ' : 'Free plan'}</span>
+                  )}
                   <span className="text-slate-300 dark:text-zinc-600">·</span>
                   <span className="text-slate-500 dark:text-zinc-400">
                     {isKm ? 'គណនី៖ ' : 'Account: '}
@@ -2227,7 +2262,11 @@ export default function DashboardPage() {
                   return (
                     <Link
                       key={tool.slug}
-                      to={tool.route || `/tools/${tool.slug}`}
+                      to={
+                        tool.slug === 'ai-resume-builder'
+                          ? '/cv-builder'
+                          : tool.route || `/tools/${tool.slug}`
+                      }
                       className="group flex flex-col rounded-2xl border border-slate-200/80 bg-white p-3 sm:p-4 shadow-sm transition hover:border-brand-400 dark:border-white/[0.08] dark:bg-[#1E1E1E] dark:hover:border-brand-500/50"
                     >
                       <div className="flex items-start justify-between gap-2">

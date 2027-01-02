@@ -24,7 +24,12 @@ export default function ToolCard({
   const tr = translateTool(tool, lang);
   const compactVisual = getCompactToolDisplay(tool, lang);
 
-  const targetPath = tool.slug === 'photo-studio' ? '/photo-studio' : `/tools/${tool.slug}`;
+  const targetPath =
+    tool.slug === 'photo-studio'
+      ? '/photo-studio'
+      : tool.slug === 'ai-resume-builder'
+        ? '/cv-builder'
+        : `/tools/${tool.slug}`;
 
   if (compactOnDesktop) {
     return (

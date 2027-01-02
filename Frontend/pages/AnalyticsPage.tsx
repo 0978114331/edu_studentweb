@@ -113,7 +113,7 @@ export default function AnalyticsPage() {
       {/* Unified EDU Top Header + Compact Dashboard Back Link */}
       <header
         data-testid="analytics-top-header"
-        className="sticky top-0 z-40 pwa-safe-top border-b border-slate-200/80 bg-white dark:bg-[#040711] md:bg-white/85 md:dark:bg-[#040711]/80 md:backdrop-blur-xl dark:border-white/[0.08]"
+        className="fixed top-0 inset-x-0 z-40 pwa-safe-top border-b border-slate-200/80 bg-white dark:bg-[#040711] md:bg-white/90 md:dark:bg-[#040711]/90 md:backdrop-blur-xl dark:border-white/[0.08] transition-colors duration-200"
       >
         <div className="mx-auto flex h-14 md:h-16 max-w-6xl items-center justify-between gap-2 sm:gap-3 px-3 sm:px-6">
           <div className="flex items-center gap-2 sm:gap-3 min-w-0">
@@ -249,7 +249,7 @@ export default function AnalyticsPage() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl px-4 pt-6 pb-24 sm:px-6 lg:px-8 md:pb-12">
+      <main className="mx-auto max-w-6xl px-4 pt-[calc(4.75rem+var(--edu-safe-top))] md:pt-[calc(5.5rem+var(--edu-safe-top))] pb-24 sm:px-6 lg:px-8 md:pb-12">
         <DashboardAnalyticsView
           isKm={isKm}
           isProPlan={isProPlan}

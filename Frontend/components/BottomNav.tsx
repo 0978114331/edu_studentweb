@@ -23,6 +23,7 @@ import {
   Bell,
   CheckCheck,
   Users,
+  Crown,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useTheme } from '@/context/ThemeContext';
@@ -33,6 +34,7 @@ import { PWAInstallButton } from '@/components/PWAControls';
 import { WavingFlagIcon } from '@/components/WavingFlagToggle';
 import { getEmailDisplayName } from '@/lib/userAvatar';
 import { isAdminRole, isTeacherOrAdmin } from '@/lib/rbac';
+import { isSubscriptionExpired } from '@/lib/subscriptionEngine';
 import { translateRoleLabel } from '@/lib/i18nCatalog';
 import { useToolPermissions } from '@/lib/useToolPermissions';
 import { useMobileScrollChrome } from '@/lib/useMobileScrollChrome';
@@ -55,8 +57,11 @@ export default function BottomNav() {
   const { isVisibleInCatalog } = useToolPermissions();
   const canUsePhotoStudio = isVisibleInCatalog('photo-studio');
 
-  // Never cover or interfere with AI chat or AI tool chat workspaces
-  const isWorkspaceRoute = pathname === '/assistant' || pathname.startsWith('/tools/');
+  // Never cover or interfere with AI chat, CV builder, or tool workspaces
+  const isWorkspaceRoute =
+    pathname === '/assistant' ||
+    pathname === '/cv-builder' ||
+    pathname.startsWith('/tools/');
   if (isWorkspaceRoute) return null;
 
   const userEmail = session?.user?.email ?? null;
@@ -67,6 +72,7 @@ export default function BottomNav() {
   const displayName = getEmailDisplayName(userEmail, fullName);
   const isAdmin = isAdminRole(profile?.role);
   const isTeacher = isTeacherOrAdmin(profile?.role);
+  const isProMember = profile?.plan === 'pro' && !isSubscriptionExpired(profile);
 
   const tabs = [
     { to: '/', label: t('nav.home'), icon: Home, active: pathname === '/' },
@@ -193,24 +199,27 @@ export default function BottomNav() {
           <div
             role="dialog"
             aria-label={t('nav.account')}
-            className="relative bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 rounded-t-3xl px-4 pt-2.5 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] shadow-2xl max-h-[85vh] overflow-y-auto"
+            className="relative flex flex-col bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 rounded-t-3xl pt-2.5 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] shadow-2xl max-h-[85vh] overflow-hidden"
           >
-            <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700 mx-auto mb-2.5" />
+            <div className="shrink-0 px-4">
+              <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700 mx-auto mb-2.5" />
 
-            <div className="flex items-center justify-between mb-2.5">
-              <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                {session ? t('nav.profile') : t('nav.account')}
-              </span>
-              <button
-                type="button"
-                onClick={() => setMenuOpen(false)}
-                aria-label={lang === 'km' ? 'បិទ' : 'Close'}
-                className="min-w-[34px] min-h-[34px] grid place-items-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center justify-between mb-2.5">
+                <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  {session ? t('nav.profile') : t('nav.account')}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setMenuOpen(false)}
+                  aria-label={lang === 'km' ? 'បិទ' : 'Close'}
+                  className="min-w-[34px] min-h-[34px] grid place-items-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
+            <div className="flex-1 overflow-y-auto px-4">
             {session ? (
               <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/70 p-3 mb-2.5">
                 <div className="flex items-center gap-3">
@@ -222,8 +231,17 @@ export default function BottomNav() {
                     size="sm"
                   />
                   <div className="min-w-0 flex-1 leading-tight">
-                    <div className="font-bold text-sm text-slate-900 dark:text-slate-100 truncate">
-                      {displayName}
+                    <div className="flex flex-wrap items-center gap-1.5 font-bold text-sm text-slate-900 dark:text-slate-100">
+                      <span className="truncate">{displayName}</span>
+                      {isProMember && (
+                        <span
+                          data-testid="bottomnav-pro-member-badge"
+                          className="badge-pro inline-flex items-center gap-1 !text-[10px] !px-1.5 !py-0.5 shrink-0"
+                        >
+                          <Crown className="w-2.5 h-2.5" />
+                          <span>{lang === 'km' ? 'សមាជិក Pro' : 'PRO MEMBER'}</span>
+                        </span>
+                      )}
                     </div>
                     {userEmail && (
                       <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
@@ -231,7 +249,7 @@ export default function BottomNav() {
                       </div>
                     )}
                     <div className="text-[11px] font-medium text-brand-600 dark:text-brand-400 mt-0.5 truncate">
-                      {profile?.plan === 'pro'
+                      {isProMember
                         ? t('dashboard.proMember')
                         : lang === 'km'
                           ? 'ផែនការឥតគិតថ្លៃ'
@@ -466,6 +484,7 @@ export default function BottomNav() {
 
             <div className="flex justify-center">
               <PWAInstallButton />
+            </div>
             </div>
           </div>
         </div>

@@ -17,7 +17,7 @@ import { isOpenAiConfigured, runOpenAiPrompt } from '../_lib/openai';
 import { createDistributedRateLimiter } from '../_lib/rateLimit';
 import { applyCorsHeaders, applySecurityHeaders } from '../_lib/security';
 import { assertToolEnabledForRequest } from '../_lib/toolPermissions';
-import { consumeToolCreditAfterAiSuccess, resolveServerToolEntitlement } from '../_lib/walletStore';
+import { consumeToolCreditAfterAiOutput, resolveServerToolEntitlement } from '../_lib/walletStore';
 
 const aiToolRateLimiter = createDistributedRateLimiter({
   id: 'ai_tool',
@@ -159,7 +159,15 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       settings: perm.settings,
     });
     if (!entitlement.entitled) {
-      sendJson(res, entitlement.status, { error: entitlement.error, code: entitlement.code });
+      sendJson(res, entitlement.status, {
+        error: entitlement.error,
+        code: entitlement.code,
+        ...(typeof entitlement.required === 'number' ? { required: entitlement.required } : {}),
+        ...(typeof entitlement.credit === 'number' ? { credit: entitlement.credit } : {}),
+        ...(typeof entitlement.balance === 'number' ? { balance: entitlement.balance } : {}),
+        ...(entitlement.toolName ? { toolName: entitlement.toolName } : {}),
+        ...(entitlement.toolSlug ? { toolSlug: entitlement.toolSlug } : {}),
+      });
       return;
     }
 
@@ -217,14 +225,13 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         status,
         runners,
       });
-      const wallet = await consumeToolCreditAfterAiSuccess({
+      const creditRes = await consumeToolCreditAfterAiOutput({
         slug,
         userId: caller.userId,
         role: caller.role,
-        profile: caller.profile,
-        bearerToken: caller.bearerToken,
         accountName: caller.accountName,
         email: caller.email,
+        bearerToken: caller.bearerToken,
         settings: perm.settings,
       });
       sendJson(res, 200, {
@@ -233,7 +240,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         model: collab.model,
         enginesUsed: collab.enginesUsed,
         ...(collab.fallbackFrom ? { fallbackFrom: collab.fallbackFrom } : {}),
-        ...(wallet ? { wallet } : {}),
+        ...(creditRes.ok && creditRes.wallet ? { wallet: creditRes.wallet } : {}),
       });
       return;
     }
@@ -244,14 +251,13 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       input,
       runners,
     });
-    const wallet = await consumeToolCreditAfterAiSuccess({
+    const creditRes = await consumeToolCreditAfterAiOutput({
       slug,
       userId: caller.userId,
       role: caller.role,
-      profile: caller.profile,
-      bearerToken: caller.bearerToken,
       accountName: caller.accountName,
       email: caller.email,
+      bearerToken: caller.bearerToken,
       settings: perm.settings,
     });
     sendJson(res, 200, {
@@ -260,7 +266,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       model: result.model,
       enginesUsed: [result.engine],
       ...(result.fallbackFrom ? { fallbackFrom: result.fallbackFrom } : {}),
-      ...(wallet ? { wallet } : {}),
+      ...(creditRes.ok && creditRes.wallet ? { wallet: creditRes.wallet } : {}),
     });
   } catch (err) {
     const mapped = mapGeminiError(
